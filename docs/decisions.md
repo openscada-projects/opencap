@@ -2561,3 +2561,13 @@ Status: accepted.
 **Not done.** The event log (G6), plan and identity (G3) and frame capture (DIAG-11) need engine routes that do not exist yet; this section does not replace them.
 
 **Rejected.** A second statistics API for the UI (the system tags are the contract); polling every tag of the project for it (only the selected node's prefix is read).
+
+### D-113 Device plan and identity routes in the Rust engine (#140, G3)
+
+- `GET /api/v1/devices/{id}/plan` is `opencap.core.plan_report.device_plan_json(…, verbose)` of the running config
+  (`opencap_core::registry::device_plan_json`): counts, rate groups, `block_plan`, `invalid`, `est_cycle_ms`, `load` at
+  `check.est_rtt_ms`. A device that is not polled answers 404.
+- `GET /api/v1/devices/{id}/identity` asks the driver **over the device's open connection**, under the channel's wire lock and
+  the safety timeout, and never opens one: not connected answers `{"connected": false, "identity": {}}`. A connected answer is cached for
+  300 s (`cached`, `age_s`), as Python's `IDENTITY_TTL_S`; `?refresh=true` asks again and needs the admin role (403 otherwise). A driver
+  error or timeout is reported in the body (`error`), not as a failure.
