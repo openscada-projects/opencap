@@ -596,6 +596,7 @@ JSON merge patch (`null` removes a key).
 | `GET /api/v1/project/validate[?site=…&verbose=true]` | `opencap check` as JSON |
 | `GET /api/v1/project/status` · `/pending` · `/revisions` · `/schema` | summary and warnings · pending reload · revisions written · JSON schemas |
 | `GET /api/v1/audit[?action=…&who=…&target=…]` · `POST /api/v1/reload` | audit log · apply the config |
+| `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | change the channels (admin; `If-Match: <revision>` required: 428 without, 412 when stale). The change is validated as the engine would load it, written atomically (the old file stays as `devices.json.bak`) and audited. `PATCH` takes `enabled`; a rename, and a channel with map or override entries, answer 409 for now. Device, tag, map and override writes answer 501 |
 
 ```bash
 H="Authorization: Bearer $OPENCAP_TOKEN_ALICE"; API=http://127.0.0.1:8080/api/v1

@@ -2633,6 +2633,14 @@ Status: accepted.
 
 **Decision.** Double-click or Properties opens a tabbed, read-only dialog per node: channel (General, Write Optimizations, Advanced), device (General, Scan Mode, Timing, Auto-Demotion, Tag Generation, Redundancy), tag (General, Scaling), each with Diagnostics (D-145). Values come from the configuration read routes (D-144); a tab whose data the engine does not serve says so instead of showing an error. Write Optimizations, Tag Generation and Redundancy carry a one-line note until their features exist. No field is editable until the configuration write routes land.
 
+## D-119: channel writes, the first write routes of the configuration API (G7, #140)
+
+**Decision.** `POST /api/v1/channels`, `PATCH /api/v1/channels/{c}` and `DELETE /api/v1/channels/{c}` work (admin token; the guard already refuses a viewer's write). `opencap_core::config::writes::ConfigWriter` runs one change under a lock: `If-Match` (428 without, 412 when stale), the change on `devices.json`, validation by loading the result as the engine would (a probe copy of the directory; 422 with the loader's message), the atomic write with `.bak` (D-118), then the audit line (action `channel.create`, `channel.update`, `channel.delete`; revision, files, changes). If the audit line cannot be written the old file is put back and the answer is 503: an unaudited change is not made. The answer is the Python engine's write result (`ok`, `action`, `target`, `revision`, `files`, `changes`, `truncated`, `warnings`, `data`) with the new `ETag`; a create answers 201. `devices.json` is written as Python writes it: indent 2, one tag per line.
+
+**Not done.** A channel rename and deleting a channel whose devices have entries in `devices_map.yaml` or `overrides.yaml` (both need the comment-preserving YAML edit; they answer 409 saying so); project v2 (409); `?apply=true`; `pending_reload` in the answer (read `GET /api/v1/project/pending`); `changes` is one entry with the whole old and new value, not the per-field diff; device, tag, map, override and import writes (501); `project/validate` and `devices/test`.
+
+**Rejected.** Writing first and auditing later without undo (a crash leaves a change no one can trace); validating only the model (a driver or naming problem would show at the next restart).
+
 ## D-148: the Quick Client opens in its own window from the Configuration window (2026-11-29)
 
 **Decision.** The Quick Client stays the page it is (`#/quick/<device>`: item, value, quality, source timestamp, age, update count; live over `/api/v1/ws` or REST polling, read-only). The Configuration window gets a toolbar button and a Tools item that open it, for the selected device, in its own window (`window.open`; a shell that blocks pop-ups opens it in the same window). Menu and toolbar `disabled` flags are always booleans: Alpine keeps the attribute when the value is `undefined`, which left a button disabled after its row was reused.
