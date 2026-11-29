@@ -483,14 +483,33 @@ async fn v1_auth_info(State(st): St) -> Response {
 
 async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>) -> Response {
     let (name, role) = principal.map_or(("unknown".to_string(), Role::Viewer), |p| (p.0.name, p.0.role));
-    Json(json!({
+    // writable: the configuration API has a directory, the project is a v1 one (a v2 project cannot be
+    // changed through the API yet) and the caller is an admin
+    let (writable, reason) = match (&st.config, role) {
+        (None, _) => (false, Some("the API runs without a config directory")),
+        (Some(c), _) if opencap_core::config::is_v2(c.dir()) => {
+            (false, Some("this is a project v2 (project.json); it cannot be changed through the API yet"))
+        }
+        (Some(_), Role::Viewer) => (
+            false,
+            Some(if st.auth.is_open() {
+                "no API token is configured, so the API is read-only: set api.tokens (or api.token_env) in poller.yaml to make changes"
+            } else {
+                "this token has the viewer role: configuration changes need the admin role"
+            }),
+        ),
+        (Some(_), Role::Admin) => (true, None),
+    };
+    let mut body = json!({
         "name": name,
         "role": if role == Role::Admin { "admin" } else { "viewer" },
         "open": st.auth.is_open(),
-        "config_writable": false,
-        "config_writable_reason": "configuration writes are not implemented in the Rust engine yet (#140)",
-    }))
-    .into_response()
+        "config_writable": writable,
+    });
+    if let Some(r) = reason {
+        body["config_writable_reason"] = json!(r);
+    }
+    Json(body).into_response()
 }
 
 async fn v1_status(State(st): St) -> Response {
@@ -1225,6 +1244,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn whoami_says_whether_the_caller_can_change_the_configuration() {
+        let d = std::env::temp_dir().join(format!("opencap-api-whoami-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        let auth = || {
+            Auth::new(
+                None,
+                &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+                env(&[("OPS", "adm"), ("WALL", "view")]),
+            )
+            .unwrap()
+        };
+        let a = router_with_config(Arc::new(FakePoller::default()), auth(), Some(d.clone()));
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
+        assert_eq!((v["role"].clone(), v["config_writable"].clone()), (json!("admin"), json!(true)));
+        assert!(v.get("config_writable_reason").is_none());
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("view")).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("viewer"), "{v}");
+        // without a config directory
+        let bare = router(Arc::new(FakePoller::default()), auth());
+        assert_eq!(call(&bare, "GET", "/api/v1/whoami", Some("adm")).await.1["config_writable"], false);
+        // open mode (no token): the caller is a viewer and the reason says how to get write access
+        let open = router_with_config(
+            Arc::new(FakePoller::default()),
+            Auth::new(None, &[], env(&[])).unwrap(),
+            Some(d.clone()),
+        );
+        let (_, v) = call(&open, "GET", "/api/v1/whoami", None).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("api.tokens"), "{v}");
+        // a project v2
+        std::fs::write(d.join("project.json"), "{}").unwrap();
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("v2"), "{v}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[tokio::test]
     async fn v1_runtime_routes_mirror_the_legacy_ones() {
         let (a, fake) = app();
         let t = Some("s3cret");
@@ -1232,7 +1293,7 @@ mod tests {
         let (code, who) = call(&a, "GET", "/api/v1/whoami", t).await;
         assert_eq!(
             (code, who["name"].as_str(), who["role"].as_str(), who["config_writable"].as_bool()),
-            (StatusCode::OK, Some("default"), Some("admin"), Some(false))
+            (StatusCode::OK, Some("default"), Some("admin"), Some(false)) // no config directory here
         );
         assert_eq!(call(&a, "GET", "/api/v1/whoami", None).await.0, StatusCode::UNAUTHORIZED);
         let (_, status) = call(&a, "GET", "/api/v1/status", t).await;

@@ -580,7 +580,7 @@ JSON merge patch (`null` removes a key).
 
 | Method and path | What |
 |---|---|
-| `GET /api/v1/whoami` · `GET /api/v1/auth-info` (open) | your token name and role · whether a token is needed |
+| `GET /api/v1/whoami` · `GET /api/v1/auth-info` (open) | your token name and role, and `config_writable` (true for an admin token on a v1 project with a config directory; otherwise false with `config_writable_reason`) · whether a token is needed |
 | `GET /api/v1/status` | health, every polled device, pending reload (the dashboard in one call) |
 | `GET /api/v1/events` | the engine's recent log lines, newest first (viewer). Query: `since` (RFC 3339), `severity` (lowest of `debug`, `info`, `warning`, `error`), `source` (event prefix such as `device` or `mqtt`, or a device id), `limit` (default 100, at most 1000), `before` (the `next_before` of the previous page). Answer: `items[]` (the log line's fields plus `seq`, `severity`, `source`) and `next_before` (null on the last page) |
 | `GET/POST /api/v1/channels` · `GET/PATCH/DELETE /api/v1/channels/{channel}` | channels |
@@ -594,7 +594,7 @@ JSON merge patch (`null` removes a key).
 | `GET /api/v1/project[?download=true]` | the whole config (the four files), a backup |
 | `POST /api/v1/project/import[?dry_run=false]` | a KEPServerEX `project.json` or an export; **dry run by default** |
 | `GET /api/v1/project/validate[?site=…&verbose=true]` | `opencap check` as JSON |
-| `GET /api/v1/project/status` · `/pending` · `/revisions` · `/schema` | summary and warnings · pending reload · revisions written · JSON schemas |
+| `GET /api/v1/project/status` · `/pending` · `/revisions` · `/schema` | summary and warnings · pending reload (`pending_reload`, `disk_valid`, `error`, `channels` added/removed/changed, `poller_changed`, `restart_needed`) · revisions written · JSON schemas |
 | `GET /api/v1/audit[?action=…&who=…&target=…]` · `POST /api/v1/reload` | audit log · apply the config |
 | `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | change the channels (admin; `If-Match: <revision>` required: 428 without, 412 when stale). The change is validated as the engine would load it, written atomically (the old file stays as `devices.json.bak`) and audited. `PATCH` takes `enabled`; a rename, and a channel with map or override entries, answer 409 for now. Tag, map and override writes answer 501 |
 | `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch (RFC 7386) and delete a device; same rules as the channel writes. A change of name or channel (the id moves), and deleting a device with map or override entries, answer 409 for now |

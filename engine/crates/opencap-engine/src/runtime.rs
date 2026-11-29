@@ -65,6 +65,8 @@ pub struct Poller {
     reload_lock: tokio::sync::Mutex<()>,
     /// Revision of the files `loaded` came from (`pending_reload` compares the disk with it).
     revision: StdMutex<String>,
+    /// `config_status` for the pair (disk revision, running revision) it was computed for.
+    pending_cache: StdMutex<Option<((String, String), Value)>>,
     me: Weak<Poller>,
     /// System and diagnostic tags (#56): the only writer of the `_System` virtual devices.
     systags: Arc<SystemTags>,
@@ -117,6 +119,7 @@ impl Poller {
             opcua: tokio::sync::Mutex::new((None, None)),
             reload_lock: tokio::sync::Mutex::new(()),
             revision: StdMutex::new(opencap_core::config::config_revision(&config_dir_for_revision)),
+            pending_cache: StdMutex::new(None),
             t0: std::time::Instant::now(),
             started_at: OnceLock::new(),
             ready_ms: OnceLock::new(),
@@ -529,9 +532,67 @@ impl EngineView for Poller {
         crate::support::about()
     }
 
+    /// `{available, revision, disk_valid, error, channels: {added, removed, changed}, poller_changed,
+    /// restart_needed, pending_reload}` as the Python engine's `PendingTracker` (cached per pair of
+    /// revisions). A file whose bytes changed but whose content did not (a comment) is not pending; a
+    /// config that does not load is, because a reload would fail and keep the running one.
     fn config_status(&self) -> Value {
         let disk = opencap_core::config::config_revision(&self.config_dir);
-        json!({"available": true, "revision": disk, "pending_reload": disk != self.loaded_revision()})
+        let running = self.loaded_revision();
+        let key = (disk.clone(), running.clone());
+        if let Some((k, v)) = lock(&self.pending_cache).as_ref() {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let mut out = json!({"available": true, "revision": disk, "disk_valid": true, "error": null,
+            "channels": {"added": [], "removed": [], "changed": []}, "poller_changed": [], "restart_needed": [],
+            "pending_reload": false});
+        if disk != running {
+            match load_config(&self.config_dir) {
+                Err(e) => {
+                    out["disk_valid"] = json!(false);
+                    out["error"] = json!(e.to_string().lines().next().unwrap_or_default());
+                    out["pending_reload"] = json!(true);
+                }
+                Ok(new) => {
+                    let old = rlock(&self.loaded);
+                    let names = |cs: &[Channel]| cs.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+                    let (old_names, new_names) = (names(&old.channels), names(&new.channels));
+                    let added: Vec<_> = new_names.iter().filter(|n| !old_names.contains(n)).collect();
+                    let removed: Vec<_> = old_names.iter().filter(|n| !new_names.contains(n)).collect();
+                    let changed: Vec<_> = new
+                        .channels
+                        .iter()
+                        .filter(|c| old.channels.iter().any(|o| o.name == c.name && o != *c))
+                        .map(|c| c.name.clone())
+                        .collect();
+                    let (a, b) = (
+                        serde_json::to_value(&old.poller).unwrap_or(Value::Null),
+                        serde_json::to_value(&new.poller).unwrap_or(Value::Null),
+                    );
+                    let poller_changed: Vec<String> = a
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(k, v)| b.get(k.as_str()) != Some(v))
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    let restart: Vec<&String> = poller_changed
+                        .iter()
+                        .filter(|f| ["instance", "log_level", "mqtt", "saf", "api"].contains(&f.as_str()))
+                        .collect();
+                    out["pending_reload"] = json!(
+                        !(added.is_empty() && removed.is_empty() && changed.is_empty() && poller_changed.is_empty())
+                    );
+                    out["channels"] = json!({"added": added, "removed": removed, "changed": changed});
+                    out["restart_needed"] = json!(restart);
+                    out["poller_changed"] = json!(poller_changed);
+                }
+            }
+        }
+        *lock(&self.pending_cache) = Some((key, out.clone()));
+        out
     }
 
     fn events(&self, query: &opencap_core::eventlog::EventQuery) -> Value {
@@ -895,6 +956,44 @@ mod tests {
         poller.stop().await;
         stop.store(true, Ordering::SeqCst);
         let _ = server.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `config_status` as the Python `PendingTracker`: a change of bytes without a change of content is
+    /// not pending; a new channel is `added`; a file that does not load is pending and `disk_valid: false`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn config_status_tells_what_a_reload_would_change() {
+        let dir = std::env::temp_dir().join(format!("opencap-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dev = |ch: &str| {
+            json!({"id": format!("{ch}/S"), "channel": ch, "name": "S", "driver": "simulator", "host": "192.0.2.1",
+                "port": 502, "tags": [{"name": "T", "address": "1", "dtype": "int16"}]})
+        };
+        let write = |chs: &[&str]| {
+            let channels: Vec<_> = chs.iter().map(|c| json!({"name": c, "devices": [dev(c)]})).collect();
+            std::fs::write(dir.join("devices.json"), json!({"version": 1, "channels": channels}).to_string()).unwrap();
+        };
+        std::fs::write(dir.join("poller.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
+        write(&["A"]);
+        let loaded = load_config(&dir).expect("config");
+        let poller = Poller::new(dir.clone(), loaded, None, opencap_drivers::default_factory(), PluginRegistry::new());
+        let s = poller.config_status();
+        assert_eq!((s["pending_reload"].clone(), s["disk_valid"].clone()), (json!(false), json!(true)), "{s}");
+        std::fs::write(dir.join("poller.yaml"), "# a comment\ninstance: t\nlog_level: WARNING\n").unwrap();
+        let s = poller.config_status();
+        assert_eq!(s["pending_reload"], false, "a comment is not a change: {s}");
+        write(&["A", "B"]);
+        let s = poller.config_status();
+        assert_eq!((s["pending_reload"].clone(), s["channels"]["added"].clone()), (json!(true), json!(["B"])), "{s}");
+        std::fs::write(dir.join("poller.yaml"), "instance: t\nlog_level: DEBUG\n").unwrap();
+        let s = poller.config_status();
+        assert_eq!(s["poller_changed"], json!(["log_level"]), "{s}");
+        assert_eq!(s["restart_needed"], json!(["log_level"]));
+        std::fs::write(dir.join("devices.json"), "{not json").unwrap();
+        let s = poller.config_status();
+        assert_eq!((s["pending_reload"].clone(), s["disk_valid"].clone()), (json!(true), json!(false)), "{s}");
+        assert!(s["error"].is_string());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
