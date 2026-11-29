@@ -2633,3 +2633,11 @@ Status: accepted.
 ## D-148: the Quick Client opens in its own window from the Configuration window (2026-11-29)
 
 **Decision.** The Quick Client stays the page it is (`#/quick/<device>`: item, value, quality, source timestamp, age, update count; live over `/api/v1/ws` or REST polling, read-only). The Configuration window gets a toolbar button and a Tools item that open it, for the selected device, in its own window (`window.open`; a shell that blocks pop-ups opens it in the same window). Menu and toolbar `disabled` flags are always booleans: Alpine keeps the attribute when the value is `undefined`, which left a button disabled after its row was reused.
+
+## D-160: device writes (G7, #140, third slice)
+
+**Decision.** `POST /api/v1/channels/{c}/devices` (201), `PUT /api/v1/devices/{id}` (replace), `PATCH` (RFC 7386 merge patch, `null` removes a key) and `DELETE` work, through the same `ConfigWriter` run as the channel writes (D-119): admin, `If-Match` 428 / 412, validation by loading the result, atomic write with `.bak`, audit lines `device.create`, `device.update`, `device.delete`. The id is derived (`<channel>/<name>`): a body that names another id is a 422, a reserved name (`_System`, `_Statistics`) and an empty host are 422, a device id that exists is 409. `PUT` and `PATCH` keep the channel and the name; changing either moves the id and with it the map and override entries, so it answers 409 for now, as does deleting a device those files name. The tag routes under a device and `/plan`, `/identity` as writes still answer 501.
+
+**Not done.** Device rename or move, deleting with map or override entries (both need the YAML edit), tag writes, `?apply=true`, `pending_reload` in the answer.
+
+**Rejected.** Deleting a device and leaving dangling map or override entries (the next load would warn about them for ever).
