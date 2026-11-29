@@ -2584,6 +2584,16 @@ Status: accepted.
 
 **Rejected.** An audit table in a database (a second store to back up and ship); recording before the write (a refused or failed change must leave no line).
 
+### D-113 Device plan and identity routes in the Rust engine (#140, G3)
+
+- `GET /api/v1/devices/{id}/plan` is `opencap.core.plan_report.device_plan_json(…, verbose)` of the running config
+  (`opencap_core::registry::device_plan_json`): counts, rate groups, `block_plan`, `invalid`, `est_cycle_ms`, `load` at
+  `check.est_rtt_ms`. A device that is not polled answers 404.
+- `GET /api/v1/devices/{id}/identity` asks the driver **over the device's open connection**, under the channel's wire lock and
+  the safety timeout, and never opens one: not connected answers `{"connected": false, "identity": {}}`. A connected answer is cached for
+  300 s (`cached`, `age_s`), as Python's `IDENTITY_TTL_S`; `?refresh=true` asks again and needs the admin role (403 otherwise). A driver
+  error or timeout is reported in the body (`error`), not as a failure.
+
 ## D-115: opencap will write to PLCs, with an audit record of every write; ADR-0008 amended (2026-11-29)
 
 **Decision.** The owner decided YES: opencap writes values to PLCs, and every write is stored for audit. This overrides ADR-0008's "never write". RFC 0002 is **Accepted**; ADR-0008 is **amended, not removed**: everything in RFC 0002 §14 stays forbidden, and writes are off at every layer by default (RFC 0002 §1 and ideas 1 to 5). The audit store reuses the audit log of the configuration write routes.
