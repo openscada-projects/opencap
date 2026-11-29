@@ -1366,7 +1366,44 @@
         dlgTitle: function () { return this.dlg.tab === "about" ? tr("ws.about") : tr("ws.properties_of", { kind: this.kindText(), name: this.title() }); },
         dlgTabs: function () {
           if (this.dlg.tab === "about") return [];
-          return [{ key: "general", label: tr("ws.tab_general") }, { key: "diag", label: tr("ws.diagnostics") }];
+          var k = this.dlg.kind, keys;
+          if (k === "channel") keys = ["general", "write_opt", "advanced"];
+          else if (k === "device") keys = ["general", "scan_mode", "timing", "demotion", "tag_gen", "redundancy"];
+          else if (k === "tag") keys = ["general", "scaling"];
+          else keys = ["general"];
+          var out = keys.map(function (key) { return { key: key, label: tr("ws.tab_" + key) }; });
+          out.push({ key: "diag", label: tr("ws.diagnostics") });
+          return out;
+        },
+        // the read-only tabs after General: settings of the selected node, from the configuration read routes
+        isRowsTab: function () { var t = this.dlg.tab; return this.dlg.open && t !== "general" && t !== "diag" && t !== "about"; },
+        tabRows: function () {
+          var s = this.sel, t = this.dlg.tab, self = this, rows = [];
+          function add(label, value) { rows.push({ label: label, value: value === null || value === undefined || value === "" ? "—" : String(value), cls: "" }); }
+          var cd = s.id ? (this.cfg[s.id] || this.cfgDevices[s.id]) : null, cc = s.kind === "channel" ? this.cfgChannels[s.id] : null;
+          if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); add(tr("common.override_title"), cc.override ? this.short(cc.override, 300) : tr("common.none")); }
+          else if (t === "scan_mode" && cd) {
+            add(tr("tree.scan"), cd.scan_ms ? this.ms(cd.scan_ms) : null); add(tr("tree.min_scan"), cd.min_scan_ms ? this.ms(cd.min_scan_ms) : null);
+            var own = ((this.cfg[s.id] && this.cfg[s.id].tags) || []).filter(function (x) { return x.scan_ms; }).length;
+            add(tr("ws.tag_scan_overrides"), own);
+          } else if (t === "timing" && cd) { add(tr("tree.timeout"), cd.timeout_ms ? this.ms(cd.timeout_ms) : null); add(tr("tree.retries"), cd.retries); }
+          else if (t === "demotion" && cd) { add(tr("ws.demote_after"), cd.demote_after); add(tr("ws.demote_for"), cd.demote_for_ms ? this.ms(cd.demote_for_ms) : null); }
+          else if (t === "tag_gen" && cd) { add(tr("common.tags"), cd.tags && cd.tags.length !== undefined ? cd.tags.length : cd.tags); }
+          else if (t === "redundancy" && cd) { add(tr("common.subdeviceid"), cd.sub_device_id || tr("common.none")); add(tr("tree.topic"), cd.topic); }
+          else if (t === "scaling" && s.kind === "tag") {
+            var tc = this.tagConf(s.id, s.tag);
+            if (tc && tc.scale) Object.keys(tc.scale).forEach(function (k) { add(k, typeof tc.scale[k] === "object" ? self.short(tc.scale[k], 100) : tc.scale[k]); });
+            else if (tc) add(tr("tree.scaling"), tr("common.none"));
+          }
+          return rows;
+        },
+        tabNote: function () {
+          var t = this.dlg.tab;
+          if (t === "write_opt") return tr("ws.note_write_opt");
+          if (t === "tag_gen") return tr("ws.note_tag_gen");
+          if (t === "redundancy") return tr("ws.note_redundancy");
+          if (this.tabRows().length === 0) return tr("tree.meta_pending");
+          return "";
         },
         tabAria: function (t) { return this.dlg.tab === t.key ? "true" : "false"; },
         tabClass: function (t) { return this.dlg.tab === t.key ? "tab on" : "tab"; },

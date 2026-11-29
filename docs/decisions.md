@@ -2614,3 +2614,7 @@ Status: accepted.
 **Not built yet.** Nothing writes today. Implementation waits until the design is confirmed and the config write routes (G7) and the audit log exist. The wording "read-only by design" in the README, the user guide, SECURITY.md and ADR-0018 item 4 now says "read-only today". The FFI guard tests and the UI wording test (`ui_strings.rs`) keep refusing write paths until the feature PRs change them on purpose.
 
 **Confirmed by the owner (2026-11-29).** Phase 1 only (option B: REST and UI writes with confirmation and the two-person rule, Modbus TCP and Logix first); 1-year audit retention; 8-hour maximum maintenance window; select-before-operate only for DNP3 and IEC 104.
+
+## D-147: the Properties dialog has the tabs of the Configuration window, read-only (2026-11-29)
+
+**Decision.** Double-click or Properties opens a tabbed, read-only dialog per node: channel (General, Write Optimizations, Advanced), device (General, Scan Mode, Timing, Auto-Demotion, Tag Generation, Redundancy), tag (General, Scaling), each with Diagnostics (D-145). Values come from the configuration read routes (D-144); a tab whose data the engine does not serve says so instead of showing an error. Write Optimizations, Tag Generation and Redundancy carry a one-line note until their features exist. No field is editable until the configuration write routes land.
