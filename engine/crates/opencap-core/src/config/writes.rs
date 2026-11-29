@@ -1,7 +1,7 @@
-//! Configuration writes (G7, slices 2 and 3): channels and devices. One change = read `devices.json` under a lock,
+//! Configuration writes (G7, slices 2 to 4): channels, devices and tags. One change = read `devices.json` under a lock,
 //! check `If-Match`, apply the change, validate the result by loading it as the engine would,
 //! write the files atomically (`.bak` kept), then record it in the audit log. A change that
-//! fails at any step leaves the files as they were. Tags, the map, the overrides and
+//! fails at any step leaves the files as they were. The map, the overrides and
 //! imports are later slices; a channel rename and a channel whose devices have map or override
 //! entries are refused (409) until the YAML editing exists.
 
@@ -370,6 +370,168 @@ impl ConfigWriter {
         })
     }
 
+    /// Does `overrides.yaml` hold an override for this tag of this device?
+    fn tag_override_exists(&self, id: &str, tag: &str) -> bool {
+        let ov = super::loader::read_yaml(&self.dir.join(OVERRIDES_FILE)).unwrap_or_default();
+        ov.get("devices")
+            .and_then(|d| d.get(id))
+            .and_then(|d| d.get("tags"))
+            .and_then(Json::as_object)
+            .is_some_and(|t| t.contains_key(tag))
+    }
+
+    /// Where a device is: (channel index, device index).
+    fn locate(doc: &mut Json, id: &str) -> Result<(usize, usize), WriteFailure> {
+        Self::channels(doc)
+            .iter()
+            .enumerate()
+            .find_map(|(ci, c)| c["devices"].as_array()?.iter().position(|d| d["id"] == json!(id)).map(|di| (ci, di)))
+            .ok_or_else(|| WriteFailure::new(404, format!("unknown device {id:?}")))
+    }
+
+    fn tag_checked(tag: &Json, at: &[String]) -> Result<(), WriteFailure> {
+        let loc = |k: &str| -> Vec<String> { at.iter().cloned().chain([k.to_string()]).collect() };
+        let fail = |k: &str, msg: String| {
+            let l = loc(k);
+            let refs: Vec<&str> = l.iter().map(String::as_str).collect();
+            WriteFailure::invalid(msg, &refs)
+        };
+        let obj = tag.as_object().ok_or_else(|| WriteFailure::invalid("a tag must be a JSON object", &[]))?;
+        for key in ["name", "address"] {
+            match obj.get(key).and_then(Json::as_str) {
+                Some(v) if !v.trim().is_empty() => {}
+                Some(_) => return Err(fail(key, format!("{key} must not be empty"))),
+                None => return Err(fail(key, format!("{key} is required"))),
+            }
+        }
+        Ok(())
+    }
+
+    /// `POST /devices/{id}/tags`: one tag (an object) or several (a list). A name the device has is 409.
+    pub fn create_tags(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        body: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let many = body.is_array();
+        let tags: Vec<Json> = match body {
+            Json::Array(a) => a.clone(),
+            other => vec![other.clone()],
+        };
+        if tags.is_empty() {
+            return Err(WriteFailure::invalid("no tags in the request", &[]));
+        }
+        for (i, t) in tags.iter().enumerate() {
+            Self::tag_checked(t, &if many { vec![i.to_string()] } else { Vec::new() })?;
+        }
+        let names: Vec<String> = tags.iter().map(|t| t["name"].as_str().unwrap_or_default().to_string()).collect();
+        let dupes: Vec<&String> = names.iter().filter(|n| names.iter().filter(|m| m == n).count() > 1).collect();
+        if let Some(d) = dupes.first() {
+            return Err(WriteFailure::invalid(format!("duplicate tag names in the request: {d:?}"), &["name"]));
+        }
+        let target =
+            if names.len() == 1 { format!("{id}#{}", names[0]) } else { format!("{id} ({} tags)", names.len()) };
+        self.run(audit, actor, "tag.create", &target, if_match, |doc| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let dev = &mut Self::channels(doc)[ci]["devices"][di];
+            if !dev["tags"].is_array() {
+                dev["tags"] = json!([]);
+            }
+            let existing = dev["tags"].as_array().expect("tags is an array");
+            let clash: Vec<&String> = names.iter().filter(|n| existing.iter().any(|t| t["name"] == json!(n))).collect();
+            if !clash.is_empty() {
+                return Err(WriteFailure::new(409, format!("device {id:?} already has tag(s) {clash:?}")));
+            }
+            dev["tags"].as_array_mut().expect("tags is an array").extend(tags.iter().cloned());
+            let shown = if many { Json::Array(tags.clone()) } else { tags[0].clone() };
+            Ok((Json::Null, shown.clone(), shown))
+        })
+    }
+
+    /// `PUT` (the body replaces the tag, its name kept unless the body names another) or `PATCH` (merge
+    /// patch). A rename moves the tag's override in `overrides.yaml`, which is not implemented: 409 when
+    /// there is one.
+    #[allow(clippy::too_many_arguments)] // the audit pair, the target, the body and the two flags of one change
+    pub fn update_tag(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        tag: &str,
+        body: &Json,
+        partial: bool,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if !body.is_object() {
+            return Err(WriteFailure::invalid("tag must be a JSON object", &[]));
+        }
+        let target = format!("{id}#{tag}");
+        self.run(audit, actor, "tag.update", &target, if_match, |doc| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
+            let pos = tags
+                .iter()
+                .position(|t| t["name"] == json!(tag))
+                .ok_or_else(|| WriteFailure::new(404, format!("device {id:?} has no tag {tag:?}")))?;
+            let old = tags[pos].clone();
+            let mut new = if partial {
+                Self::merge_patch(&old, body)
+            } else {
+                let mut b = body.as_object().cloned().unwrap_or_default();
+                b.entry("name").or_insert_with(|| json!(tag));
+                Json::Object(b)
+            };
+            Self::tag_checked(&new, &[])?;
+            let new_name = new["name"].as_str().unwrap_or_default().to_string();
+            if new_name != tag {
+                if tags.iter().any(|t| t["name"] == json!(new_name)) {
+                    return Err(WriteFailure::new(409, format!("device {id:?} already has a tag {new_name:?}")));
+                }
+                if self.tag_override_exists(id, tag) {
+                    return Err(WriteFailure::new(
+                        409,
+                        format!("tag {tag:?} has an override in overrides.yaml; renaming it is not implemented in the Rust engine yet"),
+                    ));
+                }
+            }
+            if let Some(o) = new.as_object_mut() {
+                o.retain(|_, v| !v.is_null());
+            }
+            Self::channels(doc)[ci]["devices"][di]["tags"][pos] = new.clone();
+            Ok((old, new.clone(), new))
+        })
+    }
+
+    pub fn delete_tag(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        tag: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let target = format!("{id}#{tag}");
+        self.run(audit, actor, "tag.delete", &target, if_match, |doc| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
+            let pos = tags
+                .iter()
+                .position(|t| t["name"] == json!(tag))
+                .ok_or_else(|| WriteFailure::new(404, format!("device {id:?} has no tag {tag:?}")))?;
+            if self.tag_override_exists(id, tag) {
+                return Err(WriteFailure::new(
+                    409,
+                    format!("tag {tag:?} has an override in overrides.yaml; removing it is not implemented in the Rust engine yet"),
+                ));
+            }
+            let removed = Self::channels(doc)[ci]["devices"][di]["tags"].as_array_mut().expect("tags").remove(pos);
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+
     pub fn delete_device(
         &self,
         audit: &AuditLog,
@@ -691,6 +853,80 @@ mod tests {
             w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&config_revision(&d))).unwrap_err().status,
             409
         );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn tag_create_update_patch_delete() {
+        let (d, w, audit) = setup("tags");
+        let id = "Site 001/PUMP";
+        let rev = config_revision(&d);
+        let t = |n: &str| json!({"name": n, "address": "2", "dtype": "int16"});
+        assert_eq!(w.create_tags(&audit, &actor(), "Site 001/Q", &t("A"), Some(&rev)).unwrap_err().status, 404);
+        assert_eq!(w.create_tags(&audit, &actor(), id, &t("T1"), Some(&rev)).unwrap_err().status, 409);
+        assert_eq!(
+            w.create_tags(&audit, &actor(), id, &json!({"name": "A", "address": " "}), Some(&rev)).unwrap_err().status,
+            422
+        );
+        assert_eq!(w.create_tags(&audit, &actor(), id, &json!([t("A"), t("A")]), Some(&rev)).unwrap_err().status, 422);
+        assert_eq!(
+            w.create_tags(&audit, &actor(), id, &json!({"name": "A", "address": "2", "dtype": "nope"}), Some(&rev))
+                .unwrap_err()
+                .status,
+            422
+        );
+        let one = w.create_tags(&audit, &actor(), id, &t("A"), Some(&rev)).unwrap();
+        assert_eq!(one.target, "Site 001/PUMP#A");
+        let two = w.create_tags(&audit, &actor(), id, &json!([t("B"), t("C")]), Some(&one.revision)).unwrap();
+        assert_eq!(two.target, "Site 001/PUMP (2 tags)");
+        assert_eq!(two.data.as_array().map(Vec::len), Some(2));
+        let p = w
+            .update_tag(&audit, &actor(), id, "A", &json!({"address": "9", "scale": null}), true, Some(&two.revision))
+            .unwrap();
+        assert_eq!((p.data["address"].clone(), p.data["name"].clone()), (json!("9"), json!("A")));
+        let put = w
+            .update_tag(
+                &audit,
+                &actor(),
+                id,
+                "A",
+                &json!({"name": "A2", "address": "5", "dtype": "uint16"}),
+                false,
+                Some(&p.revision),
+            )
+            .unwrap();
+        assert_eq!(put.data["name"], "A2");
+        assert_eq!(
+            w.update_tag(&audit, &actor(), id, "A2", &json!({"name": "B"}), true, Some(&put.revision))
+                .unwrap_err()
+                .status,
+            409
+        );
+        assert_eq!(
+            w.update_tag(&audit, &actor(), id, "Z", &json!({}), true, Some(&put.revision)).unwrap_err().status,
+            404
+        );
+        let del = w.delete_tag(&audit, &actor(), id, "A2", Some(&put.revision)).unwrap();
+        assert_eq!(w.delete_tag(&audit, &actor(), id, "A2", Some(&del.revision)).unwrap_err().status, 404);
+        let text = fs::read_to_string(d.join("devices.json")).unwrap();
+        assert!(!text.contains("A2") && text.contains("\"B\""), "{text}");
+        fs::write(d.join("overrides.yaml"), "devices:\n  Site 001/PUMP:\n    tags:\n      B: {scan_ms: 500}\n")
+            .unwrap();
+        let rev = config_revision(&d);
+        assert_eq!(
+            w.delete_tag(&audit, &actor(), id, "B", Some(&rev)).unwrap_err().status,
+            409,
+            "an override blocks the delete"
+        );
+        assert_eq!(
+            w.update_tag(&audit, &actor(), id, "B", &json!({"name": "B9"}), true, Some(&rev)).unwrap_err().status,
+            409
+        );
+        let kept = w.update_tag(&audit, &actor(), id, "B", &json!({"address": "7"}), true, Some(&rev));
+        assert!(kept.is_ok(), "a change that keeps the name is fine: {kept:?}");
+        let acts: Vec<_> =
+            audit.tail(20, 0, &Default::default()).iter().map(|e| e["action"].as_str().unwrap().to_string()).collect();
+        assert_eq!(acts.iter().filter(|a| a.starts_with("tag.")).count(), 6);
         fs::remove_dir_all(&d).unwrap();
     }
 

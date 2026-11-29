@@ -598,6 +598,7 @@ JSON merge patch (`null` removes a key).
 | `GET /api/v1/audit[?action=…&who=…&target=…]` · `POST /api/v1/reload` | audit log · apply the config |
 | `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | change the channels (admin; `If-Match: <revision>` required: 428 without, 412 when stale). The change is validated as the engine would load it, written atomically (the old file stays as `devices.json.bak`) and audited. `PATCH` takes `enabled`; a rename, and a channel with map or override entries, answer 409 for now. Tag, map and override writes answer 501 |
 | `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch (RFC 7386) and delete a device; same rules as the channel writes. A change of name or channel (the id moves), and deleting a device with map or override entries, answer 409 for now |
+| `POST /api/v1/devices/{id}/tags` (one tag or a list) · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}/tags/{tag}` | create, replace, merge-patch and delete tags; same rules. A tag name the device has is 409; renaming or deleting a tag that has an override in `overrides.yaml` answers 409 for now. Map and override writes answer 501 |
 
 ```bash
 H="Authorization: Bearer $OPENCAP_TOKEN_ALICE"; API=http://127.0.0.1:8080/api/v1
