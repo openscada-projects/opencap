@@ -735,9 +735,9 @@ fn build(
             "/api/v1/devices/{*path}",
             get(v1_device_get)
                 .post(v1_device_post)
-                .put(|| async { config_api::not_yet() })
-                .patch(|| async { config_api::not_yet() })
-                .delete(|| async { config_api::not_yet() }),
+                .put(config_api::device_write)
+                .patch(config_api::device_write)
+                .delete(config_api::device_write),
         )
         .route("/", get(|| async { ui::to_ui() }))
         .route("/ui", get(|| async { ui::to_ui() }))
@@ -745,7 +745,9 @@ fn build(
         .route("/ui/{*path}", get(|Path(path): Path<String>| async move { ui::serve(&path) }))
         .fallback(not_found)
         .with_state(state.clone())
-        .merge(config_api::routes(config, audit))
+        .merge(config_api::routes(config.clone()))
+        .layer(axum::Extension(audit))
+        .layer(axum::Extension(config_api::Writes::new(&config)))
         .layer(middleware::from_fn_with_state(state, guard))
 }
 
@@ -989,6 +991,23 @@ mod tests {
             send_body("PATCH", "/api/v1/channels/B", "adm", Some(rev2.clone()), r#"{"enabled": false}"#).await;
         assert_eq!((st, up["data"]["enabled"].clone()), (StatusCode::OK, json!(false)));
         let rev3 = up["revision"].as_str().unwrap().to_string();
+        let dev = r#"{"name":"D 1","driver":"simulator","host":"192.0.2.5","port":502}"#;
+        let (st, c, _) = send_body("POST", "/api/v1/channels/B/devices", "adm", Some(rev3.clone()), dev).await;
+        assert_eq!((st, c["data"]["id"].clone()), (StatusCode::CREATED, json!("B/D 1")), "{c}");
+        let rev4 = c["revision"].as_str().unwrap().to_string();
+        let (st, p, _) =
+            send_body("PATCH", "/api/v1/devices/B/D%201", "adm", Some(rev4), r#"{"host":"192.0.2.6"}"#).await;
+        assert_eq!((st, p["data"]["host"].clone()), (StatusCode::OK, json!("192.0.2.6")), "{p}");
+        let rev5 = p["revision"].as_str().unwrap().to_string();
+        let put = r#"{"driver":"simulator","host":"192.0.2.7","port":503}"#;
+        assert_eq!(send_body("PUT", "/api/v1/devices/B/D%201", "adm", Some(rev5), put).await.0, StatusCode::OK);
+        let current =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        let tag = send_body("PATCH", "/api/v1/devices/B/D%201/tags/T", "adm", Some(current.clone()), "{}").await;
+        assert_eq!(tag.0, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(send_body("DELETE", "/api/v1/devices/B/D%201", "adm", Some(current), "").await.0, StatusCode::OK);
+        let rev3 =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
         assert_eq!(
             send_body("DELETE", "/api/v1/channels/Nope", "adm", Some(rev3.clone()), "").await.0,
             StatusCode::NOT_FOUND
@@ -1001,9 +1020,20 @@ mod tests {
             .iter()
             .map(|e| (e["action"].as_str().unwrap(), e["who"].as_str().unwrap()))
             .collect();
-        assert_eq!(actions, [("channel.delete", "ops"), ("channel.update", "ops"), ("channel.create", "ops")]);
+        assert_eq!(
+            actions,
+            [
+                ("channel.delete", "ops"),
+                ("device.delete", "ops"),
+                ("device.update", "ops"),
+                ("device.update", "ops"),
+                ("device.create", "ops"),
+                ("channel.update", "ops"),
+                ("channel.create", "ops")
+            ]
+        );
         let (_, revs) = (0, call(&a, "GET", "/api/v1/project/revisions", Some("view")).await.1);
-        assert_eq!(revs["revisions"].as_array().unwrap().len(), 3);
+        assert_eq!(revs["revisions"].as_array().unwrap().len(), 7);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1183,7 +1213,10 @@ mod tests {
             .starts_with("attachment; filename=\"opencap-config-"));
         assert_eq!(call(&a, "GET", "/api/v1/audit", t).await.1["entries"], json!([]));
         // the device writes are not ported: said plainly, and the guard still refuses a viewer first
-        assert_eq!(call(&a, "PATCH", "/api/v1/devices/Site 001/PUMP2", t).await.0, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(
+            call(&a, "PATCH", "/api/v1/devices/Site 001/PUMP2/tags/B.C", t).await.0,
+            StatusCode::NOT_IMPLEMENTED
+        );
         assert_eq!(call(&a, "GET", "/api/v1/channels", None).await.0, StatusCode::UNAUTHORIZED);
         // without a config directory: 503, as Python's Unavailable
         let (bare, _) = app();
