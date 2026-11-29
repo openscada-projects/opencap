@@ -268,6 +268,18 @@
             <p class="muted small" x-text="t('ws.dlg_read_only')"></p>
           </div>
         </template>
+        <template x-if="isRowsTab()">
+          <div id="ws-tab-rows">
+            <table class="kv compact" x-show="has(tabRows())">
+              <tbody>
+                <template x-for="p in tabRows()" :key="p.label">
+                  <tr><th scope="row" x-text="p.label"></th><td x-text="p.value"></td></tr>
+                </template>
+              </tbody>
+            </table>
+            <p class="muted small" x-show="tabNote()" x-text="tabNote()"></p>
+          </div>
+        </template>
         <template x-if="showTab('diag')">
           <div id="tree-diag">
             <p class="muted" x-show="!showDiag()" x-text="t('ws.no_diag')"></p>

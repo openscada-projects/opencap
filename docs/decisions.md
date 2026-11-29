@@ -2610,3 +2610,6 @@ Status: accepted.
 ## D-149: the Event Log panes read GET /api/v1/events (2026-11-29)
 
 **Decision.** The bottom Event Log and the Event Log node of the project tree read `GET /api/v1/events?limit=200` (#294: `items[]` newest first with `timestamp`, `severity`, `source`, `event`, `device`, `reason`, and `old`/`new` on status changes), every 5 s, with a client-side severity filter (all, warnings and errors, errors). An engine without the route (404/501) still shows the empty state of D-144. Not done: `since`, `before` paging, source filter and live tail.
+## D-147: the Properties dialog has the tabs of the Configuration window, read-only (2026-11-29)
+
+**Decision.** Double-click or Properties opens a tabbed, read-only dialog per node: channel (General, Write Optimizations, Advanced), device (General, Scan Mode, Timing, Auto-Demotion, Tag Generation, Redundancy), tag (General, Scaling), each with Diagnostics (D-145). Values come from the configuration read routes (D-144); a tab whose data the engine does not serve says so instead of showing an error. Write Optimizations, Tag Generation and Redundancy carry a one-line note until their features exist. No field is editable until the configuration write routes land.
