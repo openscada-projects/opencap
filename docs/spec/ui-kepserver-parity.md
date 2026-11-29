@@ -42,6 +42,7 @@ route the UI code calls (`grep` of `call(` in `engine/ui/app.js`) and every rout
 |---|---|---|
 | `GET /health`, `/health/live`, `/health/ready`, `/metrics` | 200 | desktop launcher, dashboard |
 | `GET /api/v1/about`, `/api/v1/auth-info`, `/api/v1/whoami` | 200 (`config_writable: false`, with the reason) | login, shell |
+| `GET /api/v1/events` | 200 `items[]` newest first (`seq`, `timestamp`, `level`, `severity`, `source`, `event`, `device`, `reason`, ...), `next_before`; query `since`, `severity`, `source`, `limit`, `before` (D-116) | event log, bottom pane |
 | `GET /api/v1/status` | 200: `health`, `channels[]` with `devices[]` (id, driver, state, last_good, errors, cycle_ms), `config` | dashboard, project tree |
 | `GET /channels` | 200: the same channel and device summary | desktop launcher fallback |
 | `GET /api/v1/devices/{id}/status` | 200: channel, driver, host, port, enabled, tags, blocks, bad_config, plan_error, topic, sub_device_id, state, last_good, errors, cycle_ms, last_error, last_reason, connected | device page, properties panel |

@@ -534,6 +534,10 @@ impl EngineView for Poller {
         json!({"available": true, "revision": disk, "pending_reload": disk != self.loaded_revision()})
     }
 
+    fn events(&self, query: &opencap_core::eventlog::EventQuery) -> Value {
+        opencap_core::eventlog::global().query(query)
+    }
+
     fn support(&self) -> Value {
         crate::support::support_info(Some(opencap_core::config::config_revision(&self.config_dir)))
     }

@@ -581,6 +581,7 @@ JSON merge patch (`null` removes a key).
 |---|---|
 | `GET /api/v1/whoami` · `GET /api/v1/auth-info` (open) | your token name and role · whether a token is needed |
 | `GET /api/v1/status` | health, every polled device, pending reload (the dashboard in one call) |
+| `GET /api/v1/events` | the engine's recent log lines, newest first (viewer). Query: `since` (RFC 3339), `severity` (lowest of `debug`, `info`, `warning`, `error`), `source` (event prefix such as `device` or `mqtt`, or a device id), `limit` (default 100, at most 1000), `before` (the `next_before` of the previous page). Answer: `items[]` (the log line's fields plus `seq`, `severity`, `source`) and `next_before` (null on the last page) |
 | `GET/POST /api/v1/channels` · `GET/PATCH/DELETE /api/v1/channels/{channel}` | channels |
 | `GET/POST /api/v1/channels/{channel}/devices` · `GET /api/v1/devices` | devices of a channel · all devices |
 | `GET/PUT/PATCH/DELETE /api/v1/devices/{id}` | one device (`devices.json`) |

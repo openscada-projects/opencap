@@ -2561,3 +2561,13 @@ Status: accepted.
 **Not done.** The event log (G6), plan and identity (G3) and frame capture (DIAG-11) need engine routes that do not exist yet; this section does not replace them.
 
 **Rejected.** A second statistics API for the UI (the system tags are the contract); polling every tag of the project for it (only the selected node's prefix is read).
+
+## D-116: `GET /api/v1/events`, the event log in memory (G6, #136)
+
+**Decision.** The log formatter hands every line it writes (after flood control) to a ring of the last 5000 lines (`opencap_core::eventlog`). `GET /api/v1/events` (viewer) reads it newest first. Query: `since` (RFC 3339, normalised to the log's UTC text), `severity` (the lowest level: `debug`, `info`, `warning`, `error`), `source` (an event name or its dotted prefix, or a device id), `limit` (default 100, at most 1000) and `before` (cursor). Each item is the log line's own fields plus `seq`, `severity` (= `level`) and `source` (the event's first dotted part); `next_before` is the cursor for the next page, null on the last. A bad value answers 422. `EngineView::events` has an empty default, so engines without a log ring answer an empty list.
+
+**Why.** The UI bottom pane needs the same events the log shows, with reason codes and the flood control already applied, and no second event model. A ring needs no file access and no new store.
+
+**Not done.** Live tail (a WebSocket or SSE feed); events older than the ring or from before the last restart (read the log file); persistent events. `seq` restarts at 1 with the engine, so a cursor does not survive a restart.
+
+**Rejected.** Parsing the log file on each request (slow, and the file may be absent); a separate event type for the API (two sources of truth).
