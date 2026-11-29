@@ -9,7 +9,8 @@ KEPServerEX. It polls PLCs over their native protocols and publishes one JSON me
 device to an MQTT broker. Messages are stored and forwarded, so a broker outage loses no data.
 It imports an existing KEPServerEX project, so you do not re-enter thousands of tags by hand.
 
-It is **read-only by design**: no code path writes to a PLC.
+It is **read-only today**: no code path writes to a PLC yet. Writes are decided (with an audit
+trail of every write) and designed in [RFC 0002](docs/rfc/0002-write-safety.md); they are off by default and not built.
 
 - Asyncio Python 3.12+. One process, one config directory, JSON logs on stdout.
 - KEPServerEX polling semantics: one request on the wire per channel, retries, reconnect
