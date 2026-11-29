@@ -103,7 +103,7 @@
         <ul class="ws-dropdown" role="menu" x-show="menuOpen(m)" x-cloak>
           <template x-for="(it, i) in m.items" :key="i">
             <li :role="itemRole(it)" :class="it.sep ? 'sep' : ''">
-              <button x-show="!it.sep" type="button" role="menuitem" :disabled="isDisabled(it)" :title="it.title" @click="runItem(it)" x-text="it.label"></button>
+              <button x-show="!it.sep" type="button" role="menuitem" :disabled="isDisabled(it)" :title="it.title" @click="runItem(it)"><span x-text="it.label"></span><span class="kbd" x-text="it.shortcut"></span></button>
             </li>
           </template>
         </ul>
@@ -234,15 +234,17 @@
   <div class="ws-status" role="status">
     <span x-text="statusEngine()"></span>
     <span x-text="statusDevices()"></span>
+    <span x-text="statusCounts()"></span>
     <span :class="connClass()" x-text="connText()"></span>
     <span x-text="t('ws.read_only')"></span>
+    <span class="hint" x-show="hint" x-text="hint"></span>
   </div>
 
   <div id="ws-ctx" class="ws-ctx" role="menu" x-show="ctx.open" x-cloak @click.outside="closeCtx()" @keydown="onCtxKey($event)">
     <template x-for="(it, i) in ctxItems()" :key="i">
       <div class="ws-ctx-item">
         <hr x-show="it.sep">
-        <button x-show="!it.sep" type="button" role="menuitem" :disabled="isDisabled(it)" :title="it.title" @click="runItem(it)" x-text="it.label"></button>
+        <button x-show="!it.sep" type="button" role="menuitem" :disabled="isDisabled(it)" :title="it.title" @click="runItem(it)"><span x-text="it.label"></span><span class="kbd" x-text="it.shortcut"></span></button>
       </div>
     </template>
   </div>
