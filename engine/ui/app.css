@@ -344,3 +344,4 @@ table.grid code { background: none; padding: 0; }
   .ws-split.v { display: none; }
   .ws-log { height: auto; max-height: 40vh; flex: 0 0 auto; }
 }
+.ws-sev { font-size: 12px; padding: 0 4px; }
