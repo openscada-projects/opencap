@@ -211,6 +211,11 @@ impl SystemTags {
         lock(&self.inner).writer.device_values(&format!("{channel}.{device}"))
     }
 
+    /// The dtypes of [`Self::device_values`], by the same keys.
+    pub fn device_dtypes(&self, channel: &str, device: &str) -> serde_json::Map<String, serde_json::Value> {
+        lock(&self.inner).writer.device_dtypes(&format!("{channel}.{device}"))
+    }
+
     /// Folder names (virtual device ids) currently in the store, sorted.
     #[cfg(test)]
     pub fn folders(&self) -> Vec<String> {
