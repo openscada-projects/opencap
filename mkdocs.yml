@@ -7,9 +7,9 @@
 
 site_name: opencap
 site_description: Open-source, read-only industrial connectivity server; a KEPServerEX alternative
-site_url: https://sharmaniraj009.github.io/opencap/
-repo_url: https://github.com/sharmaniraj009/opencap
-repo_name: sharmaniraj009/opencap
+site_url: https://openscada-projects.github.io/opencap/
+repo_url: https://github.com/openscada-projects/opencap
+repo_name: openscada-projects/opencap
 edit_uri: edit/main/docs/
 copyright: Copyright the opencap contributors. Apache License 2.0.
 

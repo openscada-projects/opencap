@@ -288,7 +288,7 @@
       "type": "object"
     }
   },
-  "$id": "https://github.com/sharmaniraj009/opencap/schema/overrides.schema.json",
+  "$id": "https://github.com/openscada-projects/opencap/schema/overrides.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {

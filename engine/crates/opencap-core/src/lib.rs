@@ -8,6 +8,7 @@
 pub mod config;
 pub mod device_time;
 pub mod driver;
+pub mod eventlog;
 pub mod health;
 pub mod metrics;
 pub mod pyfmt;

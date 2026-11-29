@@ -57,7 +57,7 @@ FROM ${RUNTIME_IMAGE}
 LABEL org.opencontainers.image.title="opencap" \
       org.opencontainers.image.description="Open-source, read-only PLC connectivity server: polls PLCs and publishes to MQTT" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.source="https://github.com/sharmaniraj009/opencap"
+      org.opencontainers.image.source="https://github.com/openscada-projects/opencap"
 
 # CA certificates: TLS to the MQTT broker (rustls reads the system store).
 RUN apt-get update \

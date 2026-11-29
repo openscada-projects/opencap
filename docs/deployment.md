@@ -87,7 +87,7 @@ docker run -d --name opencap --restart unless-stopped \
 ```bash
 sudo useradd --system --home-dir /var/lib/opencap --shell /usr/sbin/nologin opencap
 sudo python3.12 -m venv /opt/opencap/venv
-sudo /opt/opencap/venv/bin/pip install "opencap[modbus,ab,north] @ git+https://github.com/sharmaniraj009/opencap"
+sudo /opt/opencap/venv/bin/pip install "opencap[modbus,ab,north] @ git+https://github.com/openscada-projects/opencap"
 # sticky directory: opencap may replace its config files, never root's opencap.env
 sudo install -d -m 1775 -o root -g opencap /etc/opencap
 sudo install -m 0640 -o opencap -g opencap config/*.yaml config/devices.json /etc/opencap/
@@ -186,7 +186,7 @@ opencap runs on Windows as a console process wrapped by
 1. Install Python 3.12 or 3.13 (64-bit) for all users, then:
    ```bat
    py -3.12 -m venv C:\opencap\venv
-   C:\opencap\venv\Scripts\pip install "opencap[modbus,ab,north] @ git+https://github.com/sharmaniraj009/opencap"
+   C:\opencap\venv\Scripts\pip install "opencap[modbus,ab,north] @ git+https://github.com/openscada-projects/opencap"
    mkdir C:\ProgramData\opencap\config C:\ProgramData\opencap\data C:\ProgramData\opencap\logs
    ```
 2. Copy the config files into `C:\ProgramData\opencap\config`.

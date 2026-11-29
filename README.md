@@ -1,6 +1,6 @@
 # opencap
 
-[![CI](https://github.com/sharmaniraj009/opencap/actions/workflows/ci.yml/badge.svg)](https://github.com/sharmaniraj009/opencap/actions/workflows/ci.yml)
+[![CI](https://github.com/openscada-projects/opencap/actions/workflows/ci.yml/badge.svg)](https://github.com/openscada-projects/opencap/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Python 3.12 | 3.13](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)
 
@@ -49,10 +49,10 @@ MQTT broker, with the API and web UI, and walks through the broker-outage (store
 ## Quick start
 
 opencap is not on PyPI yet. Install it from a clone (or with
-`pip install "opencap[modbus,ab,north] @ git+https://github.com/sharmaniraj009/opencap"`):
+`pip install "opencap[modbus,ab,north] @ git+https://github.com/openscada-projects/opencap"`):
 
 ```bash
-git clone https://github.com/sharmaniraj009/opencap && cd opencap
+git clone https://github.com/openscada-projects/opencap && cd opencap
 python3.12 -m venv .venv
 .venv/bin/pip install -e '.[modbus,ab,north]'      # add ,dev,serial for the test suite
 ```
@@ -582,6 +582,7 @@ JSON merge patch (`null` removes a key).
 |---|---|
 | `GET /api/v1/whoami` · `GET /api/v1/auth-info` (open) | your token name and role · whether a token is needed |
 | `GET /api/v1/status` | health, every polled device, pending reload (the dashboard in one call) |
+| `GET /api/v1/events` | the engine's recent log lines, newest first (viewer). Query: `since` (RFC 3339), `severity` (lowest of `debug`, `info`, `warning`, `error`), `source` (event prefix such as `device` or `mqtt`, or a device id), `limit` (default 100, at most 1000), `before` (the `next_before` of the previous page). Answer: `items[]` (the log line's fields plus `seq`, `severity`, `source`) and `next_before` (null on the last page) |
 | `GET/POST /api/v1/channels` · `GET/PATCH/DELETE /api/v1/channels/{channel}` | channels |
 | `GET/POST /api/v1/channels/{channel}/devices` · `GET /api/v1/devices` | devices of a channel · all devices |
 | `GET/PUT/PATCH/DELETE /api/v1/devices/{id}` | one device (`devices.json`) |
@@ -659,7 +660,7 @@ and on manual dispatch.
 - [ROADMAP.md](ROADMAP.md): the plan to cover what KEPServerEX does.
 - [docs/architecture/](docs/architecture/README.md) and [docs/adr/](docs/adr/README.md): the
   architecture of record and its decision records.
-- [Program board](https://github.com/sharmaniraj009/opencap/issues/1)
+- [Program board](https://github.com/openscada-projects/opencap/issues/1)
   ([mirror](docs/BOARD.md)): status, who works on what, next priorities.
 
 ## License

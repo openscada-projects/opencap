@@ -1,6 +1,6 @@
 # DNP3 spike: library choice, simulator plan, master and outstation design
 
-Spike for [#14](https://github.com/sharmaniraj009/opencap/issues/14), dated 2026-11-25. The
+Spike for [#14](https://github.com/openscada-projects/opencap/issues/14), dated 2026-11-25. The
 decision it supports is [ADR-0015](../adr/0015-dnp3-native-rust-subset.md).
 
 opencap needs DNP3 (IEEE 1815) in two places:
