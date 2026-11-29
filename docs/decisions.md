@@ -2547,6 +2547,17 @@ Status: accepted.
 
 **Rejected.** Hiding to the tray by default (changes today's behaviour, and the tray may be absent); a system-service install from the launcher (waits for #57); macOS autostart (no macOS bundle yet).
 
+### D-114 The system-tag tick cannot be starved, and one failing part no longer skips the rest (#56)
+
+- **Cause of the flaky `system_tags_follow_a_killed_device` ("timed out waiting for _DevicesOk").** The task's `run` loop re-armed
+  the once-a-second tick timer on every pass and, when an event arrived, spent the pass on a 50 ms coalescing window during which that timer was not
+  polled. A device that completes a cycle every few milliseconds, or a loaded machine where each window overruns, keeps a wake-up
+  permit stored, so the tick never won the `select!`. The node counts (`_DevicesOk`, ...) are written only by the tick, so they stayed stale
+  while `_State` and `_Error` (event updates) were right. Reproduced deterministically by `event_traffic_does_not_starve_the_tick` (0 ticks in 4.5 s).
+- **Fix.** The tick's deadline now lives across event passes and wins (`biased`), also inside the coalescing window.
+- **Hardening.** The tick and the event pass compute each part (node, each north agent, each channel, each device) on its own: a part that errors
+  (a bad timestamp, say) is logged as `system_tags_failed` with its `part` and skipped, and no longer keeps the other parts from being written.
+
 ## D-144: the project tree and the Quick Client read the configuration routes when the engine serves them (2026-11-28)
 
 **Decision.** With the read routes of #280 on main (`GET /api/v1/devices`, `/channels`, `/devices/{id}`, `/devices/{id}/tags`), the project tree lists what is **configured**, not only what is polled: devices that are disabled or not polled show as such (dimmed, "disabled" or "not polled") instead of being missing, tag counts come from the configuration, disabled tags are dimmed, and **tag groups** are built from dotted tag names (`Motor.Winding.Temp_C` sits in the groups `Motor` and `Motor.Winding`, TAG-14; a filter shows the matching tags flat). The properties panel gains the configuration: channel (enabled, tags, devices enabled, override), device (scan rate, minimum scan, timeout, retries, demotion, publishing, driver parameters) and tag (address, data type, enabled, tag scan rate, scaling, description), and the selected device shows a **read-only tag table** (configuration joined with the live values). The Quick Client's Address and Type columns fill by themselves (it already asked for `…/tags`).
