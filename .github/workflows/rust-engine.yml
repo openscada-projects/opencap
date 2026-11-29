@@ -66,12 +66,12 @@ jobs:
           sudo install -m 0755 engine/target/debug/opencap-engine /usr/local/bin/opencap-engine
           systemd-analyze verify deploy/opencapd.service
       - name: Licence and supply-chain gate (cargo-deny)
-        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
+        uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:
           manifest-path: engine/Cargo.toml
           command: check licenses bans sources
       - name: Advisories (RustSec)
-        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
+        uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:
           manifest-path: engine/Cargo.toml
           command: check advisories
