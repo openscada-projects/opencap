@@ -14,10 +14,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Extension;
 use axum::{Json, Router};
-use opencap_core::config::audit::{AuditFilter, AuditLog};
+use opencap_core::config::audit::{Actor, AuditFilter, AuditLog};
 use opencap_core::config::reader::{
     apply_query, CollectionQuery, ConfigReader, ReadError, CHANNEL_SORT, DEVICE_SORT, MAX_LIMIT, TAG_SORT,
 };
+use opencap_core::config::writes::{ConfigWriter, Outcome, WriteFailure};
 use serde_json::{json, Value};
 
 pub const NOT_YET: &str = "this route of the configuration API is not implemented in the Rust engine yet (#140)";
@@ -301,12 +302,124 @@ async fn writes_not_yet() -> Response {
     not_yet()
 }
 
+/// The configuration writer (`None` without a config directory: the writes answer 503).
+#[derive(Clone)]
+pub struct Writes(pub Option<Arc<ConfigWriter>>);
+
+fn write_failure(f: WriteFailure) -> Response {
+    let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let body = if f.errors.is_empty() {
+        json!({"detail": f.message})
+    } else {
+        json!({"detail": f.errors, "message": f.message})
+    };
+    (status, Json(body)).into_response()
+}
+
+fn write_answer(r: Result<Outcome, WriteFailure>, status: StatusCode) -> Response {
+    match r {
+        Ok(o) => {
+            let mut resp = with_rev(o.body());
+            *resp.status_mut() = status;
+            resp
+        }
+        Err(f) => write_failure(f),
+    }
+}
+
+/// Run one change on a blocking thread (it fsyncs): `who` is the token's name and the role, for the audit line.
+async fn run_write(
+    w: &Writes,
+    audit: Arc<AuditLog>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: &axum::http::HeaderMap,
+    status: StatusCode,
+    f: impl FnOnce(&ConfigWriter, &AuditLog, &Actor, Option<&str>) -> Result<Outcome, WriteFailure> + Send + 'static,
+) -> Response {
+    let Some(writer) = w.0.clone() else {
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory");
+    };
+    let (who, role) = principal.map_or(("unknown".to_string(), "viewer"), |Extension(p)| {
+        (p.name, if p.role == crate::Role::Admin { "admin" } else { "viewer" })
+    });
+    let via = caller.map_or("api", |Extension(c)| c.via);
+    let actor = Actor { who, role: role.into(), via: via.into() };
+    let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+    match tokio::task::spawn_blocking(move || f(&writer, &audit, &actor, if_match.as_deref())).await {
+        Ok(r) => write_answer(r, status),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the change failed: {e}")),
+    }
+}
+
+fn json_body(bytes: &axum::body::Bytes) -> Result<Value, Response> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": [{"loc": ["body"], "msg": format!("invalid JSON: {e}"), "type": "json_invalid"}]})),
+        )
+            .into_response()
+    })
+}
+
+async fn create_channel(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_channel(a, who, &body, im)
+    })
+    .await
+}
+
+async fn patch_channel(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.update_channel(a, who, &name, &body, im)
+    })
+    .await
+}
+
+async fn delete_channel(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.delete_channel(a, who, &name, im)
+    })
+    .await
+}
+
 /// The routes, with the reader as their state. Writes answer 501 on the same paths.
 pub fn routes(reader: Reader, audit_log: Arc<AuditLog>) -> Router {
+    let writes = Writes(reader.as_ref().map(|r| Arc::new(ConfigWriter::new(r.dir().to_path_buf()))));
     use axum::routing::any;
     Router::new()
-        .route("/api/v1/channels", get(list_channels).post(writes_not_yet))
-        .route("/api/v1/channels/{channel}", get(get_channel).patch(writes_not_yet).delete(writes_not_yet))
+        .route("/api/v1/channels", get(list_channels).post(create_channel))
+        .route("/api/v1/channels/{channel}", get(get_channel).patch(patch_channel).delete(delete_channel))
         .route("/api/v1/channels/{channel}/devices", get(list_channel_devices).post(writes_not_yet))
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/map", get(get_map))
@@ -329,4 +442,5 @@ pub fn routes(reader: Reader, audit_log: Arc<AuditLog>) -> Router {
         .route("/api/v1/audit", get(audit))
         .with_state(reader)
         .layer(Extension(audit_log))
+        .layer(Extension(writes))
 }
