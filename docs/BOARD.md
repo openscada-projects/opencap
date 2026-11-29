@@ -2,11 +2,13 @@
 
 Status, assignments and priorities for opencap. This file and issue #1 carry the same text.
 
-**Last updated:** 2026-11-28, v0.1 push (Rust only). Main at `4756f37` (#274).
+**Last updated:** 2026-11-30, v0.1 push (Rust only). Config write routes and the KEPServerEX-style UI are on main.
 
 ## Decisions in force
 - **Rust is the only engine** (ADR-0018). No new Python. Python is deleted when v0.1 is done (`docs/plan/v0.1-rust.md`).
-- **Drivers: open source first.** An open-source Rust crate, then a C/C++ library through FFI, then our own code, with the reason recorded in `docs/decisions.md`. Read-only toward PLCs always (ADR-0008).
+- **Drivers: open source first.** An open-source Rust crate, then a C/C++ library through FFI, then our own code, with the reason recorded in `docs/decisions.md`. Read-only toward PLCs until the audited write feature lands (ADR-0008 amended, D-115).
+- **Writes to PLCs: decided (RFC 0002 Accepted, D-115).** Phase 1 only (option B): REST and UI writes with a confirmation step and the two-person rule, on Modbus TCP and Logix only; every write stored for audit. Defaults: 1-year audit retention, 8-hour maximum maintenance window, select-before-operate only for DNP3 and IEC 104. Every RFC 0002 section 14 prohibition stays. Each later phase needs the owner's approval first; do not start phase 2 on our own.
+- **Release:** no `v0.1.0` tag until the owner has tested the Phoenix PLC and says so. PyPI is skipped.
 - **Workers:** two at a time (core, drivers), on the Sonnet model.
 
 ## Merged on `main` (this push)
@@ -17,8 +19,9 @@ Status, assignments and priorities for opencap. This file and issue #1 carry the
 - **Tests:** Windows wall-clock hardening, and the OPC UA certificate flake fixed at its root cause.
 
 ## In flight
-- **#280:** admin API read routes (start of #140). Core worker.
-- **Python-era PRs #244, #249, #251:** open, contradict the Rust-only rule. Recommended: close.
+- **Core worker:** config write routes (G7): channels, devices done; tags (#311), map and override (#313), validate and devices/test (#306), whoami and pending (#310) in review. Next: PLC writes per RFC 0002 phase 1.
+- **UI worker:** channel and device dialogs done; next: tag dialogs, import, wizards.
+- **Python-era PRs #244, #249, #251:** closed (contradict the Rust-only rule).
 
 ## Not done for v0.1
 1. Admin API parity (#140, #132). The web UI needs it; some panels fail until it lands.
@@ -30,10 +33,9 @@ Status, assignments and priorities for opencap. This file and issue #1 carry the
 
 ## Waiting on the owner
 - Phoenix probe: `nc -zv PLC_IP 502`, `4840`, `44818`, and `uname -m` on the test machine.
-- Switch on GitHub Pages (Settings, Pages, Source: GitHub Actions).
-- Close or keep the Python PRs #244, #249, #251.
-- The write-safety question (RFC 0002, options A to D). Nothing can write to a PLC until answered.
-- Release decisions: `v0.1.0` tag, GHCR visibility, PyPI, code signing, Windows service account (LocalService or LocalSystem), and the three questions on #16.
+- Result of the Phoenix PLC test; then the `v0.1.0` tag.
+- Release decisions still open: GHCR visibility (default: public only if the repo is public), code signing (default: unsigned test builds), Windows service account (default: LocalService), and the three questions on #16.
+- Approval for each later write phase (phase 2 and on).
 
 ## Parked for v0.2
 DNP3, BACnet and IEC 60870-5-104 (issues #180 to #215). Same open-source-first rule.
