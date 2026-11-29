@@ -2640,3 +2640,11 @@ Status: accepted.
 ## D-150: shell polish: shortcuts, per-node menus, empty states, counts (2026-11-29)
 
 **Decision.** The Configuration window answers F5 (refresh), F2 (Properties) and Del (disabled, with a status-bar note until the write routes land) when focus is not in a text field; context menus list only what fits the node (New Device on a channel, New Tag on a device, Quick Client on a device or tag, Refresh everywhere) with shortcut hints; panes say why they are empty (no devices, no tags, no match for the filter); the status bar adds channel and tag counts; the window height follows the layout (a resize observer), so banners that appear late no longer push the status bar off screen. Theme choice (light, dark, or the OS) is kept in the browser.
+
+## D-162: the read-only guard tests name RFC 0002 and wait for the `writes` feature (D-115)
+
+**Decision.** No behaviour changes and no write is enabled. The guard tests keep failing on any write wording or write call: `ui_strings` (`the_ui_never_offers_a_plc_write`) and the libplctag FFI guard (`opencap-plctag-sys/tests/read_only.rs`) now say in their comments that ADR-0008 was amended by D-115, that writes will exist only behind a separate `writes` cargo feature (RFC 0002 §10), and what they will need then: the UI's write strings move under one `writes.` key prefix and the test skips exactly those keys; the write functions live in one module compiled with the feature, the FFI test skips that module, and a build without the feature must pass both unchanged (§12). New: `opencap-core/tests/no_write_in_driver_trait.rs` fails if the `Driver` trait gains a method that looks like a write, or if a `Writer` trait or a `writes` feature appears in the core before it is built on purpose.
+
+**Why.** RFC 0002 §12 asks for a test that the `Writer` capability does not exist in a build without the feature; the tests should also say why they exist now that the rule behind them changed.
+
+**Not done.** The `writes` feature, the `Writer` trait, any driver write path, the UI write wording: all follow the board's go-ahead for phase 1.
