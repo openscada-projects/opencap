@@ -353,3 +353,12 @@ table.grid code { background: none; padding: 0; }
 .ws-wdlg .stack { display: grid; gap: 8px; }
 .ws-wdlg input[type=text] { width: 100%; }
 .ws-dlg-foot button + button { margin-left: 6px; }
+.ws-ddlg { width: min(640px, 94vw); }
+.ws-ddlg .grid-form { gap: 10px 14px; border: 0; }
+.ws-ddlg fieldset { border: 0; padding: 0; margin: 0; }
+.ws-ddlg input[type=text], .ws-ddlg textarea { width: 100%; }
+.ws-ddlg textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.ws-ddlg .field.check { flex-direction: row; align-items: center; gap: 8px; justify-content: flex-start; }
+.ws-ddlg .ok { color: var(--ok); }
+.ws-dlg-foot { display: flex; gap: 6px; justify-content: flex-end; }
+.ws-dlg-foot .left { margin-right: auto; }
