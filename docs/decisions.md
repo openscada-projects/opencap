@@ -2557,3 +2557,18 @@ Status: accepted.
 - **Fix.** The tick's deadline now lives across event passes and wins (`biased`), also inside the coalescing window.
 - **Hardening.** The tick and the event pass compute each part (node, each north agent, each channel, each device) on its own: a part that errors
   (a bad timestamp, say) is logged as `system_tags_failed` with its `part` and skipped, and no longer keeps the other parts from being written.
+
+## D-144: the project tree and the Quick Client read the configuration routes when the engine serves them (2026-11-28)
+
+**Decision.** With the read routes of #280 on main (`GET /api/v1/devices`, `/channels`, `/devices/{id}`, `/devices/{id}/tags`), the project tree lists what is **configured**, not only what is polled: devices that are disabled or not polled show as such (dimmed, "disabled" or "not polled") instead of being missing, tag counts come from the configuration, disabled tags are dimmed, and **tag groups** are built from dotted tag names (`Motor.Winding.Temp_C` sits in the groups `Motor` and `Motor.Winding`, TAG-14; a filter shows the matching tags flat). The properties panel gains the configuration: channel (enabled, tags, devices enabled, override), device (scan rate, minimum scan, timeout, retries, demotion, publishing, driver parameters) and tag (address, data type, enabled, tag scan rate, scaling, description), and the selected device shows a **read-only tag table** (configuration joined with the live values). The Quick Client's Address and Type columns fill by themselves (it already asked for `…/tags`).
+
+**Fallback kept.** An engine that does not serve these routes behaves as before D-144: the tree is the polled devices, the tag panel says the configuration appears when the configuration API lands. Device configurations are fetched once per revision of the project (the `revision` the list routes return), the lists every 10 s; still no write route is used.
+
+**Not done.** `/devices/{id}/plan` and `/identity` (G3) and the event log (G6) wait for core; the list routes' `q`, `sort`, `limit` and `offset` are not used yet (the tree still loads every device: revisit at the 250k-tag scale with `GET /api/v1/browse`, G5).
+## D-145: diagnostics on the project tree come from the system tags (2026-11-28)
+
+**Decision.** Selecting a project, channel or device (or a tag of it) in the project tree shows a **Diagnostics** section under its properties, read with `GET /api/v1/system/tags?prefix=<node>` every 2 s while the node is selected (the routes every engine serves, no new engine work): for a device, successful and failed reads, timeouts, connection errors, scan overruns and seconds in error as cards (red or amber when non-zero), and the request success rate, requests ok, bad configuration, other errors, error count and auto-demotion as rows; for a channel, its aggregate statistics and pending reads; for the project, uptime, total and active tags, clients, devices ok / offline / demoted / disabled, MQTT link, outbox messages, age, drops and size, MQTT published and forward mode, project revision, engine version and redundancy role. The figures are the ones `docs/spec/system-tags.md` defines (DIAG-10, `_Statistics`, `_System`), so they agree with the status API and the metrics by construction.
+
+**Not done.** The event log (G6), plan and identity (G3) and frame capture (DIAG-11) need engine routes that do not exist yet; this section does not replace them.
+
+**Rejected.** A second statistics API for the UI (the system tags are the contract); polling every tag of the project for it (only the selected node's prefix is read).

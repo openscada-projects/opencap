@@ -733,18 +733,23 @@
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
     var TREE_LOAD_ALL = 60;            // devices loaded to search their tags
     Alpine.data("treeView", function () {
+      var cfgInflight = {};                                            // device configs being fetched
+      var chMemo = { data: null, devs: null, chs: null, value: [] };   // channelList() is called a lot per render
       return Object.assign({}, helpers, {
-        data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, sys: [], sysLoaded: false, sel: { kind: "root", id: "", tag: "", path: "" },
+        data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
+        cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         init: function () {
           var self = this;
           routed(this, this.select);
           this.select();
           this.loadStatus();
           this.loadSystem();
+          this.loadConfig();
           this._stopStatus = poll(function () { self.loadStatus(); }, 5000);
+          this._stopCfg = poll(function () { self.loadConfig(); }, 10000);
           this._stopDevs = poll(function () { self.refreshDevices(); }, 2000);
         },
-        destroy: function () { if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); unrouted(this); },
+        destroy: function () { if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); if (this._stopCfg) this._stopCfg(); unrouted(this); },
 
         // ---- route -> selection
         select: function () {
@@ -761,9 +766,17 @@
           o.root = true;
           if (s.kind === "channel" || s.kind === "device" || s.kind === "tag") o["ch:" + this.channelOf(s.id)] = true;
           if (s.kind === "device" || s.kind === "tag") o["dev:" + s.id] = true;
+          if (s.kind === "tag") this.groupKeys(s.id, s.tag).forEach(function (k) { o[k] = true; });
           if (s.kind === "sys" || s.kind === "systag") o.sys = true;
           this.opened = o;
           if (s.id && (s.kind === "device" || s.kind === "tag")) this.loadDevice(s.id);
+          this.loadDiagnostics();
+        },
+        // "Pump.Motor.Speed" lives in the groups "Pump" and "Pump.Motor" (TAG-14: groups come from dotted names)
+        groupKeys: function (id, tag) {
+          var parts = String(tag).split("."), keys = [], prefix = "";
+          for (var i = 0; i < parts.length - 1; i += 1) { prefix += parts[i] + "."; keys.push("grp:" + id + "/" + prefix); }
+          return keys;
         },
         channelOf: function (id) { var i = String(id).indexOf("/"); return i === -1 ? String(id) : String(id).slice(0, i); },
 
@@ -787,8 +800,35 @@
             self.sysLoaded = true;
           }).catch(function () { self.sys = []; self.sysLoaded = false; });
         },
+        loadConfig: function () {
+          var self = this;
+          return Promise.all([call("GET", "/api/v1/devices"), call("GET", "/api/v1/channels")]).then(function (r) {
+            var devs = {}, chs = {};
+            (r[0].devices || []).forEach(function (d) { devs[d.id] = d; });
+            (r[1].channels || []).forEach(function (c) { chs[c.name] = c; });
+            if ((r[0].revision || "") !== self.cfgRevision) { self.cfg = {}; self.cfgTags = {}; self.cfgRevision = r[0].revision || ""; }
+            self.cfgDevices = devs; self.cfgChannels = chs;
+          }).catch(function () { /* an engine without the configuration read routes: the tree shows what is polled */ });
+        },
+        loadDeviceConfig: function (id) {
+          var self = this;
+          if (this.cfg[id] !== undefined || cfgInflight[id]) return;
+          cfgInflight[id] = true;
+          call("GET", "/api/v1/devices/" + encId(id)).then(function (r) {
+            var d = r.device || false, idx = {};
+            if (d) (d.tags || []).forEach(function (t) { idx[t.name] = t; });
+            var m = Object.assign({}, self.cfg), t = Object.assign({}, self.cfgTags);
+            m[id] = d; t[id] = idx;
+            self.cfg = m; self.cfgTags = t;
+          }).catch(function () {
+            var m = Object.assign({}, self.cfg);
+            m[id] = false;
+            self.cfg = m;
+          }).then(function () { delete cfgInflight[id]; });
+        },
         loadDevice: function (id) {
           var self = this, base = "/api/v1/devices/" + encId(id);
+          this.loadDeviceConfig(id);
           return Promise.all([call("GET", base + "/status"), call("GET", base + "/values")]).then(function (r) {
             var values = r[1], names = Object.keys(values).sort();
             var m = Object.assign({}, self.devs);
@@ -808,7 +848,107 @@
           });
           ids.slice(0, TREE_REFRESH_DEVICES).forEach(function (id) { self.loadDevice(id); });
           if (this.sel.kind === "sys" || this.sel.kind === "systag" || this.opened.sys) this.loadSystem();
+          this.loadDiagnostics();
         },
+        // ---- diagnostics: the statistics and health system tags of the selected node (DIAG-10), read from
+        // GET /api/v1/system/tags with the node's prefix. Keys are the paths without that prefix.
+        diagScope: function () {
+          var s = this.sel;
+          if (s.kind === "root") return { scope: "root", prefix: "_System" };
+          if (s.kind === "channel") return { scope: "ch:" + s.id, prefix: s.id + "._" };
+          if (s.kind === "device" || s.kind === "tag") return { scope: "dev:" + s.id, prefix: s.id.replace("/", ".") + "._" };
+          return null;
+        },
+        loadDiagnostics: function () {
+          var self = this, sc = this.diagScope();
+          if (!sc) { if (this.diag.scope) this.diag = { scope: "", items: {} }; return; }
+          call("GET", "/api/v1/system/tags?prefix=" + enc(sc.prefix)).then(function (r) {
+            var cur = self.diagScope();
+            if (!cur || cur.scope !== sc.scope) return;
+            var items = {}, cut = sc.scope === "root" ? 0 : sc.prefix.length - 1;
+            (r.items || []).forEach(function (t) { items[sc.scope === "root" ? t.path : t.path.slice(cut)] = t; });
+            self.diag = { scope: sc.scope, items: items };
+          }).catch(function () { self.diag = { scope: sc.scope, items: {} }; });
+        },
+        dv: function (key) { var t = this.diag.items[key]; return t ? t.value : undefined; },
+        dn: function (key) { var v = this.dv(key); return typeof v === "number" ? v : null; },
+        duration: function (secs) {
+          if (secs === null || secs === undefined) return "—";
+          secs = Math.floor(secs);
+          var d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600), m = Math.floor(secs % 3600 / 60), s = secs % 60;
+          if (d) return tr("tree.dur_d", { d: d, h: h });
+          if (h) return tr("tree.dur_h", { h: h, m: m });
+          if (m) return tr("tree.dur_m", { m: m, s: s });
+          return tr("tree.dur_s", { s: s });
+        },
+        bytes: function (n) {
+          if (n === null || n === undefined) return "—";
+          var u = ["B", "KB", "MB", "GB"], i = 0;
+          while (n >= 1024 && i < u.length - 1) { n /= 1024; i += 1; }
+          return (i ? n.toFixed(1) : String(n)) + " " + u[i];
+        },
+        // cards (the figures worth a glance) and rows (the rest) for the selected node
+        diagCards: function () {
+          var self = this, sc = this.diagScope(), out = [];
+          if (!sc || this.diag.scope !== sc.scope || !Object.keys(this.diag.items).length) return out;
+          function card(label, value, cls) { out.push({ label: label, value: value === null || value === undefined ? "—" : String(value), cls: cls || "" }); }
+          if (sc.scope === "root") {
+            card(tr("tree.uptime"), this.duration(this.dn("_System._UptimeS")));
+            card(tr("tree.total_tags"), this.dv("_System._TotalTagCount"));
+            card(tr("tree.active_tags"), this.dv("_System._ActiveTagCount"));
+            card(tr("tree.clients"), this.dv("_System._ClientCount"));
+            card(tr("tree.devices_ok"), this.dv("_System._DevicesOk"), "ok");
+            card(tr("tree.devices_offline"), this.dv("_System._DevicesOffline"), this.dn("_System._DevicesOffline") ? "bad" : "");
+            card(tr("tree.devices_demoted"), this.dv("_System._DevicesDemoted"), this.dn("_System._DevicesDemoted") ? "warn" : "");
+            card(tr("tree.outbox_messages"), this.dv("_System._OutboxMessages"), this.dn("_System._OutboxMessages") > 100 ? "warn" : "");
+          } else {
+            var failed = this.dn("_Statistics._FailedReads"), t = this.dn("_Statistics._Timeouts"), c = this.dn("_Statistics._ConnErrors");
+            card(tr("tree.reads_ok"), this.dv("_Statistics._SuccessfulReads"), "ok");
+            card(tr("tree.reads_failed"), this.dv("_Statistics._FailedReads"), failed ? "bad" : "");
+            card(tr("tree.timeouts"), this.dv("_Statistics._Timeouts"), t ? "warn" : "");
+            card(tr("tree.conn_errors"), this.dv("_Statistics._ConnErrors"), c ? "warn" : "");
+            card(tr("tree.overruns"), this.dv(sc.scope.indexOf("ch:") === 0 ? "_Statistics._Overruns" : "_System._Overruns"));
+            if (sc.scope.indexOf("dev:") === 0) card(tr("tree.seconds_in_error"), this.dv("_System._SecondsInError"), this.dn("_System._SecondsInError") ? "bad" : "");
+            else card(tr("tree.pending_reads"), this.dv("_Statistics._PendingReads"));
+          }
+          return out;
+        },
+        diagRows: function () {
+          var self = this, sc = this.diagScope(), rows = [];
+          if (!sc || this.diag.scope !== sc.scope || !Object.keys(this.diag.items).length) return rows;
+          function add(label, value, cls) { if (value !== undefined) rows.push({ label: label, value: value === null || value === "" ? "—" : String(value), cls: cls || "" }); }
+          if (sc.scope === "root") {
+            add(tr("tree.mqtt"), this.dv("_System._MqttConnected") === undefined ? undefined : tr(this.dv("_System._MqttConnected") ? "dashboard.mqtt_up" : "dashboard.mqtt_down"), this.dv("_System._MqttConnected") ? "ok" : "bad");
+            add(tr("tree.outbox_age"), this.duration(this.dn("_System._OutboxAgeS")));
+            add(tr("tree.outbox_dropped"), this.dv("_System._OutboxDropped"), this.dn("_System._OutboxDropped") ? "warn" : "");
+            add(tr("tree.devices_disabled"), this.dv("_System._DevicesDisabled"));
+            add(tr("tree.revision"), this.dv("_System._ProjectRevision"));
+            add(tr("tree.engine"), this.dv("_System._Engine") === undefined ? undefined : this.dv("_System._Engine") + " " + (this.dv("_System._ProductVersion") || ""));
+            var mq = "_System._North.mqtt.";
+            if (this.diag.items[mq + "_Published"]) {
+              add(tr("tree.mqtt_published"), this.dv(mq + "_Published"));
+              add(tr("tree.forward_mode"), this.dv(mq + "_ForwardMode"));
+              add(tr("tree.outbox_size"), this.bytes(this.dn(mq + "_OutboxBytes")) + " / " + this.bytes(this.dn(mq + "_OutboxCapacityBytes")));
+              if (this.dv(mq + "_LastError")) add(tr("tree.last_error"), this.dv(mq + "_LastError"), "bad");
+            }
+            add(tr("tree.redundancy"), this.dv("_System._Redundancy._Mode") === undefined ? undefined : this.dv("_System._Redundancy._Mode") + " / " + this.dv("_System._Redundancy._Role"));
+          } else {
+            var ok = this.dn("_Statistics._RequestsOk"), bad = (this.dn("_Statistics._Timeouts") || 0) + (this.dn("_Statistics._ConnErrors") || 0) +
+              (this.dn("_Statistics._BadConfig") || 0) + (this.dn("_Statistics._OtherErrors") || 0);
+            if (ok !== null) add(tr("tree.success_rate"), ok + bad === 0 ? "—" : (100 * ok / (ok + bad)).toFixed(ok + bad < 1000 ? 1 : 2) + " %");
+            add(tr("tree.requests_ok"), this.dv("_Statistics._RequestsOk"));
+            add(tr("tree.bad_config"), this.dv("_Statistics._BadConfig"), this.dn("_Statistics._BadConfig") ? "warn" : "");
+            add(tr("tree.other_errors"), this.dv("_Statistics._OtherErrors"), this.dn("_Statistics._OtherErrors") ? "warn" : "");
+            if (sc.scope.indexOf("ch:") === 0) add(tr("tree.max_pending"), this.dv("_Statistics._MaxPendingReads"));
+            if (sc.scope.indexOf("dev:") === 0) {
+              add(tr("tree.error_count"), this.dv("_System._ErrorCount"));
+              add(tr("tree.auto_demoted"), this.dv("_System._AutoDemoted") === undefined ? undefined : this.yesNo(this.dv("_System._AutoDemoted")), this.dv("_System._AutoDemoted") ? "warn" : "");
+            }
+          }
+          return rows;
+        },
+        showDiag: function () { return this.diagCards().length > 0; },
+        cardClass: function (c) { return "value " + c.cls; },
         searchChanged: function () {
           var self = this;
           if (!this.q.trim()) return;
@@ -819,7 +959,46 @@
         },
 
         // ---- the tree
-        channelList: function () { return (this.data && this.data.channels) || []; },
+        channelList: function () {
+          if (chMemo.data === this.data && chMemo.devs === this.cfgDevices && chMemo.chs === this.cfgChannels) return chMemo.value;
+          var self = this, out = [], seen = {}, polled = {};
+          function notPolled(cd) {
+            return { id: cd.id, driver: cd.driver, state: cd.enabled === false ? "disabled" : "not_polled", last_good: null, errors: null, cycle_ms: null };
+          }
+          var byChannel = {};
+          Object.keys(this.cfgDevices).forEach(function (id) {
+            var cd = self.cfgDevices[id];
+            (byChannel[cd.channel] = byChannel[cd.channel] || []).push(cd);
+          });
+          ((this.data && this.data.channels) || []).forEach(function (c) {
+            var devices = c.devices.map(function (d) {
+              var cd = self.cfgDevices[d.id];
+              return cd && cd.enabled === false ? Object.assign({}, d, { state: "disabled" }) : d;      // configured off: not "offline"
+            });
+            devices.forEach(function (d) { polled[d.id] = true; });
+            (byChannel[c.name] || []).forEach(function (cd) { if (!polled[cd.id]) devices.push(notPolled(cd)); });
+            out.push({ name: c.name, devices: devices });
+            seen[c.name] = true;
+          });
+          Object.keys(this.cfgChannels).forEach(function (name) {
+            if (!seen[name]) out.push({ name: name, devices: (byChannel[name] || []).map(notPolled) });
+          });
+          chMemo = { data: this.data, devs: this.cfgDevices, chs: this.cfgChannels, value: out };
+          return out;
+        },
+        tagCount: function (id) {
+          var cd = this.cfgDevices[id], e = this.devs[id];
+          if (cd) return cd.tags;
+          return e && e.names ? e.names.length : null;
+        },
+        // the tags of a device as the tree lists them: the configured ones (in file order) when the engine
+        // serves its configuration, otherwise the ones it reports values for
+        tagList: function (id) {
+          var c = this.cfg[id], e = this.devs[id];
+          if (c && c.tags) return c.tags.map(function (t) { return t.name; });
+          return e && e.names ? e.names : [];
+        },
+        tagConf: function (id, name) { var m = this.cfgTags[id]; return (m && m[name]) || null; },
         deviceList: function () {
           var out = [];
           this.channelList().forEach(function (c) { c.devices.forEach(function (d) { out.push(d); }); });
@@ -838,6 +1017,41 @@
             var r = { key: key, kind: kind, depth: depth, cls: "tree-row d" + depth, label: label, expandable: false, open: false, state: "", quality: "", hint: "", href: "", selected: false, level: depth + 1 };
             return Object.assign(r, extra || {});
           }
+          // tag rows of one device: grouped by the dotted names, flat while a filter is on
+          function tagRows(id, names, entry, depth) {
+            var shown = 0;
+            function tagRow(name, label, d) {
+              var v = (entry && entry.values && entry.values[name]) || {}, c = self.tagConf(id, name);
+              out.push(row("tag:" + id + "/" + name, "tag", d, label, { quality: v.quality || "", hint: v.quality === undefined ? "" : self.fmt(v.value),
+                href: self.tagHref(id, name), dim: !!(c && c.enabled === false), selected: s.kind === "tag" && s.id === id && s.tag === name }));
+              shown += 1;
+            }
+            if (searching || !names.some(function (n) { return n.indexOf(".") !== -1; })) {
+              names.slice(0, TREE_TAG_ROWS).forEach(function (n) { tagRow(n, n, depth); });
+              return names.length;
+            }
+            var root = { groups: [], idx: {}, tags: [] };
+            names.forEach(function (n) {
+              var parts = n.split("."), node = root;
+              for (var i = 0; i < parts.length - 1; i += 1) {
+                var g = node.idx[parts[i]];
+                if (!g) { g = { name: parts[i], groups: [], idx: {}, tags: [], count: 0 }; node.idx[parts[i]] = g; node.groups.push(g); }
+                g.count += 1;
+                node = g;
+              }
+              node.tags.push({ name: n, label: parts[parts.length - 1] });
+            });
+            (function emit(node, d, prefix) {
+              node.groups.forEach(function (g) {
+                if (shown >= TREE_TAG_ROWS) return;
+                var key = "grp:" + id + "/" + prefix + g.name + ".", open = self.isOpen(key);
+                out.push(row(key, "group", d, g.name, { expandable: true, open: open, hint: String(g.count) }));
+                if (open) emit(g, d + 1, prefix + g.name + ".");
+              });
+              node.tags.forEach(function (t) { if (shown < TREE_TAG_ROWS) tagRow(t.name, t.label, d); });
+            })(root, depth, "");
+            return names.length;
+          }
           var rootOpen = searching || this.isOpen("root");
           out.push(row("root", "root", 0, tr("tree.root"), { expandable: true, open: rootOpen, href: "#/tree", selected: s.kind === "root" }));
           if (!rootOpen) return this.finishRows(out);
@@ -846,29 +1060,24 @@
             ch.devices.forEach(function (d) {
               var name = self.deviceName(d, ch.name), entry = self.devs[d.id], tags = [];
               var devHit = chHit || self.matches(name);
-              if (entry && entry.names) {
-                entry.names.forEach(function (t) { if (!searching || devHit || self.matches(t)) tags.push(t); });
-              }
+              self.tagList(d.id).forEach(function (t) { if (!searching || devHit || self.matches(t)) tags.push(t); });
               if (!searching || devHit || tags.length) devs.push({ d: d, name: name, tags: tags, entry: entry, devHit: devHit });
             });
             if (searching && !chHit && !devs.length) return;
             var cKey = "ch:" + ch.name, cOpen = searching || self.isOpen(cKey);
             out.push(row(cKey, "channel", 1, ch.name, { expandable: true, open: cOpen, href: "#/tree/ch/" + encId(ch.name), hint: String(ch.devices.length),
+                                                        dim: !!(self.cfgChannels[ch.name] && self.cfgChannels[ch.name].enabled === false),
                                                         selected: s.kind === "channel" && s.id === ch.name }));
             if (!cOpen) return;
             devs.forEach(function (e) {
-              var dKey = "dev:" + e.d.id, dOpen = (searching && e.tags.length > 0) || self.isOpen(dKey);
+              var dKey = "dev:" + e.d.id, dOpen = (searching && e.tags.length > 0) || self.isOpen(dKey), n = self.tagCount(e.d.id);
               out.push(row(dKey, "device", 2, e.name, { expandable: true, open: dOpen, state: e.d.state || "offline", href: "#/tree/dev/" + encId(e.d.id),
-                                                        hint: e.entry && e.entry.names ? String(e.entry.names.length) : "",
+                                                        hint: n === null ? "" : String(n), dim: e.d.state === "disabled",
                                                         selected: s.kind === "device" && s.id === e.d.id }));
               if (!dOpen) return;
-              if (e.entry && e.entry.error) out.push(row(dKey + "!err", "note", 3, e.entry.error, {}));
-              e.tags.slice(0, TREE_TAG_ROWS).forEach(function (t) {
-                var v = e.entry.values[t] || {};
-                out.push(row("tag:" + e.d.id + "/" + t, "tag", 3, t, { quality: v.quality || "", hint: self.fmt(v.value), href: self.tagHref(e.d.id, t),
-                                                                       selected: s.kind === "tag" && s.id === e.d.id && s.tag === t }));
-              });
-              if (e.tags.length > TREE_TAG_ROWS) out.push(row(dKey + "!more", "note", 3, tr("tree.more", { n: e.tags.length - TREE_TAG_ROWS }), {}));
+              if (e.entry && e.entry.error && !self.cfgDevices[e.d.id]) out.push(row(dKey + "!err", "note", 3, e.entry.error, {}));
+              var total = tagRows(e.d.id, e.tags, e.entry, 3);
+              if (total > TREE_TAG_ROWS) out.push(row(dKey + "!more", "note", 3, tr("tree.more", { n: total - TREE_TAG_ROWS }), {}));
             });
           });
           if (this.sysLoaded) {
@@ -888,7 +1097,8 @@
           if (out.length === 1 && !this.channelList().length && this.data) out.push({ key: "empty", kind: "note", depth: 1, cls: "tree-row d1", label: tr("tree.empty"), expandable: false, open: false, state: "", quality: "", hint: "", href: "", selected: false, level: 2 });
           return out;
         },
-        rowClass: function (r) { return r.selected ? r.cls + " selected" : r.cls; },
+        rowClass: function (r) { return (r.selected ? r.cls + " selected" : r.cls) + (r.dim ? " dim" : ""); },
+        isGroup: function (r) { return r.kind === "group"; },
         rowAria: function (r) { return r.selected ? "true" : null; },
         isLink: function (r) { return !!r.href; },
         isNote: function (r) { return r.kind === "note"; },
@@ -950,12 +1160,26 @@
               add(tr("tree.drivers"), Object.keys(drivers).sort().join(", "));
               add(tr("tree.states"), tr("tree.states_text", { ok: counts.ok || 0, offline: counts.offline || 0, demoted: counts.demoted || 0 }));
               add(tr("common.errors"), errs); add(tr("common.last_good"), last ? this.ago(last) : tr("time.never"));
+              var cc = this.cfgChannels[ch.name];
+              if (cc) {
+                var tagsN = 0, enabledDevs = 0;
+                ch.devices.forEach(function (d) { var cd = self.cfgDevices[d.id]; if (cd) { tagsN += cd.tags; if (cd.enabled) enabledDevs += 1; } });
+                add(tr("common.enabled"), this.yesNo(cc.enabled)); add(tr("common.tags"), tagsN);
+                add(tr("tree.devices_enabled"), enabledDevs + " / " + ch.devices.length);
+                if (cc.override) add(tr("common.override_title"), this.short(cc.override, 200));
+              }
             }
           } else if (s.kind === "device") {
-            var e = this.current(), d = e && e.detail;
+            var e = this.current(), d = e && e.detail, cd = this.cfg[s.id], cs = this.cfgDevices[s.id];
+            if (!d && cs) {
+              add(tr("common.channel"), cs.channel); add(tr("common.driver"), cs.driver); add(tr("common.host"), cs.host); add(tr("common.port"), cs.port);
+              add(tr("common.enabled"), this.yesNo(cs.enabled)); add(tr("common.state"), this.stateText(cs.enabled ? "not_polled" : "disabled"), "state-" + (cs.enabled ? "not_polled" : "disabled"));
+              add(tr("common.tags"), cs.tags); add(tr("common.subdeviceid"), cs.sub_device_id || tr("common.none"));
+            }
             if (d) {
               add(tr("common.channel"), d.channel); add(tr("common.driver"), d.driver); add(tr("common.host"), d.host); add(tr("common.port"), d.port);
-              add(tr("common.enabled"), this.yesNo(d.enabled)); add(tr("common.state"), this.stateText(d.state), "state-" + (d.state || "offline"));
+              var st = d.enabled === false ? "disabled" : d.state;
+              add(tr("common.enabled"), this.yesNo(d.enabled)); add(tr("common.state"), this.stateText(st), "state-" + (st || "offline"));
               add(tr("tree.connection"), tr(d.connected ? "device.connected" : "device.not_connected"));
               add(tr("common.tags"), d.tags); add(tr("tree.blocks"), d.blocks);
               add(tr("common.last_good"), this.ago(d.last_good)); add(tr("common.errors"), d.errors); add(tr("common.cycle"), this.ms(d.cycle_ms));
@@ -965,11 +1189,27 @@
               if (d.plan_error) add(tr("tree.plan_error"), d.plan_error, "bad");
               if (d.bad_config && d.bad_config.length) add(tr("common.bad_config_tags"), d.bad_config.join(", "), "warn");
             }
+            if (cd) {
+              add(tr("tree.scan"), this.ms(cd.scan_ms)); add(tr("tree.min_scan"), this.ms(cd.min_scan_ms));
+              add(tr("tree.timeout"), this.ms(cd.timeout_ms)); add(tr("tree.retries"), cd.retries);
+              add(tr("tree.demotion"), tr("tree.demotion_text", { n: cd.demote_after, time: this.ms(cd.demote_for_ms) }));
+              if (cd.publish) add(tr("tree.publish"), tr("tree.publish_text", { mode: cd.publish.mode, ms: this.ms(cd.publish.interval_ms), format: cd.publish.format }));
+              if (cd.params && Object.keys(cd.params).length) add(tr("tree.params"), this.short(cd.params, 300));
+            }
           } else if (s.kind === "tag") {
-            var te = this.current(), v = te && te.values ? te.values[s.tag] : null;
-            if (v) {
-              add(tr("common.tag"), s.tag); add(tr("common.device"), s.id); add(tr("common.value"), this.fmt(v.value));
-              add(tr("common.quality"), v.quality, "q-" + v.quality); add(tr("common.source_time"), v.source_ts); add(tr("tree.age"), this.ago(v.source_ts));
+            var te = this.current(), v = te && te.values ? te.values[s.tag] : null, tc = this.tagConf(s.id, s.tag);
+            if (v || tc) {
+              add(tr("common.tag"), s.tag); add(tr("common.device"), s.id);
+              if (tc) {
+                add(tr("common.address"), tc.address); add(tr("tree.dtype"), tc.dtype); add(tr("common.enabled"), this.yesNo(tc.enabled !== false));
+                if (tc.scan_ms) add(tr("tree.tag_scan"), this.ms(tc.scan_ms));
+                if (tc.scale) add(tr("tree.scaling"), this.short(tc.scale, 200));
+                if (tc.description) add(tr("tree.description"), tc.description);
+              }
+              if (v) {
+                add(tr("common.value"), this.fmt(v.value));
+                add(tr("common.quality"), v.quality, "q-" + v.quality); add(tr("common.source_time"), v.source_ts); add(tr("tree.age"), this.ago(v.source_ts));
+              }
             }
           } else if (s.kind === "sys") {
             add(tr("common.tags"), this.sys.length);
@@ -990,14 +1230,45 @@
           if (!this.data) return false;
           if (s.kind === "channel") return !this.channelList().some(function (c) { return c.name === s.id; });
           if (s.kind === "device") return !this.deviceList().some(function (d) { return d.id === s.id; });
-          if (s.kind === "tag") { var e = this.current(); return !!e && e.loaded && !e.values[s.tag] && !e.error; }
+          if (s.kind === "tag") {
+            var e = this.current();
+            if (this.cfgTags[s.id] && this.cfgTags[s.id][s.tag]) return false;
+            return !!e && e.loaded && !e.values[s.tag] && !e.error && this.cfg[s.id] !== undefined;
+          }
           if (s.kind === "systag") return this.sysLoaded && !this.sys.some(function (x) { return x.path === s.path; });
           return false;
         },
         hasDevice: function () { return this.sel.kind === "device" || this.sel.kind === "tag"; },
-        showMeta: function () { return this.sel.kind === "tag"; },
+        // the engine does not serve the tag configuration: say what is missing instead of leaving gaps
+        showMeta: function () { return this.sel.kind === "tag" && this.cfg[this.sel.id] === false; },
+        deviceNote: function () {
+          var s = this.sel, e = this.current();
+          if (s.kind !== "device" || !e || !e.error || !this.cfgDevices[s.id]) return "";
+          return this.cfgDevices[s.id].enabled === false ? tr("tree.disabled_note") : tr("tree.not_polled_note");
+        },
+        showTable: function () { return this.sel.kind === "device" && this.tagTable().length > 0; },
+        tableMeta: function () { return !!this.cfg[this.sel.id]; },
+        // the read-only tag table of the selected device: the configuration joined with the live values
+        tagTable: function () {
+          var s = this.sel;
+          if (s.kind !== "device") return [];
+          var self = this, id = s.id, e = this.devs[id], names = this.tagList(id).slice(0, TREE_TAG_ROWS);
+          return names.map(function (n) {
+            var c = self.tagConf(id, n) || {}, v = (e && e.values && e.values[n]) || null;
+            return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: c.dtype || "", on: c.enabled !== false,
+                     value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false };
+          });
+        },
+        tableNote: function () {
+          var n = this.sel.kind === "device" ? this.tagList(this.sel.id).length : 0;
+          return n > TREE_TAG_ROWS ? tr("tree.more", { n: n - TREE_TAG_ROWS }) : "";
+        },
         showEdit: function () { return this.hasDevice() && this.canEdit(); },
-        deviceError: function () { var e = this.current(); return e ? e.error : ""; },
+        deviceError: function () {
+          var s = this.sel, e = this.current();
+          if (!e || !e.error) return "";
+          return s.kind === "device" && this.cfgDevices[s.id] ? "" : e.error;     // a configured device that is not polled is a note, not an error
+        },
         channelDevices: function () {
           var s = this.sel;
           if (s.kind !== "channel") return [];
