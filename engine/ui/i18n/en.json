@@ -273,6 +273,7 @@
  "pending.removed": "{n} removed",
  "pending.restart": "{names} need a restart.",
  "pending.text": "Changes not applied yet: {parts}.",
+ "pending.unspecified": "The project on disk changed since the engine loaded it. Reload to apply it.",
  "quick.age": "Age",
  "quick.choose_a_device_on": "Choose a device on the left to watch its tags.",
  "quick.filter_tags": "Filter tags",

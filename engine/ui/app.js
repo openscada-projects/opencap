@@ -354,18 +354,19 @@
         pendingText: function () {
           var p = Alpine.store("app").pending;
           if (!p) return "";
-          if (!p.disk_valid) return tr("pending.disk_invalid", { error: p.error });
+          if (p.disk_valid === false) return tr("pending.disk_invalid", { error: p.error });      // an engine that does not say (Rust) is taken as valid: a write is validated before it is made
           var parts = [];
           var c = p.channels || {};
           if (c.changed && c.changed.length) parts.push(tr("pending.changed", { n: c.changed.length, names: c.changed.slice(0, 3).join(", ") + (c.changed.length > 3 ? ", …" : "") }));
           if (c.added && c.added.length) parts.push(tr("pending.added", { n: c.added.length }));
           if (c.removed && c.removed.length) parts.push(tr("pending.removed", { n: c.removed.length }));
           if (p.poller_changed && p.poller_changed.length) parts.push(tr("pending.poller", { fields: p.poller_changed.join(", ") }));
+          if (!parts.length) return tr("pending.unspecified");
           var text = tr("pending.text", { parts: parts.join("; ") });
           if (p.restart_needed && p.restart_needed.length) text += " " + tr("pending.restart", { names: p.restart_needed.join(", ") });
           return text;
         },
-        canReload: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!(p && p.disk_valid); },
+        canReload: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!p && p.disk_valid !== false; },
         reload: function () {
           var self = this;
           call("POST", "/api/v1/reload").then(function (r) {
@@ -1376,7 +1377,7 @@
           if (!w) { location.hash = this.quickTarget(); return; }      // a shell that blocks pop-ups: open it in this window
           try { w.opener = null; } catch (e) { /* cross-origin: nothing to cut */ }
         },
-        canReloadNow: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!(p && p.disk_valid && p.pending_reload); },
+        canReloadNow: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!(p && p.disk_valid !== false && p.pending_reload); },
         toolbarItems: function () {
           var wip = tr("ws.needs_config_api"), dis = !this.hasProps();
           return [
