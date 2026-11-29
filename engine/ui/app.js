@@ -750,13 +750,14 @@
         data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
-        events: [], eventsState: "loading", evMin: "info", theme: "", paneFilter: "",
+        events: [], eventsState: "loading", evMin: "info", hint: "", theme: "", paneFilter: "",
         init: function () {
           var self = this;
           this.theme = readPref(THEME_KEY) || "";
           applyTheme(this.theme);
           this._fit = function () { self.fit(); };
           window.addEventListener("resize", this._fit);
+          if (window.ResizeObserver) { this._ro = new ResizeObserver(this._fit); this._ro.observe(document.body); }      // banners appear after the first paint
           this._key = function (e) { self.onGlobalKey(e); };
           window.addEventListener("keydown", this._key);
           this.restoreSizes();
@@ -774,6 +775,7 @@
         },
         destroy: function () {
           if (this._fit) window.removeEventListener("resize", this._fit);
+          if (this._ro) this._ro.disconnect();
           if (this._key) window.removeEventListener("keydown", this._key);
           if (this._stopEvents) this._stopEvents();
           this.endDrag();
@@ -1220,8 +1222,23 @@
           this.applySizes(); this.saveSizes();
         },
         onGlobalKey: function (e) {
-          if (e.key !== "Escape") return;
-          if (this.dlg.open) this.closeDlg(); else if (this.ctx.open) this.ctx = { open: false, kind: "", href: "" }; else this.menu = "";
+          if (e.key === "Escape") {
+            if (this.dlg.open) this.closeDlg(); else if (this.ctx.open) this.ctx = { open: false, kind: "", href: "" }; else this.menu = "";
+            return;
+          }
+          var tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
+          var typing = tag === "input" || tag === "select" || tag === "textarea";
+          if (e.key === "F5") { e.preventDefault(); this.refreshAll(); this.say(tr("ws.refreshed")); return; }
+          if (typing || this.dlg.open || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (e.key === "F2" && this.hasProps()) { e.preventDefault(); this.openProps("general"); }
+          else if (e.key === "Delete" && this.hasProps()) { e.preventDefault(); this.say(tr("ws.needs_config_api")); }
+        },
+        // a short message in the status bar
+        say: function (text) {
+          var self = this;
+          this.hint = text;
+          if (this._hintTimer) clearTimeout(this._hintTimer);
+          this._hintTimer = setTimeout(function () { self.hint = ""; }, 4000);
         },
         isDark: function () { return this.theme === "dark" || (this.theme === "" && !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)); },
         toggleTheme: function () { this.theme = this.isDark() ? "light" : "dark"; writePref(THEME_KEY, this.theme); applyTheme(this.theme); },
@@ -1243,9 +1260,15 @@
           var out = this.newItems(kind);
           var node = kind === "root" || kind === "channel" || kind === "device" || kind === "tag";
           if (out.length) out.push({ key: "sep1", label: "", sep: true });
-          out.push({ key: "properties", label: tr("ws.properties"), disabled: !node });
-          out.push({ key: "delete", label: tr("ws.delete"), disabled: true, title: wip });
-          out.push({ key: "diagnostics", label: tr("ws.diagnostics"), disabled: !node });
+          if (node) {
+            out.push({ key: "properties", label: tr("ws.properties"), shortcut: "F2" });
+            out.push({ key: "delete", label: tr("ws.delete"), disabled: true, title: wip, shortcut: "Del" });
+            out.push({ key: "diagnostics", label: tr("ws.diagnostics") });
+            out.push({ key: "sep2", label: "", sep: true });
+          }
+          if (kind === "device" || kind === "tag") out.push({ key: "go", href: this.quickTarget(), label: tr("common.quick_client") });
+          if (kind === "root" || kind === "channel") out.push({ key: "expand_all", label: tr("ws.expand_all") });
+          out.push({ key: "refresh", label: tr("ws.refresh"), shortcut: "F5" });
           return out;
         },
         menus: function () {
@@ -1259,8 +1282,8 @@
               { key: "sep", label: "", sep: true },
               { key: "new_project", label: tr("ws.new_project"), disabled: true, title: wip }] },
             { id: "edit", label: tr("ws.menu_edit"), items: all.concat([{ key: "sep", label: "", sep: true }],
-              [{ key: "properties", label: tr("ws.properties"), disabled: !this.hasProps() },
-               { key: "delete", label: tr("ws.delete"), disabled: true, title: wip },
+              [{ key: "properties", label: tr("ws.properties"), disabled: !this.hasProps(), shortcut: "F2" },
+               { key: "delete", label: tr("ws.delete"), disabled: true, title: wip, shortcut: "Del" },
                { key: "diagnostics", label: tr("ws.diagnostics"), disabled: !this.hasProps() }]) },
             { id: "view", label: tr("ws.menu_view"), items: [
               { key: "expand_all", label: tr("ws.expand_all") },
@@ -1268,7 +1291,7 @@
               { key: "sep", label: "", sep: true },
               { key: "toggle_log", label: tr(this.logOpen ? "ws.hide_log" : "ws.show_log") },
               { key: "toggle_theme", label: tr(self.isDark() ? "ws.theme_light" : "ws.theme_dark") },
-              { key: "refresh", label: tr("ws.refresh") }] },
+              { key: "refresh", label: tr("ws.refresh"), shortcut: "F5" }] },
             { id: "tools", label: tr("ws.menu_tools"), items: [
               { key: "go", href: "#/quick", label: tr("common.quick_client") },
               { key: "quick_window", label: tr("ws.quick_window") },
@@ -1463,6 +1486,11 @@
           var dv = (((this.data && this.data.health) || {}).devices) || {};
           return tr("ws.status_devices", { n: this.deviceList().length, ok: dv.ok || 0, offline: dv.offline || 0, demoted: dv.demoted || 0 });
         },
+        statusCounts: function () {
+          var tags = 0, known = false, self = this;
+          Object.keys(this.cfgDevices).forEach(function (id) { known = true; tags += self.cfgDevices[id].tags || 0; });
+          return tr("ws.status_counts", { channels: this.channelList().length, tags: known ? tags : "—" });
+        },
         connClass: function () { return "conn " + (this.error ? "bad" : (this.data ? "ok" : "wait")); },
         connText: function () { return this.error ? tr("ws.conn_lost") : (this.data ? tr("ws.conn_ok") : tr("ws.conn_wait")); },
         // right pane tables
@@ -1514,7 +1542,14 @@
           var k = this.paneKind();
           if (k === "aliases") return tr("ws.aliases_empty");
           if (k === "advanced") return tr("ws.advanced_empty");
-          if (k === "channels" && !this.channelRows().length && this.data) return tr("tree.empty");
+          if (k === "channels" && !this.channelRows().length && this.data) return this.paneFilter.trim() ? tr("ws.no_match") : tr("tree.empty");
+          if (k === "devices" && this.data && !this.deviceRows().length) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_devices");
+          if (k === "tags" && this.data && !this.tagTable().length) {
+            var e = this.devs[this.sel.id];
+            if (this.paneFilter.trim()) return tr("ws.no_match");
+            if (e && e.loaded && !this.tagList(this.sel.id).length && !e.error) return tr("ws.no_tags");
+          }
+          if (k === "sys" && this.sysLoaded && !this.sysRows().length) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_system");
           return "";
         },
         rowPick: function (hrefTo) { if (hrefTo && location.hash !== hrefTo) location.hash = hrefTo; },

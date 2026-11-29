@@ -2628,3 +2628,7 @@ Status: accepted.
 ## D-148: the Quick Client opens in its own window from the Configuration window (2026-11-29)
 
 **Decision.** The Quick Client stays the page it is (`#/quick/<device>`: item, value, quality, source timestamp, age, update count; live over `/api/v1/ws` or REST polling, read-only). The Configuration window gets a toolbar button and a Tools item that open it, for the selected device, in its own window (`window.open`; a shell that blocks pop-ups opens it in the same window). Menu and toolbar `disabled` flags are always booleans: Alpine keeps the attribute when the value is `undefined`, which left a button disabled after its row was reused.
+
+## D-150: shell polish: shortcuts, per-node menus, empty states, counts (2026-11-29)
+
+**Decision.** The Configuration window answers F5 (refresh), F2 (Properties) and Del (disabled, with a status-bar note until the write routes land) when focus is not in a text field; context menus list only what fits the node (New Device on a channel, New Tag on a device, Quick Client on a device or tag, Refresh everywhere) with shortcut hints; panes say why they are empty (no devices, no tags, no match for the filter); the status bar adds channel and tag counts; the window height follows the layout (a resize observer), so banners that appear late no longer push the status bar off screen. Theme choice (light, dark, or the OS) is kept in the browser.
