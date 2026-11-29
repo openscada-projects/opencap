@@ -389,6 +389,7 @@ async fn create_device(
 
 /// `PUT`, `PATCH` and `DELETE /api/v1/devices/{id}` (ids contain `/`); the tag routes under a device are
 /// not implemented yet.
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
 pub async fn device_write(
     Extension(w): Extension<Writes>,
     Extension(audit): Extension<Arc<AuditLog>>,
