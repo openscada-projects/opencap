@@ -2645,6 +2645,14 @@ Status: accepted.
 
 **Decision.** The Quick Client stays the page it is (`#/quick/<device>`: item, value, quality, source timestamp, age, update count; live over `/api/v1/ws` or REST polling, read-only). The Configuration window gets a toolbar button and a Tools item that open it, for the selected device, in its own window (`window.open`; a shell that blocks pop-ups opens it in the same window). Menu and toolbar `disabled` flags are always booleans: Alpine keeps the attribute when the value is `undefined`, which left a button disabled after its row was reused.
 
+## D-160: device writes (G7, #140, third slice)
+
+**Decision.** `POST /api/v1/channels/{c}/devices` (201), `PUT /api/v1/devices/{id}` (replace), `PATCH` (RFC 7386 merge patch, `null` removes a key) and `DELETE` work, through the same `ConfigWriter` run as the channel writes (D-119): admin, `If-Match` 428 / 412, validation by loading the result, atomic write with `.bak`, audit lines `device.create`, `device.update`, `device.delete`. The id is derived (`<channel>/<name>`): a body that names another id is a 422, a reserved name (`_System`, `_Statistics`) and an empty host are 422, a device id that exists is 409. `PUT` and `PATCH` keep the channel and the name; changing either moves the id and with it the map and override entries, so it answers 409 for now, as does deleting a device those files name. The tag routes under a device and `/plan`, `/identity` as writes still answer 501.
+
+**Not done.** Device rename or move, deleting with map or override entries (both need the YAML edit), tag writes, `?apply=true`, `pending_reload` in the answer.
+
+**Rejected.** Deleting a device and leaving dangling map or override entries (the next load would warn about them for ever).
+
 ## D-150: shell polish: shortcuts, per-node menus, empty states, counts (2026-11-29)
 
 **Decision.** The Configuration window answers F5 (refresh), F2 (Properties) and Del (disabled, with a status-bar note until the write routes land) when focus is not in a text field; context menus list only what fits the node (New Device on a channel, New Tag on a device, Quick Client on a device or tag, Refresh everywhere) with shortcut hints; panes say why they are empty (no devices, no tags, no match for the filter); the status bar adds channel and tag counts; the window height follows the layout (a resize observer), so banners that appear late no longer push the status bar off screen. Theme choice (light, dark, or the OS) is kept in the browser.
@@ -2659,6 +2667,18 @@ Status: accepted.
 
 **Rejected.** A test that stores the device first (a failed test would leave a half-made device).
 
+## D-162: the read-only guard tests name RFC 0002 and wait for the `writes` feature (D-115)
+
+**Decision.** No behaviour changes and no write is enabled. The guard tests keep failing on any write wording or write call: `ui_strings` (`the_ui_never_offers_a_plc_write`) and the libplctag FFI guard (`opencap-plctag-sys/tests/read_only.rs`) now say in their comments that ADR-0008 was amended by D-115, that writes will exist only behind a separate `writes` cargo feature (RFC 0002 §10), and what they will need then: the UI's write strings move under one `writes.` key prefix and the test skips exactly those keys; the write functions live in one module compiled with the feature, the FFI test skips that module, and a build without the feature must pass both unchanged (§12). New: `opencap-core/tests/no_write_in_driver_trait.rs` fails if the `Driver` trait gains a method that looks like a write, or if a `Writer` trait or a `writes` feature appears in the core before it is built on purpose.
+
+**Why.** RFC 0002 §12 asks for a test that the `Writer` capability does not exist in a build without the feature; the tests should also say why they exist now that the rule behind them changed.
+
+**Not done.** The `writes` feature, the `Writer` trait, any driver write path, the UI write wording: all follow the board's go-ahead for phase 1.
+
 ## D-151: New Channel, Delete and enable/disable call the channel write routes, gated (2026-11-29)
 
 **Decision.** With an admin token and a config the engine reports as writable (`whoami.config_writable`), the Configuration window enables New Channel (name, enabled), Delete (confirmation naming the channel and its device count) and Enable/Disable channel (context menu), calling `POST /api/v1/channels`, `DELETE` and `PATCH {enabled}` on `/api/v1/channels` with `If-Match` set to the revision of the last list read (D-119). Otherwise the items stay disabled and their tooltip is the engine's own reason. A 404 or 501 answers "Not available in this engine"; 412/428 say the project changed and refresh; 422 puts the engine's message next to the name field; 403 asks for an administrator token; 409 shows the engine's text (rename and map-referenced deletes are refused there). The change is written and audited but not applied: the status bar says "Reload the project", and the existing pending banner offers the reload. The channel model has no driver or parameters (devices carry them), so the dialog has none; devices come with the device write routes.
+
+## D-152: the pending-reload banner takes a missing `disk_valid` as valid (2026-11-29)
+
+**Decision.** `GET /api/v1/project/pending` on the Rust engine answers `{available, revision, pending_reload}` without `disk_valid`, `channels` or `error`. The shell banner read that as "the config on disk does not load: ." and hid the Reload button. Now only an explicit `disk_valid: false` is an error; without change details the banner says "The project on disk changed since the engine loaded it. Reload to apply it." and offers Reload now (`POST /api/v1/reload`, which the Rust engine serves). Found while checking the channel dialog against a real engine (D-119): create, disable, a stale `If-Match` (412, refreshed), delete and the audit lines (`channel.create/update/delete`, `ops admin · ui`) all behaved as designed. That run used a local build with `whoami.config_writable` forced to true, because the engine still reports false there (`opencap-api/src/lib.rs`); until it reports true the UI keeps the write items off.
