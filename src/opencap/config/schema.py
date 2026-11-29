@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from opencap.config.models import DeviceMap, DevicesFile, NodeConfig, Overrides, PollerConfig, ProjectV2
 
 SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
-ID_BASE = "https://github.com/sharmaniraj009/opencap/schema/"
+ID_BASE = "https://github.com/openscada-projects/opencap/schema/"
 SCHEMA_VERSION = 1   # bump on a non-additive config change (ADR-0003) and ship a migration
 
 # document name -> (file name, model)

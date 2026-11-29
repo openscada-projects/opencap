@@ -1,6 +1,6 @@
 # BACnet/IP spike: library and simulator choice, object model mapping
 
-This is the spike for [#15](https://github.com/sharmaniraj009/opencap/issues/15) (2026-11-25).
+This is the spike for [#15](https://github.com/openscada-projects/opencap/issues/15) (2026-11-25).
 It backs [ADR-0016](../adr/0016-bacnet-native-rust-client.md).
 
 BACnet/IP is a tier-2 KEPServerEX driver for building automation. opencap needs it as a
