@@ -596,6 +596,8 @@ JSON merge patch (`null` removes a key).
 | `GET /api/v1/project/validate[?site=…&verbose=true]` | `opencap check` as JSON |
 | `GET /api/v1/project/status` · `/pending` · `/revisions` · `/schema` | summary and warnings · pending reload · revisions written · JSON schemas |
 | `GET /api/v1/audit[?action=…&who=…&target=…]` · `POST /api/v1/reload` | audit log · apply the config |
+| `GET /api/v1/project/validate[?site=&verbose=true]` | `opencap check` as JSON: validation, block plan, cycle estimates per device and channel, overload flags, warnings. A config that does not load answers `{"ok": false, "error", "errors"}` |
+| `POST /api/v1/devices/test` | admin: a device config in the body (as in `devices.json`) is connected to and read once; nothing is stored and nothing is written to the PLC. `{ok, stage, tags, good, values, elapsed_ms}` or `{ok: false, stage, error}`; a config that does not parse is a 422 |
 
 ```bash
 H="Authorization: Bearer $OPENCAP_TOKEN_ALICE"; API=http://127.0.0.1:8080/api/v1

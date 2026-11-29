@@ -534,6 +534,45 @@ impl EngineView for Poller {
         json!({"available": true, "revision": disk, "pending_reload": disk != self.loaded_revision()})
     }
 
+    fn validate(&self, site: Option<&str>, verbose: bool) -> Option<Value> {
+        Some(crate::check::check_report(&self.config_dir, site, verbose, &self.factory))
+    }
+
+    async fn test_device(&self, device: Value) -> Result<Value, String> {
+        use opencap_core::config::Device;
+        let device: Device = opencap_core::config::loader::from_json(device).map_err(|e| format!("device: {e}"))?;
+        device.validate().map_err(|e| format!("device: {e}"))?;
+        let started = std::time::Instant::now();
+        let plan = opencap_core::registry::plan_device(&device, &self.factory);
+        if let Some(e) = &plan.error {
+            return Ok(
+                json!({"ok": false, "stage": "plan", "error": e, "elapsed_ms": started.elapsed().as_millis() as u64}),
+            );
+        }
+        let channel = Channel { name: device.channel.clone(), enabled: true, devices: vec![device.clone()] };
+        let store = Arc::new(TagStore::new());
+        let plans = [(device.id.clone(), Arc::new(plan))].into_iter().collect();
+        let worker = ChannelWorker::new(&channel, &plans, store, self.factory.clone(), WorkerOptions::default());
+        let limit = Duration::from_millis(
+            u64::try_from(device.timeout_ms).unwrap_or(3000).saturating_mul(4).clamp(2000, 30_000),
+        );
+        let read = tokio::time::timeout(limit, worker.read_once(&device.id)).await;
+        worker.stop().await;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(match read {
+            Err(_) => {
+                json!({"ok": false, "stage": "read", "error": format!("no answer within {} ms", limit.as_millis()), "elapsed_ms": elapsed_ms})
+            }
+            Ok(Err(e)) => json!({"ok": false, "stage": "read", "error": e.to_string(), "elapsed_ms": elapsed_ms}),
+            Ok(Ok(values)) => {
+                let good = values.values().filter(|tv| tv.quality == opencap_core::value::Quality::Good).count();
+                json!({"ok": good == values.len(), "stage": "read", "tags": values.len(), "good": good,
+                       "values": Value::Object(values.iter().map(|(n, tv)| (n.to_string(), tv.to_api_json())).collect()),
+                       "elapsed_ms": elapsed_ms})
+            }
+        })
+    }
+
     fn events(&self, query: &opencap_core::eventlog::EventQuery) -> Value {
         opencap_core::eventlog::global().query(query)
     }
@@ -895,6 +934,44 @@ mod tests {
         poller.stop().await;
         stop.store(true, Ordering::SeqCst);
         let _ = server.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `POST /api/v1/devices/test`: a device that is not in the project is read once; a bad config is
+    /// refused; an unreachable host is reported, not an error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_device_reads_a_device_that_is_not_in_the_project() {
+        let dir = std::env::temp_dir().join(format!("opencap-devtest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = dir.join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("devices.json"), json!({"version": 1, "channels": []}).to_string()).unwrap();
+        std::fs::write(cfg.join("poller.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = fake_modbus(port, stop.clone()).await;
+        let loaded = load_config(&cfg).expect("config");
+        let poller = Poller::new(cfg.clone(), loaded, None, opencap_drivers::default_factory(), PluginRegistry::new());
+        let device = |port: u16| {
+            json!({"id": "X/Y", "channel": "X", "name": "Y", "driver": "modbus_tcp", "host": "127.0.0.1",
+                "port": port, "timeout_ms": 300, "retries": 0,
+                "tags": [{"name": "T1", "address": "400001", "dtype": "int16"}]})
+        };
+        let ok = poller.test_device(device(port)).await.expect("a valid device");
+        assert_eq!(
+            (ok["ok"].clone(), ok["tags"].clone(), ok["good"].clone()),
+            (json!(true), json!(1), json!(1)),
+            "{ok}"
+        );
+        assert_eq!(ok["values"]["T1"]["quality"], "good");
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.await;
+        let down = poller.test_device(device(port)).await.expect("an unreachable device is a report");
+        assert_eq!(down["ok"], false, "{down}");
+        assert!(poller.test_device(json!({"id": "X/Y"})).await.is_err(), "a config that does not parse is refused");
+        assert_eq!(poller.channels_summary(), json!([]), "the project is untouched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
