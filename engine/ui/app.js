@@ -1271,6 +1271,7 @@
               { key: "refresh", label: tr("ws.refresh") }] },
             { id: "tools", label: tr("ws.menu_tools"), items: [
               { key: "go", href: "#/quick", label: tr("common.quick_client") },
+              { key: "quick_window", label: tr("ws.quick_window") },
               { key: "go", href: "#/dashboard", label: tr("common.dashboard") },
               { key: "go", href: "#/check", label: tr("ws.check_project") }] },
             { id: "runtime", label: tr("ws.menu_runtime"), items: [
@@ -1281,6 +1282,13 @@
             { id: "help", label: tr("ws.menu_help"), items: [
               { key: "about", label: tr("ws.about") }] },
           ];
+        },
+        // Quick Client of the selected device (or all devices), as a page or in its own window
+        quickTarget: function () { return this.sel.id && (this.sel.kind === "device" || this.sel.kind === "tag") ? href("quick", this.sel.id) : "#/quick"; },
+        openQuickWindow: function () {
+          var w = window.open(location.pathname + this.quickTarget(), "_blank", "width=1000,height=640");
+          if (!w) { location.hash = this.quickTarget(); return; }      // a shell that blocks pop-ups: open it in this window
+          try { w.opener = null; } catch (e) { /* cross-origin: nothing to cut */ }
         },
         canReloadNow: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!(p && p.disk_valid && p.pending_reload); },
         toolbarItems: function () {
@@ -1295,11 +1303,13 @@
             { key: "delete", icon: "ico-delete", label: tr("ws.delete"), disabled: true, title: wip },
             { key: "gap", icon: "", label: "", gap: true },
             { key: "refresh", icon: "ico-refresh", label: tr("ws.refresh"), title: tr("ws.refresh") },
-            { key: "go", href: "#/quick", icon: "ico-quick", label: tr("common.quick_client"), title: tr("common.quick_client") },
+            { key: "go", href: this.quickTarget(), icon: "ico-quick", label: tr("common.quick_client"), title: tr("common.quick_client") },
+            { key: "quick_window", icon: "ico-quick-window", label: tr("ws.quick_window"), title: tr("ws.quick_window") },
             { key: "toggle_log", icon: "ico-log", label: tr("ws.event_log"), title: tr("ws.event_log"), pressed: this.logOpen },
             { key: "toggle_theme", icon: "ico-theme", label: tr("ws.theme"), title: tr("ws.theme") },
           ];
         },
+        isDisabled: function (it) { return !!it.disabled; },     // always a boolean: Alpine keeps the attribute on undefined
         itemClass: function (it) { return (it.gap ? "tb-gap" : "tb-btn") + (it.pressed ? " on" : ""); },
         pressedAttr: function (it) { return it.pressed === undefined ? null : (it.pressed ? "true" : "false"); },
         iconClass: function (it) { return "ico " + it.icon; },
@@ -1321,6 +1331,7 @@
           else if (kind === "collapse_all") this.setAll(false);
           else if (kind === "toggle_log") { this.logOpen = !this.logOpen; var self = this; setTimeout(function () { self.fit(); }, 0); }
           else if (kind === "toggle_theme") this.toggleTheme();
+          else if (kind === "quick_window") this.openQuickWindow();
           else if (kind === "refresh") this.refreshAll();
           else if (kind === "reload") { var sh = Alpine.$data(document.body); if (sh && sh.reload) sh.reload(); }
         },

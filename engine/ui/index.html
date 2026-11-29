@@ -103,7 +103,7 @@
         <ul class="ws-dropdown" role="menu" x-show="menuOpen(m)" x-cloak>
           <template x-for="(it, i) in m.items" :key="i">
             <li :role="itemRole(it)" :class="it.sep ? 'sep' : ''">
-              <button x-show="!it.sep" type="button" role="menuitem" :disabled="it.disabled" :title="it.title" @click="runItem(it)" x-text="it.label"></button>
+              <button x-show="!it.sep" type="button" role="menuitem" :disabled="isDisabled(it)" :title="it.title" @click="runItem(it)" x-text="it.label"></button>
             </li>
           </template>
         </ul>
@@ -113,7 +113,7 @@
   <div class="ws-toolbar" role="toolbar" :aria-label="t('ws.toolbar')">
     <template x-for="(it, i) in toolbarItems()" :key="i">
       <div class="tb-item">
-        <button x-show="!it.gap" type="button" :class="itemClass(it)" :aria-label="it.label" :title="it.title" :disabled="it.disabled" :aria-pressed="pressedAttr(it)" @click="runItem(it)"><span :class="iconClass(it)" aria-hidden="true"></span></button>
+        <button x-show="!it.gap" type="button" :class="itemClass(it)" :aria-label="it.label" :title="it.title" :disabled="isDisabled(it)" :aria-pressed="pressedAttr(it)" @click="runItem(it)"><span :class="iconClass(it)" aria-hidden="true"></span></button>
         <span class="tb-sep" x-show="it.gap"></span>
       </div>
     </template>
@@ -239,7 +239,7 @@
     <template x-for="(it, i) in ctxItems()" :key="i">
       <div class="ws-ctx-item">
         <hr x-show="it.sep">
-        <button x-show="!it.sep" type="button" role="menuitem" :disabled="it.disabled" :title="it.title" @click="runItem(it)" x-text="it.label"></button>
+        <button x-show="!it.sep" type="button" role="menuitem" :disabled="isDisabled(it)" :title="it.title" @click="runItem(it)" x-text="it.label"></button>
       </div>
     </template>
   </div>

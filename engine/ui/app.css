@@ -315,6 +315,7 @@ table.grid code { background: none; padding: 0; }
 .ico-delete::before { content: "\2716"; color: var(--bad); }
 .ico-refresh::before { content: "\21BB"; }
 .ico-quick::before { content: "\25B6"; color: var(--ok); }
+.ico-quick-window::before { content: "\29C9"; color: var(--ok); }
 .ico-log::before { content: "\2261"; }
 .ico-theme::before { content: "\25D1"; }
 .ico-q { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); vertical-align: middle; }

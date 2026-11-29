@@ -2629,3 +2629,7 @@ Status: accepted.
 **Not done.** A channel rename and deleting a channel whose devices have entries in `devices_map.yaml` or `overrides.yaml` (both need the comment-preserving YAML edit; they answer 409 saying so); project v2 (409); `?apply=true`; `pending_reload` in the answer (read `GET /api/v1/project/pending`); `changes` is one entry with the whole old and new value, not the per-field diff; device, tag, map, override and import writes (501); `project/validate` and `devices/test`.
 
 **Rejected.** Writing first and auditing later without undo (a crash leaves a change no one can trace); validating only the model (a driver or naming problem would show at the next restart).
+
+## D-148: the Quick Client opens in its own window from the Configuration window (2026-11-29)
+
+**Decision.** The Quick Client stays the page it is (`#/quick/<device>`: item, value, quality, source timestamp, age, update count; live over `/api/v1/ws` or REST polling, read-only). The Configuration window gets a toolbar button and a Tools item that open it, for the selected device, in its own window (`window.open`; a shell that blocks pop-ups opens it in the same window). Menu and toolbar `disabled` flags are always booleans: Alpine keeps the attribute when the value is `undefined`, which left a button disabled after its row was reused.
