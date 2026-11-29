@@ -464,6 +464,7 @@
  "ws.project_settings": "Project settings",
  "ws.properties": "Properties",
  "ws.properties_of": "{kind} properties: {name}",
+ "ws.quick_window": "Quick Client in a new window",
  "ws.read_only": "Read-only",
  "ws.refresh": "Refresh",
  "ws.reload_hint": "Available when the project on disk changed and is valid",
