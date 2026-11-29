@@ -37,7 +37,7 @@ contained, and tell the maintainers so the history can be cleaned.
 
 ## Security model
 
-- **Read-only by design.** opencap never writes to a PLC. `Driver.write()` raises. The
+- **Read-only today; writes are designed, not built (RFC 0002).** opencap does not write to a PLC yet. `Driver.write()` raises. The
   Allen-Bradley drivers refuse every write and set-attribute service at the protocol level.
   The simulators reject writes, and tests assert none are sent. A path that writes to a PLC
   is a vulnerability: report it.
