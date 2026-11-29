@@ -2583,6 +2583,12 @@ Status: accepted.
 
 **Rejected.** Parsing the log file on each request (slow, and the file may be absent); a separate event type for the API (two sources of truth).
 
+## D-146: the project page is a KEPServerEX-style Configuration window (2026-11-29)
+
+**Decision.** `#/tree` becomes one full-window, dense, three-pane workspace: a menu bar (File, Edit, View, Tools, Runtime, Help) and a toolbar of icon buttons; a left project tree (Connectivity > Channel > Device > Tag groups, then `_System`, Aliases, Advanced Tags, Event Log); a right table of the selected node (channels, devices, or tags with Tag Name, Address, Data Type, Scan Rate, Scaling, Description, Value and a quality icon); a bottom Event Log table with severity icons; and a status bar (engine, version, device counts, connection, read-only). The splitters are draggable and keyboard-operable (sizes kept per browser), the theme follows the OS with a light/dark switch, rows have context menus and arrow-key navigation, and double-click or Properties opens a read-only dialog (General, Diagnostics) that holds the former properties and diagnostics panels. New Channel/Device/Tag and Delete are present but disabled until the configuration write routes land (G7). The event log reads `GET /api/v1/events` and shows an honest empty state while the engine returns 404/501 (D-144 pattern). Aliases and Advanced Tags are empty-state placeholders.
+
+**Not copied.** No KEPServerEX icon, logo, name or text: icons are CSS glyphs, labels are our own.
+
 ### D-113 Device plan and identity routes in the Rust engine (#140, G3)
 
 - `GET /api/v1/devices/{id}/plan` is `opencap.core.plan_report.device_plan_json(…, verbose)` of the running config

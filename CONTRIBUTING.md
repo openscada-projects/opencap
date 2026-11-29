@@ -34,7 +34,7 @@ These rules come before everything else:
 ## Development setup
 
 ```bash
-git clone https://github.com/sharmaniraj009/opencap && cd opencap
+git clone https://github.com/openscada-projects/opencap && cd opencap
 python3.12 -m venv .venv            # 3.12 and 3.13 are tested in CI
 .venv/bin/pip install -e '.[dev,all]'
 .venv/bin/pytest -m "not acceptance"          # must stay green (~30 s)
@@ -67,7 +67,7 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
 ### The board
 
-- The issue **"opencap program board"** ([#1](https://github.com/sharmaniraj009/opencap/issues/1))
+- The issue **"opencap program board"** ([#1](https://github.com/openscada-projects/opencap/issues/1))
   and its mirror [`docs/BOARD.md`](docs/BOARD.md) show status, who works on what, the next
   priorities, and decisions waiting for the owner.
 - Labels:

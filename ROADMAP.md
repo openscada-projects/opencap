@@ -10,7 +10,7 @@ Status: ✅ done · 🚧 in progress (open pull request) · 📋 next · 💡 la
 The engineering plan behind this page (milestones M1–M5, the Python → Rust migration, the
 architecture and its decision records) is in
 [docs/architecture/](docs/architecture/06-roadmap-and-migration.md); every item below is
-broken into one-PR issues on the [program board](https://github.com/sharmaniraj009/opencap/issues/1)
+broken into one-PR issues on the [program board](https://github.com/openscada-projects/opencap/issues/1)
 ([mirror](docs/BOARD.md)).
 
 Design rules that hold for every item: drivers stay behind the `Driver` interface; tests

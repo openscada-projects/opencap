@@ -39,7 +39,7 @@ example after a GitHub outage), start the workflow by hand on the tag with *dry 
 | What | Where | Notes |
 |---|---|---|
 | Engine binaries | GitHub Release `vX.Y.Z` | `opencap-engine-X.Y.Z-linux-x86_64.tar.gz` and `opencap-engine-X.Y.Z-windows-x86_64.zip`: the binary, `LICENSE`, `NOTICE` and an example config |
-| Container image | `ghcr.io/sharmaniraj009/opencap:X.Y.Z`, and `:latest` for a final (non-pre) release | one multi-arch tag: `linux/amd64` and `linux/arm64`, each smoke-tested before the push |
+| Container image | `ghcr.io/openscada-projects/opencap:X.Y.Z`, and `:latest` for a final (non-pre) release | one multi-arch tag: `linux/amd64` and `linux/arm64`, each smoke-tested before the push |
 | Desktop installers | GitHub Release | `opencap-desktop_<v>_x64_en-US.msi`, `opencap-desktop_<v>_amd64.deb`, `opencap-desktop_<v>_amd64.AppImage`, with the Rust engine bundled ([desktop/README.md](../desktop/README.md), "Installers"); **unsigned** until the owner decides on code signing; `<v>` is the desktop app's own version (`desktop/src-tauri/tauri.conf.json`) |
 | SBOMs (syft, SPDX JSON) | GitHub Release | `opencap-X.Y.Z-image-linux-amd64.spdx.json`, `...-arm64.spdx.json`: every OS package and the engine in each image |
 | `SHA256SUMS` | GitHub Release | over every file attached to the release |
@@ -56,8 +56,8 @@ pins them, with the release dry run as its check, is the next packaging step.
 
 ```bash
 sha256sum -c SHA256SUMS
-gh attestation verify opencap-engine-0.2.0-linux-x86_64.tar.gz --repo sharmaniraj009/opencap
-gh attestation verify oci://ghcr.io/sharmaniraj009/opencap:0.2.0 --repo sharmaniraj009/opencap
+gh attestation verify opencap-engine-0.2.0-linux-x86_64.tar.gz --repo openscada-projects/opencap
+gh attestation verify oci://ghcr.io/openscada-projects/opencap:0.2.0 --repo openscada-projects/opencap
 ```
 
 ## Dry runs
