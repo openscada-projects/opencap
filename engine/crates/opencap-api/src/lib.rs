@@ -664,12 +664,22 @@ pub fn router(view: Arc<dyn EngineView>, auth: Auth) -> Router {
 
 /// [`router`] with the refusal log given (tests inject a clock).
 pub fn router_with(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog) -> Router {
-    build(view, auth, refusals, None)
+    build(view, auth, refusals, None, None)
 }
 
 /// [`router`] with the configuration API's reads served from `config_dir` (`None`: they answer 503).
 pub fn router_with_config(view: Arc<dyn EngineView>, auth: Auth, config_dir: Option<std::path::PathBuf>) -> Router {
-    build(view, auth, RefusalLog::default(), config_dir)
+    build(view, auth, RefusalLog::default(), config_dir, None)
+}
+
+/// [`router_with_config`] with the audit log kept at `audit_path` (`poller.yaml` `audit_log`).
+pub fn router_with_audit(
+    view: Arc<dyn EngineView>,
+    auth: Auth,
+    config_dir: Option<std::path::PathBuf>,
+    audit_path: Option<std::path::PathBuf>,
+) -> Router {
+    build(view, auth, RefusalLog::default(), config_dir, audit_path)
 }
 
 fn build(
@@ -677,7 +687,9 @@ fn build(
     auth: Auth,
     refusals: RefusalLog,
     config_dir: Option<std::path::PathBuf>,
+    audit_path: Option<std::path::PathBuf>,
 ) -> Router {
+    let audit = Arc::new(opencap_core::config::audit::AuditLog::new(audit_path));
     let config = config_dir.map(|d| Arc::new(opencap_core::config::reader::ConfigReader::new(d)));
     let state = Arc::new(AppState { view, auth, refusals, config: config.clone(), identity_cache: Default::default() });
     Router::new()
@@ -711,7 +723,7 @@ fn build(
         .route("/ui/{*path}", get(|Path(path): Path<String>| async move { ui::serve(&path) }))
         .fallback(not_found)
         .with_state(state.clone())
-        .merge(config_api::routes(config))
+        .merge(config_api::routes(config, audit))
         .layer(middleware::from_fn_with_state(state, guard))
 }
 
@@ -882,6 +894,42 @@ mod tests {
 
     fn env(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[tokio::test]
+    async fn the_audit_log_and_the_revisions_are_read_from_the_audit_file() {
+        use opencap_core::config::audit::{Actor, AuditLog, Change};
+        let d = std::env::temp_dir().join(format!("opencap-api-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), "[]").unwrap();
+        let path = d.join("audit.jsonl");
+        let log = AuditLog::new(Some(path.clone()));
+        let actor = Actor { who: "ops".into(), role: "admin".into(), via: "api".into() };
+        let change = |a: &str, rev: Option<&str>| Change {
+            action: a.into(),
+            target: "Site 001".into(),
+            revision: rev.map(Into::into),
+            files: rev.map(|_| vec!["devices.json".to_string()]),
+            ..Default::default()
+        };
+        log.record(&actor, &change("channel.create", Some("r1"))).unwrap();
+        log.record(&actor, &change("reload", None)).unwrap();
+        log.record(&actor, &change("device.update", Some("r2"))).unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), Auth::single("s3cret"), Some(d.clone()), Some(path));
+        let t = Some("s3cret");
+        let (st, v) = call(&a, "GET", "/api/v1/audit?limit=2", t).await;
+        assert_eq!(st, StatusCode::OK);
+        let actions: Vec<_> = v["entries"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+        assert_eq!(actions, ["device.update", "reload"]);
+        let (_, v) = call(&a, "GET", "/api/v1/audit?action=channel", t).await;
+        assert_eq!(v["entries"].as_array().unwrap().len(), 1);
+        let (_, v) = call(&a, "GET", "/api/v1/project/revisions", t).await;
+        let revs: Vec<_> = v["revisions"].as_array().unwrap().iter().map(|e| e["revision"].as_str().unwrap()).collect();
+        assert_eq!(revs, ["r2", "r1"], "only the entries that wrote files, newest first");
+        assert_eq!(call(&a, "GET", "/api/v1/audit?limit=0", t).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[tokio::test]
