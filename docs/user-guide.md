@@ -228,7 +228,7 @@ Read the output before you post it anywhere public.
 ## 7. Limits of this version
 
 - **Early test version (0.1.0).** Linux x86_64 only. Nothing has run against real PLCs yet.
-- **Read-only by design.** The engine has no write path to a PLC.
+- **Read-only today.** The engine has no write path to a PLC yet. Writes will come later, off by default and with an audit record of every write (RFC 0002).
 - **OPC UA client:** polled reads only, no subscriptions yet. Security policy `None` is the tested path. Secure policies against a real PLC are untested.
 - **OPC UA server** (for SCADA clients) is read-only and off by default.
 - **Drivers differ in maturity.** `opencap-engine drivers` lists what your build implements. The engine README records that some drivers were still being ported when it was written, and the project README marks S7, MELSEC and OPC UA as still needing a field check.
