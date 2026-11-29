@@ -275,6 +275,17 @@
   };
 
   // poll fn() every `ms` while the tab is visible; returns a stop function
+  // Per-browser preferences (theme, pane sizes). localStorage can be blocked: the page works without it.
+  var THEME_KEY = "opencap.theme";
+  var SIZES_KEY = "opencap.ws.sizes";
+  function readPref(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }
+  function writePref(k, v) { try { if (v) { localStorage.setItem(k, v); } else { localStorage.removeItem(k); } } catch (e) { /* blocked */ } }
+  function applyTheme(t) {
+    var r = document.documentElement;
+    if (t === "dark" || t === "light") r.setAttribute("data-theme", t); else r.removeAttribute("data-theme");
+  }
+  function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+
   function poll(fn, ms) {
     var id = setInterval(function () { if (!document.hidden) fn(); }, ms);
     return function () { clearInterval(id); };
@@ -738,8 +749,20 @@
       return Object.assign({}, helpers, {
         data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
+        menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
+        events: [], eventsState: "loading", theme: "", paneFilter: "",
         init: function () {
           var self = this;
+          this.theme = readPref(THEME_KEY) || "";
+          applyTheme(this.theme);
+          this._fit = function () { self.fit(); };
+          window.addEventListener("resize", this._fit);
+          this._key = function (e) { self.onGlobalKey(e); };
+          window.addEventListener("keydown", this._key);
+          this.restoreSizes();
+          setTimeout(function () { self.fit(); }, 0);
+          this.loadEvents();
+          this._stopEvents = poll(function () { self.loadEvents(); self.fit(); }, 5000);
           routed(this, this.select);
           this.select();
           this.loadStatus();
@@ -749,7 +772,12 @@
           this._stopCfg = poll(function () { self.loadConfig(); }, 10000);
           this._stopDevs = poll(function () { self.refreshDevices(); }, 2000);
         },
-        destroy: function () { if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); if (this._stopCfg) this._stopCfg(); unrouted(this); },
+        destroy: function () {
+          if (this._fit) window.removeEventListener("resize", this._fit);
+          if (this._key) window.removeEventListener("keydown", this._key);
+          if (this._stopEvents) this._stopEvents();
+          this.endDrag();
+          if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); if (this._stopCfg) this._stopCfg(); unrouted(this); },
 
         // ---- route -> selection
         select: function () {
@@ -761,6 +789,7 @@
           else if (kind === "dev" && parts.length >= 3) { s.kind = "device"; s.id = parts[1] + "/" + parts[2]; }
           else if (kind === "tag" && parts.length >= 4) { s.kind = "tag"; s.id = parts[1] + "/" + parts[2]; s.tag = parts.slice(3).join("/"); }
           else if (kind === "sys") { s.kind = parts.length > 1 ? "systag" : "sys"; s.path = parts.slice(1).join("/"); }
+          else if (kind === "aliases" || kind === "advanced" || kind === "events") { s.kind = kind; }
           this.sel = s;
           var o = Object.assign({}, this.opened);
           o.root = true;
@@ -1053,8 +1082,8 @@
             return names.length;
           }
           var rootOpen = searching || this.isOpen("root");
-          out.push(row("root", "root", 0, tr("tree.root"), { expandable: true, open: rootOpen, href: "#/tree", selected: s.kind === "root" }));
-          if (!rootOpen) return this.finishRows(out);
+          out.push(row("root", "root", 0, tr("ws.connectivity"), { expandable: true, open: rootOpen, href: "#/tree", selected: s.kind === "root" }));
+          if (!rootOpen) { this.extraRows(out, row, searching); return this.finishRows(out); }
           this.channelList().forEach(function (ch) {
             var devs = [], chHit = self.matches(ch.name);
             ch.devices.forEach(function (d) {
@@ -1084,14 +1113,23 @@
             var sysHits = this.sys.filter(function (t) { return !searching || self.matches(t.path); });
             if (!searching || sysHits.length) {
               var sOpen = searching || this.isOpen("sys");
-              out.push(row("sys", "sys", 1, "_System", { expandable: true, open: sOpen, href: "#/tree/sys", hint: String(this.sys.length), selected: s.kind === "sys" }));
+              out.push(row("sys", "sys", 0, "_System", { expandable: true, open: sOpen, href: "#/tree/sys", hint: String(this.sys.length), selected: s.kind === "sys" }));
               if (sOpen) sysHits.forEach(function (t) {
-                out.push(row("systag:" + t.path, "systag", 2, t.path.replace(/^_System\./, ""), { quality: t.quality || "", hint: self.fmt(t.value),
+                out.push(row("systag:" + t.path, "systag", 1, t.path.replace(/^_System\./, ""), { quality: t.quality || "", hint: self.fmt(t.value),
                                                                                                    href: "#/tree/sys/" + encId(t.path), selected: s.kind === "systag" && s.path === t.path }));
               });
             }
           }
+          this.extraRows(out, row, searching);
           return this.finishRows(out);
+        },
+        // Aliases, Advanced Tags and the Event Log close the tree (KEPServerEX-style project layout)
+        extraRows: function (out, row, searching) {
+          var s = this.sel;
+          if (searching) return;
+          out.push(row("aliases", "aliases", 0, tr("ws.aliases"), { href: "#/tree/aliases", selected: s.kind === "aliases" }));
+          out.push(row("advanced", "advanced", 0, tr("ws.advanced"), { href: "#/tree/advanced", selected: s.kind === "advanced" }));
+          out.push(row("events", "events", 0, tr("ws.event_log"), { href: "#/tree/events", selected: s.kind === "events", hint: this.events.length ? String(this.events.length) : "" }));
         },
         finishRows: function (out) {
           if (out.length === 1 && !this.channelList().length && this.data) out.push({ key: "empty", kind: "note", depth: 1, cls: "tree-row d1", label: tr("tree.empty"), expandable: false, open: false, state: "", quality: "", hint: "", href: "", selected: false, level: 2 });
@@ -1123,6 +1161,335 @@
           if (next >= 0 && next < links.length) links[next].focus();
         },
 
+        // ---- the Configuration window: menus, context menu, splitters, event log, status bar
+        wsEl: function () { return document.getElementById("view-tree"); },
+        fit: function () {
+          var el = this.wsEl();
+          if (!el) return;
+          var top = el.getBoundingClientRect().top + window.pageYOffset;
+          el.style.height = Math.max(360, window.innerHeight - top - 2) + "px";
+        },
+        sizes: { tree: 300, log: 190 },
+        restoreSizes: function () {
+          var saved = null;
+          try { saved = JSON.parse(readPref(SIZES_KEY) || "null"); } catch (e) { saved = null; }
+          if (saved && saved.tree && saved.log) this.sizes = { tree: clamp(saved.tree, 160, 700), log: clamp(saved.log, 60, 600) };
+          this.applySizes();
+        },
+        applySizes: function () {
+          var el = this.wsEl();
+          if (!el) return;
+          el.style.setProperty("--ws-tree", this.sizes.tree + "px");
+          el.style.setProperty("--ws-log", this.sizes.log + "px");
+        },
+        saveSizes: function () { writePref(SIZES_KEY, JSON.stringify(this.sizes)); },
+        beginDrag: function (ev, which) {
+          var self = this, el = this.wsEl();
+          if (!el) return;
+          ev.preventDefault();
+          var rect = el.getBoundingClientRect();
+          this.endDrag();
+          this._mv = function (e) {
+            if (which === "tree") self.sizes = { tree: clamp(e.clientX - rect.left, 160, Math.max(200, rect.width - 260)), log: self.sizes.log };
+            else self.sizes = { tree: self.sizes.tree, log: clamp(rect.bottom - e.clientY - 26, 60, Math.max(80, rect.height - 200)) };
+            self.applySizes();
+          };
+          this._up = function () { self.endDrag(); self.saveSizes(); };
+          window.addEventListener("pointermove", this._mv);
+          window.addEventListener("pointerup", this._up);
+        },
+        endDrag: function () {
+          if (this._mv) window.removeEventListener("pointermove", this._mv);
+          if (this._up) window.removeEventListener("pointerup", this._up);
+          this._mv = null; this._up = null;
+        },
+        dragTree: function (ev) { this.beginDrag(ev, "tree"); },
+        dragLog: function (ev) { this.beginDrag(ev, "log"); },
+        splitTreeKey: function (ev) {
+          var d = ev.key === "ArrowLeft" ? -24 : ev.key === "ArrowRight" ? 24 : 0;
+          if (!d) return;
+          ev.preventDefault();
+          this.sizes = { tree: clamp(this.sizes.tree + d, 160, 700), log: this.sizes.log };
+          this.applySizes(); this.saveSizes();
+        },
+        splitLogKey: function (ev) {
+          var d = ev.key === "ArrowUp" ? 24 : ev.key === "ArrowDown" ? -24 : 0;
+          if (!d) return;
+          ev.preventDefault();
+          this.sizes = { tree: this.sizes.tree, log: clamp(this.sizes.log + d, 60, 600) };
+          this.applySizes(); this.saveSizes();
+        },
+        onGlobalKey: function (e) {
+          if (e.key !== "Escape") return;
+          if (this.dlg.open) this.closeDlg(); else if (this.ctx.open) this.ctx = { open: false, kind: "", href: "" }; else this.menu = "";
+        },
+        isDark: function () { return this.theme === "dark" || (this.theme === "" && !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)); },
+        toggleTheme: function () { this.theme = this.isDark() ? "light" : "dark"; writePref(THEME_KEY, this.theme); applyTheme(this.theme); },
+
+        // menus: data, not markup, so the labels stay in the string table
+        nodeKind: function () { return this.sel.kind; },
+        hasProps: function () { var k = this.sel.kind; return k === "root" || k === "channel" || k === "device" || k === "tag"; },
+        newItems: function (kind) {
+          var wip = tr("ws.needs_config_api"), out = [];
+          if (kind === "root" || kind === "channel" || kind === "device" || kind === "tag" || kind === "group") {
+            if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: true, title: wip });
+            if (kind === "channel") out.push({ key: "new_device", label: tr("ws.new_device"), disabled: true, title: wip });
+            if (kind === "device" || kind === "tag" || kind === "group") out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: true, title: wip });
+          }
+          return out;
+        },
+        editItems: function (kind) {
+          var wip = tr("ws.needs_config_api");
+          var out = this.newItems(kind);
+          var node = kind === "root" || kind === "channel" || kind === "device" || kind === "tag";
+          if (out.length) out.push({ key: "sep1", label: "", sep: true });
+          out.push({ key: "properties", label: tr("ws.properties"), disabled: !node });
+          out.push({ key: "delete", label: tr("ws.delete"), disabled: true, title: wip });
+          out.push({ key: "diagnostics", label: tr("ws.diagnostics"), disabled: !node });
+          return out;
+        },
+        menus: function () {
+          var self = this, wip = tr("ws.needs_config_api");
+          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"));
+          return [
+            { id: "file", label: tr("ws.menu_file"), items: [
+              { key: "go", href: "#/config", label: tr("ws.project_settings") },
+              { key: "go", href: "#/import", label: tr("common.import") },
+              { key: "go", href: "#/audit", label: tr("shell.audit") },
+              { key: "sep", label: "", sep: true },
+              { key: "new_project", label: tr("ws.new_project"), disabled: true, title: wip }] },
+            { id: "edit", label: tr("ws.menu_edit"), items: all.concat([{ key: "sep", label: "", sep: true }],
+              [{ key: "properties", label: tr("ws.properties"), disabled: !this.hasProps() },
+               { key: "delete", label: tr("ws.delete"), disabled: true, title: wip },
+               { key: "diagnostics", label: tr("ws.diagnostics"), disabled: !this.hasProps() }]) },
+            { id: "view", label: tr("ws.menu_view"), items: [
+              { key: "expand_all", label: tr("ws.expand_all") },
+              { key: "collapse_all", label: tr("ws.collapse_all") },
+              { key: "sep", label: "", sep: true },
+              { key: "toggle_log", label: tr(this.logOpen ? "ws.hide_log" : "ws.show_log") },
+              { key: "toggle_theme", label: tr(self.isDark() ? "ws.theme_light" : "ws.theme_dark") },
+              { key: "refresh", label: tr("ws.refresh") }] },
+            { id: "tools", label: tr("ws.menu_tools"), items: [
+              { key: "go", href: "#/quick", label: tr("common.quick_client") },
+              { key: "go", href: "#/dashboard", label: tr("common.dashboard") },
+              { key: "go", href: "#/check", label: tr("ws.check_project") }] },
+            { id: "runtime", label: tr("ws.menu_runtime"), items: [
+              { key: "refresh", label: tr("ws.refresh") },
+              { key: "reload", label: tr("ws.reload_project"), disabled: !this.canReloadNow(), title: tr("ws.reload_hint") },
+              { key: "sep", label: "", sep: true },
+              { key: "connect", label: tr("ws.disconnect"), disabled: true, title: tr("ws.desktop_only") }] },
+            { id: "help", label: tr("ws.menu_help"), items: [
+              { key: "about", label: tr("ws.about") }] },
+          ];
+        },
+        canReloadNow: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!(p && p.disk_valid && p.pending_reload); },
+        toolbarItems: function () {
+          var wip = tr("ws.needs_config_api"), dis = !this.hasProps();
+          return [
+            { key: "new_channel", icon: "ico-new-channel", label: tr("ws.new_channel"), disabled: true, title: wip },
+            { key: "new_device", icon: "ico-new-device", label: tr("ws.new_device"), disabled: true, title: wip },
+            { key: "new_tag", icon: "ico-new-tag", label: tr("ws.new_tag"), disabled: true, title: wip },
+            { key: "gap", icon: "", label: "", gap: true },
+            { key: "properties", icon: "ico-props", label: tr("ws.properties"), disabled: dis, title: tr("ws.properties") },
+            { key: "diagnostics", icon: "ico-diag", label: tr("ws.diagnostics"), disabled: dis, title: tr("ws.diagnostics") },
+            { key: "delete", icon: "ico-delete", label: tr("ws.delete"), disabled: true, title: wip },
+            { key: "gap", icon: "", label: "", gap: true },
+            { key: "refresh", icon: "ico-refresh", label: tr("ws.refresh"), title: tr("ws.refresh") },
+            { key: "go", href: "#/quick", icon: "ico-quick", label: tr("common.quick_client"), title: tr("common.quick_client") },
+            { key: "toggle_log", icon: "ico-log", label: tr("ws.event_log"), title: tr("ws.event_log"), pressed: this.logOpen },
+            { key: "toggle_theme", icon: "ico-theme", label: tr("ws.theme"), title: tr("ws.theme") },
+          ];
+        },
+        itemClass: function (it) { return (it.gap ? "tb-gap" : "tb-btn") + (it.pressed ? " on" : ""); },
+        pressedAttr: function (it) { return it.pressed === undefined ? null : (it.pressed ? "true" : "false"); },
+        iconClass: function (it) { return "ico " + it.icon; },
+        toggleMenu: function (m) { this.menu = this.menu === m.id ? "" : m.id; this.ctx = { open: false, kind: "", href: "" }; },
+        hoverMenu: function (m) { if (this.menu) this.menu = m.id; },
+        closeMenus: function () { this.menu = ""; },
+        menuOpen: function (m) { return this.menu === m.id; },
+        menuAria: function (m) { return this.menu === m.id ? "true" : "false"; },
+        itemRole: function (it) { return it.sep ? "separator" : "menuitem"; },
+        runItem: function (it) {
+          if (!it || it.disabled || it.sep) return;
+          var kind = it.key;
+          this.menu = ""; this.ctx = { open: false, kind: "", href: "" };
+          if (kind === "go") { location.hash = it.href; }
+          else if (kind === "properties") this.openProps("general");
+          else if (kind === "diagnostics") this.openProps("diag");
+          else if (kind === "about") this.openProps("about");
+          else if (kind === "expand_all") this.setAll(true);
+          else if (kind === "collapse_all") this.setAll(false);
+          else if (kind === "toggle_log") { this.logOpen = !this.logOpen; var self = this; setTimeout(function () { self.fit(); }, 0); }
+          else if (kind === "toggle_theme") this.toggleTheme();
+          else if (kind === "refresh") this.refreshAll();
+          else if (kind === "reload") { var sh = Alpine.$data(document.body); if (sh && sh.reload) sh.reload(); }
+        },
+        setAll: function (open) {
+          var o = {}, self = this;
+          if (open) {
+            o.root = true; o.sys = true;
+            this.channelList().forEach(function (c) { o["ch:" + c.name] = true; c.devices.forEach(function (d) { o["dev:" + d.id] = true; self.loadDevice(d.id); }); });
+          } else { o.root = true; }
+          this.opened = o;
+        },
+        refreshAll: function () { this.loadStatus(); this.loadSystem(); this.loadConfig(); this.loadEvents(); this.refreshDevices(); },
+        // context menu (right-click on a tree row or a table row)
+        openCtx: function (ev, kind, hrefTo) {
+          ev.preventDefault();
+          this.menu = "";
+          if (hrefTo && location.hash !== hrefTo) location.hash = hrefTo;
+          this.ctx = { open: true, kind: kind, href: hrefTo || "" };
+          var self = this, x = ev.clientX, y = ev.clientY;
+          setTimeout(function () {
+            var m = document.getElementById("ws-ctx");
+            if (!m) return;
+            m.style.left = Math.max(0, Math.min(x, window.innerWidth - m.offsetWidth - 4)) + "px";
+            m.style.top = Math.max(0, Math.min(y, window.innerHeight - m.offsetHeight - 4)) + "px";
+            var first = m.querySelector("button:not(:disabled)");
+            if (first) first.focus();
+          }, 0);
+        },
+        openTreeCtx: function (ev, r) { this.openCtx(ev, r.kind === "group" ? "group" : r.kind, r.href); },
+        ctxItems: function () { return this.ctx.open ? this.editItems(this.ctx.kind) : []; },
+        closeCtx: function () { this.ctx = { open: false, kind: "", href: "" }; },
+        onCtxKey: function (ev) {
+          var m = document.getElementById("ws-ctx");
+          if (!m) return;
+          var items = Array.prototype.slice.call(m.querySelectorAll("button:not(:disabled)"));
+          var i = items.indexOf(document.activeElement);
+          if (ev.key === "ArrowDown") { ev.preventDefault(); items[(i + 1) % items.length].focus(); }
+          else if (ev.key === "ArrowUp") { ev.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+        },
+        // the properties dialog
+        openProps: function (tab) { this.dlg = { open: true, tab: tab || "general", kind: this.sel.kind }; var self = this; setTimeout(function () { var d = document.getElementById("ws-dlg"); if (d) d.focus(); }, 0); },
+        closeDlg: function () { this.dlg = { open: false, tab: "general", kind: "" }; },
+        dlgTitle: function () { return this.dlg.tab === "about" ? tr("ws.about") : tr("ws.properties_of", { kind: this.kindText(), name: this.title() }); },
+        dlgTabs: function () {
+          if (this.dlg.tab === "about") return [];
+          return [{ key: "general", label: tr("ws.tab_general") }, { key: "diag", label: tr("ws.diagnostics") }];
+        },
+        tabAria: function (t) { return this.dlg.tab === t.key ? "true" : "false"; },
+        tabClass: function (t) { return this.dlg.tab === t.key ? "tab on" : "tab"; },
+        setTab: function (t) { this.dlg = { open: true, tab: t.key, kind: this.dlg.kind }; },
+        showTab: function (name) { return this.dlg.open && this.dlg.tab === name; },
+        aboutRows: function () {
+          var h = (this.data && this.data.health) || {}, rows = [];
+          rows.push({ label: tr("tree.instance"), value: h.instance || "—", cls: "" });
+          rows.push({ label: tr("tree.version"), value: h.version || "—", cls: "" });
+          return rows;
+        },
+        // event log
+        loadEvents: function () {
+          var self = this;
+          return call("GET", "/api/v1/events?limit=200").then(function (r) {
+            var list = Array.isArray(r) ? r : (r.events || r.items || []);
+            self.events = list.map(function (e) {
+              var lv = String(e.severity || e.level || e.min_level || "info").toLowerCase();
+              return { ts: String(e.ts || e.time || e.timestamp || "").replace("T", " ").replace(/(\.\d{3})\d*/, "$1").replace(/Z$/, ""),
+                       source: e.source || e.device || e.component || "", message: e.message || e.event || e.msg || "",
+                       sev: lv === "error" || lv === "critical" || lv === "fatal" ? "error" : (lv === "warn" || lv === "warning" ? "warning" : "info") };
+            });
+            self.eventsState = "ok";
+          }).catch(function (e) { self.events = []; self.eventsState = (e.status === 404 || e.status === 501) ? "missing" : "error"; });
+        },
+        eventNote: function () {
+          if (this.eventsState === "missing") return tr("ws.events_missing");
+          if (this.eventsState === "error") return tr("ws.events_error");
+          if (this.eventsState === "ok" && !this.events.length) return tr("ws.events_none");
+          return "";
+        },
+        sevClass: function (e) { return "sev sev-" + e.sev; },
+        sevText: function (e) { return tr("ws.sev_" + e.sev); },
+        // status bar
+        statusEngine: function () { var h = (this.data && this.data.health) || {}; return tr("ws.status_engine", { name: h.instance || "—", version: h.version || "—" }); },
+        statusDevices: function () {
+          var dv = (((this.data && this.data.health) || {}).devices) || {};
+          return tr("ws.status_devices", { n: this.deviceList().length, ok: dv.ok || 0, offline: dv.offline || 0, demoted: dv.demoted || 0 });
+        },
+        connClass: function () { return "conn " + (this.error ? "bad" : (this.data ? "ok" : "wait")); },
+        connText: function () { return this.error ? tr("ws.conn_lost") : (this.data ? tr("ws.conn_ok") : tr("ws.conn_wait")); },
+        // right pane tables
+        paneKind: function () {
+          var k = this.sel.kind;
+          if (k === "root") return "channels";
+          if (k === "channel") return "devices";
+          if (k === "device" || k === "tag") return "tags";
+          if (k === "sys" || k === "systag") return "sys";
+          return k;                // aliases, advanced, events
+        },
+        isPane: function (name) { return this.paneKind() === name; },
+        channelRows: function () {
+          var self = this, f = this.paneFilter.trim().toLowerCase();
+          return this.channelList().filter(function (c) { return !f || c.name.toLowerCase().indexOf(f) !== -1; }).map(function (c) {
+            var drivers = {}, n = 0, bad = 0;
+            c.devices.forEach(function (d) { drivers[d.driver] = true; n += (self.cfgDevices[d.id] ? self.cfgDevices[d.id].tags : 0); if (d.state && d.state !== "ok" && d.state !== "disabled" && d.state !== "not_polled") bad += 1; });
+            var cc = self.cfgChannels[c.name];
+            return { name: c.name, href: "#/tree/ch/" + encId(c.name), drivers: Object.keys(drivers).sort().join(", ") || "—", devices: c.devices.length, tags: n,
+                     enabled: cc ? self.yesNo(cc.enabled) : "—", dim: !!(cc && cc.enabled === false), icon: "ico-q " + (bad ? "ico-q-bad" : "ico-q-good") };
+          });
+        },
+        deviceRows: function () {
+          var self = this, f = this.paneFilter.trim().toLowerCase();
+          return this.channelDevices().filter(function (d) { return !f || d.id.toLowerCase().indexOf(f) !== -1; }).map(function (d) {
+            var cd = self.cfgDevices[d.id] || {};
+            return { name: self.deviceLabel(d), href: self.devTreeHref(d), driver: d.driver || cd.driver || "—", host: cd.host || "—", scan: cd.scan_ms ? self.ms(cd.scan_ms) : "—",
+                     tags: cd.tags === undefined ? "—" : cd.tags, state: d.state || "offline", dim: d.state === "disabled" || d.state === "not_polled" };
+          });
+        },
+        sysRows: function () {
+          var f = this.paneFilter.trim().toLowerCase(), self = this;
+          return this.sys.filter(function (t) { return !f || t.path.toLowerCase().indexOf(f) !== -1; }).slice(0, TREE_TAG_ROWS).map(function (t) {
+            return { path: t.path, href: "#/tree/sys/" + encId(t.path), dtype: t.dtype || "", value: self.fmt(t.value), quality: t.quality || "", selected: self.sel.kind === "systag" && self.sel.path === t.path };
+          });
+        },
+        paneTitle: function () { return this.title(); },
+        paneCount: function () {
+          var k = this.paneKind();
+          if (k === "channels") return this.channelRows().length;
+          if (k === "devices") return this.deviceRows().length;
+          if (k === "tags") return this.tagTable().length;
+          if (k === "sys") return this.sysRows().length;
+          if (k === "events") return this.events.length;
+          return 0;
+        },
+        paneCountText: function () { var k = this.paneKind(); return k === "aliases" || k === "advanced" ? "" : tr("ws.items_n", { n: this.paneCount() }); },
+        paneNote: function () {
+          var k = this.paneKind();
+          if (k === "aliases") return tr("ws.aliases_empty");
+          if (k === "advanced") return tr("ws.advanced_empty");
+          if (k === "channels" && !this.channelRows().length && this.data) return tr("tree.empty");
+          return "";
+        },
+        rowPick: function (hrefTo) { if (hrefTo && location.hash !== hrefTo) location.hash = hrefTo; },
+        rowOpen: function (hrefTo) { this.rowPick(hrefTo); this.openProps("general"); },
+        onRowKey: function (ev, hrefTo) {
+          if (ev.key === "Enter") { ev.preventDefault(); this.rowOpen(hrefTo); }
+          else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+            var tr_ = ev.target.closest("tr"), n = ev.key === "ArrowDown" ? tr_.nextElementSibling : tr_.previousElementSibling;
+            if (n && n.tagName === "TR" && n.hasAttribute("tabindex")) { ev.preventDefault(); n.focus(); }
+          }
+        },
+        tagKey: function (ev, t) { this.onRowKey(ev, t.href); },
+        chKey: function (ev, c) { this.onRowKey(ev, c.href); },
+        devKey: function (ev, d) { this.onRowKey(ev, d.href); },
+        sysKey: function (ev, t) { this.onRowKey(ev, t.href); },
+        tagPick: function (t) { this.rowPick(t.href); },
+        chPick: function (c) { this.rowPick(c.href); },
+        devPick: function (d) { this.rowPick(d.href); },
+        sysPick: function (t) { this.rowPick(t.href); },
+        tagOpen: function (t) { this.rowOpen(t.href); },
+        chOpen: function (c) { this.rowOpen(c.href); },
+        devOpen: function (d) { this.rowOpen(d.href); },
+        sysOpen: function (t) { this.rowPick(t.href); },
+        tagCtx: function (ev, t) { this.openCtx(ev, "tag", t.href); },
+        chCtx: function (ev, c) { this.openCtx(ev, "channel", c.href); },
+        devCtx: function (ev, d) { this.openCtx(ev, "device", d.href); },
+        treeCtx: function (ev, r) { this.openTreeCtx(ev, r); },
+        trSel: function (r) { return r.selected ? "true" : null; },
+        trClass: function (r) { return (r.selected ? "sel" : "") + (r.dim ? " dim" : ""); },
+        iconCls: function (r) { return "ico " + this.iconOf(r); },
+        iconOf: function (r) { return "ico-" + r.kind; },
+
         // ---- properties panel
         current: function () {
           var s = this.sel, e = s.id ? this.devs[s.id] : null;
@@ -1134,9 +1501,12 @@
           if (s.kind === "tag") return s.id + " · " + s.tag;
           if (s.kind === "sys") return "_System";
           if (s.kind === "systag") return s.path;
-          return tr("tree.root");
+          if (s.kind === "aliases") return tr("ws.aliases");
+          if (s.kind === "advanced") return tr("ws.advanced");
+          if (s.kind === "events") return tr("ws.event_log");
+          return tr("ws.connectivity");
         },
-        kindText: function () { return tr("tree.kind_" + this.sel.kind); },
+        kindText: function () { return this.sel.kind === "root" ? "" : tr("tree.kind_" + this.sel.kind); },
         props: function () {
           var s = this.sel, self = this, rows = [];
           function add(label, value, cls) { rows.push({ label: label, value: value === null || value === undefined || value === "" ? "—" : String(value), cls: cls || "" }); }
@@ -1246,21 +1616,26 @@
           if (s.kind !== "device" || !e || !e.error || !this.cfgDevices[s.id]) return "";
           return this.cfgDevices[s.id].enabled === false ? tr("tree.disabled_note") : tr("tree.not_polled_note");
         },
-        showTable: function () { return this.sel.kind === "device" && this.tagTable().length > 0; },
+        showTable: function () { return (this.sel.kind === "device" || this.sel.kind === "tag") && this.tagTable().length > 0; },
         tableMeta: function () { return !!this.cfg[this.sel.id]; },
         // the read-only tag table of the selected device: the configuration joined with the live values
         tagTable: function () {
           var s = this.sel;
-          if (s.kind !== "device") return [];
+          if (s.kind !== "device" && s.kind !== "tag") return [];
           var self = this, id = s.id, e = this.devs[id], names = this.tagList(id).slice(0, TREE_TAG_ROWS);
+          var cd = this.cfgDevices[id], f = this.paneFilter.trim().toLowerCase();
+          if (f) names = names.filter(function (n) { return n.toLowerCase().indexOf(f) !== -1; });
           return names.map(function (n) {
             var c = self.tagConf(id, n) || {}, v = (e && e.values && e.values[n]) || null;
+            var scan = c.scan_ms || (cd && cd.scan_ms) || null;
             return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: c.dtype || "", on: c.enabled !== false,
-                     value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false };
+                     scan: scan ? self.ms(scan) : "—", scaling: c.scale ? self.short(c.scale, 60) : "—", description: c.description || "",
+                     value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false,
+                     selected: s.kind === "tag" && s.tag === n, icon: "ico-q ico-q-" + (v ? v.quality : "none") };
           });
         },
         tableNote: function () {
-          var n = this.sel.kind === "device" ? this.tagList(this.sel.id).length : 0;
+          var n = this.sel.kind === "device" || this.sel.kind === "tag" ? this.tagList(this.sel.id).length : 0;
           return n > TREE_TAG_ROWS ? tr("tree.more", { n: n - TREE_TAG_ROWS }) : "";
         },
         showEdit: function () { return this.hasDevice() && this.canEdit(); },
