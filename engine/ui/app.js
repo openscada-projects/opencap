@@ -1379,6 +1379,7 @@
           return rows;
         },
         // event log
+        // #294: items[] newest first {timestamp, severity, source, event, device, reason}
         loadEvents: function () {
           var self = this;
           return call("GET", "/api/v1/events?limit=200").then(function (r) {
@@ -1386,7 +1387,8 @@
             self.events = list.map(function (e) {
               var lv = String(e.severity || e.level || e.min_level || "info").toLowerCase();
               return { ts: String(e.ts || e.time || e.timestamp || "").replace("T", " ").replace(/(\.\d{3})\d*/, "$1").replace(/Z$/, ""),
-                       source: e.source || e.device || e.component || "", message: e.message || e.event || e.msg || "",
+                       source: (e.source || e.component || "") + (e.device ? " " + e.device : ""),
+                       message: (e.message || e.event || e.msg || "") + (e.reason ? " (" + e.reason + ")" : ""),
                        sev: lv === "error" || lv === "critical" || lv === "fatal" ? "error" : (lv === "warn" || lv === "warning" ? "warning" : "info") };
             });
             self.eventsState = "ok";
