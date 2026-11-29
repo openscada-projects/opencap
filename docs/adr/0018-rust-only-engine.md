@@ -28,7 +28,7 @@ core. The product has to scale, so the owner decided on one engine.
    comparison test on the same simulator.
 4. **FFI to C/C++ is allowed.** A wrapper crate exposes a read-only safe API. Bindings are generated with an
    allow-list of read functions only, and a CI test fails if the wrapper declares or calls a write
-   function (ADR-0008 is unchanged: no write path may be reachable from the engine).
+   function (ADR-0008, as amended by D-115: no write path may be reachable from the engine until the audited write feature of RFC 0002 lands; the FFI allow-list then widens only through that RFC).
 5. **Licences:** the ADR-0007 gate applies to C/C++ libraries too. Static linking of LGPL or GPL code is
    not allowed. MPL-2.0, Apache-2.0, MIT and BSD are fine. LGPL is allowed only with dynamic linking
    and a documented relink path.

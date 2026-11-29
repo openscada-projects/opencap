@@ -1,8 +1,10 @@
 # RFC 0002: write safety
 
-- Status: **Proposed.** [ADR-0008](../adr/0008-read-only-by-default.md) stays in force: opencap
-  writes nothing to any PLC until the owner approves this RFC on the board issue (#1), and then
-  only in the phases of §15, each one approved again.
+- Status: **Accepted** (2026-11-29, D-115). The owner said yes: opencap will write values to
+  PLCs, and every write is stored for audit. The owner confirmed §17 option B (phase 1 only),
+  1-year audit retention, an 8-hour maximum maintenance window, and select-before-operate only for
+  DNP3 / IEC 104. Nothing is built before the config write routes (G7) and the audit log exist. [ADR-0008](../adr/0008-read-only-by-default.md)
+  is amended accordingly; everything in §14 stays forbidden.
 - Date: 2026-11-26
 - Author: `conformance` session (#19)
 - Builds on: [ADR-0006](../adr/0006-quality-and-timestamps.md) (qualities),
