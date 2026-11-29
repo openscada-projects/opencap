@@ -55,6 +55,11 @@ pub trait EngineView: Send + Sync + 'static {
     fn device_system_values(&self, _device_id: &str) -> Option<Value> {
         None
     }
+    /// The dtype of each tag `values` can return, by tag name (configured tags, and with
+    /// `include_system` the system tags). `None` = unknown device.
+    fn device_dtypes(&self, _device_id: &str, _include_system: bool) -> Option<serde_json::Map<String, Value>> {
+        None
+    }
     /// `GET /api/v1/system/tags[?prefix=]`: `{"items": [{path, dtype, value, quality, source_ts}], "revision"}`.
     fn system_tags(&self, _prefix: &str) -> Value {
         serde_json::json!({"items": [], "revision": ""})
@@ -543,8 +548,25 @@ async fn v1_device_get(
         };
     }
     if let Some(id) = path.strip_suffix("/values") {
+        // G10: `include_system=true` adds the `_System.*` and `_Statistics.*` tags; every entry
+        // carries its `dtype` (the configured one, or the system tag's).
+        let sys = matches!(q.get("include_system").map(String::as_str), Some("true" | "1"));
         return match st.view.device_values(id) {
-            Some(v) => Json(v).into_response(),
+            Some(mut v) => {
+                if sys {
+                    if let (Value::Object(o), Some(Value::Object(extra))) = (&mut v, st.view.device_system_values(id)) {
+                        o.extend(extra);
+                    }
+                }
+                if let (Value::Object(o), Some(types)) = (&mut v, st.view.device_dtypes(id, sys)) {
+                    for (name, entry) in o.iter_mut() {
+                        if let (Value::Object(e), Some(t)) = (entry, types.get(name)) {
+                            e.insert("dtype".into(), t.clone());
+                        }
+                    }
+                }
+                Json(v).into_response()
+            }
             None => detail(StatusCode::NOT_FOUND, format!("device {} is not polled", py_repr(id))),
         };
     }
@@ -832,6 +854,17 @@ mod tests {
         fn support(&self) -> Value {
             json!({"product": "opencap", "config_revision": "0123456789abcdef"})
         }
+        fn device_system_values(&self, id: &str) -> Option<Value> {
+            (id == DEV).then(|| json!({"_System._Error": {"value": false, "quality": "good", "source_ts": null}}))
+        }
+        fn device_dtypes(&self, id: &str, sys: bool) -> Option<serde_json::Map<String, Value>> {
+            let mut m = serde_json::Map::new();
+            m.insert("FLOW_1".into(), "float32".into());
+            if sys {
+                m.insert("_System._Error".into(), "bool".into());
+            }
+            (id == DEV).then_some(m)
+        }
         fn events(&self, q: &opencap_core::eventlog::EventQuery) -> Value {
             let ring = opencap_core::eventlog::EventRing::new(10);
             for (t, l, e) in [
@@ -894,6 +927,24 @@ mod tests {
 
     fn env(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[tokio::test]
+    async fn v1_values_carry_dtype_and_take_include_system() {
+        let (a, _) = app();
+        let p = "/api/v1/devices/Site 001/8 PUMP/values";
+        let (st, v) = call(&a, "GET", p, Some("s3cret")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["FLOW_1"]["dtype"], "float32");
+        assert!(v.get("_System._Error").is_none());
+        let (_, v) = call(&a, "GET", &format!("{p}?include_system=true"), Some("s3cret")).await;
+        assert_eq!(
+            (v["FLOW_1"]["dtype"].as_str(), v["_System._Error"]["dtype"].as_str()),
+            (Some("float32"), Some("bool"))
+        );
+        // the legacy route is unchanged
+        let (_, v) = call(&a, "GET", "/devices/Site 001/8 PUMP/values", Some("s3cret")).await;
+        assert!(v["FLOW_1"].get("dtype").is_none());
     }
 
     #[tokio::test]
