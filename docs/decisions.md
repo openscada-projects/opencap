@@ -2561,3 +2561,14 @@ Status: accepted.
 **Not done.** The event log (G6), plan and identity (G3) and frame capture (DIAG-11) need engine routes that do not exist yet; this section does not replace them.
 
 **Rejected.** A second statistics API for the UI (the system tags are the contract); polling every tag of the project for it (only the selected node's prefix is read).
+
+## D-118: the audit log, the atomic writer and the `If-Match` check, first slice of the configuration writes (G7, #140)
+
+**Decision.** Three pieces the write routes stand on, with no write route switched on yet (they still answer 501):
+- `opencap_core::config::audit::AuditLog`: JSON lines, append-only, fsynced, in the Python engine's shape (`ts`, `who`, `role`, `via`, `action`, `target`, then `revision`, `files`, `changes`, `detail`), rotating to `<name>.1` at 16 MiB, read newest first with `action` (prefix), `who` and `target` filters. The file is `api.audit_log` of `poller.yaml` (default `data/audit.jsonl`, relative to the working directory; empty keeps none). `GET /api/v1/audit` and `GET /api/v1/project/revisions` read it. A change is recorded only after it is on disk and a record that cannot be written fails the change. The same file will hold the PLC write audit (RFC 0002).
+- `opencap_core::config::writer::write_files`: every new text goes to a temporary file, each old file is kept as `<name>.bak`, the new one is renamed over it; if a step fails the files already replaced are put back and no temporary file is left.
+- `check_if_match`: 428 without `If-Match`, 412 when it is not the current revision (quotes and `W/` accepted, `*` refused).
+
+**Not done (next slices of G7).** The write routes themselves (channels, devices, tags, map, overrides, import), `GET /project/validate`, `POST /devices/test`, and the 403 for a viewer's write beyond what the guard already does (it refuses non-GET without the admin role).
+
+**Rejected.** An audit table in a database (a second store to back up and ship); recording before the write (a refused or failed change must leave no line).

@@ -1,8 +1,10 @@
 //! Configuration: models, loader, topic naming.
 
+pub mod audit;
 pub mod loader;
 pub mod models;
 pub mod reader;
+pub mod writer;
 
 pub use loader::{is_v2, load_config, ConfigError, LoadedConfig};
 pub use models::*;

@@ -12,7 +12,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::Extension;
 use axum::{Json, Router};
+use opencap_core::config::audit::{AuditFilter, AuditLog};
 use opencap_core::config::reader::{
     apply_query, CollectionQuery, ConfigReader, ReadError, CHANNEL_SORT, DEVICE_SORT, MAX_LIMIT, TAG_SORT,
 };
@@ -220,17 +222,60 @@ async fn project_status(State(r): State<Reader>) -> Response {
     answer(&r, ConfigReader::summary)
 }
 
-async fn project_revisions(State(r): State<Reader>) -> Response {
-    // revisions written through the API come from the audit log, which has no entries until writes exist
-    match reader(&r) {
-        Ok(rd) => Json(json!({"current": rd.revision(), "revisions": []})).into_response(),
-        Err(e) => e,
+/// Revisions written through the API, newest first: the audit entries that carry a revision and files.
+async fn project_revisions(
+    State(r): State<Reader>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    Query(p): Params,
+) -> Response {
+    let rd = match reader(&r) {
+        Ok(rd) => rd,
+        Err(e) => return e,
+    };
+    let limit = match int_param(&p, "limit", 50, 1, 500) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    let revisions: Vec<Value> = audit
+        .tail(limit * 4, 0, &AuditFilter::default())
+        .into_iter()
+        .filter(|e| e.get("revision").is_some() && e.get("files").is_some())
+        .take(limit)
+        .map(|e| {
+            let pick = |k: &str| e.get(k).cloned().unwrap_or(Value::Null);
+            json!({"revision": pick("revision"), "ts": pick("ts"), "who": pick("who"), "action": pick("action"),
+                   "target": pick("target"), "files": pick("files")})
+        })
+        .collect();
+    Json(json!({"current": rd.revision(), "revisions": revisions})).into_response()
+}
+
+fn int_param(
+    p: &HashMap<String, String>,
+    name: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, Response> {
+    match p.get(name) {
+        None => Ok(default),
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if (min..=max).contains(&n) => Ok(n),
+            Ok(_) => Err(bad_param(name, format!("Input should be between {min} and {max}"), "value_error")),
+            Err(_) => Err(bad_param(name, "Input should be a valid integer".into(), "int_parsing")),
+        },
     }
 }
 
-async fn audit(Query(p): Params) -> Response {
-    let num = |k: &str, d: usize| p.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    Json(json!({"entries": [], "limit": num("limit", 100), "offset": num("offset", 0)})).into_response()
+/// `GET /audit?limit=&offset=&action=&who=&target=` (viewer): the audit log, newest first.
+async fn audit(Extension(audit): Extension<Arc<AuditLog>>, Query(p): Params) -> Response {
+    let (limit, offset) = match (int_param(&p, "limit", 100, 1, 1000), int_param(&p, "offset", 0, 0, usize::MAX)) {
+        (Ok(l), Ok(o)) => (l, o),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    let opt = |k: &str| p.get(k).filter(|v| !v.is_empty()).cloned();
+    let filter = AuditFilter { action: opt("action"), who: opt("who"), target: opt("target") };
+    Json(json!({"entries": audit.tail(limit, offset, &filter), "limit": limit, "offset": offset})).into_response()
 }
 
 async fn map_entry(State(r): State<Reader>, Path(id): Path<String>) -> Response {
@@ -257,7 +302,7 @@ async fn writes_not_yet() -> Response {
 }
 
 /// The routes, with the reader as their state. Writes answer 501 on the same paths.
-pub fn routes(reader: Reader) -> Router {
+pub fn routes(reader: Reader, audit_log: Arc<AuditLog>) -> Router {
     use axum::routing::any;
     Router::new()
         .route("/api/v1/channels", get(list_channels).post(writes_not_yet))
@@ -283,4 +328,5 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/project/import/{*rest}", any(writes_not_yet))
         .route("/api/v1/audit", get(audit))
         .with_state(reader)
+        .layer(Extension(audit_log))
 }

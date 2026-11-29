@@ -299,6 +299,8 @@ async fn cmd_run(
     let (open_mode, tokens) = (auth.is_open(), auth.token_count());
     let listener_port = listener.local_addr().map_or(api_cfg.port, |a| i64::from(a.port()));
     let only = if sites.is_empty() { None } else { Some(sites) };
+    // `audit_log` (relative to the working directory, as in the Python engine); empty keeps none
+    let audit_path = Some(loaded.poller.api.audit_log.clone()).filter(|p| !p.is_empty()).map(PathBuf::from);
     let poller = runtime::Poller::new(
         config_dir.to_path_buf(),
         loaded,
@@ -311,7 +313,7 @@ async fn cmd_run(
     let (api_stop_tx, api_stop_rx) = tokio::sync::oneshot::channel::<()>();
     let api = tokio::spawn(opencap_api::serve(
         listener,
-        opencap_api::router_with_config(view, auth, Some(config_dir.to_path_buf())),
+        opencap_api::router_with_audit(view, auth, Some(config_dir.to_path_buf()), audit_path),
         async move {
             let _ = api_stop_rx.await;
         },
