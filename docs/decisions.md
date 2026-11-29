@@ -2561,3 +2561,11 @@ Status: accepted.
 **Not done.** The event log (G6), plan and identity (G3) and frame capture (DIAG-11) need engine routes that do not exist yet; this section does not replace them.
 
 **Rejected.** A second statistics API for the UI (the system tags are the contract); polling every tag of the project for it (only the selected node's prefix is read).
+
+## D-115: opencap will write to PLCs, with an audit record of every write; ADR-0008 amended (2026-11-29)
+
+**Decision.** The owner decided YES: opencap writes values to PLCs, and every write is stored for audit. This overrides ADR-0008's "never write". RFC 0002 is **Accepted**; ADR-0008 is **amended, not removed**: everything in RFC 0002 §14 stays forbidden, and writes are off at every layer by default (RFC 0002 §1 and ideas 1 to 5). The audit store reuses the audit log of the configuration write routes.
+
+**Not built yet.** Nothing writes today. Implementation waits until the design is confirmed and the config write routes (G7) and the audit log exist. The wording "read-only by design" in the README, the user guide, SECURITY.md and ADR-0018 item 4 now says "read-only today". The FFI guard tests and the UI wording test (`ui_strings.rs`) keep refusing write paths until the feature PRs change them on purpose.
+
+**Confirmed by the owner (2026-11-29).** Phase 1 only (option B: REST and UI writes with confirmation and the two-person rule, Modbus TCP and Logix first); 1-year audit retention; 8-hour maximum maintenance window; select-before-operate only for DNP3 and IEC 104.
