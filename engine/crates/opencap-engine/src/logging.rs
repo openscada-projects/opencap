@@ -202,7 +202,10 @@ where
         let mut fields = Fields(Map::new());
         event.record(&mut fields);
         match render(event.metadata().level(), fields.0, &self.flood, INSTANCE.get().map(String::as_str)) {
-            Some(line) => writeln!(writer, "{line}"),
+            Some(line) => {
+                opencap_core::eventlog::global().push_line(&line);
+                writeln!(writer, "{line}")
+            }
             None => Ok(()),
         }
     }
