@@ -2584,6 +2584,16 @@ Status: accepted.
 
 **Rejected.** An audit table in a database (a second store to back up and ship); recording before the write (a refused or failed change must leave no line).
 
+## D-116: `GET /api/v1/events`, the event log in memory (G6, #136)
+
+**Decision.** The log formatter hands every line it writes (after flood control) to a ring of the last 5000 lines (`opencap_core::eventlog`). `GET /api/v1/events` (viewer) reads it newest first. Query: `since` (RFC 3339, normalised to the log's UTC text), `severity` (the lowest level: `debug`, `info`, `warning`, `error`), `source` (an event name or its dotted prefix, or a device id), `limit` (default 100, at most 1000) and `before` (cursor). Each item is the log line's own fields plus `seq`, `severity` (= `level`) and `source` (the event's first dotted part); `next_before` is the cursor for the next page, null on the last. A bad value answers 422. `EngineView::events` has an empty default, so engines without a log ring answer an empty list.
+
+**Why.** The UI bottom pane needs the same events the log shows, with reason codes and the flood control already applied, and no second event model. A ring needs no file access and no new store.
+
+**Not done.** Live tail (a WebSocket or SSE feed); events older than the ring or from before the last restart (read the log file); persistent events. `seq` restarts at 1 with the engine, so a cursor does not survive a restart.
+
+**Rejected.** Parsing the log file on each request (slow, and the file may be absent); a separate event type for the API (two sources of truth).
+
 ## D-146: the project page is a KEPServerEX-style Configuration window (2026-11-29)
 
 **Decision.** `#/tree` becomes one full-window, dense, three-pane workspace: a menu bar (File, Edit, View, Tools, Runtime, Help) and a toolbar of icon buttons; a left project tree (Connectivity > Channel > Device > Tag groups, then `_System`, Aliases, Advanced Tags, Event Log); a right table of the selected node (channels, devices, or tags with Tag Name, Address, Data Type, Scan Rate, Scaling, Description, Value and a quality icon); a bottom Event Log table with severity icons; and a status bar (engine, version, device counts, connection, read-only). The splitters are draggable and keyboard-operable (sizes kept per browser), the theme follows the OS with a light/dark switch, rows have context menus and arrow-key navigation, and double-click or Properties opens a read-only dialog (General, Diagnostics) that holds the former properties and diagnostics panels. New Channel/Device/Tag and Delete are present but disabled until the configuration write routes land (G7). The event log reads `GET /api/v1/events` and shows an honest empty state while the engine returns 404/501 (D-144 pattern). Aliases and Advanced Tags are empty-state placeholders.

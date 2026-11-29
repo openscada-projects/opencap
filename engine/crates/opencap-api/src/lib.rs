@@ -80,6 +80,10 @@ pub trait EngineView: Send + Sync + 'static {
     fn config_status(&self) -> Value {
         json!({"available": false, "pending_reload": false})
     }
+    /// `GET /api/v1/events` (G6): the engine's recent log lines, newest first.
+    fn events(&self, _query: &opencap_core::eventlog::EventQuery) -> Value {
+        json!({"items": [], "next_before": null})
+    }
     /// `GET /api/v1/devices/{id}/plan`: the block plan of the running config; `None` = not polled.
     fn device_plan(&self, _device_id: &str) -> Option<Value> {
         None
@@ -489,6 +493,39 @@ async fn v1_status(State(st): St) -> Response {
         .into_response()
 }
 
+/// `GET /api/v1/events?since=&severity=&source=&limit=&before=` (G6, viewer).
+async fn v1_events(State(st): St, Query(q): Query<HashMap<String, String>>) -> Response {
+    use opencap_core::eventlog::{rank, EventQuery};
+    let bad = |name: &str| detail(StatusCode::UNPROCESSABLE_ENTITY, format!("bad {name}"));
+    let num = |name: &str| q.get(name).map(|v| v.parse::<u64>());
+    let (limit, before) = (num("limit"), num("before"));
+    if limit.as_ref().is_some_and(Result::is_err) {
+        return bad("limit");
+    }
+    if before.as_ref().is_some_and(Result::is_err) {
+        return bad("before");
+    }
+    let (limit, before) = (limit.and_then(Result::ok), before.and_then(Result::ok));
+    if q.get("severity").is_some_and(|s| rank(s).is_none()) {
+        return bad("severity");
+    }
+    if q.get("since").is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_err()) {
+        return bad("since");
+    }
+    let query = EventQuery {
+        // normalised to the log's own format so the text comparison holds
+        since: q
+            .get("since")
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()),
+        severity: q.get("severity").cloned(),
+        source: q.get("source").filter(|s| !s.is_empty()).cloned(),
+        limit: limit.map(|l| l as usize),
+        before,
+    };
+    Json(st.view.events(&query)).into_response()
+}
+
 async fn v1_pending(State(st): St) -> Response {
     Json(st.view.config_status()).into_response()
 }
@@ -671,6 +708,7 @@ fn build(
         .route("/api/v1/whoami", get(v1_whoami))
         .route("/api/v1/status", get(v1_status))
         .route("/api/v1/project/pending", get(v1_pending))
+        .route("/api/v1/events", get(v1_events))
         .route(
             "/api/v1/devices/{*path}",
             get(v1_device_get)
@@ -794,6 +832,19 @@ mod tests {
         fn support(&self) -> Value {
             json!({"product": "opencap", "config_revision": "0123456789abcdef"})
         }
+        fn events(&self, q: &opencap_core::eventlog::EventQuery) -> Value {
+            let ring = opencap_core::eventlog::EventRing::new(10);
+            for (t, l, e) in [
+                ("01", "info", "device.online"),
+                ("02", "warning", "device.offline"),
+                ("03", "error", "mqtt_disconnected"),
+            ] {
+                ring.push_line(
+                    &json!({"timestamp": format!("2026-01-01T00:00:{t}.000000Z"), "level": l, "event": e}).to_string(),
+                );
+            }
+            ring.query(q)
+        }
         fn device_plan(&self, id: &str) -> Option<Value> {
             (id == DEV).then(|| json!({"id": id, "blocks": 1, "block_plan": []}))
         }
@@ -879,6 +930,30 @@ mod tests {
         assert_eq!(revs, ["r2", "r1"], "only the entries that wrote files, newest first");
         assert_eq!(call(&a, "GET", "/api/v1/audit?limit=0", t).await.0, StatusCode::UNPROCESSABLE_ENTITY);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn events_are_newest_first_with_filters_and_paging() {
+        let (a, _) = app();
+        let names = |v: &Value| -> Vec<String> {
+            v["items"].as_array().unwrap().iter().map(|i| i["event"].as_str().unwrap().to_string()).collect()
+        };
+        let (st, v) = call(&a, "GET", "/api/v1/events", Some("s3cret")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(names(&v), ["mqtt_disconnected", "device.offline", "device.online"]);
+        let (_, v) = call(&a, "GET", "/api/v1/events?severity=warning&limit=1", Some("s3cret")).await;
+        assert_eq!(names(&v), ["mqtt_disconnected"]);
+        let cur = v["next_before"].as_u64().unwrap();
+        let (_, v) = call(&a, "GET", &format!("/api/v1/events?severity=warning&before={cur}"), Some("s3cret")).await;
+        assert_eq!(names(&v), ["device.offline"]);
+        let (_, v) = call(&a, "GET", "/api/v1/events?source=device&since=2026-01-01T00:00:02Z", Some("s3cret")).await;
+        assert_eq!(names(&v), ["device.offline"]);
+        for bad in ["limit=x", "severity=loud", "since=yesterday", "before=-1"] {
+            let (st, _) = call(&a, "GET", &format!("/api/v1/events?{bad}"), Some("s3cret")).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        }
+        let (st, _) = call(&a, "GET", "/api/v1/events", None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
