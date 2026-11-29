@@ -306,6 +306,12 @@ async fn writes_not_yet() -> Response {
 #[derive(Clone)]
 pub struct Writes(pub Option<Arc<ConfigWriter>>);
 
+impl Writes {
+    pub fn new(reader: &Reader) -> Self {
+        Self(reader.as_ref().map(|r| Arc::new(ConfigWriter::new(r.dir().to_path_buf()))))
+    }
+}
+
 fn write_failure(f: WriteFailure) -> Response {
     let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = if f.errors.is_empty() {
@@ -362,6 +368,58 @@ fn json_body(bytes: &axum::body::Bytes) -> Result<Value, Response> {
     })
 }
 
+async fn create_device(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(channel): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_device(a, who, &channel, &body, im)
+    })
+    .await
+}
+
+/// `PUT`, `PATCH` and `DELETE /api/v1/devices/{id}` (ids contain `/`); the tag routes under a device are
+/// not implemented yet.
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
+pub async fn device_write(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Path(path): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if path.ends_with("/tags") || path.contains("/tags/") || path.ends_with("/plan") || path.ends_with("/identity") {
+        return not_yet();
+    }
+    if method == axum::http::Method::DELETE {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_device(a, who, &path, im)
+        })
+        .await;
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let partial = method == axum::http::Method::PATCH;
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.update_device(a, who, &path, &body, partial, im)
+    })
+    .await
+}
+
 async fn create_channel(
     Extension(w): Extension<Writes>,
     Extension(audit): Extension<Arc<AuditLog>>,
@@ -414,13 +472,12 @@ async fn delete_channel(
 }
 
 /// The routes, with the reader as their state. Writes answer 501 on the same paths.
-pub fn routes(reader: Reader, audit_log: Arc<AuditLog>) -> Router {
-    let writes = Writes(reader.as_ref().map(|r| Arc::new(ConfigWriter::new(r.dir().to_path_buf()))));
+pub fn routes(reader: Reader) -> Router {
     use axum::routing::any;
     Router::new()
         .route("/api/v1/channels", get(list_channels).post(create_channel))
         .route("/api/v1/channels/{channel}", get(get_channel).patch(patch_channel).delete(delete_channel))
-        .route("/api/v1/channels/{channel}/devices", get(list_channel_devices).post(writes_not_yet))
+        .route("/api/v1/channels/{channel}/devices", get(list_channel_devices).post(create_device))
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/map", get(get_map))
         .route("/api/v1/map/defaults", any(writes_not_yet))
@@ -441,6 +498,4 @@ pub fn routes(reader: Reader, audit_log: Arc<AuditLog>) -> Router {
         .route("/api/v1/project/import/{*rest}", any(writes_not_yet))
         .route("/api/v1/audit", get(audit))
         .with_state(reader)
-        .layer(Extension(audit_log))
-        .layer(Extension(writes))
 }

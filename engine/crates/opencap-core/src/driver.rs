@@ -143,7 +143,8 @@ pub trait Driver: Send {
     }
 
     /// Read several blocks of this device, one result per block, in order. The default is one
-    /// `read` per block. Read-only like `read`: the trait has no write method (ADR-0008).
+    /// `read` per block. Read-only like `read`: the trait has no write method (ADR-0008; RFC 0002 §10 puts
+    /// writes in a separate `Writer` capability behind the `writes` feature, never in this trait).
     async fn read_many(&mut self, blocks: &[&dyn Block]) -> Vec<ReadResult> {
         let mut out = Vec::with_capacity(blocks.len());
         for b in blocks {
