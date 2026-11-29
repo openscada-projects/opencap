@@ -2561,3 +2561,11 @@ Status: accepted.
 **Not done.** The event log (G6), plan and identity (G3) and frame capture (DIAG-11) need engine routes that do not exist yet; this section does not replace them.
 
 **Rejected.** A second statistics API for the UI (the system tags are the contract); polling every tag of the project for it (only the selected node's prefix is read).
+
+## D-117: `dtype` and `include_system` on `GET /api/v1/devices/{id}/values` (G10, #127)
+
+**Decision.** The v1 values route adds `dtype` to every entry: the configured tag's dtype, or for system tags the dtype of the `SysValue` variant. `include_system=true` (or `1`) adds the device's `_System.*` and `_Statistics.*` tags, as the legacy route already did. The legacy `/devices/{id}/values` is unchanged. `EngineView::device_dtypes` has a default of `None`, so an engine without it answers as before.
+
+**Why.** The Quick Client reads one device with one call and needs the type to format each value.
+
+**Rejected.** Adding `dtype` to the legacy route (it would change a documented shape for no caller).

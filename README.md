@@ -586,6 +586,7 @@ JSON merge patch (`null` removes a key).
 | `GET/PUT/PATCH/DELETE /api/v1/devices/{id}` | one device (`devices.json`) |
 | `GET/POST /api/v1/devices/{id}/tags` · `GET/PUT/PATCH/DELETE …/tags/{tag}` | tags (POST takes one or a list) |
 | `GET /api/v1/devices/{id}/status`, `/values`, `/plan`, `/identity` · `POST …/read-once` | the running device (identity is cached 5 min; `?refresh=true` needs admin) |
+| `GET /api/v1/devices/{id}/values?include_system=true` | every entry also carries `dtype`; `include_system=true` adds the device's `_System.*` and `_Statistics.*` tags (G10) |
 | `GET /api/v1/map` · `PUT /api/v1/map/defaults` · `GET/PUT/PATCH/DELETE /api/v1/map/devices/{id}` | `devices_map.yaml` |
 | `GET /api/v1/overrides` · `GET/PUT/PATCH/DELETE /api/v1/overrides/devices/{id}` · `GET/PUT/DELETE /api/v1/overrides/channels/{channel}` | `overrides.yaml` |
 | `GET /api/v1/project[?download=true]` | the whole config (the four files), a backup |

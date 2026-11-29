@@ -589,6 +589,17 @@ impl EngineView for Poller {
         Some(Value::Object(self.systags.device_values(channel, device)))
     }
 
+    fn device_dtypes(&self, device_id: &str, include_system: bool) -> Option<serde_json::Map<String, Value>> {
+        let dp = rlock(&self.state).registry.plans.get(device_id)?.clone();
+        let mut out: serde_json::Map<String, Value> =
+            dp.device.tags.iter().filter_map(|t| Some((t.name.clone(), serde_json::to_value(t.dtype).ok()?))).collect();
+        if include_system {
+            let (channel, device) = device_id.split_once('/')?;
+            out.extend(self.systags.device_dtypes(channel, device));
+        }
+        Some(out)
+    }
+
     fn system_tags(&self, prefix: &str) -> Value {
         json!({"items": self.systags.items(prefix),
                "revision": opencap_core::config::config_revision(&self.config_dir)})
