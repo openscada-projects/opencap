@@ -1,6 +1,6 @@
 # opencap
 
-[![CI](https://github.com/sharmaniraj009/opencap/actions/workflows/ci.yml/badge.svg)](https://github.com/sharmaniraj009/opencap/actions/workflows/ci.yml)
+[![CI](https://github.com/openscada-projects/opencap/actions/workflows/ci.yml/badge.svg)](https://github.com/openscada-projects/opencap/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Python 3.12 | 3.13](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)
 
@@ -49,10 +49,10 @@ MQTT broker, with the API and web UI, and walks through the broker-outage (store
 ## Quick start
 
 opencap is not on PyPI yet. Install it from a clone (or with
-`pip install "opencap[modbus,ab,north] @ git+https://github.com/sharmaniraj009/opencap"`):
+`pip install "opencap[modbus,ab,north] @ git+https://github.com/openscada-projects/opencap"`):
 
 ```bash
-git clone https://github.com/sharmaniraj009/opencap && cd opencap
+git clone https://github.com/openscada-projects/opencap && cd opencap
 python3.12 -m venv .venv
 .venv/bin/pip install -e '.[modbus,ab,north]'      # add ,dev,serial for the test suite
 ```
@@ -660,7 +660,7 @@ and on manual dispatch.
 - [ROADMAP.md](ROADMAP.md): the plan to cover what KEPServerEX does.
 - [docs/architecture/](docs/architecture/README.md) and [docs/adr/](docs/adr/README.md): the
   architecture of record and its decision records.
-- [Program board](https://github.com/sharmaniraj009/opencap/issues/1)
+- [Program board](https://github.com/openscada-projects/opencap/issues/1)
   ([mirror](docs/BOARD.md)): status, who works on what, next priorities.
 
 ## License

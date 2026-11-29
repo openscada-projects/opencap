@@ -1,8 +1,8 @@
 # System and diagnostic tags
 
 - **Status:** Draft for review (spec version 1)
-- **Issue:** [#22](https://github.com/sharmaniraj009/opencap/issues/22). Implemented by the
-  follow-up issues in §13 (Python) and [#56](https://github.com/sharmaniraj009/opencap/issues/56) (Rust).
+- **Issue:** [#22](https://github.com/openscada-projects/opencap/issues/22). Implemented by the
+  follow-up issues in §13 (Python) and [#56](https://github.com/openscada-projects/opencap/issues/56) (Rust).
 - **Conformance:** [`tests/conformance/system_tags/`](../../tests/conformance/system_tags/)
   (catalogue, vectors, reference oracle, ADR-0014).
 - **Architecture:** system tags are virtual devices in the tag store
@@ -503,13 +503,13 @@ and that every catalogue name is documented here.
 
 | Issue | What | Status |
 |---|---|---|
-| [#120](https://github.com/sharmaniraj009/opencap/issues/120) | core: system-tag evaluation and status fields (Python): the state → tags function, `error_since`, `last_connect_failed`, `poll_failed_reads_total`, in-flight tracking; the conformance test runs against it | in review |
-| [#122](https://github.com/sharmaniraj009/opencap/issues/122) | north: OPC UA server serves the full catalogue (Python), with the §9 changes to D-046 | `blocked` on #120 |
-| [#125](https://github.com/sharmaniraj009/opencap/issues/125) | north: `publish.include_system_tags` (config in both engines, Python payload) | `blocked` on #120 |
-| [#127](https://github.com/sharmaniraj009/opencap/issues/127) | api: `GET /api/v1/system/tags`, `include_system` on device values (Python, OpenAPI) | `blocked` on #120 |
-| [#128](https://github.com/sharmaniraj009/opencap/issues/128) | core: reserved names of §3.2 in config validation (both engines) | `ready` |
-| [#130](https://github.com/sharmaniraj009/opencap/issues/130) | driver: wire byte counters for `_RxBytes`/`_TxBytes` (Python drivers first) | `ready` |
-| [#56](https://github.com/sharmaniraj009/opencap/issues/56) | engine-rust: everything above in Rust, through the same vectors | `blocked` on #22, #41 |
+| [#120](https://github.com/openscada-projects/opencap/issues/120) | core: system-tag evaluation and status fields (Python): the state → tags function, `error_since`, `last_connect_failed`, `poll_failed_reads_total`, in-flight tracking; the conformance test runs against it | in review |
+| [#122](https://github.com/openscada-projects/opencap/issues/122) | north: OPC UA server serves the full catalogue (Python), with the §9 changes to D-046 | `blocked` on #120 |
+| [#125](https://github.com/openscada-projects/opencap/issues/125) | north: `publish.include_system_tags` (config in both engines, Python payload) | `blocked` on #120 |
+| [#127](https://github.com/openscada-projects/opencap/issues/127) | api: `GET /api/v1/system/tags`, `include_system` on device values (Python, OpenAPI) | `blocked` on #120 |
+| [#128](https://github.com/openscada-projects/opencap/issues/128) | core: reserved names of §3.2 in config validation (both engines) | `ready` |
+| [#130](https://github.com/openscada-projects/opencap/issues/130) | driver: wire byte counters for `_RxBytes`/`_TxBytes` (Python drivers first) | `ready` |
+| [#56](https://github.com/openscada-projects/opencap/issues/56) | engine-rust: everything above in Rust, through the same vectors | `blocked` on #22, #41 |
 
 The north-agent tags that need SAF-06 and SAF-14 (`_OutboxBytes`, `_OutboxAgeS`,
 `_OutboxCapacityBytes`, `_OutboxFull`, `_OutboxDiskFreeBytes`, `_OutboxDiskLow`) hold their
