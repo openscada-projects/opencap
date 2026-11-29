@@ -54,6 +54,19 @@ You should see messages on topics such as `opencap/water_plant/tank1/data` (the 
 
 **Open the web UI** at <http://localhost:8080/ui/>. It is partly limited in this version, because the admin API is still being completed.
 
+### The web UI: the Configuration window
+
+The project page is laid out like an industrial configuration tool, read-only for now:
+
+- **Left, the project tree:** Connectivity (channels, devices, tags grouped by their dotted names), `_System`, Aliases, Advanced Tags and Event Log. Arrow keys move, Right and Left expand and collapse.
+- **Right, a table for the selected node:** channels, devices, or the tags of a device (Tag Name, Address, Data Type, Scan Rate, Scaling, Description, Value, with a quality icon). Double-click or **Enter** opens read-only Properties; **F2** does the same.
+- **Bottom, the Event Log** from the engine, with a severity filter. **Status bar:** engine and version, device and tag counts, connection state.
+- **Menus and toolbar:** File, Edit, View, Tools, Runtime, Help. New Channel/Device/Tag and Delete are present but disabled until the configuration write routes are available. **F5** refreshes. View switches the light and dark theme (remembered in this browser). Drag the splitters, or focus one and use the arrow keys.
+- **Right-click** a tree row or table row for the actions that fit that node. Tools opens the Quick Client, also in its own window.
+
+![The Configuration window](https://github.com/openscada-projects/opencap/blob/main/docs/ui/screenshots/ws-root.png?raw=true)
+![The dark theme](https://github.com/openscada-projects/opencap/blob/main/docs/ui/screenshots/ws-dark.png?raw=true)
+
 Stop `run` with Ctrl-C. It shuts down cleanly.
 
 ## 3. Connect your first real PLC
