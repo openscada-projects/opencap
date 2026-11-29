@@ -2581,6 +2581,17 @@ Status: accepted.
 
 **Rejected.** Adding `dtype` to the legacy route (it would change a documented shape for no caller).
 
+## D-118: the audit log, the atomic writer and the `If-Match` check, first slice of the configuration writes (G7, #140)
+
+**Decision.** Three pieces the write routes stand on, with no write route switched on yet (they still answer 501):
+- `opencap_core::config::audit::AuditLog`: JSON lines, append-only, fsynced, in the Python engine's shape (`ts`, `who`, `role`, `via`, `action`, `target`, then `revision`, `files`, `changes`, `detail`), rotating to `<name>.1` at 16 MiB, read newest first with `action` (prefix), `who` and `target` filters. The file is `api.audit_log` of `poller.yaml` (default `data/audit.jsonl`, relative to the working directory; empty keeps none). `GET /api/v1/audit` and `GET /api/v1/project/revisions` read it. A change is recorded only after it is on disk and a record that cannot be written fails the change. The same file will hold the PLC write audit (RFC 0002).
+- `opencap_core::config::writer::write_files`: every new text goes to a temporary file, each old file is kept as `<name>.bak`, the new one is renamed over it; if a step fails the files already replaced are put back and no temporary file is left.
+- `check_if_match`: 428 without `If-Match`, 412 when it is not the current revision (quotes and `W/` accepted, `*` refused).
+
+**Not done (next slices of G7).** The write routes themselves (channels, devices, tags, map, overrides, import), `GET /project/validate`, `POST /devices/test`, and the 403 for a viewer's write beyond what the guard already does (it refuses non-GET without the admin role).
+
+**Rejected.** An audit table in a database (a second store to back up and ship); recording before the write (a refused or failed change must leave no line).
+
 ## D-116: `GET /api/v1/events`, the event log in memory (G6, #136)
 
 **Decision.** The log formatter hands every line it writes (after flood control) to a ring of the last 5000 lines (`opencap_core::eventlog`). `GET /api/v1/events` (viewer) reads it newest first. Query: `since` (RFC 3339, normalised to the log's UTC text), `severity` (the lowest level: `debug`, `info`, `warning`, `error`), `source` (an event name or its dotted prefix, or a device id), `limit` (default 100, at most 1000) and `before` (cursor). Each item is the log line's own fields plus `seq`, `severity` (= `level`) and `source` (the event's first dotted part); `next_before` is the cursor for the next page, null on the last. A bad value answers 422. `EngineView::events` has an empty default, so engines without a log ring answer an empty list.
@@ -2618,3 +2629,7 @@ Status: accepted.
 ## D-147: the Properties dialog has the tabs of the Configuration window, read-only (2026-11-29)
 
 **Decision.** Double-click or Properties opens a tabbed, read-only dialog per node: channel (General, Write Optimizations, Advanced), device (General, Scan Mode, Timing, Auto-Demotion, Tag Generation, Redundancy), tag (General, Scaling), each with Diagnostics (D-145). Values come from the configuration read routes (D-144); a tab whose data the engine does not serve says so instead of showing an error. Write Optimizations, Tag Generation and Redundancy carry a one-line note until their features exist. No field is editable until the configuration write routes land.
+
+## D-148: the Quick Client opens in its own window from the Configuration window (2026-11-29)
+
+**Decision.** The Quick Client stays the page it is (`#/quick/<device>`: item, value, quality, source timestamp, age, update count; live over `/api/v1/ws` or REST polling, read-only). The Configuration window gets a toolbar button and a Tools item that open it, for the selected device, in its own window (`window.open`; a shell that blocks pop-ups opens it in the same window). Menu and toolbar `disabled` flags are always booleans: Alpine keeps the attribute when the value is `undefined`, which left a button disabled after its row was reused.
