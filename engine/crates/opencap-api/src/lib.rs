@@ -976,6 +976,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn channel_writes_need_admin_and_if_match_and_are_audited() {
+        let d = std::env::temp_dir().join(format!("opencap-api-writes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let send_body =
+            |method: &'static str, path: &'static str, token: &'static str, im: Option<String>, body: &'static str| {
+                let a = a.clone();
+                async move {
+                    let mut req = Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("Host", "127.0.0.1")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json");
+                    if let Some(im) = im {
+                        req = req.header("If-Match", im);
+                    }
+                    let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                    let st = resp.status();
+                    let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+                    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                    (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), etag)
+                }
+            };
+        let (_, status, _) = (StatusCode::OK, call(&a, "GET", "/api/v1/project/status", Some("view")).await.1, ());
+        let rev = status["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            send_body("POST", "/api/v1/channels", "view", Some(rev.clone()), r#"{"name":"B"}"#).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send_body("POST", "/api/v1/channels", "adm", None, r#"{"name":"B"}"#).await.0,
+            StatusCode::PRECONDITION_REQUIRED
+        );
+        assert_eq!(
+            send_body("POST", "/api/v1/channels", "adm", Some("old".into()), r#"{"name":"B"}"#).await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(
+            send_body("POST", "/api/v1/channels", "adm", Some(rev.clone()), "{").await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let (st, body, etag) = send_body("POST", "/api/v1/channels", "adm", Some(rev.clone()), r#"{"name":"B"}"#).await;
+        assert_eq!(st, StatusCode::CREATED, "{body}");
+        let rev2 = body["revision"].as_str().unwrap().to_string();
+        assert_eq!((body["files"][0].as_str(), etag), (Some("devices.json"), Some(format!("\"{rev2}\""))));
+        let (st, up, _) =
+            send_body("PATCH", "/api/v1/channels/B", "adm", Some(rev2.clone()), r#"{"enabled": false}"#).await;
+        assert_eq!((st, up["data"]["enabled"].clone()), (StatusCode::OK, json!(false)));
+        let rev3 = up["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            send_body("DELETE", "/api/v1/channels/Nope", "adm", Some(rev3.clone()), "").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(send_body("DELETE", "/api/v1/channels/B", "adm", Some(rev3), "").await.0, StatusCode::OK);
+        let (_, log) = (0, call(&a, "GET", "/api/v1/audit", Some("view")).await.1);
+        let actions: Vec<_> = log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["action"].as_str().unwrap(), e["who"].as_str().unwrap()))
+            .collect();
+        assert_eq!(actions, [("channel.delete", "ops"), ("channel.update", "ops"), ("channel.create", "ops")]);
+        let (_, revs) = (0, call(&a, "GET", "/api/v1/project/revisions", Some("view")).await.1);
+        assert_eq!(revs["revisions"].as_array().unwrap().len(), 3);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[tokio::test]
     async fn v1_values_carry_dtype_and_take_include_system() {
         let (a, _) = app();
         let p = "/api/v1/devices/Site 001/8 PUMP/values";
@@ -1188,8 +1266,7 @@ mod tests {
             .unwrap()
             .starts_with("attachment; filename=\"opencap-config-"));
         assert_eq!(call(&a, "GET", "/api/v1/audit", t).await.1["entries"], json!([]));
-        // writes are not ported: said plainly, and the guard still refuses a viewer first
-        assert_eq!(call(&a, "POST", "/api/v1/channels", t).await.0, StatusCode::NOT_IMPLEMENTED);
+        // the device writes are not ported: said plainly, and the guard still refuses a viewer first
         assert_eq!(call(&a, "PATCH", "/api/v1/devices/Site 001/PUMP2", t).await.0, StatusCode::NOT_IMPLEMENTED);
         assert_eq!(call(&a, "GET", "/api/v1/channels", None).await.0, StatusCode::UNAUTHORIZED);
         // without a config directory: 503, as Python's Unavailable

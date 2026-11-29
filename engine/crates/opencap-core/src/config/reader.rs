@@ -135,7 +135,7 @@ pub fn apply_query(mut items: Vec<Json>, query: &CollectionQuery, sort_fields: &
 }
 
 /// Python `model_dump(mode="json", exclude_none=True)`: no `null` keys, at any depth.
-fn without_nulls(v: Json) -> Json {
+pub(crate) fn without_nulls(v: Json) -> Json {
     match v {
         Json::Object(o) => {
             Json::Object(o.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, without_nulls(v))).collect())

@@ -349,3 +349,7 @@ table.grid code { background: none; padding: 0; }
 .kbd { color: var(--muted); font-size: 11px; }
 .ws-dropdown button:hover:not(:disabled) .kbd, .ws-ctx button:hover:not(:disabled) .kbd, .ws-dropdown button:focus-visible .kbd, .ws-ctx button:focus-visible .kbd { color: inherit; }
 .ws-status .hint { margin-left: auto; color: var(--text); }
+.ws-wdlg { width: min(460px, 94vw); }
+.ws-wdlg .stack { display: grid; gap: 8px; }
+.ws-wdlg input[type=text] { width: 100%; }
+.ws-dlg-foot button + button { margin-left: 6px; }
