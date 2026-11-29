@@ -750,7 +750,8 @@
         data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
-        events: [], eventsState: "loading", evMin: "info", hint: "", theme: "", paneFilter: "",
+        events: [], eventsState: "loading", evMin: "info", hint: "",
+        wr: { open: false, mode: "", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }, theme: "", paneFilter: "",
         init: function () {
           var self = this;
           this.theme = readPref(THEME_KEY) || "";
@@ -1223,15 +1224,76 @@
         },
         onGlobalKey: function (e) {
           if (e.key === "Escape") {
-            if (this.dlg.open) this.closeDlg(); else if (this.ctx.open) this.ctx = { open: false, kind: "", href: "" }; else this.menu = "";
+            if (this.wr.open) this.closeWr(); else if (this.dlg.open) this.closeDlg(); else if (this.ctx.open) this.ctx = { open: false, kind: "", href: "" }; else this.menu = "";
             return;
           }
           var tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
           var typing = tag === "input" || tag === "select" || tag === "textarea";
           if (e.key === "F5") { e.preventDefault(); this.refreshAll(); this.say(tr("ws.refreshed")); return; }
-          if (typing || this.dlg.open || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (typing || this.dlg.open || this.wr.open || e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.key === "F2" && this.hasProps()) { e.preventDefault(); this.openProps("general"); }
-          else if (e.key === "Delete" && this.hasProps()) { e.preventDefault(); this.say(tr("ws.needs_config_api")); }
+          else if (e.key === "Delete" && this.hasProps()) { e.preventDefault(); if (this.canDeleteHere()) this.openDelete(); else this.say(this.writeBlocked("delete")); }
+        },
+        // ---- channel changes (D-119 routes): New Channel, Delete, enable/disable. Admin token and a writable config.
+        channelEnabled: function (name) { var c = this.cfgChannels[name]; return !c || c.enabled !== false; },
+        canDeleteHere: function () { return this.canEdit() && this.sel.kind === "channel"; },
+        // why an item is off: the reason the config cannot be changed, or that devices and tags come later
+        writeBlocked: function (key) {
+          if (!this.canEdit()) return this.editBlockedText();
+          if (key === "delete" && this.sel.kind !== "channel") return tr("ws.needs_config_api");
+          return "";
+        },
+        openNewChannel: function () { this.wr = { open: true, mode: "new", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; this.focusWr(); },
+        openDelete: function () {
+          if (!this.canDeleteHere()) return;
+          var id = this.sel.id, ch = this.channelList().filter(function (c) { return c.name === id; })[0];
+          this.wr = { open: true, mode: "delete", name: id, enabled: true, busy: false, error: "", fieldError: "",
+                      info: tr("ws.delete_info", { name: id, n: ch ? ch.devices.length : 0 }) };
+          this.focusWr();
+        },
+        focusWr: function () { setTimeout(function () { var d = document.getElementById("ws-wdlg"); if (d) d.focus(); }, 0); },
+        closeWr: function () { this.wr = { open: false, mode: "", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; },
+        wrTitle: function () { return this.wr.mode === "delete" ? tr("ws.delete_channel") : tr("ws.new_channel"); },
+        wrOk: function () { return this.wr.mode === "delete" ? tr("ws.delete") : tr("ws.create"); },
+        wrIsNew: function () { return this.wr.mode === "new"; },
+        wrIsDelete: function () { return this.wr.mode === "delete"; },
+        wrDisabled: function () { return this.wr.busy || (this.wr.mode === "new" && !this.wr.name.trim()); },
+        // the message for a refused change: what the engine said, or that it does not serve the route
+        failText: function (e) {
+          if (e.status === 404 || e.status === 501) return tr("ws.write_unavailable");
+          if (e.status === 412 || e.status === 428) return tr("ws.write_stale");
+          if (e.status === 403) return tr("ws.write_forbidden");
+          var s = splitErrors(e, ["name"]);
+          return s.general.join(" ") || e.message;
+        },
+        submitWr: function () {
+          var self = this, w = this.wr, req;
+          if (this.wrDisabled()) return;
+          w.busy = true; w.error = ""; w.fieldError = "";
+          var rev = this.cfgRevision;
+          if (w.mode === "new") req = call("POST", "/api/v1/channels", { body: { name: w.name.trim(), enabled: !!w.enabled }, rev: rev });
+          else req = call("DELETE", "/api/v1/channels/" + enc(w.name), { rev: rev });
+          req.then(function () {
+            var mode = w.mode, name = w.name.trim();
+            self.closeWr(); changed(); self.refreshAll();
+            if (mode === "new") { self.say(tr("ws.channel_created", { name: name })); location.hash = "#/tree/ch/" + enc(name); }
+            else { self.say(tr("ws.channel_deleted", { name: name })); location.hash = "#/tree"; }
+          }).catch(function (e) {
+            var cur = self.wr;
+            cur.busy = false;
+            if (e.status === 422 && e.data && Array.isArray(e.data.detail)) {
+              var sp = splitErrors(e, ["name"]);
+              cur.fieldError = sp.fields.name || ""; cur.error = sp.general.join(" ");
+            } else cur.error = self.failText(e);
+            if (e.status === 412 || e.status === 428) self.refreshAll();
+          });
+        },
+        toggleChannel: function () {
+          var self = this, name = this.sel.id, to = !this.channelEnabled(name);
+          if (!this.canEdit() || this.sel.kind !== "channel") return;
+          call("PATCH", "/api/v1/channels/" + enc(name), { body: { enabled: to }, rev: this.cfgRevision }).then(function () {
+            changed(); self.refreshAll(); self.say(tr(to ? "ws.channel_enabled" : "ws.channel_disabled", { name: name }));
+          }).catch(function (e) { self.say(self.failText(e)); if (e.status === 412) self.refreshAll(); });
         },
         // a short message in the status bar
         say: function (text) {
@@ -1249,7 +1311,7 @@
         newItems: function (kind) {
           var wip = tr("ws.needs_config_api"), out = [];
           if (kind === "root" || kind === "channel" || kind === "device" || kind === "tag" || kind === "group") {
-            if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: true, title: wip });
+            if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") });
             if (kind === "channel") out.push({ key: "new_device", label: tr("ws.new_device"), disabled: true, title: wip });
             if (kind === "device" || kind === "tag" || kind === "group") out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: true, title: wip });
           }
@@ -1262,7 +1324,8 @@
           if (out.length) out.push({ key: "sep1", label: "", sep: true });
           if (node) {
             out.push({ key: "properties", label: tr("ws.properties"), shortcut: "F2" });
-            out.push({ key: "delete", label: tr("ws.delete"), disabled: true, title: wip, shortcut: "Del" });
+            out.push({ key: "delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete"), shortcut: "Del" });
+            if (kind === "channel") out.push({ key: "toggle_channel", label: tr(this.channelEnabled(this.sel.id) ? "ws.disable_channel" : "ws.enable_channel"), disabled: !this.canEdit(), title: this.writeBlocked("toggle_channel") });
             out.push({ key: "diagnostics", label: tr("ws.diagnostics") });
             out.push({ key: "sep2", label: "", sep: true });
           }
@@ -1283,7 +1346,7 @@
               { key: "new_project", label: tr("ws.new_project"), disabled: true, title: wip }] },
             { id: "edit", label: tr("ws.menu_edit"), items: all.concat([{ key: "sep", label: "", sep: true }],
               [{ key: "properties", label: tr("ws.properties"), disabled: !this.hasProps(), shortcut: "F2" },
-               { key: "delete", label: tr("ws.delete"), disabled: true, title: wip, shortcut: "Del" },
+               { key: "delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete"), shortcut: "Del" },
                { key: "diagnostics", label: tr("ws.diagnostics"), disabled: !this.hasProps() }]) },
             { id: "view", label: tr("ws.menu_view"), items: [
               { key: "expand_all", label: tr("ws.expand_all") },
@@ -1317,13 +1380,13 @@
         toolbarItems: function () {
           var wip = tr("ws.needs_config_api"), dis = !this.hasProps();
           return [
-            { key: "new_channel", icon: "ico-new-channel", label: tr("ws.new_channel"), disabled: true, title: wip },
+            { key: "new_channel", icon: "ico-new-channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") },
             { key: "new_device", icon: "ico-new-device", label: tr("ws.new_device"), disabled: true, title: wip },
             { key: "new_tag", icon: "ico-new-tag", label: tr("ws.new_tag"), disabled: true, title: wip },
             { key: "gap", icon: "", label: "", gap: true },
             { key: "properties", icon: "ico-props", label: tr("ws.properties"), disabled: dis, title: tr("ws.properties") },
             { key: "diagnostics", icon: "ico-diag", label: tr("ws.diagnostics"), disabled: dis, title: tr("ws.diagnostics") },
-            { key: "delete", icon: "ico-delete", label: tr("ws.delete"), disabled: true, title: wip },
+            { key: "delete", icon: "ico-delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete") },
             { key: "gap", icon: "", label: "", gap: true },
             { key: "refresh", icon: "ico-refresh", label: tr("ws.refresh"), title: tr("ws.refresh") },
             { key: "go", href: this.quickTarget(), icon: "ico-quick", label: tr("common.quick_client"), title: tr("common.quick_client") },
@@ -1355,6 +1418,9 @@
           else if (kind === "toggle_log") { this.logOpen = !this.logOpen; var self = this; setTimeout(function () { self.fit(); }, 0); }
           else if (kind === "toggle_theme") this.toggleTheme();
           else if (kind === "quick_window") this.openQuickWindow();
+          else if (kind === "new_channel") this.openNewChannel();
+          else if (kind === "delete") this.openDelete();
+          else if (kind === "toggle_channel") this.toggleChannel();
           else if (kind === "refresh") this.refreshAll();
           else if (kind === "reload") { var sh = Alpine.$data(document.body); if (sh && sh.reload) sh.reload(); }
         },
