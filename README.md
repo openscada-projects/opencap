@@ -598,6 +598,7 @@ JSON merge patch (`null` removes a key).
 | `GET /api/v1/audit[?action=…&who=…&target=…]` · `POST /api/v1/reload` | audit log · apply the config |
 | `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | change the channels (admin; `If-Match: <revision>` required: 428 without, 412 when stale). The change is validated as the engine would load it, written atomically (the old file stays as `devices.json.bak`) and audited. `PATCH` takes `enabled`; a rename, and a channel with map or override entries, answer 409 for now. Tag, map and override writes answer 501 |
 | `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch (RFC 7386) and delete a device; same rules as the channel writes. A change of name or channel (the id moves), and deleting a device with map or override entries, answer 409 for now |
+| `PUT /api/v1/map/defaults` · `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}` · `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}` · `PUT`, `DELETE /api/v1/overrides/channels/{channel}` | change `devices_map.yaml` and `overrides.yaml`; same rules (admin, `If-Match`, validation, `.bak`, audit). The YAML is rewritten without its comments: when the old file had some, the answer has `comments_lost`, a warning, and the audit line `detail.comments_lost`; the old text is in `<file>.bak`. `PATCH` on a missing entry is 404 |
 
 ```bash
 H="Authorization: Bearer $OPENCAP_TOKEN_ALICE"; API=http://127.0.0.1:8080/api/v1
