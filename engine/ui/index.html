@@ -206,7 +206,7 @@
         <table class="grid" id="ws-pane-events" x-show="isPane('events')">
           <thead><tr><th class="c-ico"></th><th x-text="t('ws.col_time')"></th><th x-text="t('ws.col_source')"></th><th x-text="t('ws.col_event')"></th></tr></thead>
           <tbody>
-            <template x-for="(ev, i) in events" :key="i">
+            <template x-for="(ev, i) in shownEvents()" :key="i">
               <tr><td class="c-ico"><span :class="sevClass(ev)" :title="sevText(ev)"></span></td><td class="nowrap" x-text="ev.ts"></td><td x-text="ev.source"></td><td x-text="ev.message"></td></tr>
             </template>
           </tbody>
@@ -216,12 +216,15 @@
   </div>
   <div class="ws-split h" role="separator" aria-orientation="horizontal" tabindex="0" x-show="logOpen" :aria-label="t('ws.resize_log')" @pointerdown="dragLog($event)" @keydown="splitLogKey($event)"></div>
   <div class="ws-log" id="ws-log" x-show="logOpen">
-    <div class="ws-log-head"><strong x-text="t('ws.event_log')"></strong><span class="muted small" x-text="eventNote()"></span></div>
+    <div class="ws-log-head"><strong x-text="t('ws.event_log')"></strong>
+      <select class="ws-sev" x-model="evMin" :aria-label="t('ws.sev_filter')">
+        <template x-for="c in sevChoices()" :key="c.key"><option :value="c.key" x-text="c.label"></option></template>
+      </select><span class="muted small" x-text="eventNote()"></span></div>
     <div class="ws-grid-wrap">
       <table class="grid" id="ws-events">
         <thead><tr><th class="c-ico"></th><th x-text="t('ws.col_time')"></th><th x-text="t('ws.col_source')"></th><th x-text="t('ws.col_event')"></th></tr></thead>
         <tbody>
-          <template x-for="(ev, i) in events" :key="i">
+          <template x-for="(ev, i) in shownEvents()" :key="i">
             <tr><td class="c-ico"><span :class="sevClass(ev)" :title="sevText(ev)"></span></td><td class="nowrap" x-text="ev.ts"></td><td x-text="ev.source"></td><td x-text="ev.message"></td></tr>
           </template>
         </tbody>

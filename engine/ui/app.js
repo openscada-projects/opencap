@@ -750,7 +750,7 @@
         data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
-        events: [], eventsState: "loading", theme: "", paneFilter: "",
+        events: [], eventsState: "loading", evMin: "info", theme: "", paneFilter: "",
         init: function () {
           var self = this;
           this.theme = readPref(THEME_KEY) || "";
@@ -1388,16 +1388,23 @@
               var lv = String(e.severity || e.level || e.min_level || "info").toLowerCase();
               return { ts: String(e.ts || e.time || e.timestamp || "").replace("T", " ").replace(/(\.\d{3})\d*/, "$1").replace(/Z$/, ""),
                        source: (e.source || e.component || "") + (e.device ? " " + e.device : ""),
-                       message: (e.message || e.event || e.msg || "") + (e.reason ? " (" + e.reason + ")" : ""),
+                       message: (e.message || e.event || e.msg || "") + (e.old !== undefined && e.new !== undefined ? ": " + e.old + " → " + e.new : "") + (e.reason ? " (" + e.reason + ")" : ""),
                        sev: lv === "error" || lv === "critical" || lv === "fatal" ? "error" : (lv === "warn" || lv === "warning" ? "warning" : "info") };
             });
             self.eventsState = "ok";
           }).catch(function (e) { self.events = []; self.eventsState = (e.status === 404 || e.status === 501) ? "missing" : "error"; });
         },
+        // the rows the panes show: at or above the chosen severity
+        shownEvents: function () {
+          var rank = { info: 0, warning: 1, error: 2 }, min = rank[this.evMin] || 0;
+          return this.events.filter(function (e) { return rank[e.sev] >= min; });
+        },
+        sevChoices: function () { return [{ key: "info", label: tr("ws.sev_all") }, { key: "warning", label: tr("ws.sev_warning_up") }, { key: "error", label: tr("ws.sev_error") }]; },
         eventNote: function () {
           if (this.eventsState === "missing") return tr("ws.events_missing");
           if (this.eventsState === "error") return tr("ws.events_error");
           if (this.eventsState === "ok" && !this.events.length) return tr("ws.events_none");
+          if (this.eventsState === "ok" && !this.shownEvents().length) return tr("ws.events_filtered");
           return "";
         },
         sevClass: function (e) { return "sev sev-" + e.sev; },
@@ -1451,7 +1458,7 @@
           if (k === "devices") return this.deviceRows().length;
           if (k === "tags") return this.tagTable().length;
           if (k === "sys") return this.sysRows().length;
-          if (k === "events") return this.events.length;
+          if (k === "events") return this.shownEvents().length;
           return 0;
         },
         paneCountText: function () { var k = this.paneKind(); return k === "aliases" || k === "advanced" ? "" : tr("ws.items_n", { n: this.paneCount() }); },

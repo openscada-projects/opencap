@@ -2606,3 +2606,7 @@ Status: accepted.
 **Not built yet.** Nothing writes today. Implementation waits until the design is confirmed and the config write routes (G7) and the audit log exist. The wording "read-only by design" in the README, the user guide, SECURITY.md and ADR-0018 item 4 now says "read-only today". The FFI guard tests and the UI wording test (`ui_strings.rs`) keep refusing write paths until the feature PRs change them on purpose.
 
 **Confirmed by the owner (2026-11-29).** Phase 1 only (option B: REST and UI writes with confirmation and the two-person rule, Modbus TCP and Logix first); 1-year audit retention; 8-hour maximum maintenance window; select-before-operate only for DNP3 and IEC 104.
+
+## D-147: the Event Log panes read GET /api/v1/events (2026-11-29)
+
+**Decision.** The bottom Event Log and the Event Log node of the project tree read `GET /api/v1/events?limit=200` (#294: `items[]` newest first with `timestamp`, `severity`, `source`, `event`, `device`, `reason`, and `old`/`new` on status changes), every 5 s, with a client-side severity filter (all, warnings and errors, errors). An engine without the route (404/501) still shows the empty state of D-144. Not done: `since`, `before` paging, source filter and live tail.
