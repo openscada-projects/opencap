@@ -1,6 +1,8 @@
 # 0008. Read-only toward PLCs until a write-safety RFC is approved
 
-- Status: Accepted
+- Status: Accepted, **amended 2026-11-29** (D-115): the owner decided that opencap will write to PLCs,
+  with every write stored for audit, and only as RFC 0002 designs it. Until that feature ships,
+  nothing writes. Everything in RFC 0002 §14 stays forbidden.
 - Date: 2026-11-17
 - Deciders: owner (hard rule), technical lead
 
