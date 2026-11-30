@@ -32,6 +32,10 @@ pub struct OpcUaNorth {
     cfg: OpcUaServerCfg,
     devices: Vec<Device>,
     users: Vec<(String, String)>,
+    /// A listener the caller has already bound: the server accepts on it instead of binding the endpoint's
+    /// port itself. A caller that picks a free port first and hands it over later (tests did) can lose it
+    /// to another socket in between.
+    listener: std::sync::Arc<std::sync::Mutex<Option<tokio::net::TcpListener>>>,
 }
 
 impl OpcUaNorth {
@@ -43,7 +47,14 @@ impl OpcUaNorth {
     ) -> Result<Self, String> {
         cfg.validate()?;
         let users = users_of(&cfg, env)?;
-        Ok(Self { cfg, devices, users })
+        Ok(Self { cfg, devices, users, listener: Default::default() })
+    }
+
+    /// Serve on `listener`, bound by the caller (port 0 included). The endpoint in the configuration must
+    /// still name the listener's port: it is what the server advertises to clients.
+    pub fn with_listener(self, listener: tokio::net::TcpListener) -> Self {
+        *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener);
+        self
     }
 
     /// The first user token ids offered on an endpoint.
@@ -187,7 +198,13 @@ impl NorthPlugin for OpcUaNorth {
             map.insert(dev.id.clone(), add_device(&nm, ns, &plan, &dev.channel, dev, &mut channels));
         }
 
-        let server_task = tokio::spawn(server.run());
+        let given = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut server_task = tokio::spawn(async move {
+            match given {
+                Some(listener) => server.run_with(listener).await,
+                None => server.run().await,
+            }
+        });
         let update = Duration::from_millis(u64::try_from(self.cfg.update_ms).unwrap_or(250).max(10));
         let subs = handle.subscriptions().clone();
         let mut pending: HashMap<NodeId, (DataTypeId, TagValue)> = HashMap::new();
@@ -222,6 +239,16 @@ impl NorthPlugin for OpcUaNorth {
         loop {
             tokio::select! {
                 _ = ctx.shutdown.cancelled() => break,
+                // the server ends only on shutdown; if it ends before, say why (a port already in use
+                // was only visible as a log line, and the plugin went on as if it served)
+                ended = &mut server_task => {
+                    token.cancel();
+                    return Err(NorthError::Other(match ended {
+                        Ok(Ok(())) => "opcua: the server stopped on its own".to_string(),
+                        Ok(Err(e)) => format!("opcua: the server stopped: {e}"),
+                        Err(e) => format!("opcua: the server task failed: {e}"),
+                    }));
+                }
                 _ = tick.tick() => flush(&mut pending),
                 _ = prune_tick.tick() => {
                     if let Some(dir) = &rejected_dir {
