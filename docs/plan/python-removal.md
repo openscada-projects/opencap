@@ -112,3 +112,12 @@ Group by what they prove, not by file:
 
 Not part of this list: anything that makes a new Python file. Python tests and scripts are not added to
 reach any of these steps.
+
+## 7. Progress
+
+| Step | State |
+|---|---|
+| 1. Rust test harness | **done** (D-154): `engine/crates/opencap-testkit` (config builder, engine process, Modbus slave with write-attempt counting, TCP cut proxy, MQTT test broker) and `opencap-engine/tests/harness_smoke.rs`. The per-family PLC servers (S7, MELSEC, FINS, AB, DF1 and a pty bridge) come with their suites in step 2. |
+| 2. Port the Python-driven suites | not started (the Modbus family is next: `test_rust_engine_rtu` and the Modbus parts of the acceptance suites) |
+| 3. Payload goldens, config compare | not started |
+| 4. Freeze `api/openapi.json` and `schema/*.json` | not started |

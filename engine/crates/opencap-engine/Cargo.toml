@@ -53,3 +53,6 @@ windows-service.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+opencap-testkit = { path = "../opencap-testkit" }
