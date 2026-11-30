@@ -21,6 +21,8 @@ mod runtime;
 #[cfg(unix)]
 mod sdnotify;
 mod support;
+#[cfg(any(windows, test))]
+mod svcdiag;
 mod systags;
 #[cfg(windows)]
 mod winsvc;

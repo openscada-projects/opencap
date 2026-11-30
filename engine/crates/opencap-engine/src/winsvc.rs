@@ -239,12 +239,65 @@ mod eventlog {
         Error,
     }
 
-    /// Creates the source (and writes an "installed" event); needs an elevated prompt.
+    /// Creates the source and writes an "installed" event; needs an elevated prompt. Installing again with the
+    /// source already registered is fine (the event is then best effort); when creating it fails, the error
+    /// carries the whole command output, whether the process is elevated and whether the source key exists.
     pub fn register() -> io::Result<()> {
-        write(Level::Info, &format!("{SERVICE_NAME} service installed"))
+        let text = format!("{SERVICE_NAME} service installed");
+        if source_exists() == Ok(true) {
+            if let Err(e) = write(Level::Info, &text) {
+                eprintln!("note: the event source {SERVICE_NAME} exists; the installed event was not written: {e}");
+            }
+            return Ok(());
+        }
+        write(Level::Info, &text).map_err(|e| {
+            let groups = capture(Command::new("whoami").arg("/groups"));
+            let key = source_exists();
+            io::Error::other(crate::svcdiag::register_failure(
+                &e.to_string(),
+                groups.as_deref().map_err(String::as_str),
+                key.as_ref().map(|b| *b).map_err(String::as_str),
+            ))
+        })
     }
 
+    /// Is the source's registry key there? `reg query` ends 1 when it is not (and says so), and anything else
+    /// it prints on a failure is returned as the error.
+    fn source_exists() -> Result<bool, String> {
+        let out = Command::new("reg")
+            .args(["query", KEY])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("reg query: {e}"))?;
+        if out.status.success() {
+            return Ok(true);
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        if out.status.code() == Some(1) && err.contains("unable to find") {
+            return Ok(false);
+        }
+        Err(crate::svcdiag::command_failure(
+            &format!("reg query {KEY}"),
+            out.status.code(),
+            &String::from_utf8_lossy(&out.stdout),
+            &err,
+        ))
+    }
+
+    fn capture(cmd: &mut Command) -> Result<String, String> {
+        let out = cmd.creation_flags(CREATE_NO_WINDOW).output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    /// Removes the source; not being there is not an error (uninstalling twice, or after a failed install).
     pub fn unregister() -> io::Result<()> {
+        if source_exists() == Ok(false) {
+            return Ok(());
+        }
         run(Command::new("reg").args(["delete", KEY, "/f"]))
     }
 
@@ -272,12 +325,23 @@ mod eventlog {
         ]))
     }
 
+    /// Run a command; a failure carries the command line, its exit code and both outputs.
     fn run(cmd: &mut Command) -> io::Result<()> {
         let out = cmd.creation_flags(CREATE_NO_WINDOW).output()?;
         if out.status.success() {
             Ok(())
         } else {
-            Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()))
+            let line = std::iter::once(cmd.get_program())
+                .chain(cmd.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            Err(io::Error::other(crate::svcdiag::command_failure(
+                &line,
+                out.status.code(),
+                &String::from_utf8_lossy(&out.stdout),
+                &String::from_utf8_lossy(&out.stderr),
+            )))
         }
     }
 }

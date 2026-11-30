@@ -26,6 +26,14 @@ Status: the core, Modbus TCP, both Allen-Bradley drivers, the serial drivers (DF
 RTU), Siemens S7, Mitsubishi MC, the OPC UA client driver and the OPC UA server for SCADA are
 done (S7, MC and OPC UA still need a check on real equipment). See [ROADMAP.md](ROADMAP.md).
 
+## Guides
+
+From the team behind [OpenEMST](https://openemst.com/open-source/):
+
+- [opencap as a KEPServerEX alternative](https://openemst.com/kepserverex-alternative/): what it does and what it doesn't
+- [Migrating a KEPServerEX project to MQTT](https://openemst.com/blogs/migrate-kepserverex-to-mqtt/)
+- [Modbus to MQTT: publish meter and PLC data](https://openemst.com/blogs/modbus-to-mqtt/)
+
 ## Contents
 
 - [Quick start](#quick-start)
