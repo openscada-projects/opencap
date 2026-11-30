@@ -1415,10 +1415,21 @@
           if (Object.keys(errs).length) return;
           vals.name = d.mode === "edit" ? d.f.name : String(d.f.name || "").trim() || "test";
           vals.channel = d.channel;
+          // the engine reads the device as a whole (POST /devices/test): its id, and the tags it would poll
+          vals.id = d.channel + "/" + vals.name;
+          vals.tags = d.mode === "edit" && d.orig && Array.isArray(d.orig.tags) ? d.orig.tags : [];
           d.test = tr("ws.testing"); d.testClass = "muted";
           call("POST", "/api/v1/devices/test", { body: vals }).then(function (r) {
             var cur = self.devDlg;
-            if (r && r.ok === false) { cur.test = tr("ws.test_failed", { error: r.error || r.message || "" }); cur.testClass = "error"; }
+            if (r && r.ok === false) {
+              var why = r.error || r.message || "";
+              if (!why && r.values) {            // the device answered but not every tag read: say how many and why
+                var by = {}; Object.keys(r.values).forEach(function (k) { var q = String((r.values[k] || {}).quality || ""); by[q] = (by[q] || 0) + 1; });
+                why = tr("ws.test_tags_bad", { good: r.good || 0, tags: r.tags || 0, detail: Object.keys(by).filter(function (q) { return q && q !== "good"; }).map(function (q) { return q + " " + by[q]; }).join(", ") });
+              }
+              cur.test = tr("ws.test_failed", { error: why }); cur.testClass = "error";
+            }
+            else if (r && r.tags === 0) { cur.test = tr("ws.test_no_tags"); cur.testClass = "muted"; }
             else {
               var ms = r && (r.ms !== undefined ? r.ms : r.latency_ms);
               cur.test = ms !== undefined && ms !== null ? tr("ws.test_ok_ms", { ms: Math.round(ms) }) : tr("ws.test_ok"); cur.testClass = "ok";

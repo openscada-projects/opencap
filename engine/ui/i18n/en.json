@@ -524,6 +524,8 @@
  "ws.tab_write_opt": "Write Optimizations",
  "ws.tag_scan_overrides": "Tags with their own scan rate",
  "ws.test_connection": "Test connection",
+ "ws.test_tags_bad": "{good} of {tags} tags could be read ({detail}).",
+ "ws.test_no_tags": "The configuration is valid. The device has no tags yet, so nothing was read: add a tag to test a read.",
  "ws.test_failed": "The connection failed: {error}",
  "ws.test_ok": "The connection works.",
  "ws.test_ok_ms": "The connection works ({ms} ms).",
