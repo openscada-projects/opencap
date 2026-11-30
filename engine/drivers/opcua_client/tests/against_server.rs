@@ -16,10 +16,6 @@ use opencap_driver_opcua_client::{plan_tags, OpcUaClientDriver, OpcUaParams};
 use opencap_north::plugin::{DeviceStatusReader, NorthContext, NorthPlugin};
 use opencap_north_opcua::OpcUaNorth;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn scratch(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!(
         "opencap-uaclient-{tag}-{}-{}",
@@ -33,10 +29,19 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 struct Server {
     port: u16,
     shutdown: CancellationToken,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<Result<(), String>>,
 }
 
-async fn serve(port: u16, edit: impl FnOnce(&mut OpcUaServerCfg), env: &dyn Fn(&str) -> Option<String>) -> Server {
+/// Start a server on `listener`, which the test bound itself: no other socket can have the port, and a
+/// client that connects at once waits in the listener's queue until the server accepts. (The earlier
+/// helper took `free_port()` and let the server bind it later; on Windows another test's socket could get
+/// the port in between, the server then never listened, and the 5 s readiness loop ended without saying so.)
+async fn start(
+    listener: tokio::net::TcpListener,
+    edit: &dyn Fn(&mut OpcUaServerCfg),
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Server {
+    let port = listener.local_addr().unwrap().port();
     let tags = vec![
         Tag::new("Pv", "40001", DType::Float64),
         Tag::new("G1.Count", "40002", DType::Uint16),
@@ -66,25 +71,38 @@ async fn serve(port: u16, edit: impl FnOnce(&mut OpcUaServerCfg), env: &dyn Fn(&
         ..OpcUaServerCfg::default()
     };
     edit(&mut cfg);
-    let north = OpcUaNorth::new(cfg, vec![dev], env).unwrap();
+    let north = OpcUaNorth::new(cfg, vec![dev], env).unwrap().with_listener(listener);
     let status = DeviceStatusReader::new(|_| Some(HealthStatus { state: State::Ok, last_good: None, errors: 0 }));
     let mut ctx = NorthContext::new("opcua", store.reader(), status);
     let shutdown = CancellationToken::new();
     ctx.shutdown = shutdown.clone();
     let task = tokio::spawn(async move {
         let _keep = writer;
-        if let Err(e) = Box::new(north).run(ctx).await {
-            panic!("server: {e}");
-        }
+        Box::new(north).run(ctx).await.map_err(|e| e.to_string())
     });
-    for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
     tokio::time::sleep(Duration::from_millis(300)).await; // initial value sync
+    assert!(!task.is_finished(), "the server ended at start-up: {:?}", task.await);
     Server { port, shutdown, task }
+}
+
+/// A server on a port the OS gave to a listener that stays bound.
+async fn serve(edit: &dyn Fn(&mut OpcUaServerCfg), env: &dyn Fn(&str) -> Option<String>) -> Server {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    start(listener, edit, env).await
+}
+
+/// A server on `port` again, after the test stopped the one that had it (a returning server). The bind is
+/// retried while the port is still being released; nothing else is retried.
+async fn serve_again(port: u16, edit: &dyn Fn(&mut OpcUaServerCfg), env: &dyn Fn(&str) -> Option<String>) -> Server {
+    let mut last = None;
+    for _ in 0..50 {
+        match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => return start(listener, edit, env).await,
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("port {port} did not come free again: {last:?}");
 }
 
 impl Server {
@@ -130,7 +148,7 @@ async fn read_all(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_values_statuses_and_a_missing_node() {
-    let s = serve(free_port(), |_| {}, &|_| None).await;
+    let s = serve(&|_| {}, &|_| None).await;
     let t = tags();
     let mut d = OpcUaClientDriver::new(&client_device(s.port, t.clone())).unwrap();
     d.connect().await.unwrap();
@@ -177,8 +195,7 @@ async fn users_come_from_environment_variables_and_a_wrong_password_is_refused()
         _ => None,
     };
     let s = serve(
-        free_port(),
-        |c| {
+        &|c| {
             c.anonymous = false;
             c.username_env = Some("SRV_U".into());
             c.password_env = Some("SRV_P".into());
@@ -201,7 +218,12 @@ async fn users_come_from_environment_variables_and_a_wrong_password_is_refused()
         _ => None,
     });
     let mut d = OpcUaClientDriver::with_env(&dev, bad).unwrap();
-    assert!(matches!(d.connect().await, Err(DriverError::ConnectionLost(_))));
+    let refused = d.connect().await.unwrap_err();
+    assert!(matches!(refused, DriverError::ConnectionLost(_)), "{refused:?}");
+    assert!(
+        !refused.to_string().contains("ConnectionRefused"),
+        "the server must answer and refuse the password, not be unreachable: {refused}"
+    );
     assert!(!d.connected());
     let mut d = OpcUaClientDriver::with_env(&dev, good).unwrap();
     d.connect().await.unwrap();
@@ -215,8 +237,8 @@ async fn users_come_from_environment_variables_and_a_wrong_password_is_refused()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_server_is_connection_lost_and_a_returning_one_reconnects() {
-    let port = free_port();
-    let s = serve(port, |_| {}, &|_| None).await;
+    let s = serve(&|_| {}, &|_| None).await;
+    let port = s.port;
     let t = tags();
     let mut d = OpcUaClientDriver::new(&client_device(port, t.clone())).unwrap();
     d.connect().await.unwrap();
@@ -236,7 +258,7 @@ async fn a_lost_server_is_connection_lost_and_a_returning_one_reconnects() {
     assert!(matches!(err, DriverError::ConnectionLost(_) | DriverError::Comm(_)), "{err:?}");
     d.close().await;
     assert!(d.connect().await.is_err(), "no server: connect must fail");
-    let s = serve(port, |_| {}, &|_| None).await;
+    let s = serve_again(port, &|_| {}, &|_| None).await;
     d.connect().await.unwrap();
     assert_eq!(read_all(&mut d, &t).await.unwrap()["pv"].value, Some(Value::Float(12.5)));
     s.stop().await;
