@@ -1,4 +1,9 @@
-<!-- This page includes docs/driver_params.md at build time (#9): edit that file, not this page. -->
-# Allen-Bradley PCCC (`ab_pccc`): SLC, MicroLogix, PLC-5
+# Allen-Bradley PCCC (SLC 500, MicroLogix, PLC-5)
 
-{% include-markdown "../../driver_params.md" start="## ab_pccc  (SLC / MicroLogix / PLC-5 data-table addresses via pycomm3 `SLCDriver`)" end="## s7" heading-offset=-1 %}
+| key | type | default | Notes (KEPServerEX source) |
+|---|---|---|---|
+| `path` | str \| null | null | CIP route after the IP, if any |
+| `max_elements` | int | 100 | — (elements per file-block read) |
+| `max_gap` | int | 4 | — (unused elements allowed between merged tags) |
+| `request_size` | int | 232 | `controllogix_ethernet.DEVICE_REQUEST_SIZE` (max data bytes per read; clamped to 255, the PCCC 1-byte limit) |
+| `file_check` | bool | true | — (read the PLC's file directory once and reject blocks for missing/short files before sending) |
