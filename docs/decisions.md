@@ -2657,6 +2657,16 @@ Status: accepted.
 
 **Decision.** The Configuration window answers F5 (refresh), F2 (Properties) and Del (disabled, with a status-bar note until the write routes land) when focus is not in a text field; context menus list only what fits the node (New Device on a channel, New Tag on a device, Quick Client on a device or tag, Refresh everywhere) with shortcut hints; panes say why they are empty (no devices, no tags, no match for the filter); the status bar adds channel and tag counts; the window height follows the layout (a resize observer), so banners that appear late no longer push the status bar off screen. Theme choice (light, dark, or the OS) is kept in the browser.
 
+## D-161: `GET /api/v1/project/validate` and `POST /api/v1/devices/test` (G7, #140)
+
+**Decision.** `GET /api/v1/project/validate[?site=&verbose=true]` (viewer) answers the `opencap check` numbers as JSON, in the shape of the Python engine's `plan_report`: per channel and device the enabled tags, bad-config tags, rate groups, blocks, wire requests, estimated cycle and load (at `check.est_rtt_ms`), per channel the totals and an overload flag, the driver counts and the config warnings; `verbose` adds each device's block plan and invalid tags. A config that does not load, or an unknown `site`, answers 200 with `{"ok": false, "error", "errors"}`. `POST /api/v1/devices/test` (admin, like every POST) takes a device in the `devices.json` shape, plans it, connects and reads it once in a throw-away worker, at most four times its `timeout_ms` (2 to 30 s), and answers what it saw: `ok`, `stage` (`plan` or `read`), the values with quality, `elapsed_ms`, or the error. An unreachable host is a report with `ok: false`, not an HTTP error; a body that is not a device is a 422. Both go through `EngineView` hooks (`validate`, `test_device`); the test is read-only toward the PLC (ADR-0008), is not written to the audit log (it changes nothing) and logs `device.test_requested` with the caller.
+
+**Why.** The editor's Check button and the device wizard's Test connection need these before anything is written.
+
+**Not done.** A test that picks up the device's override or the project's defaults (the body is taken as it stands); testing a tag address on its own; the driver list route.
+
+**Rejected.** A test that stores the device first (a failed test would leave a half-made device).
+
 ## D-162: the read-only guard tests name RFC 0002 and wait for the `writes` feature (D-115)
 
 **Decision.** No behaviour changes and no write is enabled. The guard tests keep failing on any write wording or write call: `ui_strings` (`the_ui_never_offers_a_plc_write`) and the libplctag FFI guard (`opencap-plctag-sys/tests/read_only.rs`) now say in their comments that ADR-0008 was amended by D-115, that writes will exist only behind a separate `writes` cargo feature (RFC 0002 §10), and what they will need then: the UI's write strings move under one `writes.` key prefix and the test skips exactly those keys; the write functions live in one module compiled with the feature, the FFI test skips that module, and a build without the feature must pass both unchanged (§12). New: `opencap-core/tests/no_write_in_driver_trait.rs` fails if the `Driver` trait gains a method that looks like a write, or if a `Writer` trait or a `writes` feature appears in the core before it is built on purpose.
