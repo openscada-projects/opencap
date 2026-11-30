@@ -18,10 +18,6 @@ use opencap_core::value::{now_utc, Quality, TagValue, Value};
 use opencap_north::plugin::{DeviceStatusReader, NorthContext, NorthPlugin};
 use opencap_north_opcua::OpcUaNorth;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn device() -> Device {
     let tags = vec![
         Tag::new("Pv", "40001", DType::Float64),
@@ -45,7 +41,9 @@ async fn rig(cfg_edit: impl FnOnce(&mut OpcUaServerCfg)) -> Rig {
 }
 
 async fn rig_env(cfg_edit: impl FnOnce(&mut OpcUaServerCfg), env: &dyn Fn(&str) -> Option<String>) -> Rig {
-    let port = free_port();
+    // bound here and handed to the server: a port picked first and bound later can be lost in between
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     let dev = device();
     let store = Arc::new(TagStore::with_options(64, None));
     let writer = store.register(&dev);
@@ -68,7 +66,7 @@ async fn rig_env(cfg_edit: impl FnOnce(&mut OpcUaServerCfg), env: &dyn Fn(&str) 
         ..OpcUaServerCfg::default()
     };
     cfg_edit(&mut cfg);
-    let north = OpcUaNorth::new(cfg, vec![dev], env).unwrap();
+    let north = OpcUaNorth::new(cfg, vec![dev], env).unwrap().with_listener(listener);
     let status = DeviceStatusReader::new(|_| Some(HealthStatus { state: State::Ok, last_good: None, errors: 0 }));
     let mut ctx = NorthContext::new("opcua", store.reader(), status);
     let shutdown = CancellationToken::new();
@@ -78,13 +76,6 @@ async fn rig_env(cfg_edit: impl FnOnce(&mut OpcUaServerCfg), env: &dyn Fn(&str) 
             panic!("plugin: {e}")
         }
     });
-    // wait for the port
-    for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
     Rig { port, writer, shutdown, task }
 }
 
@@ -222,6 +213,32 @@ async fn call_and_history_update_are_refused() {
     assert!(hist.map(|r| r.iter().all(|x| x.status_code.is_bad())).unwrap_or(true), "HistoryUpdate must be refused");
     r.shutdown.cancel();
     let _ = r.task.await;
+}
+
+/// A server that cannot bind (the port is taken) used to leave the plugin running as if it served, with
+/// the reason only in the log: tests and the engine saw "connection refused" much later. Now `run` ends
+/// with the reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_cannot_bind_ends_the_plugin_with_the_reason() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let dev = device();
+    let store = Arc::new(TagStore::with_options(64, None));
+    let _writer = store.register(&dev);
+    let cfg = OpcUaServerCfg {
+        enabled: true,
+        endpoint: format!("opc.tcp://127.0.0.1:{port}/opencap"),
+        anonymous: true,
+        pki_dir: Some(scratch_dir("taken").to_string_lossy().to_string()),
+        ..OpcUaServerCfg::default()
+    };
+    let north = OpcUaNorth::new(cfg, vec![dev], &|_| None).unwrap();
+    let status = DeviceStatusReader::new(|_| Some(HealthStatus { state: State::Ok, last_good: None, errors: 0 }));
+    let ctx = NorthContext::new("opcua", store.reader(), status);
+    let ended = tokio::time::timeout(Duration::from_secs(10), Box::new(north).run(ctx)).await;
+    let err = ended.expect("the plugin must end, not run on without a listener").expect_err("with an error");
+    assert!(err.to_string().contains("server stopped"), "{err}");
+    drop(taken);
 }
 
 fn scratch_dir(tag: &str) -> std::path::PathBuf {

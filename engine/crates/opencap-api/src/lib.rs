@@ -85,6 +85,15 @@ pub trait EngineView: Send + Sync + 'static {
     fn config_status(&self) -> Value {
         json!({"available": false, "pending_reload": false})
     }
+    /// `GET /api/v1/project/validate`: the `check` report of the config on disk. `None` = not offered.
+    fn validate(&self, _site: Option<&str>, _verbose: bool) -> Option<Value> {
+        None
+    }
+    /// `POST /api/v1/devices/test`: connect with a device config that is not in the project and read
+    /// it once (never writes). `Err` carries the message of a refusal (400/422).
+    async fn test_device(&self, _device: Value) -> Result<Value, String> {
+        Err("testing a device is not offered by this engine".into())
+    }
     /// `GET /api/v1/events` (G6): the engine's recent log lines, newest first.
     fn events(&self, _query: &opencap_core::eventlog::EventQuery) -> Value {
         json!({"items": [], "next_before": null})
@@ -550,6 +559,32 @@ async fn v1_events(State(st): St, Query(q): Query<HashMap<String, String>>) -> R
     Json(st.view.events(&query)).into_response()
 }
 
+/// `GET /api/v1/project/validate?site=&verbose=` (viewer): `opencap check` as JSON.
+async fn v1_validate(State(st): St, Query(q): Query<HashMap<String, String>>) -> Response {
+    let verbose = matches!(q.get("verbose").map(String::as_str), Some("true" | "1"));
+    let site = q.get("site").filter(|s| !s.is_empty()).map(String::as_str);
+    match st.view.validate(site, verbose) {
+        Some(report) => Json(report).into_response(),
+        None => config_api::not_yet(),
+    }
+}
+
+/// `POST /api/v1/devices/test` (admin): a device config in the body, read once, nothing stored.
+async fn v1_device_test(State(st): St, caller: Option<axum::Extension<Caller>>, body: axum::body::Bytes) -> Response {
+    let device: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, format!("invalid JSON: {e}")),
+    };
+    let who = caller.map_or_else(|| UNKNOWN_WHO.to_string(), |axum::Extension(c)| c.who);
+    tracing::info!(who = %who, "device.test_requested");
+    match st.view.test_device(device).await {
+        Ok(report) => Json(report).into_response(),
+        Err(message) => detail(StatusCode::UNPROCESSABLE_ENTITY, message),
+    }
+}
+
+const UNKNOWN_WHO: &str = "unknown";
+
 async fn v1_pending(State(st): St) -> Response {
     Json(st.view.config_status()).into_response()
 }
@@ -750,6 +785,8 @@ fn build(
         .route("/api/v1/status", get(v1_status))
         .route("/api/v1/project/pending", get(v1_pending))
         .route("/api/v1/events", get(v1_events))
+        .route("/api/v1/project/validate", get(v1_validate))
+        .route("/api/v1/devices/test", post(v1_device_test))
         .route(
             "/api/v1/devices/{*path}",
             get(v1_device_get)
@@ -898,6 +935,15 @@ mod tests {
                 );
             }
             ring.query(q)
+        }
+        fn validate(&self, site: Option<&str>, verbose: bool) -> Option<Value> {
+            Some(json!({"ok": site.is_none(), "site": site, "verbose": verbose}))
+        }
+        async fn test_device(&self, device: Value) -> Result<Value, String> {
+            if device["driver"] == "bad" {
+                return Err("device: unknown driver".into());
+            }
+            Ok(json!({"ok": true, "echo": device["host"]}))
         }
         fn device_plan(&self, id: &str) -> Option<Value> {
             (id == DEV).then(|| json!({"id": id, "blocks": 1, "block_plan": []}))
@@ -1072,6 +1118,44 @@ mod tests {
         // the legacy route is unchanged
         let (_, v) = call(&a, "GET", "/devices/Site 001/8 PUMP/values", Some("s3cret")).await;
         assert!(v["FLOW_1"].get("dtype").is_none());
+    }
+
+    #[tokio::test]
+    async fn validate_is_a_read_and_the_device_test_needs_admin() {
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router(Arc::new(FakePoller::default()), auth);
+        let (st, v) = call(&a, "GET", "/api/v1/project/validate?verbose=true", Some("view")).await;
+        assert_eq!((st, v["ok"].clone(), v["verbose"].clone()), (StatusCode::OK, json!(true), json!(true)));
+        let (_, v) = call(&a, "GET", "/api/v1/project/validate?site=A", Some("view")).await;
+        assert_eq!((v["ok"].clone(), v["site"].clone()), (json!(false), json!("A")));
+        assert_eq!(call(&a, "GET", "/api/v1/project/validate", None).await.0, StatusCode::UNAUTHORIZED);
+        let post = |token: &'static str, body: &'static str| {
+            let a = a.clone();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/devices/test")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = a.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        assert_eq!(post("view", r#"{"host":"192.0.2.1"}"#).await.0, StatusCode::FORBIDDEN);
+        let (st, v) = post("adm", r#"{"host":"192.0.2.1","driver":"modbus_tcp"}"#).await;
+        assert_eq!((st, v["echo"].clone()), (StatusCode::OK, json!("192.0.2.1")));
+        assert_eq!(post("adm", "{").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        let (st, v) = post("adm", r#"{"driver":"bad"}"#).await;
+        assert_eq!((st, v["detail"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("device: unknown driver")));
     }
 
     #[tokio::test]
