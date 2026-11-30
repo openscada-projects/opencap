@@ -35,8 +35,11 @@ async fn the_engine_polls_a_simulator_and_publishes_to_the_broker() {
     assert!(!engine.tap().is_empty(), "the publish tap saw what the publisher handed to the link");
     assert!(!engine.log_events("device.ok").is_empty(), "{}", engine.log_tail(20));
 
-    let status = engine.stop(Duration::from_secs(15)).await.expect("a clean stop");
-    assert!(status.success(), "{status}");
+    let status = engine.stop(Duration::from_secs(15)).await.expect("it stops");
+    // SIGTERM is a clean shutdown (exit 0); Windows has no SIGTERM, so there it is terminated
+    if cfg!(unix) {
+        assert!(status.success(), "{status}");
+    }
 }
 
 #[tokio::test]

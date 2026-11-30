@@ -224,7 +224,8 @@ impl Engine {
         Ok((out.status.code().unwrap_or(-1), text))
     }
 
-    /// Stop with SIGTERM (a clean shutdown); kills it and fails when it takes longer than `timeout`.
+    /// Stop with SIGTERM (a clean shutdown, exit 0); kills it and fails when it takes longer than `timeout`.
+    /// Windows has no SIGTERM: there the process is terminated and its exit code is not 0.
     pub async fn stop(&mut self, timeout: Duration) -> Result<ExitStatus, String> {
         let Some(mut child) = self.child.take() else {
             return Err("the engine is not running".into());
