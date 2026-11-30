@@ -64,6 +64,14 @@ and try it with `./opencap-engine read "<channel>/<device>" --config <dir>` befo
 [user guide](https://openscada-projects.github.io/opencap/user-guide/) walks through it; running as a service (systemd,
 Windows service, Docker) is in [Install and run](https://openscada-projects.github.io/opencap/install/).
 
+## Guides
+
+From the team behind [OpenEMST](https://openemst.com/open-source/):
+
+- [opencap as a KEPServerEX alternative](https://openemst.com/kepserverex-alternative/): what it does and what it doesn't
+- [Migrating a KEPServerEX project to MQTT](https://openemst.com/blogs/migrate-kepserverex-to-mqtt/)
+- [Modbus to MQTT: publish meter and PLC data](https://openemst.com/blogs/modbus-to-mqtt/)
+
 ## Roadmap
 
 Planned, in no fixed order:
