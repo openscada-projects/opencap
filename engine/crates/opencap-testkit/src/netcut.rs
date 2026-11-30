@@ -17,6 +17,18 @@ pub struct NetCut {
     corrupted: Arc<AtomicU32>,
 }
 
+/// Use one unit of the budget, if any is left (a loop on compare_exchange: `fetch_update` is being renamed).
+fn take_one(budget: &AtomicU32) -> bool {
+    let mut cur = budget.load(Ordering::SeqCst);
+    while cur > 0 {
+        match budget.compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(now) => cur = now,
+        }
+    }
+    false
+}
+
 /// Copy `from` to `to`; with `noise`, flip the last byte of the next chunks while the budget lasts.
 async fn pipe(
     mut from: impl AsyncRead + Unpin,
@@ -30,7 +42,7 @@ async fn pipe(
             return;
         }
         if let Some((budget, done)) = &noise {
-            if budget.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| b.checked_sub(1)).is_ok() {
+            if take_one(budget) {
                 buf[n - 1] ^= 0xFF;
                 done.fetch_add(1, Ordering::SeqCst);
             }
