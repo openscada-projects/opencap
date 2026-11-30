@@ -12,8 +12,9 @@ audit log, the kill switch. Everything is off by default.
 1. **Roles.** RFC 0002 §4 names `operator` and `engineer` from RFC 0005, which does not exist. Today a token is
    `viewer` or `admin`. Proposal: add one role, `operator` (may use the write routes on granted tags, nothing
    else), keep `admin` for everything else including grants and the maintenance window (so `engineer` is
-   `admin` in phase 1). A principal is its **token name**; two-person needs two tokens with different names
-   (a second token with the same name is already refused at start-up, D-079). Whoever holds `admin` can write
+   `admin` in phase 1). A principal is its **token name**; two-person needs two tokens with different names.
+   The start-up check refuses two tokens with the same *secret* today; phase 1 adds the same refusal for the
+   same *name*, so one identity cannot approve its own request with a second token. Whoever holds `admin` can write
    too if a tag lists `admin` in `roles`; nothing writes by default.
 2. **Where grants live.** RFC §4 puts `write` blocks and device `writes` in project v2 (`project.json`).
    The configuration API cannot change a v2 project yet (D-119). Proposal: in phase 1, grants are edited **in
