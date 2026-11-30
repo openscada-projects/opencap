@@ -343,7 +343,7 @@ Every key is optional; a missing file means all defaults. The annotated template
 | `saf.max_bytes` | 2 GiB | cap on queued topic + payload bytes; the oldest messages are dropped first |
 | `api.bind` / `port` | `127.0.0.1` / `8080` | admin API; bind to localhost or a VPN address only |
 | `api.token_env` | `OPENCAP_API_TOKEN` | **name** of the env var holding the bearer token |
-| `api.tokens` | `[]` | named tokens `{name, role: viewer\|admin, token_env}` ([Web UI and configuration API](#web-ui-and-configuration-api)) |
+| `api.tokens` | `[]` | named tokens `{name, role: viewer\|operator\|admin, token_env}`; a name may be used once ([Web UI and configuration API](#web-ui-and-configuration-api)) |
 | `api.audit_log` | `data/audit.jsonl` | audit log of config changes (JSON lines) |
 | `api.cors_origins` | `[]` | other web origins allowed to call the API (desktop app) |
 | `payload.float_decimals` | `4` | floats rounded to this many decimal places |

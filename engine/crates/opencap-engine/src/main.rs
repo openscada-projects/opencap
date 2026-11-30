@@ -270,6 +270,7 @@ async fn cmd_run(
             role: match t.role {
                 opencap_core::config::Role::Admin => opencap_api::Role::Admin,
                 opencap_core::config::Role::Viewer => opencap_api::Role::Viewer,
+                opencap_core::config::Role::Operator => opencap_api::Role::Operator,
             },
             token_env: t.token_env.clone(),
         })

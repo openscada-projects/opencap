@@ -2688,3 +2688,9 @@ Status: accepted.
 **Checked against a real engine** (copy of `config-sim`, admin token; `whoami.config_writable` forced true in a local build, as in D-152): create, edit (host, scan rate, params), a 412 from a concurrent change and its retry, an unknown driver (422 under the form), a bad number (client side), delete, and the audit lines `device.create`, `device.update`, `device.delete` as `ops admin · ui`.
 
 **Also.** A `dv` method of the tree view (diagnostic values) was shadowed by the first name of this dialog's state; the state is `devDlg`.
+
+## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
+
+**Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
+
+**Not done.** `schema/poller.schema.json` still lists `viewer` and `admin`: it is generated from the Python models and its drift test would fail on a hand edit; it gains `operator` when the Python models are removed. No route yet checks the operator role (no write route exists); a role per tag is part of the grants schema (step 3).
