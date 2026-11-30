@@ -201,8 +201,23 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,all]"          # the test broker needs aiomqtt/amqtt (north), the simulator pymodbus
+      - name: Who the service smoke test runs as, and the event source it will create
+        # for the intermittent "register the event log source: ERROR: Access is denied." of `service install`:
+        # the integrity level of this session, and whether the source key is already there
+        working-directory: .
+        run: |
+          whoami /groups
+          reg query "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\opencap-engine"
+          exit 0
       - name: Service smoke test (install, start, /health, stop, exit 0, uninstall)
         working-directory: .
         run: |
           cargo build --locked --release -p opencap-engine --manifest-path engine/Cargo.toml
           python deploy/windows/engine_service_smoke.py --engine engine/target/release/opencap-engine.exe
+      - name: Event source and service state after a failed smoke test
+        if: failure()
+        working-directory: .
+        run: |
+          reg query "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\opencap-engine"
+          sc query opencap-engine
+          exit 0
