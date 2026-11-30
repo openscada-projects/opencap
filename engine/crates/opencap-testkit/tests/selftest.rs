@@ -237,3 +237,73 @@ fn config_builder_writes_a_loadable_directory() {
     drop(cfg);
     assert!(!root.exists(), "the temp dir goes with the config");
 }
+
+fn crc(data: &[u8]) -> [u8; 2] {
+    let mut c = 0xFFFFu16;
+    for b in data {
+        c ^= u16::from(*b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xA001 } else { c >> 1 };
+        }
+    }
+    c.to_le_bytes()
+}
+
+/// An RTU request (unit, PDU, CRC); the answer's bytes read until `n`, or `None` after 300 ms of silence.
+async fn rtu(sock: &mut TcpStream, unit: u8, pdu: &[u8], n: usize, corrupt_crc: bool) -> Option<Vec<u8>> {
+    let mut req = vec![unit];
+    req.extend_from_slice(pdu);
+    let mut c = crc(&req);
+    if corrupt_crc {
+        c[1] ^= 0xFF;
+    }
+    req.extend_from_slice(&c);
+    sock.write_all(&req).await.unwrap();
+    let mut out = vec![0u8; n];
+    match tokio::time::timeout(Duration::from_millis(300), sock.read_exact(&mut out)).await {
+        Ok(Ok(_)) => Some(out),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn rtu_slave_frames_with_crc_answers_only_its_units_and_counts_writes() {
+    let slave = ModbusSlave::start_rtu().await;
+    slave.set_holding(7, 0, &[0x1234, 0x0005]);
+    slave.add_unit(0);
+    let mut sock = TcpStream::connect(("127.0.0.1", slave.port())).await.unwrap();
+
+    let ok = rtu(&mut sock, 7, &[3, 0, 0, 0, 2], 9, false).await.expect("an answer");
+    assert_eq!(&ok[..7], [7, 3, 4, 0x12, 0x34, 0, 5]);
+    assert_eq!(ok[7..], crc(&ok[..7]), "the answer carries a valid CRC");
+    assert_eq!(rtu(&mut sock, 9, &[3, 0, 0, 0, 1], 7, false).await, None, "a unit nobody has: silence");
+    assert_eq!(rtu(&mut sock, 7, &[3, 0, 0, 0, 2], 9, true).await, None, "a wrong CRC is ignored");
+    slave.set_exception(Some(2));
+    let ex = rtu(&mut sock, 7, &[3, 0, 0, 0, 1], 5, false).await.expect("an exception answer");
+    assert_eq!(&ex[..3], [7, 0x83, 2]);
+    slave.set_exception(None);
+    assert!(rtu(&mut sock, 0, &[4, 0, 0, 0, 1], 7, false).await.is_some(), "an added unit answers");
+
+    let w = rtu(&mut sock, 7, &[16, 0, 0, 0, 1, 2, 0, 9], 5, false).await.expect("a refusal");
+    assert_eq!(&w[..3], [7, 0x90, 1]);
+    assert_eq!(slave.write_attempts(), 1);
+    assert_eq!(rtu(&mut sock, 7, &[3, 0, 0, 0, 1], 7, false).await.map(|r| r[4]), Some(0x34), "nothing was written");
+}
+
+#[tokio::test]
+async fn netcut_corrupts_the_last_byte_of_replies_on_demand() {
+    let slave = ModbusSlave::start_rtu().await;
+    slave.set_holding(1, 0, &[0x0102]);
+    let line = NetCut::start(slave.port()).await;
+    let mut sock = TcpStream::connect(("127.0.0.1", line.port())).await.unwrap();
+
+    let good = rtu(&mut sock, 1, &[3, 0, 0, 0, 1], 7, false).await.expect("a reply");
+    assert_eq!(good[5..], crc(&good[..5]));
+    line.corrupt_next(1);
+    let bad = rtu(&mut sock, 1, &[3, 0, 0, 0, 1], 7, false).await.expect("a reply, damaged");
+    assert_ne!(bad[5..], crc(&bad[..5]), "the CRC no longer matches");
+    assert_eq!(line.corrupted(), 1);
+    let again = rtu(&mut sock, 1, &[3, 0, 0, 0, 1], 7, false).await.expect("a clean reply again");
+    assert_eq!(again[5..], crc(&again[..5]));
+    assert_eq!(line.corrupted(), 1);
+}

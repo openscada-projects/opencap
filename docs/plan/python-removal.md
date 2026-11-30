@@ -118,6 +118,6 @@ reach any of these steps.
 | Step | State |
 |---|---|
 | 1. Rust test harness | **done** (D-154): `engine/crates/opencap-testkit` (config builder, engine process, Modbus slave with write-attempt counting, TCP cut proxy, MQTT test broker) and `opencap-engine/tests/harness_smoke.rs`. The per-family PLC servers (S7, MELSEC, FINS, AB, DF1 and a pty bridge) come with their suites in step 2. |
-| 2. Port the Python-driven suites | not started (the Modbus family is next: `test_rust_engine_rtu` and the Modbus parts of the acceptance suites) |
+| 2. Port the Python-driven suites | **started**: Modbus RTU over TCP done (D-155: fault switches, shared line, power cut). Next in the Modbus family: committed goldens for `check`/`read` text, the tty leg (pty bridge, `nix`), then `test_rust_engine_rtu.py` is deleted. |
 | 3. Payload goldens, config compare | not started |
 | 4. Freeze `api/openapi.json` and `schema/*.json` | not started |

@@ -26,7 +26,7 @@ pub use broker::{Broker, Message};
 pub use config::{ConfigBuilder, ConfigDir, DeviceSpec};
 pub use engine::{Engine, StartOptions, TapMessage};
 pub use http::{request, Response};
-pub use modbus::{ModbusRequest, ModbusSlave};
+pub use modbus::{Framing, ModbusRequest, ModbusSlave};
 pub use netcut::NetCut;
 pub use ports::stable_port;
 pub use tempdir::TempDir;

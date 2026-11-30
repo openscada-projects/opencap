@@ -285,3 +285,18 @@ fn terminate(child: &mut Child) {
 fn terminate(child: &mut Child) {
     let _ = child.kill();
 }
+
+impl Engine {
+    /// [`Engine::cli`] without blocking the runtime: the test's simulators keep running while the
+    /// binary does its read.
+    pub async fn run_cli(bin: impl AsRef<Path>, args: &[&str]) -> Result<(i32, String), String> {
+        let bin = bin.as_ref().to_path_buf();
+        let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        tokio::task::spawn_blocking(move || {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            Engine::cli(&bin, &refs, None)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
