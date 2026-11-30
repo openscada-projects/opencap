@@ -741,6 +741,8 @@
     // right. It uses only the routes every engine serves: /api/v1/status, /devices/<id>/status and /values, and
     // /system/tags. The route is #/tree/<kind>/<path>: ch/<channel>, dev/<channel>/<device>,
     // tag/<channel>/<device>/<tag>, sys, sys/<path>.
+    var DRIVER_NAMES = ["modbus_tcp", "modbus_rtu", "ab_logix", "ab_pccc", "ab_df1", "s7", "melsec_mc", "omron_fins", "opcua_client", "simulator"];
+    var DEVICE_DEFAULTS = { port: "", scan_ms: 1000, min_scan_ms: 1000, timeout_ms: 3000, retries: 2, demote_after: 3, demote_for_ms: 30000 };
     var TREE_TAG_ROWS = 500;           // tag rows drawn per device; the filter narrows the rest
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
     var TREE_LOAD_ALL = 60;            // devices loaded to search their tags
@@ -752,7 +754,9 @@
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
         events: [], eventsState: "loading", evMin: "info", hint: "",
-        wr: { open: false, mode: "", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }, theme: "", paneFilter: "",
+        wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" },
+        devDlg: { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" },
+        driverNames: DRIVER_NAMES, theme: "", paneFilter: "",
         init: function () {
           var self = this;
           this.theme = readPref(THEME_KEY) || "";
@@ -1225,47 +1229,66 @@
         },
         onGlobalKey: function (e) {
           if (e.key === "Escape") {
-            if (this.wr.open) this.closeWr(); else if (this.dlg.open) this.closeDlg(); else if (this.ctx.open) this.ctx = { open: false, kind: "", href: "" }; else this.menu = "";
+            if (this.devDlg.open) this.closeDv(); else if (this.wr.open) this.closeWr(); else if (this.dlg.open) this.closeDlg(); else if (this.ctx.open) this.ctx = { open: false, kind: "", href: "" }; else this.menu = "";
             return;
           }
           var tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
           var typing = tag === "input" || tag === "select" || tag === "textarea";
           if (e.key === "F5") { e.preventDefault(); this.refreshAll(); this.say(tr("ws.refreshed")); return; }
-          if (typing || this.dlg.open || this.wr.open || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (typing || this.dlg.open || this.wr.open || this.devDlg.open || e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.key === "F2" && this.hasProps()) { e.preventDefault(); this.openProps("general"); }
           else if (e.key === "Delete" && this.hasProps()) { e.preventDefault(); if (this.canDeleteHere()) this.openDelete(); else this.say(this.writeBlocked("delete")); }
         },
         // ---- channel changes (D-119 routes): New Channel, Delete, enable/disable. Admin token and a writable config.
         channelEnabled: function (name) { var c = this.cfgChannels[name]; return !c || c.enabled !== false; },
-        canDeleteHere: function () { return this.canEdit() && this.sel.kind === "channel"; },
+        canDeleteHere: function () { return this.canEdit() && (this.sel.kind === "channel" || this.sel.kind === "device"); },
+        // the device the selection stands for (a tag belongs to its device), and the channel a new device would join
+        selDeviceId: function () { return this.sel.kind === "device" || this.sel.kind === "tag" ? this.sel.id : ""; },
+        newDeviceChannel: function () {
+          if (this.sel.kind === "channel") return this.sel.id;
+          var d = this.selDeviceId();
+          return d ? this.channelOf(d) : "";
+        },
         // why an item is off: the reason the config cannot be changed, or that devices and tags come later
         writeBlocked: function (key) {
           if (!this.canEdit()) return this.editBlockedText();
-          if (key === "delete" && this.sel.kind !== "channel") return tr("ws.needs_config_api");
+          if (key === "delete" && !this.canDeleteHere()) return tr("ws.needs_config_api");
+          if (key === "new_device" && !this.newDeviceChannel()) return tr("ws.pick_channel");
+          if (key === "edit_device" && !this.selDeviceId()) return tr("ws.pick_device");
           return "";
         },
         openNewChannel: function () { this.wr = { open: true, mode: "new", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; this.focusWr(); },
         openDelete: function () {
           if (!this.canDeleteHere()) return;
           var id = this.sel.id, ch = this.channelList().filter(function (c) { return c.name === id; })[0];
-          this.wr = { open: true, mode: "delete", name: id, enabled: true, busy: false, error: "", fieldError: "",
-                      info: tr("ws.delete_info", { name: id, n: ch ? ch.devices.length : 0 }) };
+          if (this.sel.kind === "device") {
+            var cd = this.cfgDevices[id];
+            this.wr = { open: true, mode: "delete", what: "device", name: id, enabled: true, busy: false, error: "", fieldError: "",
+                        info: tr("ws.delete_device_info", { name: id, n: cd && cd.tags !== undefined ? cd.tags : "?" }) };
+          } else {
+            this.wr = { open: true, mode: "delete", what: "channel", name: id, enabled: true, busy: false, error: "", fieldError: "",
+                        info: tr("ws.delete_info", { name: id, n: ch ? ch.devices.length : 0 }) };
+          }
           this.focusWr();
         },
         focusWr: function () { setTimeout(function () { var d = document.getElementById("ws-wdlg"); if (d) d.focus(); }, 0); },
-        closeWr: function () { this.wr = { open: false, mode: "", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; },
-        wrTitle: function () { return this.wr.mode === "delete" ? tr("ws.delete_channel") : tr("ws.new_channel"); },
+        closeWr: function () { this.wr = { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; },
+        wrTitle: function () { return this.wr.mode === "delete" ? tr(this.wr.what === "device" ? "ws.delete_device" : "ws.delete_channel") : tr("ws.new_channel"); },
         wrOk: function () { return this.wr.mode === "delete" ? tr("ws.delete") : tr("ws.create"); },
         wrIsNew: function () { return this.wr.mode === "new"; },
         wrIsDelete: function () { return this.wr.mode === "delete"; },
         wrDisabled: function () { return this.wr.busy || (this.wr.mode === "new" && !this.wr.name.trim()); },
         // the message for a refused change: what the engine said, or that it does not serve the route
+        // the loader's message names the probe copy of devices.json it validated; the person needs only what is wrong
+        clean: function (text) { return String(text || "").replace(/(^|\s)\S*opencap-probe[^\s:]*\/devices\.json: /g, "$1"); },
         failText: function (e) {
-          if (e.status === 404 || e.status === 501) return tr("ws.write_unavailable");
+          var d404 = e.data && typeof e.data.detail === "string" ? e.data.detail : "";
+          if (e.status === 501 || (e.status === 404 && (!d404 || d404 === "Not Found"))) return tr("ws.write_unavailable");
+          if (e.status === 404) return d404;
           if (e.status === 412 || e.status === 428) return tr("ws.write_stale");
           if (e.status === 403) return tr("ws.write_forbidden");
           var s = splitErrors(e, ["name"]);
-          return s.general.join(" ") || e.message;
+          return this.clean(s.general.join(" ") || e.message);
         },
         submitWr: function () {
           var self = this, w = this.wr, req;
@@ -1273,18 +1296,20 @@
           w.busy = true; w.error = ""; w.fieldError = "";
           var rev = this.cfgRevision;
           if (w.mode === "new") req = call("POST", "/api/v1/channels", { body: { name: w.name.trim(), enabled: !!w.enabled }, rev: rev });
+          else if (w.what === "device") req = call("DELETE", "/api/v1/devices/" + encId(w.name), { rev: rev });
           else req = call("DELETE", "/api/v1/channels/" + enc(w.name), { rev: rev });
           req.then(function () {
-            var mode = w.mode, name = w.name.trim();
+            var mode = w.mode, name = w.name.trim(), what = w.what;
             self.closeWr(); changed(); self.refreshAll();
             if (mode === "new") { self.say(tr("ws.channel_created", { name: name })); location.hash = "#/tree/ch/" + enc(name); }
+            else if (what === "device") { self.say(tr("ws.device_deleted", { name: name })); location.hash = "#/tree/ch/" + enc(self.channelOf(name)); }
             else { self.say(tr("ws.channel_deleted", { name: name })); location.hash = "#/tree"; }
           }).catch(function (e) {
             var cur = self.wr;
             cur.busy = false;
             if (e.status === 422 && e.data && Array.isArray(e.data.detail)) {
               var sp = splitErrors(e, ["name"]);
-              cur.fieldError = sp.fields.name || ""; cur.error = sp.general.join(" ");
+              cur.fieldError = sp.fields.name || ""; cur.error = self.clean(sp.general.join(" "));
             } else cur.error = self.failText(e);
             if (e.status === 412 || e.status === 428) self.refreshAll();
           });
@@ -1296,6 +1321,116 @@
             changed(); self.refreshAll(); self.say(tr(to ? "ws.channel_enabled" : "ws.channel_disabled", { name: name }));
           }).catch(function (e) { self.say(self.failText(e)); if (e.status === 412) self.refreshAll(); });
         },
+        // ---- device changes (D-160 routes): New, Edit, Test connection. The dialog sends only what the form says.
+        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled"]; },
+        blankDevice: function () { return { name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "" }; },
+        openNewDevice: function () {
+          var ch = this.newDeviceChannel();
+          if (!this.canEdit() || !ch) return;
+          this.devDlg = { open: true, mode: "new", channel: ch, id: "", orig: null, f: this.blankDevice(), errors: {}, error: "", busy: false, test: "", testClass: "" };
+          this.focusDv();
+        },
+        openEditDevice: function () {
+          var id = this.selDeviceId(), d = id ? this.cfg[id] : null;
+          if (!this.canEdit() || !id) return;
+          if (!d) { this.say(tr("tree.meta_pending")); return; }
+          var f = { name: d.name, driver: d.driver, host: d.host, port: String(d.port), enabled: d.enabled !== false, params: pretty(d.params) };
+          ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
+          this.dlg = { open: false, tab: "general", kind: "" };
+          this.devDlg = { open: true, mode: "edit", channel: d.channel, id: id, orig: JSON.parse(JSON.stringify(d)), f: f, errors: {}, error: "", busy: false, test: "", testClass: "" };
+          this.focusDv();
+        },
+        focusDv: function () { setTimeout(function () { var d = document.getElementById("ws-ddlg"); if (d) d.focus(); }, 0); },
+        closeDv: function () { this.devDlg = { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" }; },
+        dvTitle: function () { return this.devDlg.mode === "edit" ? tr("ws.edit_device_title", { name: this.devDlg.id }) : tr("ws.new_device_title", { channel: this.devDlg.channel }); },
+        dvIsNew: function () { return this.devDlg.mode === "new"; },
+        dvOk: function () { return tr(this.devDlg.mode === "edit" ? "ws.save" : "ws.create"); },
+        dvErr: function (k) { return this.devDlg.errors[k] || ""; },
+        dvDefault: function (k) { return DEVICE_DEFAULTS[k] === undefined ? "" : String(DEVICE_DEFAULTS[k]); },
+        dvCanSubmit: function () { return !this.devDlg.busy && !!this.devDlg.f.host && !!this.devDlg.f.driver && (this.devDlg.mode === "edit" || !!(this.devDlg.f.name || "").trim()); },
+        // the form as values: numbers parsed, empty optional numbers left out, params as an object; errors by field
+        dvValues: function (errs) {
+          var f = this.devDlg.f, out = {};
+          function num(k, required) {
+            var t = String(f[k] === undefined ? "" : f[k]).trim();
+            if (!t) { if (required) errs[k] = tr("ws.field_required"); return; }
+            if (!/^-?[0-9]+$/.test(t)) { errs[k] = tr("ws.field_integer"); return; }
+            out[k] = parseInt(t, 10);
+          }
+          out.driver = String(f.driver).trim(); out.host = String(f.host).trim(); out.enabled = !!f.enabled;
+          num("port", true);
+          ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { num(k, false); });
+          var perr = {}, params = parseJsonField(f.params, "params", perr);
+          if (params === undefined) errs.params = perr.params; else out.params = params || {};
+          return out;
+        },
+        // a merge patch (RFC 7386) against the device as loaded: changed keys only, removed params keys as null
+        dvPatch: function (vals) {
+          var o = this.devDlg.orig, patch = {}, self = this;
+          ["driver", "host", "enabled", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) {
+            if (vals[k] !== undefined && vals[k] !== o[k]) patch[k] = vals[k];
+          });
+          var oldP = o.params || {}, newP = vals.params || {}, pp = {}, any = false;
+          Object.keys(newP).forEach(function (k) { if (JSON.stringify(newP[k]) !== JSON.stringify(oldP[k])) { pp[k] = newP[k]; any = true; } });
+          Object.keys(oldP).forEach(function (k) { if (!(k in newP)) { pp[k] = null; any = true; } });
+          if (any) patch.params = pp;
+          return patch;
+        },
+        submitDv: function () {
+          var self = this, d = this.devDlg, errs = {};
+          if (!this.dvCanSubmit()) return;
+          var vals = this.dvValues(errs);
+          d.errors = errs; d.error = "";
+          if (Object.keys(errs).length) return;
+          var req, rev = this.cfgRevision;
+          if (d.mode === "new") {
+            vals.name = String(d.f.name).trim();
+            req = call("POST", "/api/v1/channels/" + enc(d.channel) + "/devices", { body: vals, rev: rev });
+          } else {
+            var patch = this.dvPatch(vals);
+            if (!Object.keys(patch).length) { this.closeDv(); this.say(tr("ws.no_changes")); return; }
+            req = call("PATCH", "/api/v1/devices/" + encId(d.id), { body: patch, rev: rev });
+          }
+          d.busy = true;
+          req.then(function () {
+            var mode = d.mode, id = d.mode === "new" ? d.channel + "/" + vals.name : d.id;
+            self.closeDv(); changed(); self.cfg = {}; self.cfgTags = {}; self.refreshAll();
+            self.say(tr(mode === "new" ? "ws.device_created" : "ws.device_saved", { name: id }));
+            location.hash = "#/tree/dev/" + encId(id);
+          }).catch(function (e) {
+            var cur = self.devDlg;
+            cur.busy = false;
+            if (e.status === 422 && e.data && Array.isArray(e.data.detail)) {
+              var sp = splitErrors(e, self.devFieldKeys());
+              cur.errors = sp.fields; cur.error = self.clean(sp.general.join(" "));
+            } else cur.error = self.failText(e);
+            if (e.status === 412 || e.status === 428) self.refreshAll();
+          });
+        },
+        // Test connection: the unsaved device, connect once (POST /devices/test), nothing is saved
+        testDv: function () {
+          var self = this, d = this.devDlg, errs = {};
+          var vals = this.dvValues(errs);
+          d.errors = errs; d.test = ""; d.testClass = "";
+          if (Object.keys(errs).length) return;
+          vals.name = d.mode === "edit" ? d.f.name : String(d.f.name || "").trim() || "test";
+          vals.channel = d.channel;
+          d.test = tr("ws.testing"); d.testClass = "muted";
+          call("POST", "/api/v1/devices/test", { body: vals }).then(function (r) {
+            var cur = self.devDlg;
+            if (r && r.ok === false) { cur.test = tr("ws.test_failed", { error: r.error || r.message || "" }); cur.testClass = "error"; }
+            else {
+              var ms = r && (r.ms !== undefined ? r.ms : r.latency_ms);
+              cur.test = ms !== undefined && ms !== null ? tr("ws.test_ok_ms", { ms: Math.round(ms) }) : tr("ws.test_ok"); cur.testClass = "ok";
+            }
+          }).catch(function (e) {
+            var cur = self.devDlg;
+            cur.test = (e.status === 404 || e.status === 501) ? tr("ws.test_unavailable") : tr("ws.test_failed", { error: self.failText(e) });
+            cur.testClass = "error";
+          });
+        },
+        canEditDlg: function () { return this.dlg.open && this.dlg.kind === "device" && this.canEdit(); },
+        editFromDlg: function () { this.openEditDevice(); },
         // a short message in the status bar
         say: function (text) {
           var self = this;
@@ -1309,11 +1444,17 @@
         // menus: data, not markup, so the labels stay in the string table
         nodeKind: function () { return this.sel.kind; },
         hasProps: function () { var k = this.sel.kind; return k === "root" || k === "channel" || k === "device" || k === "tag"; },
+        newDeviceItem: function () {
+          return { key: "new_device", label: tr("ws.new_device"), disabled: !this.canEdit() || !this.newDeviceChannel(), title: this.writeBlocked("new_device") };
+        },
+        editDeviceItem: function () {
+          return { key: "edit_device", label: tr("ws.edit_device"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("edit_device") };
+        },
         newItems: function (kind) {
           var wip = tr("ws.needs_config_api"), out = [];
           if (kind === "root" || kind === "channel" || kind === "device" || kind === "tag" || kind === "group") {
             if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") });
-            if (kind === "channel") out.push({ key: "new_device", label: tr("ws.new_device"), disabled: true, title: wip });
+            if (kind === "channel") out.push(this.newDeviceItem());
             if (kind === "device" || kind === "tag" || kind === "group") out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: true, title: wip });
           }
           return out;
@@ -1324,6 +1465,7 @@
           var node = kind === "root" || kind === "channel" || kind === "device" || kind === "tag";
           if (out.length) out.push({ key: "sep1", label: "", sep: true });
           if (node) {
+            if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
             out.push({ key: "properties", label: tr("ws.properties"), shortcut: "F2" });
             out.push({ key: "delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete"), shortcut: "Del" });
             if (kind === "channel") out.push({ key: "toggle_channel", label: tr(this.channelEnabled(this.sel.id) ? "ws.disable_channel" : "ws.enable_channel"), disabled: !this.canEdit(), title: this.writeBlocked("toggle_channel") });
@@ -1337,7 +1479,7 @@
         },
         menus: function () {
           var self = this, wip = tr("ws.needs_config_api");
-          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"));
+          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem()]);
           return [
             { id: "file", label: tr("ws.menu_file"), items: [
               { key: "go", href: "#/config", label: tr("ws.project_settings") },
@@ -1382,7 +1524,7 @@
           var wip = tr("ws.needs_config_api"), dis = !this.hasProps();
           return [
             { key: "new_channel", icon: "ico-new-channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") },
-            { key: "new_device", icon: "ico-new-device", label: tr("ws.new_device"), disabled: true, title: wip },
+            { key: "new_device", icon: "ico-new-device", label: tr("ws.new_device"), disabled: !this.canEdit() || !this.newDeviceChannel(), title: this.writeBlocked("new_device") },
             { key: "new_tag", icon: "ico-new-tag", label: tr("ws.new_tag"), disabled: true, title: wip },
             { key: "gap", icon: "", label: "", gap: true },
             { key: "properties", icon: "ico-props", label: tr("ws.properties"), disabled: dis, title: tr("ws.properties") },
@@ -1420,6 +1562,8 @@
           else if (kind === "toggle_theme") this.toggleTheme();
           else if (kind === "quick_window") this.openQuickWindow();
           else if (kind === "new_channel") this.openNewChannel();
+          else if (kind === "new_device") this.openNewDevice();
+          else if (kind === "edit_device") this.openEditDevice();
           else if (kind === "delete") this.openDelete();
           else if (kind === "toggle_channel") this.toggleChannel();
           else if (kind === "refresh") this.refreshAll();

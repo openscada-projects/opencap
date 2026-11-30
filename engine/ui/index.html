@@ -271,6 +271,38 @@
     </div>
   </div>
 
+  <div class="ws-modal" x-show="devDlg.open" x-cloak>
+    <div id="ws-ddlg" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="dvTitle()" tabindex="-1" @keydown.escape="closeDv()">
+      <div class="ws-dlg-head"><h2 x-text="dvTitle()"></h2><button type="button" class="link close" @click="closeDv()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body grid-form" @submit.prevent="submitDv()">
+        <fieldset>
+          <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="device-name" autocomplete="off" x-model="devDlg.f.name" :disabled="!dvIsNew()"><span class="error small" x-show="dvErr('name')" x-text="dvErr('name')"></span></label>
+          <label class="field"><span x-text="t('common.driver')"></span> <input type="text" name="device-driver" list="ws-drivers" autocomplete="off" x-model="devDlg.f.driver"><span class="error small" x-show="dvErr('driver')" x-text="dvErr('driver')"></span></label>
+          <datalist id="ws-drivers"><template x-for="n in driverNames" :key="n"><option :value="n"></option></template></datalist>
+          <label class="field"><span x-text="t('common.host')"></span> <input type="text" name="device-host" autocomplete="off" x-model="devDlg.f.host"><span class="error small" x-show="dvErr('host')" x-text="dvErr('host')"></span></label>
+          <label class="field"><span x-text="t('common.port')"></span> <input type="text" inputmode="numeric" name="device-port" x-model="devDlg.f.port"><span class="error small" x-show="dvErr('port')" x-text="dvErr('port')"></span></label>
+          <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="device-enabled" x-model="devDlg.f.enabled"></label>
+        </fieldset>
+        <fieldset>
+          <label class="field"><span x-text="t('tree.scan')"></span> <input type="text" inputmode="numeric" name="device-scan" :placeholder="dvDefault('scan_ms')" x-model="devDlg.f.scan_ms"><span class="error small" x-show="dvErr('scan_ms')" x-text="dvErr('scan_ms')"></span></label>
+          <label class="field"><span x-text="t('tree.min_scan')"></span> <input type="text" inputmode="numeric" name="device-min-scan" :placeholder="dvDefault('min_scan_ms')" x-model="devDlg.f.min_scan_ms"><span class="error small" x-show="dvErr('min_scan_ms')" x-text="dvErr('min_scan_ms')"></span></label>
+          <label class="field"><span x-text="t('tree.timeout')"></span> <input type="text" inputmode="numeric" name="device-timeout" :placeholder="dvDefault('timeout_ms')" x-model="devDlg.f.timeout_ms"><span class="error small" x-show="dvErr('timeout_ms')" x-text="dvErr('timeout_ms')"></span></label>
+          <label class="field"><span x-text="t('tree.retries')"></span> <input type="text" inputmode="numeric" name="device-retries" :placeholder="dvDefault('retries')" x-model="devDlg.f.retries"><span class="error small" x-show="dvErr('retries')" x-text="dvErr('retries')"></span></label>
+          <label class="field"><span x-text="t('ws.demote_after')"></span> <input type="text" inputmode="numeric" name="device-demote-after" :placeholder="dvDefault('demote_after')" x-model="devDlg.f.demote_after"><span class="error small" x-show="dvErr('demote_after')" x-text="dvErr('demote_after')"></span></label>
+          <label class="field"><span x-text="t('ws.demote_for')"></span> <input type="text" inputmode="numeric" name="device-demote-for" :placeholder="dvDefault('demote_for_ms')" x-model="devDlg.f.demote_for_ms"><span class="error small" x-show="dvErr('demote_for_ms')" x-text="dvErr('demote_for_ms')"></span></label>
+        </fieldset>
+        <label class="field wide"><span x-text="t('tree.params')"></span> <textarea name="device-params" rows="3" spellcheck="false" x-model="devDlg.f.params"></textarea><span class="error small" x-show="dvErr('params')" x-text="dvErr('params')"></span></label>
+        <p class="error" role="alert" x-show="devDlg.error" x-text="devDlg.error"></p>
+        <p :class="'small ' + devDlg.testClass" x-show="devDlg.test" x-text="devDlg.test"></p>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" class="left" @click="testDv()" x-text="t('ws.test_connection')"></button>
+        <button type="button" @click="closeDv()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" :disabled="!dvCanSubmit()" @click="submitDv()" x-text="dvOk()"></button>
+      </div>
+    </div>
+  </div>
+
   <div class="ws-modal" x-show="dlg.open" x-cloak>
     <div id="ws-dlg" class="ws-dlg" role="dialog" aria-modal="true" :aria-label="dlgTitle()" tabindex="-1" @keydown.escape="closeDlg()">
       <div class="ws-dlg-head"><h2 x-text="dlgTitle()"></h2><button type="button" class="link close" @click="closeDlg()" :aria-label="t('shell.close')">×</button></div>
@@ -331,7 +363,7 @@
           </table>
         </template>
       </div>
-      <div class="ws-dlg-foot"><button type="button" class="primary" @click="closeDlg()" x-text="t('shell.close')"></button></div>
+      <div class="ws-dlg-foot"><button type="button" class="left" x-show="canEditDlg()" @click="editFromDlg()" x-text="t('ws.edit_device')"></button><button type="button" class="primary" @click="closeDlg()" x-text="t('shell.close')"></button></div>
     </div>
   </div>
 </section>
