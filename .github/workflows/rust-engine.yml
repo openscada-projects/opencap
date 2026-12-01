@@ -2,16 +2,18 @@ name: Rust engine
 
 # The Rust engine in engine/ (docs/rfc/0001-rust-engine.md): format, lint, unit and integration tests,
 # the licence gate (ADR-0007), and the native Windows service smoke test. Nothing here needs the Python
-# package. Runs on pull requests and pushes that touch the engine, and nightly.
+# package. Runs on pull requests and pushes that touch the engine; the nightly full run is release.yml's
+# (it calls this workflow). The Windows job runs on a pull request only when the PR touches Windows
+# code, a manifest or the desktop app, or carries the label `windows`; on main, in the nightly run and
+# in a release it always runs (docs/ci.md).
 
 on:
   push:
     branches: [main]          # other branches run through their pull request (#38)
     paths: ["engine/**", "proto/**", "tests/conformance/**", "tests/fixtures/**", "config/**", "deploy/opencapd.service", ".github/workflows/rust-engine.yml"]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]     # `labeled`: the label `windows` adds the Windows job
     paths: ["engine/**", "proto/**", "tests/conformance/**", "tests/fixtures/**", "config/**", "deploy/opencapd.service", ".github/workflows/rust-engine.yml"]
-  schedule:
-    - cron: "41 2 * * *"          # nightly (UTC)
   workflow_call:                  # the release workflow's gate (release.yml)
   workflow_dispatch:
 
@@ -27,6 +29,42 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  changes:
+    name: does this PR need the Windows job
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.filter.outputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2        # the PR's test merge commit and its first parent, the base branch tip
+      - id: filter
+        env:
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'windows') }}
+        run: |
+          files="$(git diff --name-only HEAD^1 HEAD)"
+          echo "Files changed by this PR:"; echo "$files"
+          why=""
+          [ "$LABELLED" = true ] && why="the PR has the label windows"
+          # the desktop app, Windows deploy files, workspace manifests, the workflows of this job, build scripts,
+          # the serial and libplctag crates (platform code), and files named for Windows (winsvc, svcdiag, windows_*)
+          if [ -z "$why" ] && grep -Eq '^(desktop/|deploy/windows/|engine/Cargo\.(toml|lock)$|\.github/workflows/(rust-engine|desktop)\.yml$|engine/crates/(opencap-serial|opencap-plctag-sys|opencap-ab-server)/|.*/build\.rs$|.*/(winsvc|svcdiag|windows[a-z_]*)\.rs$)' <<< "$files"; then
+            why="the PR touches the desktop app, Windows or platform code, a manifest, a build script or this workflow"
+          fi
+          # Rust files with Windows-specific code (cfg(windows), target_os = "windows", cfg(not(windows)))
+          if [ -z "$why" ]; then
+            winfiles="$(git grep -lE 'cfg\(.*windows|target_os *= *"windows"' -- engine ':!engine/target' || true)"
+            hit="$(comm -12 <(sort <<< "$files") <(sort <<< "$winfiles"))"
+            [ -n "$hit" ] && why="the PR touches Windows-specific code: $(tr '\n' ' ' <<< "$hit")"
+          fi
+          if [ -n "$why" ]; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"; echo "::notice::Windows job runs: $why"
+          else
+            echo "windows=false" >> "$GITHUB_OUTPUT"; echo "::notice::Windows job skipped: nothing Windows-specific changed (add the label windows to run it)"
+          fi
+
   build-test:
     name: cargo fmt, clippy, test, deny
     runs-on: ubuntu-latest
@@ -70,6 +108,9 @@ jobs:
 
   windows:
     name: build and test on Windows
+    needs: changes
+    # always on main, nightly and in a release; on a PR only when `changes` says so
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.windows == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 40
     # Desktop/service target (ADR-0010). Required since the Windows CI issue (#35).
