@@ -49,3 +49,28 @@ proxy** (`cargo run -p opencap-testkit --example modbus_slave` starts both and p
 | `opencap-engine audit-verify` | 11 lines, 11 chained |
 
 Not covered: a real PLC (nothing is validated on one; on-site commissioning is the owner's), Logix (step 6), the web UI.
+
+## Step 6: Logix on the wire
+
+Run on 2026-12-01 against a real `opencap-engine run` (`--features writes`) polling a small ControlLogix simulator **through a
+counting proxy** (`cargo run -p opencap-testkit --example logix_sim` starts both and prints the CIP services it saw; an `ab_logix`
+device points at the proxy). The same checks run on every PR in `engine/crates/opencap-engine/tests/writes_logix_e2e.rs` and
+`engine/drivers/ab_logix/tests/logix_write.rs`. The device identity is pinned to the controller's own (`1756-L83E/B`, `32.11`).
+
+| Check | Seen |
+|---|---|
+| polling alone | only Get Attributes All, Multiple Service Packet, Read Tag and the tag-list service; `non-read []` |
+| `single` write of a DINT (`SP`, interlock `Status == 1`), confirm | the preview shows the controller's identity and sends nothing; confirm: `CIP Write Tag ok`, the controller holds 640, read-back `matches: true`; the proxy saw one `0x4D` |
+| `two_person` write of a REAL | pending; the requester's own approval refused; the admin approves: `CIP Write Tag ok`, the controller holds 12.25 |
+| a bit of an integer (`SP.3`) with a grant | 422 `write.bit_in_word`, no frame |
+| a tag the controller holds as an INT but the config says int32 | 502 `write.not_sent`, no frame |
+| a wrong identity pin (revision 99.9) | 403 `write.identity`, no frame |
+| value out of range | 422 `write.range`, no frame |
+| kill switch, then another request | 403 `write.killswitch`; at the end the proxy had seen exactly two `0x4D` |
+| with each of node switch, kill switch, device switch, tag grant, role and identity pin off alone (and in all 64 combinations) | no Write Tag at the proxy; only the all-on combination puts exactly one `0x4D` on the wire |
+| a CIP error status (permission denied) | 502 `write.device_rejected`, the controller keeps its value, one frame |
+| a controller that stores a write and never answers | one frame, no retry; the read-back shows the value, so the outcome is `written` ("unknown, confirmed by the read-back") |
+| a controller that neither stores nor answers | one frame, no retry; outcome `unknown`, not `failed` |
+| `opencap-engine audit-verify` | 11 lines, 11 chained |
+
+Not covered: a real controller (nothing is validated on one; on-site commissioning is the owner's), Micro800, the web UI.

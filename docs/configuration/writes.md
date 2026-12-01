@@ -3,9 +3,7 @@
 **Everything is off by default.** opencap reads PLCs; it writes only where an engineer switched on every layer
 below, on a build that was compiled for it. [RFC 0002](../rfc/0002-write-safety.md) is the design, D-115 the decision.
 Phase 1 is REST writes (the web UI comes later) with a confirmation step and a two-person rule, for the
-**Modbus TCP** and **Logix** drivers. In this build the pipeline, the routes, the **simulator** and the native
-**Modbus TCP** writer exist; the Logix writer comes with the next step of phase 1, and until then a grant on a Logix
-device loads but no frame can be sent. Nothing has been validated on a real PLC yet: commissioning on
+**Modbus TCP** and **Logix** drivers, both native (no libplctag). The **simulator** driver is the test double. Nothing has been validated on a real PLC yet: commissioning on
 a real PLC is done on site by the owner, with the checklist in `docs/plan/` for the phase.
 
 ## 1. A build that can write
@@ -101,6 +99,16 @@ device sets `params.write_mask_register: true` (otherwise refused: a read-modify
 in between). Devices that lack FC05 or FC06 can set `write_use_fc15` or `write_use_fc16`. Discrete inputs, input
 registers, 64-bit types, strings and arrays are never written. The write is sent once; no answer after sending is
 **unknown**, settled by the read-back, never retried. Modbus has no device identity to pin: use `identity: "none"`.
+
+### Logix (ControlLogix, CompactLogix)
+
+A tag is written with the CIP **Write Tag** service (one request, by symbolic path, on the connection the driver already has),
+and only when the controller's own tag list says the tag has the type the config says: `bool` is a BOOL, `int16` an INT,
+`int32` a DINT, `float32` a REAL. Any other combination is refused before the socket (`write.not_sent`), and so are strings,
+structures, arrays and array elements, unsigned and 64-bit types, and a bit of an integer (`Tag.5`). The device's identity
+(from the controller itself) can be pinned, for example `"identity": {"product_name": "1756-L83E/B", "revision": "32.11"}`:
+every key of the pin must equal what the controller reports now. A CIP error status is a rejection (`write.device_rejected`);
+no answer after sending is **unknown**, settled by the read-back, never retried. Micro800 and PCCC are not written.
 
 ## 4. The kill switch
 

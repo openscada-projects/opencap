@@ -1,0 +1,385 @@
+//! A small ControlLogix over EtherNet/IP: enough CIP for the opencap Logix driver to connect, upload the tag list, read
+//! (single and in a Multiple Service Packet) and write scalar atomic tags. `ab_server` (libplctag's simulator) cannot serve
+//! this driver: it has no List Identity, no tag-list service, and it refuses a RegisterSession with a non-zero sender
+//! context, which the driver sends. Faults can be injected on writes. Loopback only.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use crate::proxy::list_identity_body;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Atomic {
+    Bool,
+    Int,
+    Dint,
+    Real,
+}
+
+impl Atomic {
+    fn code(self) -> u8 {
+        match self {
+            Atomic::Bool => 0xC1,
+            Atomic::Int => 0xC3,
+            Atomic::Dint => 0xC4,
+            Atomic::Real => 0xCA,
+        }
+    }
+    fn size(self) -> usize {
+        match self {
+            Atomic::Bool => 1,
+            Atomic::Int => 2,
+            Atomic::Dint | Atomic::Real => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LogixBehaviour {
+    #[default]
+    Normal,
+    /// A write is answered with this CIP general status (the value is not stored).
+    RejectWrites(u8),
+    /// A write is stored and never answered.
+    SwallowWriteReplies,
+    /// A write is stored and the connection is closed without a reply.
+    DropOnWrite,
+    /// A write is neither stored nor answered.
+    DiscardWrites,
+}
+
+struct Tag {
+    instance: u32,
+    kind: Atomic,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct State {
+    tags: BTreeMap<String, Tag>,
+    behaviour: LogixBehaviour,
+}
+
+pub struct LogixSim {
+    addr: SocketAddr,
+    state: Arc<Mutex<State>>,
+    task: JoinHandle<()>,
+}
+
+impl LogixSim {
+    pub async fn start(tags: &[(&str, Atomic)]) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let mut st = State::default();
+        for (i, (name, kind)) in tags.iter().enumerate() {
+            st.tags
+                .insert((*name).to_string(), Tag { instance: i as u32 + 1, kind: *kind, bytes: vec![0; kind.size()] });
+        }
+        let state = Arc::new(Mutex::new(st));
+        let shared = state.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else { break };
+                let shared = shared.clone();
+                tokio::spawn(serve(sock, shared));
+            }
+        });
+        Ok(Self { addr, state, task })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn set_behaviour(&self, b: LogixBehaviour) {
+        self.with(|s| s.behaviour = b);
+    }
+
+    fn set_bytes(&self, name: &str, bytes: Vec<u8>) {
+        self.with(|s| {
+            if let Some(t) = s.tags.get_mut(name) {
+                t.bytes = bytes;
+            }
+        });
+    }
+    fn bytes(&self, name: &str) -> Vec<u8> {
+        self.with(|s| s.tags.get(name).map(|t| t.bytes.clone()).unwrap_or_default())
+    }
+
+    pub fn set_dint(&self, name: &str, v: i32) {
+        self.set_bytes(name, v.to_le_bytes().to_vec());
+    }
+    pub fn dint(&self, name: &str) -> i32 {
+        self.bytes(name).try_into().map(i32::from_le_bytes).unwrap_or(0)
+    }
+    pub fn set_int(&self, name: &str, v: i16) {
+        self.set_bytes(name, v.to_le_bytes().to_vec());
+    }
+    pub fn int(&self, name: &str) -> i16 {
+        self.bytes(name).try_into().map(i16::from_le_bytes).unwrap_or(0)
+    }
+    pub fn set_real(&self, name: &str, v: f32) {
+        self.set_bytes(name, v.to_le_bytes().to_vec());
+    }
+    pub fn real(&self, name: &str) -> f32 {
+        self.bytes(name).try_into().map(f32::from_le_bytes).unwrap_or(0.0)
+    }
+    pub fn set_bool(&self, name: &str, v: bool) {
+        self.set_bytes(name, vec![if v { 0xFF } else { 0 }]);
+    }
+    pub fn bool(&self, name: &str) -> bool {
+        self.bytes(name).first().is_some_and(|b| *b != 0)
+    }
+}
+
+impl Drop for LogixSim {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// What to do after a request: send these bytes, send nothing, or close the connection.
+enum Action {
+    Reply(Vec<u8>),
+    Silent,
+    Close,
+}
+
+async fn serve(mut sock: tokio::net::TcpStream, st: Arc<Mutex<State>>) {
+    let mut ot_id: u32 = 0;
+    loop {
+        let mut head = [0u8; 24];
+        if sock.read_exact(&mut head).await.is_err() {
+            return;
+        }
+        let command = u16::from_le_bytes([head[0], head[1]]);
+        let len = usize::from(u16::from_le_bytes([head[2], head[3]]));
+        let mut body = vec![0u8; len];
+        if sock.read_exact(&mut body).await.is_err() {
+            return;
+        }
+        let action = match command {
+            0x0063 => Action::Reply(list_identity_body()),
+            0x0065 => {
+                let mut h = head;
+                h[4..8].copy_from_slice(&0x1234_5678u32.to_le_bytes()); // the session handle
+                let mut r = h[..24].to_vec();
+                r[2..4].copy_from_slice(&4u16.to_le_bytes());
+                r.extend([1, 0, 0, 0]);
+                if sock.write_all(&r).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            0x0066 => return,
+            0x006F | 0x0070 => handle_cpf(command == 0x0070, &body, &st, &mut ot_id),
+            _ => Action::Silent,
+        };
+        match action {
+            Action::Silent => {}
+            Action::Close => return,
+            Action::Reply(payload) => {
+                let mut r = head.to_vec();
+                r[2..4].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+                r.extend(payload);
+                if sock.write_all(&r).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// SendRRData (unconnected: Forward Open and Close) or SendUnitData (connected: the tag services).
+fn handle_cpf(connected: bool, body: &[u8], st: &Arc<Mutex<State>>, ot_id: &mut u32) -> Action {
+    // interface handle (4), timeout (2), item count (2), items
+    let mut at = 8;
+    let mut data: Option<&[u8]> = None;
+    while at + 4 <= body.len() {
+        let kind = u16::from_le_bytes([body[at], body[at + 1]]);
+        let n = usize::from(u16::from_le_bytes([body[at + 2], body[at + 3]]));
+        let item = body.get(at + 4..at + 4 + n).unwrap_or(&[]);
+        if kind == 0x00B1 || kind == 0x00B2 {
+            data = Some(item);
+        }
+        at += 4 + n;
+    }
+    let Some(data) = data else { return Action::Silent };
+    let (seq, cip) = if connected && data.len() >= 2 { (Some([data[0], data[1]]), &data[2..]) } else { (None, data) };
+    let reply = if connected {
+        let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
+        match cip_request(&mut s, cip) {
+            Some(r) => r,
+            None => return if s.behaviour == LogixBehaviour::DropOnWrite { Action::Close } else { Action::Silent },
+        }
+    } else {
+        connection_manager(cip, ot_id)
+    };
+    let mut out = vec![0, 0, 0, 0, 0, 0, 2, 0];
+    if let Some(seq) = seq {
+        let mut item = seq.to_vec();
+        item.extend(&reply);
+        out.extend([0xA1, 0, 4, 0, 0x11, 0x22, 0x33, 0x44]);
+        out.extend([0xB1, 0]);
+        out.extend((item.len() as u16).to_le_bytes());
+        out.extend(item);
+    } else {
+        out.extend([0, 0, 0, 0]);
+        out.extend([0xB2, 0]);
+        out.extend((reply.len() as u16).to_le_bytes());
+        out.extend(reply);
+    }
+    Action::Reply(out)
+}
+
+fn status_reply(service: u8, status: u8) -> Vec<u8> {
+    vec![service | 0x80, 0, status, 0]
+}
+
+/// Forward Open (standard and large), Forward Close.
+fn connection_manager(req: &[u8], ot_id: &mut u32) -> Vec<u8> {
+    let service = req.first().copied().unwrap_or(0);
+    let path_len = req.get(1).map_or(0, |w| usize::from(*w) * 2);
+    let d = req.get(2 + path_len..).unwrap_or(&[]);
+    match service {
+        0x54 | 0x5B if d.len() >= 20 => {
+            *ot_id = 0x0BAD_F00D;
+            let mut r = status_reply(service, 0);
+            r.extend(ot_id.to_le_bytes());
+            r.extend(&d[2 + 4..2 + 8]); // the originator's T->O connection id
+            r.extend(&d[10..12]); // connection serial
+            r.extend(&d[12..14]); // vendor
+            r.extend(&d[14..18]); // originator serial
+            r.extend(2_000_000u32.to_le_bytes());
+            r.extend(2_000_000u32.to_le_bytes());
+            r.extend([0, 0]);
+            r
+        }
+        0x4E if d.len() >= 10 => {
+            let mut r = status_reply(service, 0);
+            r.extend(&d[2..4]);
+            r.extend(&d[4..6]);
+            r.extend(&d[6..10]);
+            r.extend([0, 0]);
+            r
+        }
+        _ => status_reply(service, 0x08),
+    }
+}
+
+/// The symbolic name of a request path (`0x91 len name [pad]`), and the bytes after the path.
+fn symbolic(req: &[u8]) -> Option<(String, &[u8])> {
+    let path_len = usize::from(*req.get(1)?) * 2;
+    let path = req.get(2..2 + path_len)?;
+    let rest = req.get(2 + path_len..)?;
+    if *path.first()? != 0x91 {
+        return None;
+    }
+    let n = usize::from(*path.get(1)?);
+    let name = String::from_utf8_lossy(path.get(2..2 + n)?).to_string();
+    Some((name, rest))
+}
+
+/// One connected CIP request; `None` means "send nothing" (or close, for the drop fault).
+fn cip_request(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
+    let service = *req.first()?;
+    match service {
+        // Get Attributes All on the Program Name object: not there
+        0x01 => Some(status_reply(service, 0x05)),
+        // Get Instance Attribute List on the Symbol class: every symbol from the instance asked for
+        0x55 => {
+            let path_len = usize::from(*req.get(1)?) * 2;
+            let path = req.get(2..2 + path_len)?;
+            let from = if path.len() >= 4 { u32::from(path[3]) } else { 0 };
+            let mut out = status_reply(service, 0);
+            for (name, t) in &s.tags {
+                if t.instance < from {
+                    continue;
+                }
+                out.extend(t.instance.to_le_bytes());
+                out.extend((name.len() as u16).to_le_bytes());
+                out.extend(name.as_bytes());
+                out.extend(u16::from(t.kind.code()).to_le_bytes());
+                out.extend([0; 12]); // symbol address, object address, software control
+                out.extend([0; 12]); // dimensions: a scalar
+                out.push(0); // External Access: read/write
+            }
+            Some(out)
+        }
+        0x4C => Some(read_tag(s, req)),
+        0x0A => {
+            let path_len = usize::from(*req.get(1)?) * 2;
+            let data = req.get(2 + path_len..)?;
+            let n = usize::from(u16::from_le_bytes([*data.first()?, *data.get(1)?]));
+            let offsets: Vec<usize> = (0..n)
+                .filter_map(|i| data.get(2 + 2 * i..4 + 2 * i).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]]))))
+                .collect();
+            let replies: Vec<Vec<u8>> = offsets
+                .iter()
+                .enumerate()
+                .map(|(i, start)| {
+                    let end = offsets.get(i + 1).copied().unwrap_or(data.len());
+                    read_tag(s, data.get(*start..end).unwrap_or(&[]))
+                })
+                .collect();
+            let mut out = status_reply(service, 0);
+            out.extend((n as u16).to_le_bytes());
+            let mut offset = 2 + 2 * n;
+            for r in &replies {
+                out.extend((offset as u16).to_le_bytes());
+                offset += r.len();
+            }
+            for r in &replies {
+                out.extend(r);
+            }
+            Some(out)
+        }
+        0x4D => write_tag(s, req),
+        _ => Some(status_reply(service, 0x08)),
+    }
+}
+
+fn read_tag(s: &State, req: &[u8]) -> Vec<u8> {
+    let Some((name, rest)) = symbolic(req) else { return status_reply(0x4C, 0x04) };
+    let Some(t) = s.tags.get(&name) else { return status_reply(0x4C, 0x05) };
+    let _ = rest;
+    let mut r = status_reply(0x4C, 0);
+    r.extend([t.kind.code(), 0]);
+    r.extend(&t.bytes);
+    r
+}
+
+fn write_tag(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
+    let (name, rest) = symbolic(req)?;
+    let reject = |status: u8| Some(status_reply(0x4D, status));
+    let Some(t) = s.tags.get(&name) else { return reject(0x05) };
+    if rest.len() < 4 || rest[0] != t.kind.code() {
+        return reject(0xFF); // a type mismatch: general status 0xFF, extended 0x2107 in a real controller
+    }
+    let count = u16::from_le_bytes([rest[2], rest[3]]);
+    let value = &rest[4..];
+    if count != 1 || value.len() != t.kind.size() {
+        return reject(0x13);
+    }
+    match s.behaviour {
+        LogixBehaviour::RejectWrites(status) => return reject(status),
+        LogixBehaviour::DiscardWrites => return None,
+        LogixBehaviour::Normal | LogixBehaviour::SwallowWriteReplies | LogixBehaviour::DropOnWrite => {}
+    }
+    if let Some(t) = s.tags.get_mut(&name) {
+        t.bytes = value.to_vec();
+    }
+    match s.behaviour {
+        LogixBehaviour::SwallowWriteReplies | LogixBehaviour::DropOnWrite => None,
+        _ => Some(status_reply(0x4D, 0)),
+    }
+}

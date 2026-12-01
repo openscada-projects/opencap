@@ -2,8 +2,10 @@
 //! is **measured on the wire**, not inferred: put a [`CountingProxy`] between the engine and a simulator and read how
 //! many requests of each function code went through. Loopback only; nothing here can reach a PLC.
 
+pub mod logix;
 pub mod modbus;
 pub mod proxy;
 
+pub use logix::{Atomic, LogixBehaviour, LogixSim};
 pub use modbus::{ModbusSlave, SlaveBehaviour};
 pub use proxy::CountingProxy;
