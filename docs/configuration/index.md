@@ -154,6 +154,21 @@ streams:
 - Through the API (admin, `If-Match`): `GET/POST /api/v1/streams`, `GET/PUT/DELETE /api/v1/streams/{id}`, `GET /api/v1/connections`; the only part of a project v2 the API changes. Each change is audited (`stream.create`, `stream.update`, `stream.delete`) and shows as a pending reload.
 - The load refuses: an unknown or wrong-typed connection, a duplicate id, a trigger below the floor, a topic with `+` or `#`, a script path that leaves `scripts/`, more streams than `streams.max_streams`.
 
+### Templates (level 1 shaping)
+
+A stream with `"shape": {"kind": "template", ...}` writes its message from text with `{{ }}` holes. They are checked when the engine starts (a mistake names the line and column), cannot read the environment, and are escaped for the content type, so a tag name with a quote cannot break a JSON document.
+
+```
+{"site":"{{channel}}","ts":"{{at | iso}}",
+ "data":{ {{#each samples}}"{{tag | slug}}":{{value | round 2 | json}}{{#unless @last}},{{/unless}}{{/each}} }}
+```
+
+- **Names:** `at`, `now`, `trigger`, `stream.id`, `resync`, `count`, `samples`, `changed`; outside a loop also the fields of the first sample (`channel`, `device`, `tag`, `path`, `dtype`, `value`, `quality`, `ts`, `unit`, `prev.value`). `device.name` and `tag.name` are the same text as `device` and `tag`. A name that does not exist is empty.
+- **Blocks:** `{{#each samples}}…{{/each}}` (also `changed`; `this`, `@index`, `@first`, `@last`), `{{#if cond}}…{{else}}…{{/if}}`, `{{#unless cond}}…{{/unless}}`; conditions use `== != < <= > >=`, `and`, `or`, `not`. `{{! note }}` is a comment, `\{{` a literal `{{`.
+- **Filters** (`{{value | round 2 | json}}`): `round N` (floats only), `json` (a JSON literal, never escaped again), `iso`, `epoch_ms`, `local "Asia/Kolkata"`, `date "%Y-%m-%d"`, `slug`, `upper`, `lower`, `default x`, `rename {"FLOW_1":"flow"}`, `unit "degC" "degF"` (temperature, pressure, flow, volume, length, speed, energy; another pair is an error at start), `scale a b` (`value*a+b`).
+- **Escaping:** `json` content escapes string contents, `csv` quotes a field with a comma, quote or line break, `text` writes as is. 64-bit integers stay exact unless a numeric filter rounds them (then the message gets a `precision_loss` warning).
+- The sink's `topic` is a template of its own (text); a result with `+`, `#`, an empty level or a leading `$` drops the frame and counts it.
+
 ## `devices_map.yaml`: SubDeviceId, topic and env per device
 
 Names each device on the wire: the `SubDeviceId` in the payload, an optional topic and environment.
