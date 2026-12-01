@@ -1709,6 +1709,7 @@ dependencies = [
  "async-trait",
  "indexmap",
  "opencap-core",
+ "opencap-testkit",
  "rand 0.9.5",
  "regex",
  "serde_json",
@@ -1774,6 +1775,7 @@ dependencies = [
  "async-trait",
  "indexmap",
  "opencap-core",
+ "opencap-testkit",
  "rand 0.9.5",
  "regex",
  "serde_json",
@@ -1849,6 +1851,7 @@ dependencies = [
  "opencap-driver-opcua-client",
  "opencap-driver-s7",
  "opencap-driver-simulator",
+ "opencap-serial",
  "serde_json",
 ]
 
@@ -1868,6 +1871,7 @@ dependencies = [
  "opencap-north",
  "opencap-north-opcua",
  "opencap-north-sparkplug",
+ "opencap-testkit",
  "serde_json",
  "tokio",
  "tracing",
@@ -1947,6 +1951,13 @@ dependencies = [
  "tokio",
  "tokio-serial",
  "tracing",
+]
+
+[[package]]
+name = "opencap-testkit"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

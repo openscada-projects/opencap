@@ -219,8 +219,11 @@ fn no_loop_variable_hides_the_translation_helpers() {
 /// That is the whole change it will need; it does not need to change before.
 #[test]
 fn the_ui_never_offers_a_plc_write() {
-    let all = format!("{}{}{}", ui_file("index.html"), ui_file("app.js"), ui_file("i18n/en.json"))
-        .replace("never writes a PLC value", "");
+    // en.json without the `writes.` strings: those are the write feature's own wording (RFC 0002, D-190) and are
+    // shown only when the engine reports writes built and on; everything else must stay free of write wording.
+    let rest: BTreeMap<String, String> = table().into_iter().filter(|(k, _)| !k.starts_with("writes.")).collect();
+    let all =
+        format!("{}{}{:?}", ui_file("index.html"), ui_file("app.js"), rest).replace("never writes a PLC value", "");
     let lower = all.to_lowercase();
     for bad in [
         "write a value",

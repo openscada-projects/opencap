@@ -907,6 +907,24 @@ impl opencap_core::writes::WriteHost for Poller {
         worker.identity(device).await.ok().flatten()
     }
 
+    /// A tag the driver cannot write (a bit in a word, an array, no `Writer` at all): asked of a driver built from the
+    /// device's config, which opens no connection.
+    fn address_refusal(
+        &self,
+        device: &opencap_core::config::Device,
+        tag: &opencap_core::config::Tag,
+    ) -> Option<opencap_core::writes::Refusal> {
+        use opencap_core::writes::{Code, Refusal};
+        let mut driver = match (self.factory)(device) {
+            Ok(d) => d,
+            Err(e) => return Some(Refusal::new(Code::NoWriter, format!("the device's driver cannot be built: {e}"))),
+        };
+        let Some(writer) = driver.as_writer() else {
+            return Some(Refusal::new(Code::NoWriter, format!("the {} driver has no write capability", device.driver)));
+        };
+        writer.refusal(tag).map(|why| Refusal::new(Code::BitInWord, why))
+    }
+
     async fn send(&self, device: &str, frame: &opencap_core::writes::WriteFrame) -> opencap_core::writes::WriteOutcome {
         match self.worker_for(device) {
             Some(w) => w.write(device, frame).await,

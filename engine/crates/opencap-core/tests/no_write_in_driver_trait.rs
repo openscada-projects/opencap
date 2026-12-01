@@ -84,3 +84,29 @@ fn a_build_without_the_feature_has_no_writes_module() {
     // the closed reason list is always built, the pipeline is not
     assert!(opencap_core::reasons::is_reason("write.killswitch"));
 }
+
+/// `WriteFrame::unchecked_for_tests` builds a frame nobody approved: only tests may call it.
+#[cfg(feature = "writes")]
+#[test]
+fn no_source_file_builds_an_unapproved_frame() {
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for dir in ["crates", "drivers", "north"] {
+        rust_files(&engine.join(dir), &mut files);
+    }
+    assert!(files.len() > 50, "the scan found only {} files", files.len());
+    for f in files {
+        let rel = f.strip_prefix(&engine).unwrap().to_string_lossy().replace('\\', "/");
+        let in_tests = rel.contains("/tests/");
+        let defines = rel == "crates/opencap-core/src/writes/mod.rs";
+        // a `#[cfg(test)]` module of a src file is also a test: such a file may name it only below that marker
+        let text = std::fs::read_to_string(&f).unwrap();
+        let production = text.split("#[cfg(test)]").next().unwrap_or(&text);
+        if !in_tests && !defines {
+            assert!(
+                !production.contains("unchecked_for_tests"),
+                "{rel} builds an unapproved WriteFrame outside a test"
+            );
+        }
+    }
+}

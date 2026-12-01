@@ -14,6 +14,8 @@ pub mod address;
 pub mod decode;
 pub mod params;
 pub mod plan;
+#[cfg(feature = "writes")]
+pub mod write;
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -290,6 +292,11 @@ impl Driver for ModbusTcpDriver {
             Data::Registers(r) => values_from_reply(block, Reply::Registers(r), &self.params, &self.device.id),
             Data::Bits(b) => values_from_reply(block, Reply::Bits(b), &self.params, &self.device.id),
         })
+    }
+
+    #[cfg(feature = "writes")]
+    fn as_writer(&mut self) -> Option<&mut dyn opencap_core::writes::Writer> {
+        Some(self)
     }
 
     /// FC43/14 basic device identification. Empty when not connected or the device does

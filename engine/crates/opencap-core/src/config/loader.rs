@@ -30,6 +30,29 @@ pub const PROJECT_FILE: &str = "project.json"; // project v2 (ADR-0013)
 pub const NODE_FILE: &str = "node.yaml";
 
 const SERIAL_DRIVERS: [&str; 2] = ["ab_df1", "modbus_rtu"];
+
+/// A check the driver crates add to every load: it sees the channels as loaded (overrides applied) and
+/// returns warnings, or an error text that makes the configuration invalid. Core cannot see the drivers, so
+/// `opencap-drivers` registers its checks at start-up (`register_load_checks`).
+pub type LoadCheck = fn(&[Channel]) -> Result<Vec<String>, String>;
+
+static LOAD_CHECKS: std::sync::Mutex<Vec<LoadCheck>> = std::sync::Mutex::new(Vec::new());
+
+/// Add a driver check to every following load (a check already added is not added twice).
+pub fn register_load_check(check: LoadCheck) {
+    let mut checks = LOAD_CHECKS.lock().unwrap_or_else(|e| e.into_inner());
+    if !checks.iter().any(|c| std::ptr::fn_addr_eq(*c, check)) {
+        checks.push(check);
+    }
+}
+
+fn run_load_checks(channels: &[Channel], warnings: &mut Vec<String>) -> Result<(), ConfigError> {
+    let checks: Vec<LoadCheck> = LOAD_CHECKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for check in checks {
+        warnings.extend(check(channels).map_err(invalid)?);
+    }
+    Ok(())
+}
 const LIST_LIMIT: usize = 5;
 
 const DEVICE_SCALARS: [&str; 9] =
@@ -179,6 +202,63 @@ pub fn load_devices(path: &Path) -> Result<DevicesFile, ConfigError> {
 }
 
 /// Returns the publish dict from the override (applied later); mutates `dev` for the rest.
+/// A serial device (`ab_df1`, `modbus_rtu`) still at `transport: unmapped`: map its COM port with
+/// `overrides.yaml` `serial_ports` (transport, host and port are set), or disable it with a warning.
+fn resolve_serial(
+    dev: &mut Map<String, Json>,
+    ports: &indexmap::IndexMap<String, String>,
+    used: &mut std::collections::HashSet<String>,
+    warnings: &mut Vec<String>,
+) -> Result<(), ConfigError> {
+    use super::serial_ports::{find_mapping, parse_port_mapping};
+    let params = dev.entry("params").or_insert_with(|| Json::Object(Map::new()));
+    let Json::Object(params) = params else { return Ok(()) };
+    let transport = params.get("transport").filter(|v| truthy_json(v)).map_or_else(|| "tcp".to_string(), py_str);
+    if transport.trim().to_lowercase() != "unmapped" {
+        return Ok(());
+    }
+    let com = params.get("com_port").filter(|v| truthy_json(v)).map(py_str);
+    let dev_id = dev.get("id").and_then(Json::as_str).unwrap_or_default().to_string();
+    let Some((key, target)) = find_mapping(ports, com.as_deref()) else {
+        if dev.get("enabled").is_none_or(truthy_json) {
+            let where_ = com.clone().unwrap_or_else(|| "its serial port".into());
+            warnings.push(format!(
+                "{dev_id}: {where_} is not mapped to a transport (transport: unmapped); device skipped. Map it in {OVERRIDES_FILE} serial_ports, e.g. {}: 192.0.2.50:4001",
+                com.as_deref().unwrap_or("COM1")
+            ));
+        }
+        dev.insert("enabled".into(), Json::Bool(false));
+        return Ok(());
+    };
+    used.insert(key.to_string());
+    let (kind, host, port) =
+        parse_port_mapping(target).map_err(|e| invalid(format!("{OVERRIDES_FILE}: serial_ports {key}: {e}")))?;
+    if let Some(Json::Object(params)) = dev.get_mut("params") {
+        params.insert("transport".into(), Json::String(kind.into()));
+    }
+    dev.insert("host".into(), Json::String(host));
+    dev.insert("port".into(), Json::from(port));
+    Ok(())
+}
+
+fn truthy_json(v: &Json) -> bool {
+    match v {
+        Json::Null => false,
+        Json::Bool(b) => *b,
+        Json::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Json::String(s) => !s.is_empty(),
+        Json::Array(a) => !a.is_empty(),
+        Json::Object(o) => !o.is_empty(),
+    }
+}
+
+fn py_str(v: &Json) -> String {
+    match v {
+        Json::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
 fn apply_device_override(
     dev: &mut Map<String, Json>,
     ov: &DeviceOverride,
@@ -377,6 +457,7 @@ pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
     let mut channels: Vec<Channel> = Vec::new();
     let mut unmapped: Vec<String> = Vec::new();
     let mut stubs: Vec<String> = Vec::new();
+    let mut serial_used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for ch in &devices_file.channels {
         let mut ch_enabled = ch.enabled;
         if let Some(ch_ov) = overrides.channels.get(&ch.name) {
@@ -425,6 +506,9 @@ pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
                 }
             }
             dev.insert("publish".into(), Json::Object(publish));
+            if SERIAL_DRIVERS.contains(&device.driver.as_str()) {
+                resolve_serial(&mut dev, &overrides.serial_ports, &mut serial_used, &mut warnings)?;
+            }
             let mut new: Device = from_json(Json::Object(dev)).map_err(|e| invalid(format!("{}: {e}", device.id)))?;
             new.validate().map_err(invalid)?;
             if new.publish.topic.is_none() {
@@ -433,6 +517,12 @@ pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
             devices.push(new);
         }
         channels.push(Channel { name: ch.name.clone(), enabled: ch_enabled, devices });
+    }
+
+    for key in overrides.serial_ports.keys() {
+        if !serial_used.contains(key) {
+            warnings.push(format!("{OVERRIDES_FILE}: serial_ports {key} is not used by any unmapped serial device"));
+        }
     }
 
     if !unmapped.is_empty() {
@@ -449,6 +539,7 @@ pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
     }
 
     warnings.extend(duplicate_warnings(&channels.iter().flat_map(|c| c.devices.iter()).collect::<Vec<_>>()));
+    run_load_checks(&channels, &mut warnings)?;
 
     if devices_file.version < 2 {
         // names starting with '_' are an error from v2 on (spec 3.2)
@@ -588,6 +679,7 @@ pub fn finalize_project(
         ));
     }
     warnings.extend(duplicate_warnings(&all));
+    run_load_checks(&channels, &mut warnings)?;
     warnings.extend(sparkplug_checks(&node, &channels).map_err(invalid)?);
     let validated = ProjectV2 { channels, ..project.clone() };
     validated.validate().map_err(invalid)?;

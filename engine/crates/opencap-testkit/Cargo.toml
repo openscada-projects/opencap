@@ -1,0 +1,16 @@
+[package]
+name = "opencap-testkit"
+description = "Test tools for the write path (RFC 0002): a Modbus TCP slave and a TCP proxy that counts every request by function code. A dev-dependency only; it listens on loopback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

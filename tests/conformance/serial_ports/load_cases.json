@@ -1,0 +1,217 @@
+{
+ "note": "The Python loader's result for tests/conformance/serial_ports/config with each overrides.yaml (src/opencap/config/loader.py, deleted in D-159).",
+ "cases": {
+  "A_no_mapping": {
+   "overrides": {},
+   "devices": {
+    "LC_DF1/Device1": {
+     "enabled": false,
+     "host": "COM112",
+     "port": 0,
+     "transport": "unmapped"
+    },
+    "RTU/R1": {
+     "enabled": false,
+     "host": "COM7",
+     "port": 0,
+     "transport": "unmapped"
+    }
+   },
+   "warnings": [
+    "LC_DF1/Device1: COM112 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM112: 192.0.2.50:4001",
+    "RTU/R1: COM7 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM7: 192.0.2.50:4001"
+   ]
+  },
+  "B_tcp": {
+   "overrides": {
+    "serial_ports": {
+     "COM112": "192.0.2.50:4001",
+     "COM7": "/dev/ttyS1"
+    }
+   },
+   "devices": {
+    "LC_DF1/Device1": {
+     "enabled": true,
+     "host": "192.0.2.50",
+     "port": 4001,
+     "transport": "tcp"
+    },
+    "RTU/R1": {
+     "enabled": true,
+     "host": "/dev/ttyS1",
+     "port": 0,
+     "transport": "serial"
+    }
+   },
+   "warnings": []
+  },
+  "C_lowercase_rfc2217": {
+   "overrides": {
+    "serial_ports": {
+     "com112": "rfc2217://192.0.2.51:4002"
+    }
+   },
+   "devices": {
+    "LC_DF1/Device1": {
+     "enabled": true,
+     "host": "192.0.2.51",
+     "port": 4002,
+     "transport": "rfc2217"
+    },
+    "RTU/R1": {
+     "enabled": false,
+     "host": "COM7",
+     "port": 0,
+     "transport": "unmapped"
+    }
+   },
+   "warnings": [
+    "RTU/R1: COM7 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM7: 192.0.2.50:4001"
+   ]
+  },
+  "D_local": {
+   "overrides": {
+    "serial_ports": {
+     "COM112": "/dev/ttyUSB0"
+    }
+   },
+   "devices": {
+    "LC_DF1/Device1": {
+     "enabled": true,
+     "host": "/dev/ttyUSB0",
+     "port": 0,
+     "transport": "serial"
+    },
+    "RTU/R1": {
+     "enabled": false,
+     "host": "COM7",
+     "port": 0,
+     "transport": "unmapped"
+    }
+   },
+   "warnings": [
+    "RTU/R1: COM7 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM7: 192.0.2.50:4001"
+   ]
+  },
+  "E_garbage": {
+   "overrides": {
+    "serial_ports": {
+     "COM112": "nonsense"
+    }
+   },
+   "error": "overrides.yaml: serial_ports COM112: serial port mapping 'nonsense': a network address needs a port (host:port)"
+  },
+  "F_unused": {
+   "overrides": {
+    "serial_ports": {
+     "COM112": "192.0.2.50:4001",
+     "COM9": "192.0.2.9:5"
+    }
+   },
+   "devices": {
+    "LC_DF1/Device1": {
+     "enabled": true,
+     "host": "192.0.2.50",
+     "port": 4001,
+     "transport": "tcp"
+    },
+    "RTU/R1": {
+     "enabled": false,
+     "host": "COM7",
+     "port": 0,
+     "transport": "unmapped"
+    }
+   },
+   "warnings": [
+    "RTU/R1: COM7 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM7: 192.0.2.50:4001",
+    "overrides.yaml: serial_ports COM9 is not used by any unmapped serial device"
+   ]
+  },
+  "G_device_override": {
+   "overrides": {
+    "devices": {
+     "LC_DF1/Device1": {
+      "host": "192.0.2.77",
+      "port": 4009,
+      "params": {
+       "transport": "tcp"
+      }
+     }
+    },
+    "serial_ports": {
+     "COM112": "192.0.2.50:4001"
+    }
+   },
+   "devices": {
+    "LC_DF1/Device1": {
+     "enabled": true,
+     "host": "192.0.2.77",
+     "port": 4009,
+     "transport": "tcp"
+    },
+    "RTU/R1": {
+     "enabled": false,
+     "host": "COM7",
+     "port": 0,
+     "transport": "unmapped"
+    }
+   },
+   "warnings": [
+    "RTU/R1: COM7 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM7: 192.0.2.50:4001",
+    "overrides.yaml: serial_ports COM112 is not used by any unmapped serial device"
+   ]
+  },
+  "H_other_port": {
+   "overrides": {
+    "serial_ports": {
+     "COM9": "192.0.2.9:5"
+    }
+   },
+   "devices": {
+    "LC_DF1/Device1": {
+     "enabled": false,
+     "host": "COM112",
+     "port": 0,
+     "transport": "unmapped"
+    },
+    "RTU/R1": {
+     "enabled": false,
+     "host": "COM7",
+     "port": 0,
+     "transport": "unmapped"
+    }
+   },
+   "warnings": [
+    "LC_DF1/Device1: COM112 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM112: 192.0.2.50:4001",
+    "RTU/R1: COM7 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM7: 192.0.2.50:4001",
+    "overrides.yaml: serial_ports COM9 is not used by any unmapped serial device"
+   ]
+  },
+  "I_disabled_device_no_warning": {
+   "overrides": {
+    "devices": {
+     "LC_DF1/Device1": {
+      "enabled": false
+     }
+    }
+   },
+   "devices": {
+    "LC_DF1/Device1": {
+     "enabled": false,
+     "host": "COM112",
+     "port": 0,
+     "transport": "unmapped"
+    },
+    "RTU/R1": {
+     "enabled": false,
+     "host": "COM7",
+     "port": 0,
+     "transport": "unmapped"
+    }
+   },
+   "warnings": [
+    "RTU/R1: COM7 is not mapped to a transport (transport: unmapped); device skipped. Map it in overrides.yaml serial_ports, e.g. COM7: 192.0.2.50:4001"
+   ]
+  }
+ }
+}
