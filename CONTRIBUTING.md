@@ -10,15 +10,15 @@ and [`docs/adr/`](docs/adr/).
 
 These rules come before everything else:
 
-1. **opencap is read-only.** No code path writes to a PLC. `Driver.write()` raises and must
-   never be implemented. Drivers refuse write services even if the library offers them.
+1. **opencap is read-only.** No code path writes to a PLC. The `Driver` trait has no write method and
+   none may be added. Drivers refuse write services even if the library offers them.
    Write support needs an accepted design first: RFC 0002 plus the owner's approval
    ([ADR-0008](docs/adr/0008-read-only-by-default.md)).
 2. **No real site data, ever.** This is a public repository. Never commit or paste real
    PLC IP addresses, site or customer names, KEPServerEX project exports, or credentials,
    and never put secrets in issues, PR descriptions or comments.
    Use the documentation ranges `192.0.2.x`, `198.51.100.x` and `203.0.113.x`, and invented
-   names (`Plant A/PLC1`). `tests/unit/test_no_private_data.py` enforces part of this.
+   names (`Plant A/PLC1`).
    Real exports belong in the git-ignored `.private/` folder.
 3. **Nothing connects to real plant equipment** from CI or a cloud session. Protocols are
    proven against simulators and conformance vectors
@@ -33,41 +33,36 @@ These rules come before everything else:
 
 ## Development setup
 
+The engine, the drivers and the API are Rust, in `engine/`; the web UI is plain JavaScript in `engine/ui/`; the
+desktop app is in `desktop/`. The docs site is built with mkdocs (Python, build-time only).
+
 ```bash
-git clone https://github.com/sharmaniraj009/opencap && cd opencap
-python3.12 -m venv .venv            # 3.12 and 3.13 are tested in CI
-.venv/bin/pip install -e '.[dev,all]'
-.venv/bin/pytest -m "not acceptance"          # must stay green (~30 s)
-.venv/bin/pytest -m acceptance                # slower end-to-end runs
+git clone https://github.com/openscada-projects/opencap && cd opencap/engine
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked                       # must stay green
+cargo run -p opencap-engine -- run --config ../demo/config      # two simulated devices
 ```
 
-Pull requests run [CI](.github/workflows/ci.yml): the suite on Python 3.12 and 3.13, a
-wheel build, and a container image build and smoke test. Keep a pull request to one topic,
-and say in its description what you tested and how.
+Pull requests run [CI](.github/workflows/rust-engine.yml): format, clippy, tests, `cargo-deny`, and the Windows build and
+service smoke test. Keep a pull request to one topic, and say in its description what you tested and how.
 
 Test conventions:
 
-- **Tests first** for every parser and planner (addresses, block merging, decoding):
-  they are pure functions and cheap to test exhaustively.
-- **Free ports only.** Bind port 0, or use `free_port()` / `stable_port()` from
-  `tests/helpers`. Several test runs may share a machine.
-- **Async tests** use plain `async def` (`asyncio_mode = "auto"`), and every task they
-  start must be cancelled and awaited before the test ends.
-- **No sleeps as synchronization.** Wait for a condition with a timeout (see
-  `Collector.wait_for` in `tests/helpers/broker.py`).
-
-Once `engine/` (the Rust engine) exists, also run in `engine/`:
-
-```bash
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-```
-
+- **Tests first** for every parser and planner (addresses, block merging, decoding): they are pure functions and cheap
+  to test exhaustively.
+- **Free ports only.** Bind port 0. Several test runs may share a machine.
+- **No sleeps as synchronization.** Wait for a condition with a timeout.
+- **The web UI** is checked by `engine/crates/opencap-api/tests/ui_strings.rs` (every string comes from the string
+  table, no PLC-write wording) and by running it against a real engine, for example with Playwright.
+- **Frozen contract files:** `api/openapi.json` and `schema/*.json` are edited by hand with the code; the drift tests in
+  `opencap-api/tests/openapi_drift.rs` and `opencap-core/tests/schema_drift.rs` fail when they disagree.
 
 ## Engineering protocol
 
 ### The board
 
-- The issue **"opencap program board"** ([#1](https://github.com/sharmaniraj009/opencap/issues/1))
+- The issue **"opencap program board"** ([#1](https://github.com/openscada-projects/opencap/issues/1))
   and its mirror [`docs/BOARD.md`](docs/BOARD.md) show status, who works on what, the next
   priorities, and decisions waiting for the owner.
 - Labels:
@@ -109,39 +104,21 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
   PR template: what changed, how it was tested, the licence of any new dependency, and
   anything the reviewer must look at.
 - Add the `needs-review` label to the PR and to the issue.
-- CI must be green. Run the fast suite locally; also run `pytest -m acceptance` if you
-  touched the core, a driver, north or the config loader.
-- Which checks run when. A push to a branch other than `main` runs nothing by itself; its
-  pull request runs the checks, so nothing runs twice.
+- CI must be green. Run `cargo fmt`, `clippy` and `cargo test` locally.
+- Which checks run when. A push to a branch other than `main` runs nothing by itself; its pull request runs the checks,
+  so nothing runs twice.
 
   | Workflow | Pull request | Push to `main` | Nightly / manual |
   |---|---|---|---|
-  | CI: tests (Python 3.12, 3.13), wheel and container image | always | always | |
-  | CI: `acceptance-pr` (Python 3.12, 8 s outage) | when the PR touches `src/opencap/`, `tests/helpers/`, `tests/integration/`, `tests/ui/`, `tests/conftest.py` or `pyproject.toml` | | |
-  | CI: acceptance (Python 3.12, 3.13) | | | nightly, and on manual dispatch |
-  | CI: Windows (Python 3.12): fast suite, WinSW service smoke test | always | always | acceptance suite + service smoke test |
-  | Rust engine: fmt, clippy, test, deny, conformance, Windows | when it touches `engine/`, `src/`, `tests/`, `config/` or `pyproject.toml` | same paths | manual dispatch |
-  | Licences: Python and Rust gates | always | always | |
+  | Rust engine: fmt, clippy, test, deny, Windows build, Windows service smoke test | when it touches `engine/`, `proto/`, `tests/conformance/`, `config/` | same paths | nightly, manual |
+  | CI: action pins | always | always | |
+  | Licences: Rust and desktop gates | always | always | nightly |
   | desktop: build and bundle | when it touches `desktop/` | same paths | manual dispatch |
+  | docs: `mkdocs build --strict` | when it touches `docs/`, `mkdocs.yml` | same paths | manual dispatch |
 
-  A skipped `acceptance-pr` shows as skipped on the PR; the job's log in "changed paths"
-  says why. The path lists live in `.github/workflows/ci.yml` (job `changes`) and in each
-  workflow's `paths:`.
-  The Linux acceptance jobs also restart a real Mosquitto three times
-  (`tests/integration/test_mosquitto_restart.py`, #8). They set `OPENCAP_REQUIRE_MOSQUITTO`,
-  so if neither a `mosquitto` binary nor Docker is there, the job fails instead of skipping
-  the test. Locally the test skips with a reason; `apt install mosquitto` makes it run.
-  They also drive the web UI in Chromium (`tests/ui/browser_smoke.js`, run by
-  `tests/integration/test_ui_browser.py`). They install Node, Playwright and Chromium, and set
-  `OPENCAP_REQUIRE_BROWSER`, so a missing browser fails the job (#234); its screenshots are
-  uploaded when the job fails. Locally the test skips without Node and the `playwright`
-  package; `npm install -g playwright && playwright install chromium` makes it run.
 - Tests must exercise behaviour, not just lines: a driver against its simulator, a planner
   against vectors, a fault path by switching on the simulator's fault.
-- A test with a wall-clock bound (a cadence, a gap, a timeout under ~1 s) uses the `no_gc`
-  fixture from `tests/conftest.py`: a full garbage collection late in the suite can stall the
-  event loop for 300 ms or more. Prefer waiting on a condition with a generous deadline over
-  a fixed sleep.
+- Prefer waiting on a condition with a generous deadline over a fixed sleep.
 - Contract changes go into `docs/architecture/` or an ADR in the same PR.
 
 ### Review and merge
@@ -175,136 +152,85 @@ everything else.
 
 ## How to add a driver
 
-**Which language.** Drivers already in flight in Python finish in Python. Once the Rust
-driver trait is on `main` (the `rust-engine` PR), new drivers are written **Rust-first** in
-`engine/drivers/<name>`, and existing Python drivers are ported with their simulator suites
-as the acceptance test ([ADR-0002](docs/adr/0002-rust-engine-python-reference.md),
-[ADR-0004](docs/adr/0004-driver-contract-and-plugin-model.md)). The simulator stays in the
-Python test harness either way. The contract below is the same in both languages
-([`docs/architecture/03-deep-dive.md`](docs/architecture/03-deep-dive.md) §3.3).
+Drivers are Rust crates in `engine/drivers/<name>`, each behind a Cargo feature (`driver-<name>`)
+([ADR-0004](docs/adr/0004-driver-contract-and-plugin-model.md)). A driver turns tag addresses into wire requests and
+replies into values. Everything else (scheduling, retries, backoff, demotion, scaling, quality, publishing) belongs to
+the core and stays out of the driver.
 
 A new driver is accepted when it has:
-- a simulator that an independent client library talks to unmodified;
-- conformance vectors for `plan()` and decoding in `tests/conformance/<driver>/`;
+- a simulator or test server that an independent client talks to unmodified, in the crate's `tests/`;
+- conformance vectors for `plan()` and decoding in `tests/conformance/<driver>/`, read by a Rust test;
 - read-only guards, with a test that write services are refused or can never be built;
-- a `docs/driver_params.md` section;
-- the KEPServerEX import mapping, where KEPServerEX has the driver.
+- a page in the user docs (`docs/drivers/<name>/index.md`) with its parameters, address syntax and limits.
 
+### 1. The `Driver` trait (`engine/crates/opencap-core/src/driver.rs`)
 
-A driver turns tag addresses into wire requests and replies into values. Everything else
-(scheduling, retries, backoff, demotion, scaling, quality, publishing) belongs to the core
-and stays out of the driver. The core never imports a protocol library.
-
-### 1. The `Driver` interface (`src/opencap/drivers/base.py`)
-
-```python
-class MyBlock(Block):                 # one wire request; add the fields you need
-    def describe(self) -> str: ...    # shown by `opencap check -v`, e.g. "DB10 0..63 (64 B)"
-    def wire_requests(self) -> int: ...   # round trips this block costs (default 1)
-
-class MyDriver(Driver):
-    name = "my_proto"
-    is_async = True                   # False for a blocking library: use self._run_sync(...)
-
-    def plan(self, tags: list[Tag]) -> Plan: ...      # PURE: no I/O, no protocol import
-    async def connect(self) -> None: ...              # one attempt; ConnectionLost on failure
-    async def read(self, block: MyBlock) -> dict[str, TagValue]: ...
-    async def close(self) -> None: ...                # idempotent, never raises
-    async def identity(self) -> dict[str, Any]: ...   # vendor/model/firmware, or {}
-    @property
-    def connected(self) -> bool: ...
-    def connect_timeout_s(self) -> float | None: ...  # only if connect needs several round trips
+```rust
+impl Driver for MyDriver {
+    fn name(&self) -> &'static str { "my_proto" }
+    fn plan(&self, tags: &[&Tag]) -> Plan { ... }              // PURE: no I/O
+    async fn connect(&mut self) -> Result<(), DriverError> { ... }   // one attempt
+    async fn read(&mut self, block: &dyn Block) -> ReadResult { ... }
+    async fn close(&mut self) { ... }                          // idempotent
+    async fn identity(&mut self) -> Map<String, Json> { ... }  // vendor/model/firmware, or empty
+}
 ```
 
-The contract:
-
-- **`plan()` is pure.** It parses every address and merges tags into blocks within the
-  protocol's limits. A tag it cannot read goes to `Plan.invalid` with a reason: it becomes
-  `bad_config` and is never sent. Import the protocol library lazily, inside `connect()`, so
-  `opencap check` works without it installed (decision D-002).
-- **`read()` makes exactly one attempt** within `device.timeout_ms`. It returns a `TagValue`
-  for every name in `block.tags`: `good` with the raw value (the core applies scaling), or
-  `bad_decode` for a per-tag `DecodeError`. No retries in the driver.
-- **Errors tell the worker what to do:**
-
-  | Raise | When | The worker |
-  |---|---|---|
-  | `CommError` | timeout, transient device error | retries up to `device.retries`, then `bad_comm` |
-  | `ConnectionLost` | refused, reset, peer closed, not connected | closes, reconnects with backoff |
-  | `BlockConfigError` | the device permanently rejects this block (bad address) | marks its tags `bad_config`, skips it until reload |
-
-- **Blocking libraries** run on the channel's single-thread executor via `self._run_sync()`.
-  Never block the event loop.
+- **`plan()` is pure.** It parses every address and merges tags into blocks within the protocol's limits. A tag it cannot
+  read goes to `Plan.invalid` with a reason: it becomes `bad_config` and is never sent. `opencap-engine check` runs
+  `plan()` without opening a socket.
+- **`read()` makes exactly one attempt** within `device.timeout_ms` and returns a value for every tag of the block: `good`
+  with the raw value (the core applies scaling), or `bad_decode` for a per-tag decoding failure. No retries in the driver.
+- **Errors tell the worker what to do:** `DriverError` separates a transient error (the worker retries up to
+  `device.retries`, then `bad_comm`), a lost connection (close, reconnect with backoff) and a block the device permanently
+  rejects (its tags become `bad_config` until reload).
 
 ### 2. Register it
 
-- Add the name to `DriverName` in `src/opencap/config/models.py` and a lazy entry to
-  `DRIVERS` in `src/opencap/drivers/__init__.py`.
-- Add an optional dependency (extra) for its library in `pyproject.toml`.
-- Document its `params` keys, defaults and KEPServerEX sources in
-  [docs/driver_params.md](docs/driver_params.md).
-- If KEPServerEX has an equivalent driver, map it in `src/opencap/config/kep_import.py`,
-  and add a device of that kind to `tests/fixtures/project_sample.json` (invented names,
-  `192.0.2.x` addresses).
+- Add the crate to the workspace (`engine/Cargo.toml`), a feature to `opencap-drivers` and `opencap-engine`, and one entry
+  to `DRIVERS` in `engine/crates/opencap-drivers/src/lib.rs`.
+- Add the name to `KNOWN_DRIVERS` in `engine/crates/opencap-core/src/config/models.rs`, to the `driver` enum of
+  `schema/devices.schema.json` if it lists one, and update the drift tests' expectations if they fail.
+- Document the driver's `params` in `docs/drivers/<name>/index.md` and add it to `mkdocs.yml` and `docs/drivers/index.md`.
 
-### 3. A simulator that the real library works against
+### 3. A test server the real client works against
 
-Protocol tests run against a simulator in `tests/helpers/<proto>_sim.py`. The rule that
-makes these tests worth having: **the real client library talks to the simulator
-unmodified.** No monkeypatching the library, no fake transport. If the library cannot talk
-to your simulator, the simulator is wrong.
-
-- Implement the requests the library actually sends: capture them from the library, and
-  check them against the protocol specification.
-- Encode values independently of the driver's decoder (byte, word and bit order), so a
-  decoding bug cannot cancel itself out. Mutation-check it: break the driver's byte order
-  and see a test fail.
-- Serve on an ephemeral port, and provide fault switches: no answer (`mute`), protocol error
-  codes, short replies, peer close.
-- **Refuse and count write requests.** Tests assert the count stays zero.
-- Record anything the simulator does not cover in `docs/decisions.md`.
-
-The existing simulators are examples: `modbus_sim.py` (pymodbus), `cip_sim.py` (pycomm3
-Logix) and `pccc_sim.py` (pycomm3 SLC).
+Protocol tests run against a server in the crate's `tests/`. The rule that makes these tests worth having: **the driver
+talks to the server over a real socket, with no fake transport.** Encode values independently of the driver's decoder (byte,
+word and bit order), so a decoding bug cannot cancel itself out. Serve on an ephemeral port and provide fault switches (no
+answer, protocol error codes, short replies, peer close). **Refuse and count write requests**; tests assert the count stays
+zero. Record anything the server does not cover in `docs/decisions.md`.
 
 ### 4. Tests
 
-- `tests/unit/test_<proto>_address.py`, `test_<proto>_plan.py`: written **first**, against
-  the parser and planner. Include the protocol limits (maximum request size, gaps,
-  alignment) and every rejected form.
-- `tests/unit/test_<proto>_io.py`: decoding and error mapping, with crafted replies where
-  the simulator cannot produce a case.
-- `tests/integration/test_<proto>_sim.py`: real driver against the simulator through the
-  `ChannelWorker`: round trip for every data type, timeout → `bad_comm`, peer close →
-  reconnect, rejected block → `bad_config`, no writes sent.
+Address and plan tests are written **first**, against the parser and planner, including the protocol limits (maximum request
+size, gaps, alignment) and every rejected form. Then decoding and error mapping with crafted replies, then the driver
+against the test server: a round trip for every data type, timeout to `bad_comm`, peer close to reconnect, rejected block
+to `bad_config`, no writes sent.
 
 ### 5. Document
 
-Add the driver to the support matrix in the [README](README.md), update its row in
-[ROADMAP.md](ROADMAP.md), and add `docs/decisions.md` entries for library quirks and
-anything you could not verify without real hardware. Mark the latter clearly ("check on a
+Add the driver to the table in the [README](README.md), update [ROADMAP.md](ROADMAP.md), and add `docs/decisions.md`
+entries for library quirks and anything you could not verify without real hardware. Mark the latter clearly ("check on a
 real PLC").
 
 ## Shared files (hotspots)
 
-Several PRs run in parallel. Keep edits to these files minimal and additive (append, don't
-reorder), expect trivial conflicts, and keep every entry when you resolve them:
+Several PRs run in parallel. Keep edits to these files minimal and additive (append, don't reorder), expect trivial
+conflicts, and keep every entry when you resolve them:
 
 | File | Typical change |
 |---|---|
-| `src/opencap/drivers/__init__.py` | one line in `DRIVERS` |
-| `src/opencap/config/models.py` | the `DriverName` literal, new optional fields |
-| `src/opencap/config/kep_import.py` | one driver mapping |
-| `src/opencap/__main__.py` | one new subcommand function |
-| `src/opencap/core/runtime.py` | wiring for one new component |
-| `pyproject.toml` | one extra or dependency |
+| `engine/crates/opencap-drivers/src/lib.rs` | one entry in `DRIVERS` |
+| `engine/crates/opencap-core/src/config/models.rs` | `KNOWN_DRIVERS`, new optional fields |
+| `engine/crates/opencap-engine/src/main.rs` | one new subcommand |
+| `engine/crates/opencap-api/src/lib.rs`, `config_api.rs` | one route (and its entry in `api/openapi.json`) |
 | `docs/decisions.md` | new `D-NNN` entries at the end; if two PRs take the same number, the one merged second renumbers |
-| `docs/driver_params.md` | one section per driver |
 | `engine/Cargo.toml` | one workspace member |
 
 ## Reporting bugs
 
-Open an issue with the opencap version, Python version, OS, the driver, and a log excerpt
+Open an issue with the opencap version (`opencap-engine --version`), the OS, the driver, and a log excerpt
 (`log_level: DEBUG` if relevant). **Redact first:** replace real IP addresses with
 `192.0.2.x`, and real channel, device and tag names with invented ones. Never attach a
 KEPServerEX project export. Security problems go through [SECURITY.md](SECURITY.md), not

@@ -3,7 +3,7 @@
 What it takes to give the opencap desktop app the working feel of KEPServerEX's Configuration tool
 and OPC Quick Client, measured against the Rust engine as it is today. It builds on the screen
 specification in [`docs/ui/screens.md`](../ui/screens.md) (the 14 screens, their wireframes and
-rules) and on the feature plans [`plan/features/14-ui-and-tools.md`](https://github.com/sharmaniraj009/opencap/blob/main/plan/features/14-ui-and-tools.md)
+rules) and on the feature plans [`plan/features/14-ui-and-tools.md`](https://github.com/openscada-projects/opencap/blob/main/plan/features/14-ui-and-tools.md)
 (UI-01…20), 04 channels, 05 devices, 06 tags and 12 diagnostics. This page does not repeat them. It
 answers three questions: what exists in `engine/ui`, which routes each screen needs and the Rust
 engine really serves, and in what order to build.
@@ -42,6 +42,7 @@ route the UI code calls (`grep` of `call(` in `engine/ui/app.js`) and every rout
 |---|---|---|
 | `GET /health`, `/health/live`, `/health/ready`, `/metrics` | 200 | desktop launcher, dashboard |
 | `GET /api/v1/about`, `/api/v1/auth-info`, `/api/v1/whoami` | 200 (`config_writable: false`, with the reason) | login, shell |
+| `GET /api/v1/events` | 200 `items[]` newest first (`seq`, `timestamp`, `level`, `severity`, `source`, `event`, `device`, `reason`, ...), `next_before`; query `since`, `severity`, `source`, `limit`, `before` (D-116) | event log, bottom pane |
 | `GET /api/v1/status` | 200: `health`, `channels[]` with `devices[]` (id, driver, state, last_good, errors, cycle_ms), `config` | dashboard, project tree |
 | `GET /channels` | 200: the same channel and device summary | desktop launcher fallback |
 | `GET /api/v1/devices/{id}/status` | 200: channel, driver, host, port, enabled, tags, blocks, bad_config, plan_error, topic, sub_device_id, state, last_good, errors, cycle_ms, last_error, last_reason, connected | device page, properties panel |

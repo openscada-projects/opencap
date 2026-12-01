@@ -13,8 +13,7 @@ with the manual can check the source.
 | File | What it is |
 |---|---|
 | [`architecture.md`](architecture.md) | The architecture every feature follows: KEPServerEX concepts mapped to opencap components, invariants, where a feature goes, definition of done, build order |
-| [`checklist.md`](checklist.md) | Every feature with its status, generated from the feature files |
-| [`build_checklist.py`](build_checklist.py) | Regenerates `checklist.md` (`python plan/build_checklist.py`, `--check` in CI) |
+| [`checklist.md`](checklist.md) | Every feature with its status (kept by hand; it was generated from the feature files until the Python tooling was removed) |
 | [`features/`](features/) | One file per feature area, below |
 
 | Feature file | Area | IDs | Manual pages |
@@ -60,8 +59,8 @@ per feature (what, decision, status, requirements, acceptance), open questions, 
    one: the feature section is the issue's acceptance criteria.
 3. Build it the way [`architecture.md`](architecture.md) says (§4 where it goes, §5 definition
    of done), one issue per PR (CONTRIBUTING).
-4. In the same PR, set the feature's **Status** in its file and in its Checklist row, then run
-   `python plan/build_checklist.py`.
+4. In the same PR, set the feature's **Status** in its file and in its Checklist row, and update the line in
+   `checklist.md` by hand.
 
 ## Scope of this plan
 

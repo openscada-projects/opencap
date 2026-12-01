@@ -93,23 +93,43 @@
 </section>
 </template>
 
-<!-- ============================================================ project tree -->
+<!-- ============================================================ project tree: the Configuration window -->
 <template x-if="view('tree')">
-<section x-data="treeView" id="view-tree">
-  <div class="toolbar">
-    <h1 x-text="t('tree.title')"></h1>
-    <span class="muted small" x-text="t('tree.read_only')"></span>
+<section x-data="treeView" id="view-tree" class="ws">
+  <div class="ws-menubar" role="menubar" :aria-label="t('ws.menu_bar')" @click.outside="closeMenus()">
+    <template x-for="m in menus()" :key="m.id">
+      <div class="ws-menu">
+        <button type="button" role="menuitem" aria-haspopup="true" :aria-expanded="menuAria(m)" @click="toggleMenu(m)" @mouseenter="hoverMenu(m)" x-text="m.label"></button>
+        <ul class="ws-dropdown" role="menu" x-show="menuOpen(m)" x-cloak>
+          <template x-for="(it, i) in m.items" :key="i">
+            <li :role="itemRole(it)" :class="it.sep ? 'sep' : ''">
+              <button x-show="!it.sep" type="button" role="menuitem" :disabled="isDisabled(it)" :title="it.title" @click="runItem(it)"><span x-text="it.label"></span><span class="kbd" x-text="it.shortcut"></span></button>
+            </li>
+          </template>
+        </ul>
+      </div>
+    </template>
   </div>
-  <p class="error" x-show="error" x-text="error"></p>
-  <div class="tree-layout">
-    <nav class="tree-pane" :aria-label="t('tree.title')">
+  <div class="ws-toolbar" role="toolbar" :aria-label="t('ws.toolbar')">
+    <template x-for="(it, i) in toolbarItems()" :key="i">
+      <div class="tb-item">
+        <button x-show="!it.gap" type="button" :class="itemClass(it)" :aria-label="it.label" :title="it.title" :disabled="isDisabled(it)" :aria-pressed="pressedAttr(it)" @click="runItem(it)"><span :class="iconClass(it)" aria-hidden="true"></span></button>
+        <span class="tb-sep" x-show="it.gap"></span>
+      </div>
+    </template>
+    <span class="tb-note muted small" x-text="t('tree.read_only')"></span>
+  </div>
+  <p class="error ws-error" x-show="error" x-text="error"></p>
+  <div class="ws-main">
+    <nav class="ws-tree" :aria-label="t('tree.title')">
       <input type="search" :placeholder="t('tree.filter_placeholder')" :aria-label="t('tree.filter')" x-model="q" @input="searchChanged()">
       <ul id="tree-list" role="tree" @keydown="onKey($event)">
         <template x-for="r in rows()" :key="r.key">
-          <li role="treeitem" :data-key="r.key" :aria-level="r.level" :aria-expanded="expandedAttr(r)" :aria-selected="rowAria(r)" :class="rowClass(r)">
+          <li role="treeitem" :data-key="r.key" :aria-level="r.level" :aria-expanded="expandedAttr(r)" :aria-selected="rowAria(r)" :class="rowClass(r)" @contextmenu="treeCtx($event, r)">
             <button class="tree-toggle" type="button" tabindex="-1" x-show="r.expandable" @click="toggleRow(r)" :aria-label="toggleLabel(r)"><span :class="r.open ? 'caret open' : 'caret'" aria-hidden="true"></span></button>
             <template x-if="isLink(r)">
               <a class="tree-link" :href="r.href" :aria-current="rowAria(r)">
+                <span :class="iconCls(r)" aria-hidden="true"></span>
                 <span :class="dotClass(r)" aria-hidden="true"></span>
                 <span class="tree-label" x-text="r.label"></span>
                 <span class="tree-hint" x-show="r.hint" x-text="r.hint"></span>
@@ -118,6 +138,7 @@
             </template>
             <template x-if="isGroup(r)">
               <button type="button" class="tree-link tree-group" @click="toggleRow(r)">
+                <span :class="iconCls(r)" aria-hidden="true"></span>
                 <span class="tree-label" x-text="r.label"></span>
                 <span class="tree-hint" x-text="r.hint"></span>
               </button>
@@ -127,82 +148,222 @@
         </template>
       </ul>
     </nav>
-    <div class="tree-main">
-      <div class="toolbar">
-        <h2 class="quick-title"><span class="muted small" x-text="kindText()"></span> <span x-text="title()"></span></h2>
-        <div class="actions" x-show="hasDevice()">
-          <a class="button" :href="deviceHref(sel.id)" x-text="t('tree.open_device')"></a>
-          <a class="button" :href="quickHref(sel.id)" x-text="t('common.quick_client')"></a>
-          <a class="button" x-show="showEdit()" :href="editHref(sel.id)" x-text="t('device.edit_config')"></a>
-        </div>
+    <div class="ws-split v" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('ws.resize_tree')" @pointerdown="dragTree($event)" @keydown="splitTreeKey($event)"></div>
+    <div class="ws-pane">
+      <div class="ws-pane-head">
+        <h2 class="ws-pane-title"><span class="muted small" x-text="kindText()"></span> <span x-text="paneTitle()"></span></h2>
+        <span class="muted small" x-text="paneCountText()"></span>
+        <input type="search" class="ws-pane-filter" x-show="isPane('tags') || isPane('channels') || isPane('devices') || isPane('sys')" :placeholder="t('ws.filter_items')" :aria-label="t('ws.filter_items')" x-model="paneFilter">
       </div>
-      <p class="error" x-show="deviceError()" x-text="deviceError()"></p>
-      <p class="muted" x-show="missing()" x-text="t('tree.node_missing')"></p>
-      <table class="kv compact" id="tree-props" x-show="has(props())">
+      <p class="error ws-note" x-show="deviceError()" x-text="deviceError()"></p>
+      <p class="muted ws-note" x-show="missing()" x-text="t('tree.node_missing')"></p>
+      <p class="muted ws-note" x-show="deviceNote()" x-text="deviceNote()"></p>
+      <p class="muted ws-note" x-show="showMeta()" x-text="t('tree.meta_pending')"></p>
+      <p class="muted ws-note" x-show="paneNote()" x-text="paneNote()"></p>
+      <div class="ws-grid-wrap">
+        <table class="grid" id="ws-channels" x-show="isPane('channels')">
+          <thead><tr><th class="c-ico"></th><th x-text="t('common.channel')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.devices')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.enabled')"></th></tr></thead>
+          <tbody>
+            <template x-for="c in channelRows()" :key="c.name">
+              <tr tabindex="0" :class="trClass(c)" @click="chPick(c)" @dblclick="chOpen(c)" @keydown="chKey($event, c)" @contextmenu="chCtx($event, c)">
+                <td class="c-ico"><span :class="c.icon"></span></td><td x-text="c.name"></td><td x-text="c.drivers"></td><td class="num" x-text="c.devices"></td><td class="num" x-text="c.tags"></td><td x-text="c.enabled"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <table class="grid" id="ws-devices" x-show="isPane('devices')">
+          <thead><tr><th class="c-ico"></th><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.host')"></th><th x-text="t('tree.scan')"></th><th x-text="t('common.tags')"></th><th x-text="t('common.state')"></th></tr></thead>
+          <tbody>
+            <template x-for="d in deviceRows()" :key="d.href">
+              <tr tabindex="0" :class="trClass(d)" @click="devPick(d)" @dblclick="devOpen(d)" @keydown="devKey($event, d)" @contextmenu="devCtx($event, d)">
+                <td class="c-ico"><span :class="'dot state-' + d.state"></span></td><td x-text="d.name"></td><td x-text="d.driver"></td><td x-text="d.host"></td><td class="num" x-text="d.scan"></td><td class="num" x-text="d.tags"></td>
+                <td><span :class="stateClass(d.state)" x-text="stateText(d.state)"></span></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <table class="grid" id="ws-tags" x-show="isPane('tags')">
+          <thead><tr><th class="c-ico"></th><th x-text="t('ws.col_tag_name')"></th><th x-text="t('common.address')"></th><th x-text="t('ws.col_data_type')"></th><th x-text="t('ws.col_scan_rate')"></th><th x-text="t('tree.scaling')"></th><th x-text="t('tree.description')"></th><th x-text="t('common.value')"></th></tr></thead>
+          <tbody>
+            <template x-for="tg in tagTable()" :key="tg.name">
+              <tr tabindex="0" :class="trClass(tg)" :aria-selected="trSel(tg)" @click="tagPick(tg)" @dblclick="tagOpen(tg)" @keydown="tagKey($event, tg)" @contextmenu="tagCtx($event, tg)">
+                <td class="c-ico"><span :class="tg.icon" :title="tg.quality"></span></td>
+                <td x-text="tg.name"></td><td><code x-text="tg.address"></code></td><td x-text="tg.dtype"></td><td class="num" x-text="tg.scan"></td><td x-text="tg.scaling"></td><td x-text="tg.description"></td><td class="num" x-text="tg.value"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <table class="grid" id="ws-sys" x-show="isPane('sys')">
+          <thead><tr><th class="c-ico"></th><th x-text="t('tree.path')"></th><th x-text="t('tree.dtype')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th></tr></thead>
+          <tbody>
+            <template x-for="st in sysRows()" :key="st.path">
+              <tr tabindex="0" :class="trClass(st)" :aria-selected="trSel(st)" @click="sysPick(st)" @keydown="sysKey($event, st)">
+                <td class="c-ico"><span :class="'ico-q ico-q-' + st.quality"></span></td><td x-text="st.path"></td><td x-text="st.dtype"></td><td class="num" x-text="st.value"></td><td><span :class="qualityClass(st.quality)" x-text="st.quality"></span></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <table class="grid" id="ws-pane-events" x-show="isPane('events')">
+          <thead><tr><th class="c-ico"></th><th x-text="t('ws.col_time')"></th><th x-text="t('ws.col_source')"></th><th x-text="t('ws.col_event')"></th></tr></thead>
+          <tbody>
+            <template x-for="(ev, i) in shownEvents()" :key="i">
+              <tr><td class="c-ico"><span :class="sevClass(ev)" :title="sevText(ev)"></span></td><td class="nowrap" x-text="ev.ts"></td><td x-text="ev.source"></td><td x-text="ev.message"></td></tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="ws-split h" role="separator" aria-orientation="horizontal" tabindex="0" x-show="logOpen" :aria-label="t('ws.resize_log')" @pointerdown="dragLog($event)" @keydown="splitLogKey($event)"></div>
+  <div class="ws-log" id="ws-log" x-show="logOpen">
+    <div class="ws-log-head"><strong x-text="t('ws.event_log')"></strong>
+      <select class="ws-sev" x-model="evMin" :aria-label="t('ws.sev_filter')">
+        <template x-for="c in sevChoices()" :key="c.key"><option :value="c.key" x-text="c.label"></option></template>
+      </select><span class="muted small" x-text="eventNote()"></span></div>
+    <div class="ws-grid-wrap">
+      <table class="grid" id="ws-events">
+        <thead><tr><th class="c-ico"></th><th x-text="t('ws.col_time')"></th><th x-text="t('ws.col_source')"></th><th x-text="t('ws.col_event')"></th></tr></thead>
         <tbody>
-          <template x-for="p in props()" :key="p.label">
-            <tr><th scope="row" x-text="p.label"></th><td><span :class="valueClass(p)" x-text="p.value"></span></td></tr>
+          <template x-for="(ev, i) in shownEvents()" :key="i">
+            <tr><td class="c-ico"><span :class="sevClass(ev)" :title="sevText(ev)"></span></td><td class="nowrap" x-text="ev.ts"></td><td x-text="ev.source"></td><td x-text="ev.message"></td></tr>
           </template>
         </tbody>
       </table>
-      <template x-if="showDiag()">
-        <div id="tree-diag">
-          <h3 x-text="t('tree.diagnostics')"></h3>
-          <div class="cards">
-            <template x-for="c in diagCards()" :key="c.label">
-              <div class="card"><div class="label" x-text="c.label"></div><div :class="cardClass(c)" x-text="c.value"></div></div>
-            </template>
+    </div>
+  </div>
+  <div class="ws-status" role="status">
+    <span x-text="statusEngine()"></span>
+    <span x-text="statusDevices()"></span>
+    <span x-text="statusCounts()"></span>
+    <span :class="connClass()" x-text="connText()"></span>
+    <span x-text="t('ws.read_only')"></span>
+    <span class="hint" x-show="hint" x-text="hint"></span>
+  </div>
+
+  <div id="ws-ctx" class="ws-ctx" role="menu" x-show="ctx.open" x-cloak @click.outside="closeCtx()" @keydown="onCtxKey($event)">
+    <template x-for="(it, i) in ctxItems()" :key="i">
+      <div class="ws-ctx-item">
+        <hr x-show="it.sep">
+        <button x-show="!it.sep" type="button" role="menuitem" :disabled="isDisabled(it)" :title="it.title" @click="runItem(it)"><span x-text="it.label"></span><span class="kbd" x-text="it.shortcut"></span></button>
+      </div>
+    </template>
+  </div>
+
+  <div class="ws-modal" x-show="wr.open" x-cloak>
+    <div id="ws-wdlg" class="ws-dlg ws-wdlg" role="dialog" aria-modal="true" :aria-label="wrTitle()" tabindex="-1" @keydown.escape="closeWr()">
+      <div class="ws-dlg-head"><h2 x-text="wrTitle()"></h2><button type="button" class="link close" @click="closeWr()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body" @submit.prevent="submitWr()">
+        <template x-if="wrIsNew()">
+          <div class="stack">
+            <label><span x-text="t('common.name')"></span> <input type="text" name="channel-name" autocomplete="off" x-model="wr.name"></label>
+            <p class="error small" x-show="wr.fieldError" x-text="wr.fieldError"></p>
+            <label class="check"><input type="checkbox" x-model="wr.enabled"> <span x-text="t('common.enabled')"></span></label>
+            <p class="muted small" x-text="t('ws.new_channel_note')"></p>
           </div>
-          <table class="kv compact" x-show="has(diagRows())">
+        </template>
+        <p x-show="wrIsDelete()" x-text="wr.info"></p>
+        <p class="error" role="alert" x-show="wr.error" x-text="wr.error"></p>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="closeWr()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" :disabled="wrDisabled()" @click="submitWr()" x-text="wrOk()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="devDlg.open" x-cloak>
+    <div id="ws-ddlg" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="dvTitle()" tabindex="-1" @keydown.escape="closeDv()">
+      <div class="ws-dlg-head"><h2 x-text="dvTitle()"></h2><button type="button" class="link close" @click="closeDv()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body grid-form" @submit.prevent="submitDv()">
+        <fieldset>
+          <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="device-name" autocomplete="off" x-model="devDlg.f.name" :disabled="!dvIsNew()"><span class="error small" x-show="dvErr('name')" x-text="dvErr('name')"></span></label>
+          <label class="field"><span x-text="t('common.driver')"></span> <input type="text" name="device-driver" list="ws-drivers" autocomplete="off" x-model="devDlg.f.driver"><span class="error small" x-show="dvErr('driver')" x-text="dvErr('driver')"></span></label>
+          <datalist id="ws-drivers"><template x-for="n in driverNames" :key="n"><option :value="n"></option></template></datalist>
+          <label class="field"><span x-text="t('common.host')"></span> <input type="text" name="device-host" autocomplete="off" x-model="devDlg.f.host"><span class="error small" x-show="dvErr('host')" x-text="dvErr('host')"></span></label>
+          <label class="field"><span x-text="t('common.port')"></span> <input type="text" inputmode="numeric" name="device-port" x-model="devDlg.f.port"><span class="error small" x-show="dvErr('port')" x-text="dvErr('port')"></span></label>
+          <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="device-enabled" x-model="devDlg.f.enabled"></label>
+        </fieldset>
+        <fieldset>
+          <label class="field"><span x-text="t('tree.scan')"></span> <input type="text" inputmode="numeric" name="device-scan" :placeholder="dvDefault('scan_ms')" x-model="devDlg.f.scan_ms"><span class="error small" x-show="dvErr('scan_ms')" x-text="dvErr('scan_ms')"></span></label>
+          <label class="field"><span x-text="t('tree.min_scan')"></span> <input type="text" inputmode="numeric" name="device-min-scan" :placeholder="dvDefault('min_scan_ms')" x-model="devDlg.f.min_scan_ms"><span class="error small" x-show="dvErr('min_scan_ms')" x-text="dvErr('min_scan_ms')"></span></label>
+          <label class="field"><span x-text="t('tree.timeout')"></span> <input type="text" inputmode="numeric" name="device-timeout" :placeholder="dvDefault('timeout_ms')" x-model="devDlg.f.timeout_ms"><span class="error small" x-show="dvErr('timeout_ms')" x-text="dvErr('timeout_ms')"></span></label>
+          <label class="field"><span x-text="t('tree.retries')"></span> <input type="text" inputmode="numeric" name="device-retries" :placeholder="dvDefault('retries')" x-model="devDlg.f.retries"><span class="error small" x-show="dvErr('retries')" x-text="dvErr('retries')"></span></label>
+          <label class="field"><span x-text="t('ws.demote_after')"></span> <input type="text" inputmode="numeric" name="device-demote-after" :placeholder="dvDefault('demote_after')" x-model="devDlg.f.demote_after"><span class="error small" x-show="dvErr('demote_after')" x-text="dvErr('demote_after')"></span></label>
+          <label class="field"><span x-text="t('ws.demote_for')"></span> <input type="text" inputmode="numeric" name="device-demote-for" :placeholder="dvDefault('demote_for_ms')" x-model="devDlg.f.demote_for_ms"><span class="error small" x-show="dvErr('demote_for_ms')" x-text="dvErr('demote_for_ms')"></span></label>
+        </fieldset>
+        <label class="field wide"><span x-text="t('tree.params')"></span> <textarea name="device-params" rows="3" spellcheck="false" x-model="devDlg.f.params"></textarea><span class="error small" x-show="dvErr('params')" x-text="dvErr('params')"></span></label>
+        <p class="error" role="alert" x-show="devDlg.error" x-text="devDlg.error"></p>
+        <p :class="'small ' + devDlg.testClass" x-show="devDlg.test" x-text="devDlg.test"></p>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" class="left" @click="testDv()" x-text="t('ws.test_connection')"></button>
+        <button type="button" @click="closeDv()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" :disabled="!dvCanSubmit()" @click="submitDv()" x-text="dvOk()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="dlg.open" x-cloak>
+    <div id="ws-dlg" class="ws-dlg" role="dialog" aria-modal="true" :aria-label="dlgTitle()" tabindex="-1" @keydown.escape="closeDlg()">
+      <div class="ws-dlg-head"><h2 x-text="dlgTitle()"></h2><button type="button" class="link close" @click="closeDlg()" :aria-label="t('shell.close')">×</button></div>
+      <div class="ws-tabs" role="tablist" x-show="has(dlgTabs())">
+        <template x-for="tb in dlgTabs()" :key="tb.key">
+          <button type="button" role="tab" :class="tabClass(tb)" :aria-selected="tabAria(tb)" @click="setTab(tb)" x-text="tb.label"></button>
+        </template>
+      </div>
+      <div class="ws-dlg-body" role="tabpanel">
+        <template x-if="showTab('general')">
+          <div>
+            <table class="kv compact" id="tree-props" x-show="has(props())">
+              <tbody>
+                <template x-for="p in props()" :key="p.label">
+                  <tr><th scope="row" x-text="p.label"></th><td><span :class="valueClass(p)" x-text="p.value"></span></td></tr>
+                </template>
+              </tbody>
+            </table>
+            <p class="muted small" x-text="t('ws.dlg_read_only')"></p>
+          </div>
+        </template>
+        <template x-if="isRowsTab()">
+          <div id="ws-tab-rows">
+            <table class="kv compact" x-show="has(tabRows())">
+              <tbody>
+                <template x-for="p in tabRows()" :key="p.label">
+                  <tr><th scope="row" x-text="p.label"></th><td x-text="p.value"></td></tr>
+                </template>
+              </tbody>
+            </table>
+            <p class="muted small" x-show="tabNote()" x-text="tabNote()"></p>
+          </div>
+        </template>
+        <template x-if="showTab('diag')">
+          <div id="tree-diag">
+            <p class="muted" x-show="!showDiag()" x-text="t('ws.no_diag')"></p>
+            <div class="cards">
+              <template x-for="c in diagCards()" :key="c.label">
+                <div class="card"><div class="label" x-text="c.label"></div><div :class="cardClass(c)" x-text="c.value"></div></div>
+              </template>
+            </div>
+            <table class="kv compact" x-show="has(diagRows())">
+              <tbody>
+                <template x-for="p in diagRows()" :key="p.label">
+                  <tr><th scope="row" x-text="p.label"></th><td><span :class="valueClass(p)" x-text="p.value"></span></td></tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <template x-if="showTab('about')">
+          <table class="kv compact">
             <tbody>
-              <template x-for="p in diagRows()" :key="p.label">
-                <tr><th scope="row" x-text="p.label"></th><td><span :class="valueClass(p)" x-text="p.value"></span></td></tr>
+              <template x-for="p in aboutRows()" :key="p.label">
+                <tr><th scope="row" x-text="p.label"></th><td x-text="p.value"></td></tr>
               </template>
             </tbody>
           </table>
-        </div>
-      </template>
-      <p class="muted" x-show="deviceNote()" x-text="deviceNote()"></p>
-      <p class="muted small" x-show="showMeta()" x-text="t('tree.meta_pending')"></p>
-      <template x-if="showTable()">
-        <div class="table-wrap">
-          <h3 x-text="t('tree.tag_table')"></h3>
-          <table class="values compact" id="tree-tags">
-            <thead><tr><th x-text="t('common.tag')"></th><th x-show="tableMeta()" x-text="t('common.address')"></th><th x-show="tableMeta()" x-text="t('common.type')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th></tr></thead>
-            <tbody>
-              <template x-for="tg in tagTable()" :key="tg.name">
-                <tr :class="tg.dim ? 'dim' : ''">
-                  <td><a :href="tg.href" x-text="tg.name"></a></td>
-                  <td class="small" x-show="tableMeta()"><code x-text="tg.address"></code></td>
-                  <td class="small muted" x-show="tableMeta()" x-text="tg.dtype"></td>
-                  <td class="num" x-text="tg.value"></td>
-                  <td><span :class="qualityClass(tg.quality)" x-show="tg.quality" x-text="tg.quality"></span></td>
-                </tr>
-              </template>
-            </tbody>
-          </table>
-          <p class="muted small" x-show="tableNote()" x-text="tableNote()"></p>
-        </div>
-      </template>
-      <template x-if="has(channelDevices())">
-        <div class="table-wrap">
-          <table class="devices responsive">
-            <thead><tr><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.state')"></th><th x-text="t('common.last_good')"></th><th x-text="t('common.errors')"></th></tr></thead>
-            <tbody>
-              <template x-for="d in channelDevices()" :key="d.id">
-                <tr>
-                  <td :data-label="t('common.device')"><a :href="devTreeHref(d)" x-text="deviceLabel(d)"></a></td>
-                  <td :data-label="t('common.driver')" x-text="d.driver"></td>
-                  <td :data-label="t('common.state')"><span :class="stateClass(d.state)" x-text="stateText(d.state)"></span></td>
-                  <td :data-label="t('common.last_good')" x-text="ago(d.last_good)"></td>
-                  <td :data-label="t('common.errors')" x-text="fmt(d.errors)"></td>
-                </tr>
-              </template>
-            </tbody>
-          </table>
-        </div>
-      </template>
-      <p class="muted" x-show="sel.kind === 'root'" x-text="t('tree.pick')"></p>
+        </template>
+      </div>
+      <div class="ws-dlg-foot"><button type="button" class="left" x-show="canEditDlg()" @click="editFromDlg()" x-text="t('ws.edit_device')"></button><button type="button" class="primary" @click="closeDlg()" x-text="t('shell.close')"></button></div>
     </div>
   </div>
 </section>

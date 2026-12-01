@@ -1,0 +1,1373 @@
+//! Configuration writes (G7, slices 2 to 4): channels, devices and tags. One change = read `devices.json` under a lock,
+//! check `If-Match`, apply the change, validate the result by loading it as the engine would,
+//! write the files atomically (`.bak` kept), then record it in the audit log. A change that
+//! fails at any step leaves the files as they were. The map, the overrides and
+//! imports are later slices; a channel rename and a channel whose devices have map or override
+//! entries are refused (409) until the YAML editing exists.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde_json::{json, Map, Value as Json};
+
+use super::audit::{Actor, AuditLog, Change};
+use super::loader::{from_json, is_v2, load_v1, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE, POLLER_FILE};
+use super::models::{DeviceMap, DeviceMapEntry, DeviceOverride, DevicesFile, Overrides};
+use super::writer::{check_if_match, write_files, WriteError};
+use super::{config_revision, reader::without_nulls};
+
+/// Why a change was refused or failed, in the shape the API answers with.
+#[derive(Debug)]
+pub struct WriteFailure {
+    pub status: u16,
+    pub message: String,
+    /// pydantic-style `{"loc": [...], "msg", "type"}` entries (422).
+    pub errors: Vec<Json>,
+}
+
+impl WriteFailure {
+    fn new(status: u16, message: impl Into<String>) -> Self {
+        Self { status, message: message.into(), errors: Vec::new() }
+    }
+
+    fn invalid(message: impl Into<String>, loc: &[&str]) -> Self {
+        let message = message.into();
+        let errors = vec![json!({"loc": loc, "msg": message, "type": "value_error"})];
+        Self { status: 422, message, errors }
+    }
+}
+
+impl From<WriteError> for WriteFailure {
+    fn from(e: WriteError) -> Self {
+        Self::new(e.status(), e.message())
+    }
+}
+
+/// What a change did: the body of the write answer.
+#[derive(Debug)]
+pub struct Outcome {
+    pub action: String,
+    pub target: String,
+    pub revision: String,
+    pub files: Vec<String>,
+    pub changes: Vec<Json>,
+    pub warnings: Vec<String>,
+    pub data: Json,
+    /// YAML files whose comments could not be kept (the old text is in `<name>.bak`).
+    pub comments_lost: Vec<String>,
+}
+
+impl Outcome {
+    pub fn body(&self) -> Json {
+        let mut o = json!({"ok": true, "action": self.action, "target": self.target, "revision": self.revision,
+            "files": self.files, "changes": self.changes, "truncated": 0, "warnings": self.warnings});
+        if !self.data.is_null() {
+            o["data"] = self.data.clone();
+        }
+        if !self.comments_lost.is_empty() {
+            o["comments_lost"] = json!(self.comments_lost);
+        }
+        o
+    }
+}
+
+pub struct ConfigWriter {
+    dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+/// `devices.json` text as the Python engine writes it: indent 2, one tag per line.
+pub fn devices_json_text(doc: &Json) -> String {
+    let mut doc = doc.clone();
+    let mut lines: Vec<String> = Vec::new();
+    let nonce = format!("@@{:x}", doc.to_string().len() ^ 0x5bd1_e995);
+    if let Some(channels) = doc.get_mut("channels").and_then(Json::as_array_mut) {
+        for ch in channels {
+            for dev in ch.get_mut("devices").and_then(Json::as_array_mut).into_iter().flatten() {
+                if let Some(tags) = dev.get_mut("tags").and_then(Json::as_array_mut) {
+                    for tag in tags.iter_mut() {
+                        lines.push(tag.to_string());
+                        *tag = Json::String(format!("{nonce}:{}@@", lines.len() - 1));
+                    }
+                }
+            }
+        }
+    }
+    let mut text = serde_json::to_string_pretty(&doc).unwrap_or_default();
+    for (i, line) in lines.iter().enumerate() {
+        text = text.replacen(&format!("\"{nonce}:{i}@@\""), line, 1);
+    }
+    text.push('\n');
+    text
+}
+
+/// Does this YAML text have a comment (a `#` that starts a line or follows a space, outside quotes)?
+fn yaml_has_comments(text: &str) -> bool {
+    text.lines().any(|line| {
+        let (mut quote, mut prev) = (None::<char>, ' ');
+        for c in line.chars() {
+            match (quote, c) {
+                (None, '\'' | '"') => quote = Some(c),
+                (Some(q), c) if c == q => quote = None,
+                (None, '#') if prev == ' ' || prev == '\t' => return true,
+                _ => {}
+            }
+            prev = c;
+        }
+        false
+    })
+}
+
+impl ConfigWriter {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into(), lock: Mutex::new(()) }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn read_devices(&self) -> Result<Json, WriteFailure> {
+        if is_v2(&self.dir) {
+            return Err(WriteFailure::new(
+                409,
+                "this is a project v2 (project.json); it cannot be changed through the API yet",
+            ));
+        }
+        let path = self.dir.join(DEVICES_FILE);
+        if !path.exists() {
+            return Ok(json!({"version": 1, "channels": [], "excluded": []}));
+        }
+        let raw = fs::read(&path).map_err(|e| WriteFailure::new(503, format!("cannot read {DEVICES_FILE}: {e}")))?;
+        let raw = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw);
+        serde_json::from_slice(raw)
+            .map_err(|e| WriteFailure::new(409, format!("{DEVICES_FILE} is invalid; fix it by hand first: {e}")))
+    }
+
+    /// The new document, validated twice: as the model (names, fields) and by loading the whole
+    /// directory with it in place of the old one, as the engine would at start-up.
+    fn validate(&self, doc: Json) -> Result<(Json, Vec<String>), WriteFailure> {
+        let model: DevicesFile = from_json(doc).map_err(|e| WriteFailure::invalid(e, &[DEVICES_FILE]))?;
+        let dumped = without_nulls(serde_json::to_value(&model).map_err(|e| WriteFailure::new(500, e.to_string()))?);
+        let warnings = self.probe(&[(DEVICES_FILE, &devices_json_text(&dumped))])?;
+        Ok((dumped, warnings))
+    }
+
+    /// Load the directory as the engine would, with `texts` in place of those files; returns the load's warnings.
+    fn probe(&self, texts: &[(&str, &str)]) -> Result<Vec<String>, WriteFailure> {
+        let probe = std::env::temp_dir().join(format!(
+            "opencap-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        let result = (|| {
+            fs::create_dir_all(&probe).map_err(|e| WriteFailure::new(500, e.to_string()))?;
+            for name in [POLLER_FILE, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE] {
+                let from = self.dir.join(name);
+                if from.exists() && !texts.iter().any(|(n, _)| *n == name) {
+                    fs::copy(&from, probe.join(name)).map_err(|e| WriteFailure::new(500, e.to_string()))?;
+                }
+            }
+            for (name, text) in texts {
+                fs::write(probe.join(name), text).map_err(|e| WriteFailure::new(500, e.to_string()))?;
+            }
+            load_v1(&probe).map_err(|e| WriteFailure::invalid(e.to_string(), &[]))
+        })();
+        let _ = fs::remove_dir_all(&probe);
+        Ok(result?.warnings)
+    }
+
+    fn run(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        action: &str,
+        target: &str,
+        if_match: Option<&str>,
+        apply: impl FnOnce(&mut Json) -> Result<(Json, Json, Json), WriteFailure>,
+    ) -> Result<Outcome, WriteFailure> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let current = config_revision(&self.dir);
+        check_if_match(if_match, &current)?;
+        let old_doc = self.read_devices()?;
+        let mut doc = old_doc.clone();
+        let (before, after, data) = apply(&mut doc)?;
+        let (dumped, warnings) = self.validate(doc)?;
+        let old_text = fs::read_to_string(self.dir.join(DEVICES_FILE)).ok();
+        let new_text = devices_json_text(&dumped);
+        if old_text.as_deref() == Some(new_text.as_str()) {
+            return Ok(Outcome {
+                action: action.into(),
+                target: target.into(),
+                revision: current,
+                files: Vec::new(),
+                changes: Vec::new(),
+                warnings,
+                data,
+                comments_lost: Vec::new(),
+            });
+        }
+        write_files(&self.dir, &[(DEVICES_FILE, &new_text)])?;
+        let revision = config_revision(&self.dir);
+        let changes = vec![json!({"path": "", "old": before, "new": after})];
+        let files = vec![DEVICES_FILE.to_string()];
+        let entry = Change {
+            action: action.into(),
+            target: target.into(),
+            revision: Some(revision.clone()),
+            files: Some(files.clone()),
+            changes: Some(changes.clone()),
+            detail: None,
+        };
+        if let Err(e) = audit.record(actor, &entry) {
+            // an unaudited change is not made: put the old file back
+            let restore = old_text.unwrap_or_else(|| devices_json_text(&old_doc));
+            let _ = write_files(&self.dir, &[(DEVICES_FILE, &restore)]);
+            return Err(WriteFailure::new(
+                503,
+                format!("the audit log cannot be written, so the change was not made: {e}"),
+            ));
+        }
+        Ok(Outcome {
+            action: action.into(),
+            target: target.into(),
+            revision,
+            files,
+            changes,
+            warnings,
+            data,
+            comments_lost: Vec::new(),
+        })
+    }
+
+    /// One change to `devices_map.yaml` or `overrides.yaml`. `apply` sees the devices document (to check
+    /// that a device exists) and the YAML document as a JSON object. The file is written with
+    /// `serde_yaml_ng`: comments and layout are not kept, so when the old text had comments the answer and
+    /// the audit line carry `comments_lost`, and the old text stays in `<file>.bak`.
+    #[allow(clippy::too_many_arguments)] // the audit pair, the file, the target, the precondition and the change
+    fn run_yaml(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        file: &'static str,
+        action: &str,
+        target: &str,
+        if_match: Option<&str>,
+        apply: impl FnOnce(&mut Json, &mut Map<String, Json>) -> Result<(Json, Json, Json), WriteFailure>,
+    ) -> Result<Outcome, WriteFailure> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let current = config_revision(&self.dir);
+        check_if_match(if_match, &current)?;
+        let mut devices = self.read_devices()?;
+        let path = self.dir.join(file);
+        let old_doc = super::loader::read_yaml(&path)
+            .map_err(|e| WriteFailure::new(409, format!("{file} is invalid; fix it by hand first: {e}")))?;
+        let old_text = fs::read_to_string(&path).ok();
+        let mut doc = old_doc.clone();
+        let (before, after, data) = apply(&mut devices, &mut doc)?;
+        let value = Json::Object(doc.clone());
+        let model_check = if file == MAP_FILE {
+            from_json::<DeviceMap>(value.clone()).map(|_| ())
+        } else {
+            from_json::<Overrides>(value.clone()).and_then(|o| o.validate())
+        };
+        model_check.map_err(|e| WriteFailure::invalid(e, &[file]))?;
+        let new_text = serde_yaml_ng::to_string(&doc).map_err(|e| WriteFailure::new(500, e.to_string()))?;
+        let new_text = if doc.is_empty() { String::new() } else { new_text };
+        let warnings = self.probe(&[(file, &new_text)])?;
+        if doc == old_doc {
+            return Ok(Outcome {
+                action: action.into(),
+                target: target.into(),
+                revision: current,
+                files: Vec::new(),
+                changes: Vec::new(),
+                warnings,
+                data,
+                comments_lost: Vec::new(),
+            });
+        }
+        let has_comments = old_text.as_deref().is_some_and(yaml_has_comments);
+        let mut warnings = warnings;
+        let comments_lost = if has_comments { vec![file.to_string()] } else { Vec::new() };
+        if has_comments {
+            warnings.push(format!("{file}: comments could not be kept; the old text is in {file}.bak"));
+        }
+        write_files(&self.dir, &[(file, &new_text)])?;
+        let revision = config_revision(&self.dir);
+        let changes = vec![json!({"path": "", "old": before, "new": after})];
+        let files = vec![file.to_string()];
+        let entry = Change {
+            action: action.into(),
+            target: target.into(),
+            revision: Some(revision.clone()),
+            files: Some(files.clone()),
+            changes: Some(changes.clone()),
+            detail: (!comments_lost.is_empty()).then(|| json!({"comments_lost": comments_lost})),
+        };
+        if let Err(e) = audit.record(actor, &entry) {
+            let restore = old_text.unwrap_or_default();
+            let _ = write_files(&self.dir, &[(file, &restore)]);
+            return Err(WriteFailure::new(
+                503,
+                format!("the audit log cannot be written, so the change was not made: {e}"),
+            ));
+        }
+        Ok(Outcome {
+            action: action.into(),
+            target: target.into(),
+            revision,
+            files,
+            changes,
+            warnings,
+            data,
+            comments_lost,
+        })
+    }
+
+    fn device_exists(devices: &Json, id: &str) -> bool {
+        devices["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|c| c["devices"].as_array().into_iter().flatten())
+            .any(|d| d["id"] == json!(id))
+    }
+
+    fn section<'a>(doc: &'a mut Map<String, Json>, key: &str) -> &'a mut Map<String, Json> {
+        if !doc.get(key).is_some_and(Json::is_object) {
+            doc.insert(key.into(), json!({}));
+        }
+        doc.get_mut(key).and_then(Json::as_object_mut).expect("a section is an object")
+    }
+
+    fn strip_nulls(v: Json) -> Json {
+        without_nulls(v)
+    }
+
+    /// `PUT /map/defaults`: the body replaces `defaults` of `devices_map.yaml`.
+    pub fn put_map_defaults(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        body: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let defaults = Self::strip_nulls(body.clone());
+        if !defaults.is_object() {
+            return Err(WriteFailure::invalid("defaults must be a JSON object", &[]));
+        }
+        self.run_yaml(audit, actor, MAP_FILE, "map.defaults", "defaults", if_match, |_, doc| {
+            let before = doc.get("defaults").cloned().unwrap_or_else(|| json!({}));
+            doc.insert("defaults".into(), defaults.clone());
+            Ok((before, defaults.clone(), defaults.clone()))
+        })
+    }
+
+    /// `PUT` (replace) or `PATCH` (merge patch, 404 when there is no entry) of one device's map entry.
+    pub fn put_map_entry(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        body: &Json,
+        partial: bool,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if !body.is_object() {
+            return Err(WriteFailure::invalid("map entry must be a JSON object", &[]));
+        }
+        let action = if partial { "map.update" } else { "map.put" };
+        self.run_yaml(audit, actor, MAP_FILE, action, id, if_match, |devices, doc| {
+            if !Self::device_exists(devices, id) {
+                return Err(WriteFailure::new(404, format!("unknown device {id:?}")));
+            }
+            let section = Self::section(doc, "devices");
+            let old = section.get(id).cloned();
+            if partial && old.is_none() {
+                return Err(WriteFailure::new(
+                    404,
+                    format!("{MAP_FILE} has no entry for {id:?} (use PUT to create it)"),
+                ));
+            }
+            let merged =
+                if partial { Self::merge_patch(old.as_ref().unwrap_or(&Json::Null), body) } else { body.clone() };
+            let entry = Self::strip_nulls(merged);
+            from_json::<DeviceMapEntry>(entry.clone()).map_err(|e| WriteFailure::invalid(e, &[]))?;
+            section.insert(id.into(), entry.clone());
+            Ok((old.unwrap_or(Json::Null), entry.clone(), entry))
+        })
+    }
+
+    pub fn delete_map_entry(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.run_yaml(audit, actor, MAP_FILE, "map.delete", id, if_match, |_, doc| {
+            let removed = Self::section(doc, "devices")
+                .remove(id)
+                .ok_or_else(|| WriteFailure::new(404, format!("{MAP_FILE} has no entry for {id:?}")))?;
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+
+    /// `PUT` (replace) or `PATCH` (merge patch, 404 when there is none) of a device's override.
+    pub fn put_device_override(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        body: &Json,
+        partial: bool,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if !body.is_object() {
+            return Err(WriteFailure::invalid("override must be a JSON object", &[]));
+        }
+        let action = if partial { "override.update" } else { "override.put" };
+        self.run_yaml(audit, actor, OVERRIDES_FILE, action, id, if_match, |devices, doc| {
+            if !Self::device_exists(devices, id) {
+                return Err(WriteFailure::new(404, format!("unknown device {id:?}")));
+            }
+            let section = Self::section(doc, "devices");
+            let old = section.get(id).cloned();
+            if partial && old.is_none() {
+                return Err(WriteFailure::new(
+                    404,
+                    format!("{OVERRIDES_FILE} has no override for {id:?} (use PUT to create it)"),
+                ));
+            }
+            let merged =
+                if partial { Self::merge_patch(old.as_ref().unwrap_or(&Json::Null), body) } else { body.clone() };
+            let ov = Self::strip_nulls(merged);
+            from_json::<DeviceOverride>(ov.clone()).map_err(|e| WriteFailure::invalid(e, &[]))?;
+            section.insert(id.into(), ov.clone());
+            Ok((old.unwrap_or(Json::Null), ov.clone(), ov))
+        })
+    }
+
+    pub fn delete_device_override(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.run_yaml(audit, actor, OVERRIDES_FILE, "override.delete", id, if_match, |_, doc| {
+            let removed = Self::section(doc, "devices")
+                .remove(id)
+                .ok_or_else(|| WriteFailure::new(404, format!("{OVERRIDES_FILE} has no override for {id:?}")))?;
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+
+    /// `PUT /overrides/channels/{c}`: only `enabled` (a boolean) can be overridden per channel.
+    pub fn put_channel_override(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        name: &str,
+        body: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let obj =
+            body.as_object().ok_or_else(|| WriteFailure::invalid("channel override must be a JSON object", &[]))?;
+        if let Some(k) = obj.keys().find(|k| k.as_str() != "enabled") {
+            return Err(WriteFailure::invalid("only 'enabled' can be overridden per channel", &[k.as_str()]));
+        }
+        let Some(enabled) = obj.get("enabled").and_then(Json::as_bool) else {
+            return Err(WriteFailure::invalid("enabled must be true or false", &["enabled"]));
+        };
+        self.run_yaml(audit, actor, OVERRIDES_FILE, "override.channel", name, if_match, |devices, doc| {
+            let known = devices["channels"].as_array().into_iter().flatten().any(|c| c["name"] == json!(name));
+            if !known {
+                return Err(WriteFailure::new(404, format!("unknown channel {name:?}")));
+            }
+            let section = Self::section(doc, "channels");
+            let old = section.get(name).cloned();
+            let new = json!({"enabled": enabled});
+            section.insert(name.into(), new.clone());
+            Ok((old.unwrap_or(Json::Null), new.clone(), new))
+        })
+    }
+
+    pub fn delete_channel_override(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        name: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.run_yaml(audit, actor, OVERRIDES_FILE, "override.channel_delete", name, if_match, |_, doc| {
+            let removed = Self::section(doc, "channels").remove(name).ok_or_else(|| {
+                WriteFailure::new(404, format!("{OVERRIDES_FILE} has no override for channel {name:?}"))
+            })?;
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+
+    fn channels(doc: &mut Json) -> &mut Vec<Json> {
+        if !doc["channels"].is_array() {
+            doc["channels"] = json!([]);
+        }
+        doc["channels"].as_array_mut().expect("channels is an array")
+    }
+
+    fn name_of(body: &Map<String, Json>) -> Result<String, WriteFailure> {
+        match body.get("name").and_then(Json::as_str) {
+            Some(n) if n.contains('/') => Err(WriteFailure::invalid(
+                "'/' is not allowed in a channel name (device ids are '<channel>/<device>')",
+                &["name"],
+            )),
+            Some(n) if !n.trim().is_empty() => Ok(n.to_string()),
+            _ => Err(WriteFailure::invalid("channel name is required", &["name"])),
+        }
+    }
+
+    /// Do the map or the overrides name a device of this channel, or the channel itself?
+    fn referenced(&self, channel: &Json) -> bool {
+        let name = channel["name"].as_str().unwrap_or_default();
+        let ids: Vec<&str> =
+            channel["devices"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str()).collect();
+        self.names_in_yaml(&ids, Some(name))
+    }
+
+    /// Do `devices_map.yaml` or `overrides.yaml` name one of these device ids (or the channel)?
+    fn names_in_yaml(&self, ids: &[&str], channel: Option<&str>) -> bool {
+        let yaml = |f: &str| super::loader::read_yaml(&self.dir.join(f)).unwrap_or_default();
+        let (map, ov) = (yaml(MAP_FILE), yaml(OVERRIDES_FILE));
+        let keys = |m: &Map<String, Json>, section: &str| -> Vec<String> {
+            m.get(section).and_then(Json::as_object).map(|s| s.keys().cloned().collect()).unwrap_or_default()
+        };
+        keys(&map, "devices").iter().chain(keys(&ov, "devices").iter()).any(|k| ids.contains(&k.as_str()))
+            || channel.is_some_and(|name| keys(&ov, "channels").iter().any(|k| k == name))
+    }
+
+    fn find_channel<'a>(doc: &'a mut Json, name: &str) -> Result<&'a mut Json, WriteFailure> {
+        Self::channels(doc)
+            .iter_mut()
+            .find(|c| c["name"] == json!(name))
+            .ok_or_else(|| WriteFailure::new(404, format!("unknown channel {name:?}")))
+    }
+
+    fn device_name(body: &Map<String, Json>) -> Result<String, WriteFailure> {
+        match body.get("name").and_then(Json::as_str) {
+            Some(n) if n.contains('/') => Err(WriteFailure::invalid(
+                "'/' is not allowed in a device name (device ids are '<channel>/<device>')",
+                &["name"],
+            )),
+            Some(n) if !n.trim().is_empty() => Ok(n.to_string()),
+            _ => Err(WriteFailure::invalid("device name is required", &["name"])),
+        }
+    }
+
+    fn non_empty(body: &Map<String, Json>, key: &str) -> Result<(), WriteFailure> {
+        match body.get(key).and_then(Json::as_str) {
+            Some(v) if v.trim().is_empty() => Err(WriteFailure::invalid(format!("{key} must not be empty"), &[key])),
+            _ => Ok(()),
+        }
+    }
+
+    /// RFC 7386: objects merge, `null` removes a key, anything else replaces.
+    fn merge_patch(target: &Json, patch: &Json) -> Json {
+        let Some(p) = patch.as_object() else { return patch.clone() };
+        let mut out = target.as_object().cloned().unwrap_or_default();
+        for (k, v) in p {
+            if v.is_null() {
+                out.remove(k);
+            } else {
+                let merged = Self::merge_patch(out.get(k).unwrap_or(&Json::Null), v);
+                out.insert(k.clone(), merged);
+            }
+        }
+        Json::Object(out)
+    }
+
+    pub fn create_device(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        channel: &str,
+        body: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let mut dev =
+            body.as_object().cloned().ok_or_else(|| WriteFailure::invalid("device must be a JSON object", &[]))?;
+        if dev.get("channel").is_some_and(|c| c != &json!(channel)) {
+            return Err(WriteFailure::invalid(
+                format!("channel comes from the URL: must be {channel:?}"),
+                &["channel"],
+            ));
+        }
+        let name = Self::device_name(&dev)?;
+        Self::non_empty(&dev, "host")?;
+        let id = format!("{channel}/{name}");
+        if dev.get("id").is_some_and(|v| v != &json!(id)) {
+            return Err(WriteFailure::invalid(format!("the id is derived from channel and name: {id:?}"), &["id"]));
+        }
+        dev.entry("tags").or_insert_with(|| json!([]));
+        dev.insert("id".into(), json!(id));
+        dev.insert("channel".into(), json!(channel));
+        let dev = Json::Object(dev);
+        self.run(audit, actor, "device.create", &id, if_match, |doc| {
+            if Self::channels(doc)
+                .iter()
+                .flat_map(|c| c["devices"].as_array().into_iter().flatten())
+                .any(|d| d["id"] == json!(id))
+            {
+                return Err(WriteFailure::new(409, format!("device {id:?} already exists")));
+            }
+            let ch = Self::find_channel(doc, channel)?;
+            if !ch["devices"].is_array() {
+                ch["devices"] = json!([]);
+            }
+            ch["devices"].as_array_mut().expect("devices is an array").push(dev.clone());
+            Ok((Json::Null, dev.clone(), dev.clone()))
+        })
+    }
+
+    /// `PUT` (`partial` false: the body replaces the device) or `PATCH` (a merge patch). A change of
+    /// name or channel moves the id, so the map and override entries would have to move too: 409 for now.
+    pub fn update_device(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        body: &Json,
+        partial: bool,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if !body.is_object() {
+            return Err(WriteFailure::invalid("device must be a JSON object", &[]));
+        }
+        self.run(audit, actor, "device.update", id, if_match, |doc| {
+            let (ci, di) = Self::channels(doc)
+                .iter()
+                .enumerate()
+                .find_map(|(ci, c)| {
+                    c["devices"].as_array()?.iter().position(|d| d["id"] == json!(id)).map(|di| (ci, di))
+                })
+                .ok_or_else(|| WriteFailure::new(404, format!("unknown device {id:?}")))?;
+            let old = Self::channels(doc)[ci]["devices"][di].clone();
+            let mut merged = if partial { Self::merge_patch(&old, body) } else { body.clone() };
+            let m = merged.as_object_mut().expect("a merged device is an object");
+            if m.get("id").is_some_and(|v| v != &json!(id)) {
+                return Err(WriteFailure::invalid(format!("the id is derived from channel and name: {id:?}"), &["id"]));
+            }
+            m.entry("channel").or_insert_with(|| old["channel"].clone());
+            m.entry("name").or_insert_with(|| old["name"].clone());
+            m.insert("id".into(), json!(id));
+            let name = Self::device_name(m)?;
+            Self::non_empty(m, "host")?;
+            if m["channel"] != old["channel"] || name != old["name"].as_str().unwrap_or_default() {
+                return Err(WriteFailure::new(
+                    409,
+                    "renaming a device or moving it to another channel is not implemented in the Rust engine yet (it renames the map and override entries too)",
+                ));
+            }
+            if !m.contains_key("tags") {
+                m.insert("tags".into(), json!([]));
+            }
+            Self::channels(doc)[ci]["devices"][di] = merged.clone();
+            Ok((old, merged.clone(), merged))
+        })
+    }
+
+    /// Does `overrides.yaml` hold an override for this tag of this device?
+    fn tag_override_exists(&self, id: &str, tag: &str) -> bool {
+        let ov = super::loader::read_yaml(&self.dir.join(OVERRIDES_FILE)).unwrap_or_default();
+        ov.get("devices")
+            .and_then(|d| d.get(id))
+            .and_then(|d| d.get("tags"))
+            .and_then(Json::as_object)
+            .is_some_and(|t| t.contains_key(tag))
+    }
+
+    /// Where a device is: (channel index, device index).
+    fn locate(doc: &mut Json, id: &str) -> Result<(usize, usize), WriteFailure> {
+        Self::channels(doc)
+            .iter()
+            .enumerate()
+            .find_map(|(ci, c)| c["devices"].as_array()?.iter().position(|d| d["id"] == json!(id)).map(|di| (ci, di)))
+            .ok_or_else(|| WriteFailure::new(404, format!("unknown device {id:?}")))
+    }
+
+    fn tag_checked(tag: &Json, at: &[String]) -> Result<(), WriteFailure> {
+        let loc = |k: &str| -> Vec<String> { at.iter().cloned().chain([k.to_string()]).collect() };
+        let fail = |k: &str, msg: String| {
+            let l = loc(k);
+            let refs: Vec<&str> = l.iter().map(String::as_str).collect();
+            WriteFailure::invalid(msg, &refs)
+        };
+        let obj = tag.as_object().ok_or_else(|| WriteFailure::invalid("a tag must be a JSON object", &[]))?;
+        for key in ["name", "address"] {
+            match obj.get(key).and_then(Json::as_str) {
+                Some(v) if !v.trim().is_empty() => {}
+                Some(_) => return Err(fail(key, format!("{key} must not be empty"))),
+                None => return Err(fail(key, format!("{key} is required"))),
+            }
+        }
+        Ok(())
+    }
+
+    /// `POST /devices/{id}/tags`: one tag (an object) or several (a list). A name the device has is 409.
+    pub fn create_tags(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        body: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let many = body.is_array();
+        let tags: Vec<Json> = match body {
+            Json::Array(a) => a.clone(),
+            other => vec![other.clone()],
+        };
+        if tags.is_empty() {
+            return Err(WriteFailure::invalid("no tags in the request", &[]));
+        }
+        for (i, t) in tags.iter().enumerate() {
+            Self::tag_checked(t, &if many { vec![i.to_string()] } else { Vec::new() })?;
+        }
+        let names: Vec<String> = tags.iter().map(|t| t["name"].as_str().unwrap_or_default().to_string()).collect();
+        let dupes: Vec<&String> = names.iter().filter(|n| names.iter().filter(|m| m == n).count() > 1).collect();
+        if let Some(d) = dupes.first() {
+            return Err(WriteFailure::invalid(format!("duplicate tag names in the request: {d:?}"), &["name"]));
+        }
+        let target =
+            if names.len() == 1 { format!("{id}#{}", names[0]) } else { format!("{id} ({} tags)", names.len()) };
+        self.run(audit, actor, "tag.create", &target, if_match, |doc| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let dev = &mut Self::channels(doc)[ci]["devices"][di];
+            if !dev["tags"].is_array() {
+                dev["tags"] = json!([]);
+            }
+            let existing = dev["tags"].as_array().expect("tags is an array");
+            let clash: Vec<&String> = names.iter().filter(|n| existing.iter().any(|t| t["name"] == json!(n))).collect();
+            if !clash.is_empty() {
+                return Err(WriteFailure::new(409, format!("device {id:?} already has tag(s) {clash:?}")));
+            }
+            dev["tags"].as_array_mut().expect("tags is an array").extend(tags.iter().cloned());
+            let shown = if many { Json::Array(tags.clone()) } else { tags[0].clone() };
+            Ok((Json::Null, shown.clone(), shown))
+        })
+    }
+
+    /// `PUT` (the body replaces the tag, its name kept unless the body names another) or `PATCH` (merge
+    /// patch). A rename moves the tag's override in `overrides.yaml`, which is not implemented: 409 when
+    /// there is one.
+    #[allow(clippy::too_many_arguments)] // the audit pair, the target, the body and the two flags of one change
+    pub fn update_tag(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        tag: &str,
+        body: &Json,
+        partial: bool,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if !body.is_object() {
+            return Err(WriteFailure::invalid("tag must be a JSON object", &[]));
+        }
+        let target = format!("{id}#{tag}");
+        self.run(audit, actor, "tag.update", &target, if_match, |doc| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
+            let pos = tags
+                .iter()
+                .position(|t| t["name"] == json!(tag))
+                .ok_or_else(|| WriteFailure::new(404, format!("device {id:?} has no tag {tag:?}")))?;
+            let old = tags[pos].clone();
+            let mut new = if partial {
+                Self::merge_patch(&old, body)
+            } else {
+                let mut b = body.as_object().cloned().unwrap_or_default();
+                b.entry("name").or_insert_with(|| json!(tag));
+                Json::Object(b)
+            };
+            Self::tag_checked(&new, &[])?;
+            let new_name = new["name"].as_str().unwrap_or_default().to_string();
+            if new_name != tag {
+                if tags.iter().any(|t| t["name"] == json!(new_name)) {
+                    return Err(WriteFailure::new(409, format!("device {id:?} already has a tag {new_name:?}")));
+                }
+                if self.tag_override_exists(id, tag) {
+                    return Err(WriteFailure::new(
+                        409,
+                        format!("tag {tag:?} has an override in overrides.yaml; renaming it is not implemented in the Rust engine yet"),
+                    ));
+                }
+            }
+            if let Some(o) = new.as_object_mut() {
+                o.retain(|_, v| !v.is_null());
+            }
+            Self::channels(doc)[ci]["devices"][di]["tags"][pos] = new.clone();
+            Ok((old, new.clone(), new))
+        })
+    }
+
+    pub fn delete_tag(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        tag: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let target = format!("{id}#{tag}");
+        self.run(audit, actor, "tag.delete", &target, if_match, |doc| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
+            let pos = tags
+                .iter()
+                .position(|t| t["name"] == json!(tag))
+                .ok_or_else(|| WriteFailure::new(404, format!("device {id:?} has no tag {tag:?}")))?;
+            if self.tag_override_exists(id, tag) {
+                return Err(WriteFailure::new(
+                    409,
+                    format!("tag {tag:?} has an override in overrides.yaml; removing it is not implemented in the Rust engine yet"),
+                ));
+            }
+            let removed = Self::channels(doc)[ci]["devices"][di]["tags"].as_array_mut().expect("tags").remove(pos);
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+
+    pub fn delete_device(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.run(audit, actor, "device.delete", id, if_match, |doc| {
+            let (ci, di) = Self::channels(doc)
+                .iter()
+                .enumerate()
+                .find_map(|(ci, c)| {
+                    c["devices"].as_array()?.iter().position(|d| d["id"] == json!(id)).map(|di| (ci, di))
+                })
+                .ok_or_else(|| WriteFailure::new(404, format!("unknown device {id:?}")))?;
+            if self.names_in_yaml(&[id], None) {
+                return Err(WriteFailure::new(
+                    409,
+                    format!("device {id:?} has entries in devices_map.yaml or overrides.yaml; removing them is not implemented in the Rust engine yet"),
+                ));
+            }
+            let removed = Self::channels(doc)[ci]["devices"].as_array_mut().expect("devices is an array").remove(di);
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+
+    pub fn create_channel(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        body: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let body = body.as_object().ok_or_else(|| WriteFailure::invalid("channel must be a JSON object", &[]))?;
+        let name = Self::name_of(body)?;
+        let mut channel = body.clone();
+        let devices = channel.remove("devices").unwrap_or_else(|| json!([]));
+        let mut out = Vec::new();
+        for (i, dev) in devices
+            .as_array()
+            .ok_or_else(|| WriteFailure::invalid("devices must be a list", &["devices"]))?
+            .iter()
+            .enumerate()
+        {
+            let mut dev = dev
+                .as_object()
+                .cloned()
+                .ok_or_else(|| WriteFailure::invalid("a device must be a JSON object", &["devices"]))?;
+            let dname = dev.get("name").and_then(Json::as_str).filter(|n| !n.trim().is_empty() && !n.contains('/'));
+            let dname = dname
+                .ok_or_else(|| {
+                    WriteFailure::invalid("device name is required (no '/')", &["devices", &i.to_string(), "name"])
+                })?
+                .to_string();
+            let id = format!("{name}/{dname}");
+            if dev.get("id").is_some_and(|v| v != &json!(id)) || dev.get("channel").is_some_and(|v| v != &json!(name)) {
+                return Err(WriteFailure::invalid(
+                    format!("device id must be {id:?}"),
+                    &["devices", &i.to_string(), "id"],
+                ));
+            }
+            dev.entry("tags").or_insert_with(|| json!([]));
+            dev.insert("id".into(), json!(id));
+            dev.insert("channel".into(), json!(name));
+            out.push(Json::Object(dev));
+        }
+        channel.insert("devices".into(), Json::Array(out));
+        let channel = Json::Object(channel);
+        self.run(audit, actor, "channel.create", &name, if_match, |doc| {
+            let channels = Self::channels(doc);
+            if channels.iter().any(|c| c["name"] == json!(name)) {
+                return Err(WriteFailure::new(409, format!("channel {name:?} already exists")));
+            }
+            channels.push(channel.clone());
+            Ok((Json::Null, channel.clone(), channel.clone()))
+        })
+    }
+
+    pub fn update_channel(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        name: &str,
+        patch: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let patch = patch.as_object().ok_or_else(|| WriteFailure::invalid("channel must be a JSON object", &[]))?;
+        let unknown: Vec<&String> = patch.keys().filter(|k| !matches!(k.as_str(), "name" | "enabled")).collect();
+        if let Some(k) = unknown.first() {
+            return Err(WriteFailure::invalid(
+                format!("{k}: not a channel setting (use the device endpoints for devices)"),
+                &[k.as_str()],
+            ));
+        }
+        if patch.get("name").is_some_and(|n| n != &json!(name)) {
+            return Err(WriteFailure::new(409, "renaming a channel is not implemented in the Rust engine yet (it renames the map and override entries too)"));
+        }
+        let enabled = match patch.get("enabled") {
+            None => None,
+            Some(Json::Null) => Some(true), // merge patch: null removes the key, the default is enabled
+            Some(Json::Bool(b)) => Some(*b),
+            Some(_) => return Err(WriteFailure::invalid("Input should be a valid boolean", &["enabled"])),
+        };
+        self.run(audit, actor, "channel.update", name, if_match, |doc| {
+            let ch = Self::channels(doc)
+                .iter_mut()
+                .find(|c| c["name"] == json!(name))
+                .ok_or_else(|| WriteFailure::new(404, format!("unknown channel {name:?}")))?;
+            let strip = |c: &Json| {
+                let mut c = c.clone();
+                if let Some(o) = c.as_object_mut() {
+                    o.remove("devices");
+                }
+                c
+            };
+            let before = strip(ch);
+            if let Some(e) = enabled {
+                ch["enabled"] = json!(e);
+            }
+            let after = strip(ch);
+            Ok((before, after.clone(), after))
+        })
+    }
+
+    pub fn delete_channel(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        name: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.run(audit, actor, "channel.delete", name, if_match, |doc| {
+            let channels = Self::channels(doc);
+            let i = channels
+                .iter()
+                .position(|c| c["name"] == json!(name))
+                .ok_or_else(|| WriteFailure::new(404, format!("unknown channel {name:?}")))?;
+            if self.referenced(&channels[i]) {
+                return Err(WriteFailure::new(
+                    409,
+                    format!("channel {name:?} has entries in devices_map.yaml or overrides.yaml; removing them is not implemented in the Rust engine yet"),
+                ));
+            }
+            let removed = channels.remove(i);
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor() -> Actor {
+        Actor { who: "ops".into(), role: "admin".into(), via: "api".into() }
+    }
+
+    fn setup(name: &str) -> (PathBuf, ConfigWriter, AuditLog) {
+        let d = std::env::temp_dir().join(format!("opencap-writes-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        fs::write(
+            d.join("devices.json"),
+            r#"{"version": 1, "channels": [{"name": "Site 001", "devices": [{"id": "Site 001/PUMP", "channel": "Site 001", "name": "PUMP", "driver": "simulator", "host": "192.0.2.1", "port": 502, "tags": [{"name": "T1", "address": "1", "dtype": "int16"}]}]}]}"#,
+        )
+        .unwrap();
+        let audit = AuditLog::new(Some(d.join("audit.jsonl")));
+        (d.clone(), ConfigWriter::new(d), audit)
+    }
+
+    #[test]
+    fn create_update_delete_with_if_match_bak_and_audit() {
+        let (d, w, audit) = setup("crud");
+        let rev0 = config_revision(&d);
+        assert_eq!(w.create_channel(&audit, &actor(), &json!({"name": "B"}), None).unwrap_err().status, 428);
+        assert_eq!(w.create_channel(&audit, &actor(), &json!({"name": "B"}), Some("stale")).unwrap_err().status, 412);
+        let out = w.create_channel(&audit, &actor(), &json!({"name": "B"}), Some(&rev0)).unwrap();
+        assert_eq!((out.files.clone(), out.action.as_str()), (vec!["devices.json".to_string()], "channel.create"));
+        assert_ne!(out.revision, rev0);
+        assert_eq!(out.revision, config_revision(&d));
+        assert!(d.join("devices.json.bak").exists());
+        assert_eq!(
+            w.create_channel(&audit, &actor(), &json!({"name": "B"}), Some(&out.revision)).unwrap_err().status,
+            409
+        );
+        let up = w.update_channel(&audit, &actor(), "B", &json!({"enabled": false}), Some(&out.revision)).unwrap();
+        assert_eq!(up.data["enabled"], false);
+        assert_eq!(
+            w.update_channel(&audit, &actor(), "B", &json!({"name": "C"}), Some(&up.revision)).unwrap_err().status,
+            409
+        );
+        assert_eq!(
+            w.update_channel(&audit, &actor(), "B", &json!({"x": 1}), Some(&up.revision)).unwrap_err().status,
+            422
+        );
+        assert_eq!(w.update_channel(&audit, &actor(), "Z", &json!({}), Some(&up.revision)).unwrap_err().status, 404);
+        let del = w.delete_channel(&audit, &actor(), "B", Some(&up.revision)).unwrap();
+        assert_eq!(w.delete_channel(&audit, &actor(), "B", Some(&del.revision)).unwrap_err().status, 404);
+        let log = audit.tail(10, 0, &Default::default());
+        let actions: Vec<_> = log.iter().map(|e| e["action"].as_str().unwrap()).collect();
+        assert_eq!(actions, ["channel.delete", "channel.update", "channel.create"], "refused changes leave no line");
+        assert_eq!(log[0]["who"], "ops");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_channel_with_devices_validates_and_a_bad_one_changes_nothing() {
+        let (d, w, audit) = setup("val");
+        let rev = config_revision(&d);
+        let before = fs::read_to_string(d.join("devices.json")).unwrap();
+        let bad = json!({"name": "B", "devices": [{"name": "X", "driver": "no-such-driver", "host": "192.0.2.9", "port": 502}]});
+        let e = w.create_channel(&audit, &actor(), &bad, Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 422, "{e:?}");
+        assert!(!e.errors.is_empty());
+        assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), before, "nothing written");
+        assert!(audit.tail(10, 0, &Default::default()).is_empty());
+        let ok = json!({"name": "B", "devices": [{"name": "X", "driver": "simulator", "host": "192.0.2.9", "port": 502, "tags": [{"name": "A", "address": "1", "dtype": "int16"}]}]});
+        let out = w.create_channel(&audit, &actor(), &ok, Some(&rev)).unwrap();
+        let text = fs::read_to_string(d.join("devices.json")).unwrap();
+        assert!(text.contains(r#"{"name":"A","address":"1","dtype":"int16"#), "one tag per line: {text}");
+        assert_eq!(out.data["devices"][0]["id"], "B/X");
+        assert_eq!(
+            w.create_channel(&audit, &actor(), &json!({"name": "a/b"}), Some(&out.revision)).unwrap_err().status,
+            422
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn device_create_update_patch_delete() {
+        let (d, w, audit) = setup("dev");
+        let rev = config_revision(&d);
+        let dev = json!({"name": "P2", "driver": "simulator", "host": "192.0.2.5", "port": 502});
+        assert_eq!(w.create_device(&audit, &actor(), "Nope", &dev, Some(&rev)).unwrap_err().status, 404);
+        assert_eq!(
+            w.create_device(&audit, &actor(), "Site 001", &json!({"name": "P2/x", "host": "h"}), Some(&rev))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.create_device(&audit, &actor(), "Site 001", &json!({"name": "P2", "host": " "}), Some(&rev))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.create_device(
+                &audit,
+                &actor(),
+                "Site 001",
+                &json!({"name": "_System", "driver": "simulator", "host": "h", "port": 1}),
+                Some(&rev)
+            )
+            .unwrap_err()
+            .status,
+            422
+        );
+        let c = w.create_device(&audit, &actor(), "Site 001", &dev, Some(&rev)).unwrap();
+        assert_eq!(c.data["id"], "Site 001/P2");
+        assert_eq!(w.create_device(&audit, &actor(), "Site 001", &dev, Some(&c.revision)).unwrap_err().status, 409);
+        let p = w
+            .update_device(
+                &audit,
+                &actor(),
+                "Site 001/P2",
+                &json!({"host": "192.0.2.6", "timeout_ms": null}),
+                true,
+                Some(&c.revision),
+            )
+            .unwrap();
+        assert_eq!((p.data["host"].clone(), p.data["port"].clone()), (json!("192.0.2.6"), json!(502)));
+        let put = w
+            .update_device(
+                &audit,
+                &actor(),
+                "Site 001/P2",
+                &json!({"driver": "simulator", "host": "192.0.2.7", "port": 503}),
+                false,
+                Some(&p.revision),
+            )
+            .unwrap();
+        assert_eq!(put.data["name"], "P2");
+        let mv = w
+            .update_device(&audit, &actor(), "Site 001/P2", &json!({"name": "P3"}), true, Some(&put.revision))
+            .unwrap_err();
+        assert_eq!(mv.status, 409);
+        assert_eq!(
+            w.update_device(&audit, &actor(), "Site 001/P2", &json!({"id": "x/y"}), true, Some(&put.revision))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.update_device(&audit, &actor(), "Site 001/Q", &json!({}), true, Some(&put.revision)).unwrap_err().status,
+            404
+        );
+        assert_eq!(
+            w.update_device(
+                &audit,
+                &actor(),
+                "Site 001/P2",
+                &json!({"driver": "no-such-driver"}),
+                true,
+                Some(&put.revision)
+            )
+            .unwrap_err()
+            .status,
+            422
+        );
+        let del = w.delete_device(&audit, &actor(), "Site 001/P2", Some(&put.revision)).unwrap();
+        assert_eq!(w.delete_device(&audit, &actor(), "Site 001/P2", Some(&del.revision)).unwrap_err().status, 404);
+        let acts: Vec<_> =
+            audit.tail(10, 0, &Default::default()).iter().map(|e| e["action"].as_str().unwrap().to_string()).collect();
+        assert_eq!(acts, ["device.delete", "device.update", "device.update", "device.create"]);
+        fs::write(d.join("overrides.yaml"), "devices:\n  Site 001/PUMP:\n    host: 192.0.2.8\n").unwrap();
+        assert_eq!(
+            w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&config_revision(&d))).unwrap_err().status,
+            409
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn tag_create_update_patch_delete() {
+        let (d, w, audit) = setup("tags");
+        let id = "Site 001/PUMP";
+        let rev = config_revision(&d);
+        let t = |n: &str| json!({"name": n, "address": "2", "dtype": "int16"});
+        assert_eq!(w.create_tags(&audit, &actor(), "Site 001/Q", &t("A"), Some(&rev)).unwrap_err().status, 404);
+        assert_eq!(w.create_tags(&audit, &actor(), id, &t("T1"), Some(&rev)).unwrap_err().status, 409);
+        assert_eq!(
+            w.create_tags(&audit, &actor(), id, &json!({"name": "A", "address": " "}), Some(&rev)).unwrap_err().status,
+            422
+        );
+        assert_eq!(w.create_tags(&audit, &actor(), id, &json!([t("A"), t("A")]), Some(&rev)).unwrap_err().status, 422);
+        assert_eq!(
+            w.create_tags(&audit, &actor(), id, &json!({"name": "A", "address": "2", "dtype": "nope"}), Some(&rev))
+                .unwrap_err()
+                .status,
+            422
+        );
+        let one = w.create_tags(&audit, &actor(), id, &t("A"), Some(&rev)).unwrap();
+        assert_eq!(one.target, "Site 001/PUMP#A");
+        let two = w.create_tags(&audit, &actor(), id, &json!([t("B"), t("C")]), Some(&one.revision)).unwrap();
+        assert_eq!(two.target, "Site 001/PUMP (2 tags)");
+        assert_eq!(two.data.as_array().map(Vec::len), Some(2));
+        let p = w
+            .update_tag(&audit, &actor(), id, "A", &json!({"address": "9", "scale": null}), true, Some(&two.revision))
+            .unwrap();
+        assert_eq!((p.data["address"].clone(), p.data["name"].clone()), (json!("9"), json!("A")));
+        let put = w
+            .update_tag(
+                &audit,
+                &actor(),
+                id,
+                "A",
+                &json!({"name": "A2", "address": "5", "dtype": "uint16"}),
+                false,
+                Some(&p.revision),
+            )
+            .unwrap();
+        assert_eq!(put.data["name"], "A2");
+        assert_eq!(
+            w.update_tag(&audit, &actor(), id, "A2", &json!({"name": "B"}), true, Some(&put.revision))
+                .unwrap_err()
+                .status,
+            409
+        );
+        assert_eq!(
+            w.update_tag(&audit, &actor(), id, "Z", &json!({}), true, Some(&put.revision)).unwrap_err().status,
+            404
+        );
+        let del = w.delete_tag(&audit, &actor(), id, "A2", Some(&put.revision)).unwrap();
+        assert_eq!(w.delete_tag(&audit, &actor(), id, "A2", Some(&del.revision)).unwrap_err().status, 404);
+        let text = fs::read_to_string(d.join("devices.json")).unwrap();
+        assert!(!text.contains("A2") && text.contains("\"B\""), "{text}");
+        fs::write(d.join("overrides.yaml"), "devices:\n  Site 001/PUMP:\n    tags:\n      B: {scan_ms: 500}\n")
+            .unwrap();
+        let rev = config_revision(&d);
+        assert_eq!(
+            w.delete_tag(&audit, &actor(), id, "B", Some(&rev)).unwrap_err().status,
+            409,
+            "an override blocks the delete"
+        );
+        assert_eq!(
+            w.update_tag(&audit, &actor(), id, "B", &json!({"name": "B9"}), true, Some(&rev)).unwrap_err().status,
+            409
+        );
+        let kept = w.update_tag(&audit, &actor(), id, "B", &json!({"address": "7"}), true, Some(&rev));
+        assert!(kept.is_ok(), "a change that keeps the name is fine: {kept:?}");
+        let acts: Vec<_> =
+            audit.tail(20, 0, &Default::default()).iter().map(|e| e["action"].as_str().unwrap().to_string()).collect();
+        assert_eq!(acts.iter().filter(|a| a.starts_with("tag.")).count(), 6);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn map_and_override_writes_keep_the_files_valid_and_say_when_comments_are_lost() {
+        let (d, w, audit) = setup("yaml");
+        let id = "Site 001/PUMP";
+        let rev = config_revision(&d);
+        assert_eq!(
+            w.put_map_entry(&audit, &actor(), "Site 001/Q", &json!({"sub_device_id": "S"}), false, Some(&rev))
+                .unwrap_err()
+                .status,
+            404
+        );
+        assert_eq!(
+            w.put_map_entry(&audit, &actor(), id, &json!({"sub_device_id": "S", "nope": 1}), false, Some(&rev))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.put_map_entry(&audit, &actor(), id, &json!({"topic": "t"}), true, Some(&rev)).unwrap_err().status,
+            404,
+            "PATCH needs an entry"
+        );
+        let put = w.put_map_entry(&audit, &actor(), id, &json!({"sub_device_id": "SUB_1"}), false, Some(&rev)).unwrap();
+        assert_eq!((put.files.clone(), put.comments_lost.is_empty()), (vec!["devices_map.yaml".to_string()], true));
+        assert!(fs::read_to_string(d.join("devices_map.yaml")).unwrap().contains("SUB_1"));
+        let patch = w
+            .put_map_entry(&audit, &actor(), id, &json!({"topic": "plant/a", "stub": null}), true, Some(&put.revision))
+            .unwrap();
+        assert_eq!(patch.data["topic"], "plant/a");
+        // a file with comments: they are lost, and the answer, the warning, the .bak and the audit line say so
+        fs::write(d.join("devices_map.yaml"), "# the map\ndevices:\n  Site 001/PUMP: {sub_device_id: SUB_1}  # pump\n")
+            .unwrap();
+        let rev = config_revision(&d);
+        let del = w.delete_map_entry(&audit, &actor(), id, Some(&rev)).unwrap();
+        assert_eq!(del.comments_lost, ["devices_map.yaml"]);
+        assert!(del.warnings.iter().any(|m| m.contains("comments could not be kept")), "{:?}", del.warnings);
+        assert!(fs::read_to_string(d.join("devices_map.yaml.bak")).unwrap().contains("# the map"));
+        assert_eq!(audit.tail(1, 0, &Default::default())[0]["detail"]["comments_lost"][0], "devices_map.yaml");
+        assert_eq!(w.delete_map_entry(&audit, &actor(), id, Some(&del.revision)).unwrap_err().status, 404);
+        let defaults = w.put_map_defaults(&audit, &actor(), &json!({"env": "test"}), Some(&del.revision)).unwrap();
+        assert_eq!(defaults.data["env"], "test");
+        assert_eq!(
+            w.put_map_defaults(&audit, &actor(), &json!([1]), Some(&defaults.revision)).unwrap_err().status,
+            422
+        );
+        // overrides
+        let rev = defaults.revision;
+        let ov = w
+            .put_device_override(
+                &audit,
+                &actor(),
+                id,
+                &json!({"host": "192.0.2.9", "tags": {"T1": {"scan_ms": 500}}}),
+                false,
+                Some(&rev),
+            )
+            .unwrap();
+        assert_eq!(ov.data["host"], "192.0.2.9");
+        assert_eq!(
+            w.put_device_override(&audit, &actor(), id, &json!({"scan_ms": "fast"}), false, Some(&ov.revision))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.put_device_override(&audit, &actor(), "Site 001/Q", &json!({}), false, Some(&ov.revision))
+                .unwrap_err()
+                .status,
+            404
+        );
+        let pv = w
+            .put_device_override(&audit, &actor(), id, &json!({"host": null, "port": 503}), true, Some(&ov.revision))
+            .unwrap();
+        assert_eq!((pv.data["port"].clone(), pv.data.get("host").cloned()), (json!(503), None));
+        let ch = w
+            .put_channel_override(&audit, &actor(), "Site 001", &json!({"enabled": false}), Some(&pv.revision))
+            .unwrap();
+        assert_eq!(ch.data["enabled"], false);
+        assert_eq!(
+            w.put_channel_override(&audit, &actor(), "Site 001", &json!({"enabled": 1}), Some(&ch.revision))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.put_channel_override(&audit, &actor(), "Site 001", &json!({"enabled": true, "x": 1}), Some(&ch.revision))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.put_channel_override(&audit, &actor(), "Nope", &json!({"enabled": true}), Some(&ch.revision))
+                .unwrap_err()
+                .status,
+            404
+        );
+        let dc = w.delete_channel_override(&audit, &actor(), "Site 001", Some(&ch.revision)).unwrap();
+        assert_eq!(
+            w.delete_channel_override(&audit, &actor(), "Site 001", Some(&dc.revision)).unwrap_err().status,
+            404
+        );
+        let dd = w.delete_device_override(&audit, &actor(), id, Some(&dc.revision)).unwrap();
+        assert_eq!(w.delete_device_override(&audit, &actor(), id, Some(&dd.revision)).unwrap_err().status, 404);
+        // the directory still loads, and nothing the refused calls did was kept
+        super::super::load_config(&d).expect("the directory loads");
+        assert!(fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_channel_named_in_the_map_cannot_be_deleted_yet() {
+        let (d, w, audit) = setup("map");
+        fs::write(d.join("devices_map.yaml"), "devices:\n  Site 001/PUMP:\n    sub_device_id: SUB_1\n").unwrap();
+        let rev = config_revision(&d);
+        let e = w.delete_channel(&audit, &actor(), "Site 001", Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 409);
+        assert!(d.join("devices.json").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_unwritable_audit_log_undoes_the_change() {
+        let (d, w, _) = setup("audit");
+        let blocked = d.join("a-file");
+        fs::write(&blocked, "x").unwrap();
+        let audit = AuditLog::new(Some(blocked.join("audit.jsonl"))); // its parent is a file
+        let rev = config_revision(&d);
+        let before = fs::read_to_string(d.join("devices.json")).unwrap();
+        let e = w.create_channel(&audit, &actor(), &json!({"name": "B"}), Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 503);
+        assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), before);
+        fs::remove_dir_all(&d).unwrap();
+    }
+}

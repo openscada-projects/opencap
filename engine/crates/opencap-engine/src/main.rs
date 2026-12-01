@@ -21,6 +21,8 @@ mod runtime;
 #[cfg(unix)]
 mod sdnotify;
 mod support;
+#[cfg(any(windows, test))]
+mod svcdiag;
 mod systags;
 #[cfg(windows)]
 mod winsvc;
@@ -90,6 +92,15 @@ enum Cmd {
     /// Print, as JSON, which of the drivers the config schema knows this build implements.
     /// The acceptance harness (tests/helpers/engine.py) skips suites for drivers not ported yet.
     Drivers,
+    /// Check the audit log's hash chain (`api.audit_log` of the config, relative to the working
+    /// directory): exit 0 when every line follows the one before, 1 and the first break otherwise.
+    AuditVerify {
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+        /// The log file instead of the one the config names
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     /// Support summary, safe to paste into a public issue: versions, platform, drivers, north
     /// interfaces and the config revision. Never an IP address, host name or secret.
     Info {
@@ -299,6 +310,8 @@ async fn cmd_run(
     let (open_mode, tokens) = (auth.is_open(), auth.token_count());
     let listener_port = listener.local_addr().map_or(api_cfg.port, |a| i64::from(a.port()));
     let only = if sites.is_empty() { None } else { Some(sites) };
+    // `audit_log` (relative to the working directory, as in the Python engine); empty keeps none
+    let audit_path = Some(loaded.poller.api.audit_log.clone()).filter(|p| !p.is_empty()).map(PathBuf::from);
     let poller = runtime::Poller::new(
         config_dir.to_path_buf(),
         loaded,
@@ -316,6 +329,7 @@ async fn cmd_run(
             auth,
             opencap_api::ApiOptions {
                 config_dir: Some(config_dir.to_path_buf()),
+                audit_path,
                 cors_origins: api_cfg.cors_origins.clone(),
                 ..Default::default()
             },
@@ -420,6 +434,34 @@ fn main() {
             Cmd::Drivers => {
                 println!("{}", drivers_json());
                 Ok(0)
+            }
+            Cmd::AuditVerify { config, file } => {
+                let path = match file {
+                    Some(f) => f,
+                    None => match load_config(&config) {
+                        Ok(l) if !l.poller.api.audit_log.is_empty() => PathBuf::from(l.poller.api.audit_log),
+                        Ok(_) => bail!("the config keeps no audit log (api.audit_log is empty)"),
+                        Err(e) => bail!("config: {e}"),
+                    },
+                };
+                let log = opencap_core::config::audit::AuditLog::new(Some(path.clone()));
+                let r = log.verify();
+                match &r.broken {
+                    None => {
+                        println!(
+                            "audit log {}: ok, {} lines in {} file(s), {} chained",
+                            path.display(),
+                            r.lines,
+                            r.files,
+                            r.chained
+                        );
+                        Ok(0)
+                    }
+                    Some(b) => {
+                        eprintln!("audit log {}: BROKEN at {} line {}: {}", path.display(), b.file, b.line, b.reason);
+                        Ok(1)
+                    }
+                }
             }
             Cmd::Info { config, json } => {
                 // A broken or missing config still gets the build information.

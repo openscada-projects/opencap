@@ -7,7 +7,8 @@ use std::path::Path;
 use opencap_core::config::{load_config, ConfigError};
 use opencap_core::driver::DriverFactory;
 use opencap_core::pyfmt::{py_fixed, py_percent0};
-use opencap_core::registry::{DevicePlan, Registry};
+use opencap_core::registry::{device_plan_json, DevicePlan, Registry};
+use serde_json::{json, Value};
 
 const MAX_WARNINGS_SHOWN: usize = 15;
 
@@ -174,4 +175,110 @@ pub fn run_check(
         }
     }
     0
+}
+
+/// `GET /api/v1/project/validate`: the `check` numbers as JSON (Python `plan_report`/`check_report`).
+/// A config that does not load answers `{"ok": false, "error", "errors"}`.
+pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factory: &DriverFactory) -> Value {
+    let loaded = match load_config(config_dir) {
+        Ok(l) => l,
+        Err(ConfigError::NotFound(e)) => return json!({"ok": false, "error": e, "errors": [e]}),
+        Err(ConfigError::Invalid(e)) => {
+            let errors: Vec<&str> = e.lines().filter(|l| !l.trim().is_empty()).collect();
+            return json!({"ok": false, "error": "config invalid", "errors": errors});
+        }
+    };
+    let mut channels = loaded.channels.clone();
+    if let Some(site) = site {
+        channels.retain(|c| c.name == site);
+        if channels.is_empty() {
+            let e = format!("no channel named {}", opencap_core::pyfmt::py_repr_str(site));
+            return json!({"ok": false, "error": e, "errors": [e]});
+        }
+    }
+    let rtt = loaded.poller.check.est_rtt_ms;
+    let registry = Registry::build(&channels, factory);
+    let round = |v: f64, d: i32| {
+        let k = 10f64.powi(d);
+        (v * k).round() / k
+    };
+    let mut errors: Vec<String> = Vec::new();
+    let mut overloaded: Vec<String> = Vec::new();
+    let mut out_channels = Vec::new();
+    for ch in &channels {
+        let (mut req, mut load) = (0usize, 0.0f64);
+        let mut devices = Vec::new();
+        for dev in &ch.devices {
+            let dp = &registry.plans[&dev.id];
+            if let Some(e) = &dp.error {
+                errors.push(format!("{}: {e}", dev.id));
+            }
+            let mut j = device_plan_json(dp, rtt);
+            if !verbose {
+                if let Some(o) = j.as_object_mut() {
+                    o.remove("block_plan");
+                    o.remove("invalid");
+                }
+            }
+            devices.push(j);
+            if dp.ok() && dev.enabled {
+                req += dp.wire_requests();
+                load += dp.est_load(rtt);
+            }
+        }
+        let over = ch.enabled && load > 1.0;
+        if over {
+            overloaded.push(ch.name.clone());
+        }
+        out_channels.push(json!({"name": ch.name, "enabled": ch.enabled, "devices": devices, "wire_requests": req,
+            "est_cycle_ms": round(req as f64 * rtt, 1), "load": round(load, 4), "overloaded": over}));
+    }
+    let plans: Vec<&DevicePlan> = registry.plans.values().map(|p| p.as_ref()).collect();
+    let mut by_driver: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for dp in &plans {
+        let e = by_driver.entry(dp.device.driver.as_str()).or_default();
+        e.0 += 1;
+        if dp.ok() {
+            e.1 += 1;
+        }
+    }
+    let by_driver: serde_json::Map<String, Value> =
+        by_driver.into_iter().map(|(d, (n, p))| (d.to_string(), json!({"devices": n, "planned": p}))).collect();
+    json!({
+        "ok": errors.is_empty(), "errors": errors, "rtt_ms": rtt, "site": site, "channels": out_channels,
+        "totals": {"channels": channels.len(), "devices": plans.len(), "excluded_at_import": loaded.excluded.len(),
+            "blocks": plans.iter().map(|d| d.blocks()).sum::<usize>(),
+            "wire_requests": plans.iter().map(|d| d.wire_requests()).sum::<usize>(),
+            "bad_config": plans.iter().map(|d| d.invalid().len()).sum::<usize>(), "by_driver": by_driver},
+        "overloaded": overloaded, "warnings": loaded.warnings,
+    })
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_or_unknown_site_is_reported_as_not_ok() {
+        let dir = std::env::temp_dir().join(format!("opencap-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let factory = opencap_drivers::default_factory();
+        let r = check_report(&dir, None, false, &factory);
+        assert_eq!(r["ok"], false, "{r}");
+        std::fs::write(dir.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(
+            dir.join("devices.json"),
+            r#"{"version":1,"channels":[{"name":"A","devices":[{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[{"name":"T","address":"1","dtype":"int16"}]}]}]}"#,
+        )
+        .unwrap();
+        let ok = check_report(&dir, None, false, &factory);
+        assert_eq!((ok["ok"].clone(), ok["totals"]["devices"].clone()), (json!(true), json!(1)), "{ok}");
+        assert!(ok["channels"][0]["devices"][0].get("block_plan").is_none());
+        let verbose = check_report(&dir, None, true, &factory);
+        assert!(verbose["channels"][0]["devices"][0].get("block_plan").is_some());
+        let bad = check_report(&dir, Some("Nope"), false, &factory);
+        assert_eq!((bad["ok"].clone(), bad["error"].clone()), (json!(false), json!("no channel named 'Nope'")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

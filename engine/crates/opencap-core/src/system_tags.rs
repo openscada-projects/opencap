@@ -806,6 +806,20 @@ impl SystemTagWriter {
         out
     }
 
+    /// The dtype of each of [`Self::device_values`]' tags, by the same keys.
+    pub fn device_dtypes(&self, base: &str) -> serde_json::Map<String, serde_json::Value> {
+        let mut out = serde_json::Map::new();
+        for part in ["_System", "_Statistics"] {
+            let Some(f) = self.folders.get(&format!("{base}.{part}")) else { continue };
+            for name in &f.names {
+                if let Some(sv) = f.last.get(name) {
+                    out.insert(format!("{part}.{name}"), sv.dtype().into());
+                }
+            }
+        }
+        out
+    }
+
     /// A device's `_System.*` and `_Statistics.*` tags keyed by their device-relative path
     /// (`_System._Error`), as SubDevice JSON and `values?include_system=true` name them.
     pub fn device_values(&self, base: &str) -> serde_json::Map<String, serde_json::Value> {

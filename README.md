@@ -1,137 +1,82 @@
 # opencap
 
-[![CI](https://github.com/sharmaniraj009/opencap/actions/workflows/ci.yml/badge.svg)](https://github.com/sharmaniraj009/opencap/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Python 3.12 | 3.13](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)
+**opencap** is an open-source industrial connectivity server. It polls PLCs over their native protocols, publishes one JSON
+message per device to an MQTT broker, and can serve the same values to SCADA clients over OPC UA. A local outbox keeps
+messages while the broker is unreachable, so an outage loses no data. It is one program with a built-in web UI, and it is
+designed as an open alternative to KEPServerEX.
 
-**opencap** is an open-source industrial connectivity server, written to replace
-KEPServerEX. It polls PLCs over their native protocols and publishes one JSON message per
-device to an MQTT broker. Messages are stored and forwarded, so a broker outage loses no data.
-It imports an existing KEPServerEX project, so you do not re-enter thousands of tags by hand.
+**Documentation: <https://openscada-projects.github.io/opencap/>**
 
-It is **read-only today**: no code path writes to a PLC yet. Writes are decided (with an audit
-trail of every write) and designed in [RFC 0002](docs/rfc/0002-write-safety.md); they are off by default and not built.
+> **Status: early release (0.1.0).** Try it on a test bench first. No driver has been validated on field equipment yet; see the
+> table below.
 
-- Asyncio Python 3.12+. One process, one config directory, JSON logs on stdout.
-- KEPServerEX polling semantics: one request on the wire per channel, retries, reconnect
-  backoff, auto-demotion, stale detection and tag scaling.
-- MQTT QoS 1 through a SQLite outbox. Every message is written to disk first and deleted
-  only after the broker's PUBACK, so it survives broker outages and restarts.
-- `opencap check` validates the config, prints each device's block plan, and estimates its
-  cycle time before anything goes on the wire.
-- Admin REST API, Prometheus metrics, and config reload on SIGHUP without dropping
-  unchanged channels.
+## Features
 
-Status: the core, Modbus TCP, both Allen-Bradley drivers, the serial drivers (DF1, Modbus
-RTU), Siemens S7, Mitsubishi MC, the OPC UA client driver and the OPC UA server for SCADA are
-done (S7, MC and OPC UA still need a check on real equipment). See [ROADMAP.md](ROADMAP.md).
+- **One program, no runtime:** a single `opencap-engine` binary for Linux and Windows, a container image and a desktop app.
+- **Many protocols:** Modbus, Allen-Bradley, Siemens S7, Mitsubishi, Omron FINS and OPC UA (table below).
+- **MQTT with store-and-forward:** QoS 1 through a local SQLite outbox; messages are deleted only after the broker acknowledges
+  them. Retained status topics and a last-will message. Sparkplug B and an IoT Gateway JSON format as options.
+- **OPC UA server** for SCADA and HMI clients, with KEPServerEX-style NodeIds (off by default, read-only).
+- **Checked before it runs:** `opencap-engine check` validates the configuration and prints each device's read plan and
+  estimated cycle time before anything goes on the wire.
+- **Web UI and API:** a Configuration window (project tree, properties, live values, Quick Client, diagnostics, event log), with
+  add, edit and delete of channels and devices, an audit log, health endpoints and Prometheus metrics.
+- **Reads only:** opencap never writes a value to a PLC.
 
-## Contents
+## Drivers
 
-- [Quick start](#quick-start)
-- [Architecture](#architecture)
-- [Driver support](#driver-support)
-- [Migrating from KEPServerEX](#migrating-from-kepserverex)
-- [Configuration reference](#configuration-reference)
-- [MQTT topics and payload](#mqtt-topics-and-payload)
-- [Secrets and environment variables](#secrets-and-environment-variables)
-- [Admin API and metrics](#admin-api-and-metrics)
-- [Web UI and configuration API](#web-ui-and-configuration-api)
-- [Deployment](#deployment)
-- [Testing](#testing)
-- [Contributing, security, license](#contributing-security-license)
+| `driver` | Protocol | Devices | Status |
+|---|---|---|---|
+| `modbus_tcp` | Modbus TCP | any Modbus TCP server or gateway | tested against simulators |
+| `modbus_rtu` | Modbus RTU, serial or over TCP | RTU devices, serial gateways | tested against simulators |
+| `ab_logix` | EtherNet/IP, CIP symbolic tags | ControlLogix, CompactLogix, Micro800 | tested against simulators |
+| `ab_pccc` | EtherNet/IP, PCCC | SLC 500, MicroLogix, PLC-5 | tested against simulators |
+| `ab_df1` | DF1 full duplex, serial | SLC 500, MicroLogix | tested against simulators |
+| `s7` | S7comm (ISO-on-TCP) | S7-300, 400, 1200, 1500 | simulator only, **field-untested** |
+| `melsec_mc` | MC protocol, 3E frame | MELSEC Q, L, iQ-R | simulator only, **field-untested** |
+| `omron_fins` | FINS over UDP or TCP | CS1, CJ1, CJ2 | simulator only, **field-untested** |
+| `opcua_client` | OPC UA, polled reads | any OPC UA server | simulator only, **field-untested**; no subscriptions yet, secure policies untested |
+| `simulator` | none (computed values) | demos and testing | built in |
 
-## Try it in one minute
+Parameters and address syntax for each driver are in the [driver pages](https://openscada-projects.github.io/opencap/drivers/).
 
-No PLC needed: [`demo/`](demo/README.md) runs two simulated devices through the real poller into a local
-MQTT broker, with the API and web UI, and walks through the broker-outage (store-and-forward) test.
+## Install and quick start
 
-## Quick start
-
-opencap is not on PyPI yet. Install it from a clone (or with
-`pip install "opencap[modbus,ab,north] @ git+https://github.com/sharmaniraj009/opencap"`):
+Download the Linux archive from the [releases page](https://github.com/openscada-projects/opencap/releases) (a Windows zip,
+desktop installers and the container image `ghcr.io/openscada-projects/opencap` are there too), and install an MQTT broker
+(for a test: `sudo apt install mosquitto mosquitto-clients`).
 
 ```bash
-git clone https://github.com/sharmaniraj009/opencap && cd opencap
-python3.12 -m venv .venv
-.venv/bin/pip install -e '.[modbus,ab,north]'      # add ,dev,serial for the test suite
+tar xzf opencap-engine-*-linux-x86_64.tar.gz && cd opencap-engine-*-linux-x86_64
+./opencap-engine check --config example-config -v        # validate; prints the read plan
+OPENCAP_API_TOKEN=<secret> ./opencap-engine run --config example-config
 ```
 
-Extras choose the drivers: `modbus`, `ab` (Allen-Bradley), `s7`, `melsec`, `opcua`, plus
-`north` (MQTT, API, metrics; needed for `opencap run`) and `serial` (pyserial: local serial
-ports and RFC 2217; serial-over-TCP gateways need nothing extra). `all` installs everything.
+No PLC is needed: the example config uses two simulated devices. In another terminal:
 
 ```bash
-# 1. Import a KEPServerEX project (File > Save As > .json in the KEPServerEX Configuration)
-.venv/bin/opencap import-kep path/to/project.json
-#    -> config/devices.json, config/devices_map.yaml, config/overrides.yaml,
-#       reports/import_summary.json, reports/same_address.csv
-
-# 2. Edit config/poller.yaml (broker, instance name) and config/devices_map.yaml (SubDeviceIds)
-
-# 3. Validate: block plan and estimated cycle time per channel, no network traffic
-.venv/bin/opencap check            # --site "Plant A" for one channel, -v for every block
-
-# 4. Read one device once and print its values (no MQTT)
-.venv/bin/opencap read "Plant A/PLC1"            # --tag FLOW_1 for one tag
-.venv/bin/opencap identity "Plant A/PLC1"        # vendor, model, firmware if the PLC reports them
-.venv/bin/opencap browse "Plant A/PLC1" --out plc1_tags.json   # tags from the PLC's own tag list
-
-# 5. Run: poll, publish to MQTT, serve the admin API
-export OPENCAP_MQTT_PASSWORD=...    # only if mqtt.username is set
-.venv/bin/opencap run              # --site "Plant A" (repeatable) polls only those channels
+mosquitto_sub -h 127.0.0.1 -t '#' -v        # the data
+curl localhost:8080/health/ready            # 200 once every device has finished a cycle
 ```
 
-Every command takes `--config DIR` (default `./config`). Device ids are
-`<channel>/<device>`, exactly as in KEPServerEX.
+Open <http://127.0.0.1:8080/ui/> and log in with the token. To connect a real PLC, copy `example-config`, edit `devices.json`,
+and try it with `./opencap-engine read "<channel>/<device>" --config <dir>` before `run`. The
+[user guide](https://openscada-projects.github.io/opencap/user-guide/) walks through it; running as a service (systemd,
+Windows service, Docker) is in [Install and run](https://openscada-projects.github.io/opencap/install/).
 
-With Docker: `docker build -t opencap .`, then see [docs/deployment.md](docs/deployment.md).
+## Guides
 
-## Architecture
+From the team behind [OpenEMST](https://openemst.com/open-source/):
 
-```
-                 config/  poller.yaml  devices.json  devices_map.yaml  overrides.yaml
-                                            |
-                                  load_config(): validate, layer overrides, derive topics
-                                            v
- +-------+   native    +--------------------------------+          +------------+
- | PLCs  | <---------- | ChannelWorker (one per channel)|  values  | ValueCache |
- |       |  protocol   |  one request on the wire       | -------> | value,     |
- |       |             |  retries, backoff, demotion    |          | quality,   |
- +-------+             |  stale marking, scaling        |          | timestamp  |
-                       +---------------+----------------+          +-----+------+
-                                       | Driver interface                |
-                       +---------------+----------------+                v
-                       | drivers/: plan() (pure)        |          +-----------+
-                       |  connect / read / close        |          | Publisher |  interval or
-                       |  modbus_tcp, ab_logix, ab_pccc |          |           |  on_change + heartbeat
-                       +--------------------------------+          +-----+-----+
-                                                                         v
- +-------------------------------+                              +------------------+
- | Admin API (FastAPI)           |                              | SQLite outbox    |  store-and-forward:
- |  /health /metrics /channels   |                              | (data/saf.sqlite)|  written first,
- |  /devices/... /reload         |                              +--------+---------+  deleted on PUBACK
- +-------------------------------+                                       v
-                                                                +------------------+     +-------------+
- Prometheus metrics, JSON logs on stdout                        | MqttLink (QoS 1) | --> | MQTT broker |
-                                                                |  LWT online/off  |     +-------------+
-                                                                +------------------+
-```
+- [opencap as a KEPServerEX alternative](https://openemst.com/kepserverex-alternative/): what it does and what it doesn't
+- [Migrating a KEPServerEX project to MQTT](https://openemst.com/blogs/migrate-kepserverex-to-mqtt/)
+- [Modbus to MQTT: publish meter and PLC data](https://openemst.com/blogs/modbus-to-mqtt/)
 
-- **Config** (`src/opencap/config`): pydantic models, the KEPServerEX importer, and the
-  loader that layers `overrides.yaml` and `devices_map.yaml` over `devices.json`.
-- **Core** (`src/opencap/core`): the registry builds each device's block plan through its
-  driver's pure `plan()`. One `ChannelWorker` per channel runs the devices' rate groups.
-  Devices on a channel take turns, one request at a time. The worker also owns retries,
-  backoff and demotion. `opencap check` uses the same planner without opening sockets.
-- **Drivers** (`src/opencap/drivers`): every protocol lives behind `Driver` in `base.py`.
-  The core never imports a protocol library.
-- **North** (`src/opencap/north`): payload builder, SQLite outbox, MQTT link and publisher.
-- **API** (`src/opencap/api`) and **metrics** (`src/opencap/metrics.py`).
+## Roadmap
 
-Design decisions and every deviation from the original build plan are in
-[docs/decisions.md](docs/decisions.md).
+Planned, in no fixed order:
 
+<<<<<<< HEAD
 The production engine is moving to Rust ([ADR-0002](docs/adr/0002-rust-engine-python-reference.md)):
 [`engine/`](engine/README.md) reads the same config, serves the same API and publishes the same
 payload bytes; design in [RFC 0001](docs/rfc/0001-rust-engine.md). This Python code stays the
@@ -582,11 +527,13 @@ JSON merge patch (`null` removes a key).
 |---|---|
 | `GET /api/v1/whoami` · `GET /api/v1/auth-info` (open) | your token name and role · whether a token is needed |
 | `GET /api/v1/status` | health, every polled device, pending reload (the dashboard in one call) |
+| `GET /api/v1/events` | the engine's recent log lines, newest first (viewer). Query: `since` (RFC 3339), `severity` (lowest of `debug`, `info`, `warning`, `error`), `source` (event prefix such as `device` or `mqtt`, or a device id), `limit` (default 100, at most 1000), `before` (the `next_before` of the previous page). Answer: `items[]` (the log line's fields plus `seq`, `severity`, `source`) and `next_before` (null on the last page) |
 | `GET/POST /api/v1/channels` · `GET/PATCH/DELETE /api/v1/channels/{channel}` | channels |
 | `GET/POST /api/v1/channels/{channel}/devices` · `GET /api/v1/devices` | devices of a channel · all devices |
 | `GET/PUT/PATCH/DELETE /api/v1/devices/{id}` | one device (`devices.json`) |
 | `GET/POST /api/v1/devices/{id}/tags` · `GET/PUT/PATCH/DELETE …/tags/{tag}` | tags (POST takes one or a list) |
 | `GET /api/v1/devices/{id}/status`, `/values`, `/plan`, `/identity` · `POST …/read-once` | the running device (identity is cached 5 min; `?refresh=true` needs admin) |
+| `GET /api/v1/devices/{id}/values?include_system=true` | every entry also carries `dtype`; `include_system=true` adds the device's `_System.*` and `_Statistics.*` tags (G10) |
 | `GET /api/v1/map` · `PUT /api/v1/map/defaults` · `GET/PUT/PATCH/DELETE /api/v1/map/devices/{id}` | `devices_map.yaml` |
 | `GET /api/v1/overrides` · `GET/PUT/PATCH/DELETE /api/v1/overrides/devices/{id}` · `GET/PUT/DELETE /api/v1/overrides/channels/{channel}` | `overrides.yaml` |
 | `GET /api/v1/project[?download=true]` | the whole config (the four files), a backup |
@@ -594,6 +541,9 @@ JSON merge patch (`null` removes a key).
 | `GET /api/v1/project/validate[?site=…&verbose=true]` | `opencap check` as JSON |
 | `GET /api/v1/project/status` · `/pending` · `/revisions` · `/schema` | summary and warnings · pending reload · revisions written · JSON schemas |
 | `GET /api/v1/audit[?action=…&who=…&target=…]` · `POST /api/v1/reload` | audit log · apply the config |
+| `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | change the channels (admin; `If-Match: <revision>` required: 428 without, 412 when stale). The change is validated as the engine would load it, written atomically (the old file stays as `devices.json.bak`) and audited. `PATCH` takes `enabled`; a rename, and a channel with map or override entries, answer 409 for now. Tag, map and override writes answer 501 |
+| `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch (RFC 7386) and delete a device; same rules as the channel writes. A change of name or channel (the id moves), and deleting a device with map or override entries, answer 409 for now |
+| `PUT /api/v1/map/defaults` · `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}` · `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}` · `PUT`, `DELETE /api/v1/overrides/channels/{channel}` | change `devices_map.yaml` and `overrides.yaml`; same rules (admin, `If-Match`, validation, `.bak`, audit). The YAML is rewritten without its comments: when the old file had some, the answer has `comments_lost`, a warning, and the audit line `detail.comments_lost`; the old text is in `<file>.bak`. `PATCH` on a missing entry is 404 |
 
 ```bash
 H="Authorization: Bearer $OPENCAP_TOKEN_ALICE"; API=http://127.0.0.1:8080/api/v1
@@ -649,20 +599,17 @@ OPENCAP_ENGINE=rust pytest -m acceptance   # same suites, Rust engine (unported 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the suite on Python 3.12
 and 3.13, builds the wheel and the container image, and runs the acceptance tests nightly
 and on manual dispatch.
+=======
+- **Configuration:** edit tags, the device map and overrides in the web UI; import a KEPServerEX project.
+- **Drivers:** BACnet/IP, DNP3, IEC 60870-5-104, generic EtherNet/IP; OPC UA client subscriptions.
+- **Servers for SCADA:** Modbus TCP, DNP3 and IEC 104 servers; an OPC DA bridge on Windows.
+- **Data features:** derived tags, alarms, a data logger (SQL, CSV).
+- **Operations:** redundancy (active and warm standby); deb and rpm packages.
+- **Writes:** off by default, with an audit record of every write, once designed and reviewed. They do not exist today.
+>>>>>>> origin/main
 
 ## Contributing, security, license
 
-- [CONTRIBUTING.md](CONTRIBUTING.md): development setup, the engineering protocol (board,
-  claims, reviews), how to add a driver, the decisions log.
-- [SECURITY.md](SECURITY.md): how to report a vulnerability privately; what never to post in
-  an issue (real PLC addresses, project exports, credentials).
-- [ROADMAP.md](ROADMAP.md): the plan to cover what KEPServerEX does.
-- [docs/architecture/](docs/architecture/README.md) and [docs/adr/](docs/adr/README.md): the
-  architecture of record and its decision records.
-- [Program board](https://github.com/sharmaniraj009/opencap/issues/1)
-  ([mirror](docs/BOARD.md)): status, who works on what, next priorities.
-
-## License
-
-opencap is licensed under the [Apache License 2.0](LICENSE).
-Copyright the opencap contributors.
+- [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and contribute.
+- [SECURITY.md](SECURITY.md) explains how to report a vulnerability privately.
+- opencap is licensed under the [Apache License 2.0](LICENSE). Copyright the opencap contributors.

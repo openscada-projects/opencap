@@ -1,9 +1,9 @@
 # Omron FINS protocol notes (CS/CJ series, FINS/UDP and FINS/TCP)
 
 These notes cover the read subset opencap's FINS driver needs
-([#54](https://github.com/sharmaniraj009/opencap/issues/54), Rust-first per ADR-0002). They are
+([#54](https://github.com/openscada-projects/opencap/issues/54), Rust-first per ADR-0002). They are
 also what the test simulator `tests/helpers/fins_sim.py` implements
-([#13](https://github.com/sharmaniraj009/opencap/issues/13)). The address vectors are in
+([#13](https://github.com/openscada-projects/opencap/issues/13)). The address vectors are in
 [`tests/conformance/omron_fins/`](../../tests/conformance/omron_fins/).
 
 opencap is read-only (ADR-0008). The driver frames only three commands: MEMORY AREA READ (0101),

@@ -3,6 +3,7 @@
 //! `src/opencap/api/config_api.py` and `ConfigStore`; every answer with a `revision` also sends it
 //! as the `ETag`. Writes, imports and the audit log are not here yet: they answer 501.
 
+#![allow(clippy::too_many_arguments)] // an axum handler takes one extractor for each thing it reads
 #![allow(clippy::result_large_err)] // the Err is the response itself, built once per request
 
 use std::collections::HashMap;
@@ -12,10 +13,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::Extension;
 use axum::{Json, Router};
+use opencap_core::config::audit::{Actor, AuditFilter, AuditLog};
 use opencap_core::config::reader::{
     apply_query, CollectionQuery, ConfigReader, ReadError, CHANNEL_SORT, DEVICE_SORT, MAX_LIMIT, TAG_SORT,
 };
+use opencap_core::config::writes::{ConfigWriter, Outcome, WriteFailure};
 use serde_json::{json, Value};
 
 pub const NOT_YET: &str = "this route of the configuration API is not implemented in the Rust engine yet (#140)";
@@ -220,17 +224,60 @@ async fn project_status(State(r): State<Reader>) -> Response {
     answer(&r, ConfigReader::summary)
 }
 
-async fn project_revisions(State(r): State<Reader>) -> Response {
-    // revisions written through the API come from the audit log, which has no entries until writes exist
-    match reader(&r) {
-        Ok(rd) => Json(json!({"current": rd.revision(), "revisions": []})).into_response(),
-        Err(e) => e,
+/// Revisions written through the API, newest first: the audit entries that carry a revision and files.
+async fn project_revisions(
+    State(r): State<Reader>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    Query(p): Params,
+) -> Response {
+    let rd = match reader(&r) {
+        Ok(rd) => rd,
+        Err(e) => return e,
+    };
+    let limit = match int_param(&p, "limit", 50, 1, 500) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    let revisions: Vec<Value> = audit
+        .tail(limit * 4, 0, &AuditFilter::default())
+        .into_iter()
+        .filter(|e| e.get("revision").is_some() && e.get("files").is_some())
+        .take(limit)
+        .map(|e| {
+            let pick = |k: &str| e.get(k).cloned().unwrap_or(Value::Null);
+            json!({"revision": pick("revision"), "ts": pick("ts"), "who": pick("who"), "action": pick("action"),
+                   "target": pick("target"), "files": pick("files")})
+        })
+        .collect();
+    Json(json!({"current": rd.revision(), "revisions": revisions})).into_response()
+}
+
+fn int_param(
+    p: &HashMap<String, String>,
+    name: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, Response> {
+    match p.get(name) {
+        None => Ok(default),
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if (min..=max).contains(&n) => Ok(n),
+            Ok(_) => Err(bad_param(name, format!("Input should be between {min} and {max}"), "value_error")),
+            Err(_) => Err(bad_param(name, "Input should be a valid integer".into(), "int_parsing")),
+        },
     }
 }
 
-async fn audit(Query(p): Params) -> Response {
-    let num = |k: &str, d: usize| p.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    Json(json!({"entries": [], "limit": num("limit", 100), "offset": num("offset", 0)})).into_response()
+/// `GET /audit?limit=&offset=&action=&who=&target=` (viewer): the audit log, newest first.
+async fn audit(Extension(audit): Extension<Arc<AuditLog>>, Query(p): Params) -> Response {
+    let (limit, offset) = match (int_param(&p, "limit", 100, 1, 1000), int_param(&p, "offset", 0, 0, usize::MAX)) {
+        (Ok(l), Ok(o)) => (l, o),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    let opt = |k: &str| p.get(k).filter(|v| !v.is_empty()).cloned();
+    let filter = AuditFilter { action: opt("action"), who: opt("who"), target: opt("target") };
+    Json(json!({"entries": audit.tail(limit, offset, &filter), "limit": limit, "offset": offset})).into_response()
 }
 
 async fn map_entry(State(r): State<Reader>, Path(id): Path<String>) -> Response {
@@ -256,25 +303,214 @@ async fn writes_not_yet() -> Response {
     not_yet()
 }
 
+/// The configuration writer (`None` without a config directory: the writes answer 503).
+#[derive(Clone)]
+pub struct Writes(pub Option<Arc<ConfigWriter>>);
+
+impl Writes {
+    pub fn new(reader: &Reader) -> Self {
+        Self(reader.as_ref().map(|r| Arc::new(ConfigWriter::new(r.dir().to_path_buf()))))
+    }
+}
+
+fn write_failure(f: WriteFailure) -> Response {
+    let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let body = if f.errors.is_empty() {
+        json!({"detail": f.message})
+    } else {
+        json!({"detail": f.errors, "message": f.message})
+    };
+    (status, Json(body)).into_response()
+}
+
+fn write_answer(r: Result<Outcome, WriteFailure>, status: StatusCode) -> Response {
+    match r {
+        Ok(o) => {
+            let mut resp = with_rev(o.body());
+            *resp.status_mut() = status;
+            resp
+        }
+        Err(f) => write_failure(f),
+    }
+}
+
+/// Run one change on a blocking thread (it fsyncs): `who` is the token's name and the role, for the audit line.
+async fn run_write(
+    w: &Writes,
+    audit: Arc<AuditLog>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: &axum::http::HeaderMap,
+    status: StatusCode,
+    f: impl FnOnce(&ConfigWriter, &AuditLog, &Actor, Option<&str>) -> Result<Outcome, WriteFailure> + Send + 'static,
+) -> Response {
+    let Some(writer) = w.0.clone() else {
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory");
+    };
+    let (who, role) = principal.map_or(("unknown".to_string(), "viewer"), |Extension(p)| {
+        (p.name, if p.role == crate::Role::Admin { "admin" } else { "viewer" })
+    });
+    let via = caller.map_or("api", |Extension(c)| c.via);
+    let actor = Actor { who, role: role.into(), via: via.into() };
+    let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+    match tokio::task::spawn_blocking(move || f(&writer, &audit, &actor, if_match.as_deref())).await {
+        Ok(r) => write_answer(r, status),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the change failed: {e}")),
+    }
+}
+
+fn json_body(bytes: &axum::body::Bytes) -> Result<Value, Response> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": [{"loc": ["body"], "msg": format!("invalid JSON: {e}"), "type": "json_invalid"}]})),
+        )
+            .into_response()
+    })
+}
+
+async fn create_device(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(channel): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_device(a, who, &channel, &body, im)
+    })
+    .await
+}
+
+/// `PUT`, `PATCH` and `DELETE /api/v1/devices/{id}` and `/devices/{id}/tags/{tag}` (ids contain `/`).
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
+pub async fn device_write(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Path(path): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if path.ends_with("/plan") || path.ends_with("/identity") || path.ends_with("/tags") {
+        return not_yet();
+    }
+    if let Some((id, tag)) = path.rsplit_once("/tags/") {
+        let (id, tag) = (id.to_string(), tag.to_string());
+        if method == axum::http::Method::DELETE {
+            return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+                w.delete_tag(a, who, &id, &tag, im)
+            })
+            .await;
+        }
+        let body = match json_body(&body) {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let partial = method == axum::http::Method::PATCH;
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.update_tag(a, who, &id, &tag, &body, partial, im)
+        })
+        .await;
+    }
+    if method == axum::http::Method::DELETE {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_device(a, who, &path, im)
+        })
+        .await;
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let partial = method == axum::http::Method::PATCH;
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.update_device(a, who, &path, &body, partial, im)
+    })
+    .await
+}
+
+async fn create_channel(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_channel(a, who, &body, im)
+    })
+    .await
+}
+
+async fn patch_channel(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.update_channel(a, who, &name, &body, im)
+    })
+    .await
+}
+
+async fn delete_channel(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.delete_channel(a, who, &name, im)
+    })
+    .await
+}
+
 /// The routes, with the reader as their state. Writes answer 501 on the same paths.
 pub fn routes(reader: Reader) -> Router {
     use axum::routing::any;
     Router::new()
-        .route("/api/v1/channels", get(list_channels).post(writes_not_yet))
-        .route("/api/v1/channels/{channel}", get(get_channel).patch(writes_not_yet).delete(writes_not_yet))
-        .route("/api/v1/channels/{channel}/devices", get(list_channel_devices).post(writes_not_yet))
+        .route("/api/v1/channels", get(list_channels).post(create_channel))
+        .route("/api/v1/channels/{channel}", get(get_channel).patch(patch_channel).delete(delete_channel))
+        .route("/api/v1/channels/{channel}/devices", get(list_channel_devices).post(create_device))
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/map", get(get_map))
-        .route("/api/v1/map/defaults", any(writes_not_yet))
+        .route("/api/v1/map/defaults", axum::routing::put(map_defaults_put).fallback(writes_not_yet))
         .route(
             "/api/v1/map/devices/{*id}",
-            get(map_entry).put(writes_not_yet).patch(writes_not_yet).delete(writes_not_yet),
+            get(map_entry).put(map_entry_write).patch(map_entry_write).delete(map_entry_write),
         )
         .route("/api/v1/overrides", get(get_overrides))
-        .route("/api/v1/overrides/channels/{channel}", get(channel_override).put(writes_not_yet).delete(writes_not_yet))
+        .route(
+            "/api/v1/overrides/channels/{channel}",
+            get(channel_override).put(override_channel_write).delete(override_channel_write),
+        )
         .route(
             "/api/v1/overrides/devices/{*id}",
-            get(device_override).put(writes_not_yet).patch(writes_not_yet).delete(writes_not_yet),
+            get(device_override).put(override_device_write).patch(override_device_write).delete(override_device_write),
         )
         .route("/api/v1/project", get(project))
         .route("/api/v1/project/status", get(project_status))
@@ -283,4 +519,126 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/project/import/{*rest}", any(writes_not_yet))
         .route("/api/v1/audit", get(audit))
         .with_state(reader)
+}
+
+/// `POST /api/v1/devices/{id}/tags`: one tag or a list (201).
+pub async fn tags_create(
+    w: Writes,
+    audit: Arc<AuditLog>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    id: String,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_tags(a, who, &id, &body, im)
+    })
+    .await
+}
+
+/// `PUT /api/v1/map/defaults`.
+pub async fn map_defaults_put(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_map_defaults(a, who, &body, im)
+    })
+    .await
+}
+
+/// `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}`.
+pub async fn map_entry_write(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if method == axum::http::Method::DELETE {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_map_entry(a, who, &id, im)
+        })
+        .await;
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let partial = method == axum::http::Method::PATCH;
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_map_entry(a, who, &id, &body, partial, im)
+    })
+    .await
+}
+
+/// `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}`.
+pub async fn override_device_write(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if method == axum::http::Method::DELETE {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_device_override(a, who, &id, im)
+        })
+        .await;
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let partial = method == axum::http::Method::PATCH;
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_device_override(a, who, &id, &body, partial, im)
+    })
+    .await
+}
+
+/// `PUT`, `DELETE /api/v1/overrides/channels/{channel}`.
+pub async fn override_channel_write(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if method == axum::http::Method::DELETE {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_channel_override(a, who, &name, im)
+        })
+        .await;
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_channel_override(a, who, &name, &body, im)
+    })
+    .await
 }

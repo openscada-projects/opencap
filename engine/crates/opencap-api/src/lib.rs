@@ -56,6 +56,11 @@ pub trait EngineView: Send + Sync + 'static {
     fn device_system_values(&self, _device_id: &str) -> Option<Value> {
         None
     }
+    /// The dtype of each tag `values` can return, by tag name (configured tags, and with
+    /// `include_system` the system tags). `None` = unknown device.
+    fn device_dtypes(&self, _device_id: &str, _include_system: bool) -> Option<serde_json::Map<String, Value>> {
+        None
+    }
     /// `GET /api/v1/system/tags[?prefix=]`: `{"items": [{path, dtype, value, quality, source_ts}], "revision"}`.
     fn system_tags(&self, _prefix: &str) -> Value {
         serde_json::json!({"items": [], "revision": ""})
@@ -85,6 +90,28 @@ pub trait EngineView: Send + Sync + 'static {
     /// or not selected). The live feed (`/api/v1/ws`) diffs a device when this moves.
     fn live_version(&self, _device_id: &str) -> Option<u64> {
         None
+    }
+    /// `GET /api/v1/project/validate`: the `check` report of the config on disk. `None` = not offered.
+    fn validate(&self, _site: Option<&str>, _verbose: bool) -> Option<Value> {
+        None
+    }
+    /// `POST /api/v1/devices/test`: connect with a device config that is not in the project and read
+    /// it once (never writes). `Err` carries the message of a refusal (400/422).
+    async fn test_device(&self, _device: Value) -> Result<Value, String> {
+        Err("testing a device is not offered by this engine".into())
+    }
+    /// `GET /api/v1/events` (G6): the engine's recent log lines, newest first.
+    fn events(&self, _query: &opencap_core::eventlog::EventQuery) -> Value {
+        json!({"items": [], "next_before": null})
+    }
+    /// `GET /api/v1/devices/{id}/plan`: the block plan of the running config; `None` = not polled.
+    fn device_plan(&self, _device_id: &str) -> Option<Value> {
+        None
+    }
+    /// `GET /api/v1/devices/{id}/identity`: `{"connected", "identity"}` over the device's
+    /// open connection (never opens one). `Err(UnknownDevice)` = not polled.
+    async fn device_identity(&self, _device_id: &str) -> Result<Value, ReadOnceError> {
+        Err(ReadOnceError::UnknownDevice)
     }
 }
 
@@ -273,7 +300,13 @@ struct AppState {
     config: Option<Arc<opencap_core::config::reader::ConfigReader>>,
     live: Arc<live::LiveHub>,
     cors_origins: Vec<String>,
+    /// `device id -> (when, answer)` of connected identity answers: asking can cost a request
+    /// on the wire, so it is asked at most once per [`IDENTITY_TTL`] (Python `IDENTITY_TTL_S`).
+    identity_cache: std::sync::Mutex<HashMap<String, (std::time::Instant, Value)>>,
 }
+
+/// How long a connected identity answer is served from the cache.
+pub const IDENTITY_TTL: Duration = Duration::from_secs(300);
 
 type St = State<Arc<AppState>>;
 
@@ -465,8 +498,6 @@ async fn system_tags(State(st): St, Query(q): Query<HashMap<String, String>>) ->
     Json(st.view.system_tags(q.get("prefix").map(String::as_str).unwrap_or(""))).into_response()
 }
 
-use config_api::NOT_YET;
-
 /// The configuration API's own `/api/v1` routes (the legacy ones above keep their paths).
 async fn v1_auth_info(State(st): St) -> Response {
     Json(json!({"open": st.auth.is_open()})).into_response()
@@ -474,14 +505,33 @@ async fn v1_auth_info(State(st): St) -> Response {
 
 async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>) -> Response {
     let (name, role) = principal.map_or(("unknown".to_string(), Role::Viewer), |p| (p.0.name, p.0.role));
-    Json(json!({
+    // writable: the configuration API has a directory, the project is a v1 one (a v2 project cannot be
+    // changed through the API yet) and the caller is an admin
+    let (writable, reason) = match (&st.config, role) {
+        (None, _) => (false, Some("the API runs without a config directory")),
+        (Some(c), _) if opencap_core::config::is_v2(c.dir()) => {
+            (false, Some("this is a project v2 (project.json); it cannot be changed through the API yet"))
+        }
+        (Some(_), Role::Viewer) => (
+            false,
+            Some(if st.auth.is_open() {
+                "no API token is configured, so the API is read-only: set api.tokens (or api.token_env) in poller.yaml to make changes"
+            } else {
+                "this token has the viewer role: configuration changes need the admin role"
+            }),
+        ),
+        (Some(_), Role::Admin) => (true, None),
+    };
+    let mut body = json!({
         "name": name,
         "role": if role == Role::Admin { "admin" } else { "viewer" },
         "open": st.auth.is_open(),
-        "config_writable": false,
-        "config_writable_reason": "configuration writes are not implemented in the Rust engine yet (#140)",
-    }))
-    .into_response()
+        "config_writable": writable,
+    });
+    if let Some(r) = reason {
+        body["config_writable_reason"] = json!(r);
+    }
+    Json(body).into_response()
 }
 
 async fn v1_status(State(st): St) -> Response {
@@ -489,11 +539,75 @@ async fn v1_status(State(st): St) -> Response {
         .into_response()
 }
 
+/// `GET /api/v1/events?since=&severity=&source=&limit=&before=` (G6, viewer).
+async fn v1_events(State(st): St, Query(q): Query<HashMap<String, String>>) -> Response {
+    use opencap_core::eventlog::{rank, EventQuery};
+    let bad = |name: &str| detail(StatusCode::UNPROCESSABLE_ENTITY, format!("bad {name}"));
+    let num = |name: &str| q.get(name).map(|v| v.parse::<u64>());
+    let (limit, before) = (num("limit"), num("before"));
+    if limit.as_ref().is_some_and(Result::is_err) {
+        return bad("limit");
+    }
+    if before.as_ref().is_some_and(Result::is_err) {
+        return bad("before");
+    }
+    let (limit, before) = (limit.and_then(Result::ok), before.and_then(Result::ok));
+    if q.get("severity").is_some_and(|s| rank(s).is_none()) {
+        return bad("severity");
+    }
+    if q.get("since").is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_err()) {
+        return bad("since");
+    }
+    let query = EventQuery {
+        // normalised to the log's own format so the text comparison holds
+        since: q
+            .get("since")
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()),
+        severity: q.get("severity").cloned(),
+        source: q.get("source").filter(|s| !s.is_empty()).cloned(),
+        limit: limit.map(|l| l as usize),
+        before,
+    };
+    Json(st.view.events(&query)).into_response()
+}
+
+/// `GET /api/v1/project/validate?site=&verbose=` (viewer): `opencap check` as JSON.
+async fn v1_validate(State(st): St, Query(q): Query<HashMap<String, String>>) -> Response {
+    let verbose = matches!(q.get("verbose").map(String::as_str), Some("true" | "1"));
+    let site = q.get("site").filter(|s| !s.is_empty()).map(String::as_str);
+    match st.view.validate(site, verbose) {
+        Some(report) => Json(report).into_response(),
+        None => config_api::not_yet(),
+    }
+}
+
+/// `POST /api/v1/devices/test` (admin): a device config in the body, read once, nothing stored.
+async fn v1_device_test(State(st): St, caller: Option<axum::Extension<Caller>>, body: axum::body::Bytes) -> Response {
+    let device: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, format!("invalid JSON: {e}")),
+    };
+    let who = caller.map_or_else(|| UNKNOWN_WHO.to_string(), |axum::Extension(c)| c.who);
+    tracing::info!(who = %who, "device.test_requested");
+    match st.view.test_device(device).await {
+        Ok(report) => Json(report).into_response(),
+        Err(message) => detail(StatusCode::UNPROCESSABLE_ENTITY, message),
+    }
+}
+
+const UNKNOWN_WHO: &str = "unknown";
+
 async fn v1_pending(State(st): St) -> Response {
     Json(st.view.config_status()).into_response()
 }
 
-async fn v1_device_get(State(st): St, Path(path): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn v1_device_get(
+    State(st): St,
+    Path(path): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    principal: Option<axum::Extension<Principal>>,
+) -> Response {
     if let Some(id) = path.strip_suffix("/status") {
         return match st.view.device_detail(id) {
             Some(v) => Json(v).into_response(),
@@ -501,18 +615,93 @@ async fn v1_device_get(State(st): St, Path(path): Path<String>, Query(q): Query<
         };
     }
     if let Some(id) = path.strip_suffix("/values") {
+        // G10: `include_system=true` adds the `_System.*` and `_Statistics.*` tags; every entry
+        // carries its `dtype` (the configured one, or the system tag's).
+        let sys = matches!(q.get("include_system").map(String::as_str), Some("true" | "1"));
         return match st.view.device_values(id) {
+            Some(mut v) => {
+                if sys {
+                    if let (Value::Object(o), Some(Value::Object(extra))) = (&mut v, st.view.device_system_values(id)) {
+                        o.extend(extra);
+                    }
+                }
+                if let (Value::Object(o), Some(types)) = (&mut v, st.view.device_dtypes(id, sys)) {
+                    for (name, entry) in o.iter_mut() {
+                        if let (Value::Object(e), Some(t)) = (entry, types.get(name)) {
+                            e.insert("dtype".into(), t.clone());
+                        }
+                    }
+                }
+                Json(v).into_response()
+            }
+            None => detail(StatusCode::NOT_FOUND, format!("device {} is not polled", py_repr(id))),
+        };
+    }
+    if let Some(id) = path.strip_suffix("/plan") {
+        return match st.view.device_plan(id) {
             Some(v) => Json(v).into_response(),
             None => detail(StatusCode::NOT_FOUND, format!("device {} is not polled", py_repr(id))),
         };
     }
-    if path.ends_with("/plan") || path.ends_with("/identity") {
-        return detail(StatusCode::NOT_IMPLEMENTED, NOT_YET);
+    if let Some(id) = path.strip_suffix("/identity") {
+        let refresh = matches!(q.get("refresh").map(String::as_str), Some("true" | "1"));
+        let admin = principal.is_some_and(|p| p.0.role == Role::Admin);
+        return device_identity(&st, id, refresh, admin).await;
     }
     config_api::device_read(&st.config, &path, &q)
 }
 
-async fn v1_device_post(State(st): St, Path(path): Path<String>) -> Response {
+/// Identity over the open connection, cached for [`IDENTITY_TTL`]; `?refresh=true` (admin) asks again now.
+async fn device_identity(st: &AppState, id: &str, refresh: bool, admin: bool) -> Response {
+    if refresh && !admin {
+        return detail(StatusCode::FORBIDDEN, "refreshing the identity needs the admin role");
+    }
+    let cached = {
+        let cache = st.identity_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.get(id).filter(|(at, _)| !refresh && at.elapsed() < IDENTITY_TTL).cloned()
+    };
+    if let Some((at, mut v)) = cached {
+        if let Value::Object(o) = &mut v {
+            o.insert("cached".into(), json!(true));
+            o.insert("age_s".into(), json!(at.elapsed().as_secs()));
+        }
+        return Json(v).into_response();
+    }
+    match st.view.device_identity(id).await {
+        Ok(mut v) => {
+            if v["connected"] == true {
+                st.identity_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id.to_string(), (std::time::Instant::now(), v.clone()));
+            }
+            if let Value::Object(o) = &mut v {
+                o.insert("cached".into(), json!(false));
+            }
+            Json(v).into_response()
+        }
+        Err(ReadOnceError::UnknownDevice) => {
+            detail(StatusCode::NOT_FOUND, format!("device {} is not polled", py_repr(id)))
+        }
+        // e.g. the safety timeout: report it, do not fail the request (as Python)
+        Err(ReadOnceError::Failed(e)) => Json(json!({"connected": true, "identity": {}, "error": e})).into_response(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
+async fn v1_device_post(
+    State(st): St,
+    axum::Extension(w): axum::Extension<config_api::Writes>,
+    axum::Extension(audit): axum::Extension<Arc<opencap_core::config::audit::AuditLog>>,
+    principal: Option<axum::Extension<Principal>>,
+    caller: Option<axum::Extension<Caller>>,
+    headers: HeaderMap,
+    Path(path): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(id) = path.strip_suffix("/tags") {
+        return config_api::tags_create(w, audit, principal, caller, headers, id.to_string(), body).await;
+    }
     let Some(id) = path.strip_suffix("/read-once") else {
         return config_api::not_yet();
     };
@@ -624,11 +813,23 @@ pub fn router_with_config(view: Arc<dyn EngineView>, auth: Auth, config_dir: Opt
     build(view, auth, RefusalLog::default(), ApiOptions { config_dir, ..ApiOptions::default() })
 }
 
+/// [`router_with_config`] with the audit log kept at `audit_path` (`poller.yaml` `audit_log`).
+pub fn router_with_audit(
+    view: Arc<dyn EngineView>,
+    auth: Auth,
+    config_dir: Option<std::path::PathBuf>,
+    audit_path: Option<std::path::PathBuf>,
+) -> Router {
+    build(view, auth, RefusalLog::default(), ApiOptions { config_dir, audit_path, ..ApiOptions::default() })
+}
+
 /// What the router needs beyond the engine view and the tokens.
 #[derive(Default)]
 pub struct ApiOptions {
     /// The configuration API's reads come from here (`None`: they answer 503).
     pub config_dir: Option<std::path::PathBuf>,
+    /// The audit log's file (`poller.yaml` `audit_log`); `None`: nothing is recorded.
+    pub audit_path: Option<std::path::PathBuf>,
     /// `api.cors_origins`: browser origins besides the API's own that may open the live feed.
     pub cors_origins: Vec<String>,
     pub live: live::LiveCfg,
@@ -640,10 +841,18 @@ pub fn router_with_options(view: Arc<dyn EngineView>, auth: Auth, opts: ApiOptio
 }
 
 fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiOptions) -> Router {
+    let audit = Arc::new(opencap_core::config::audit::AuditLog::new(opts.audit_path));
     let config = opts.config_dir.map(|d| Arc::new(opencap_core::config::reader::ConfigReader::new(d)));
     let live = live::LiveHub::new(view.clone(), opts.live);
-    let state =
-        Arc::new(AppState { view, auth, refusals, config: config.clone(), live, cors_origins: opts.cors_origins });
+    let state = Arc::new(AppState {
+        view,
+        auth,
+        refusals,
+        config: config.clone(),
+        live,
+        cors_origins: opts.cors_origins,
+        identity_cache: Default::default(),
+    });
     Router::new()
         .route("/health", get(health))
         .route("/health/live", get(health_live))
@@ -661,13 +870,16 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/api/v1/status", get(v1_status))
         .route("/api/v1/project/pending", get(v1_pending))
         .route(live::PATH, get(v1_ws))
+        .route("/api/v1/events", get(v1_events))
+        .route("/api/v1/project/validate", get(v1_validate))
+        .route("/api/v1/devices/test", post(v1_device_test))
         .route(
             "/api/v1/devices/{*path}",
             get(v1_device_get)
                 .post(v1_device_post)
-                .put(|| async { config_api::not_yet() })
-                .patch(|| async { config_api::not_yet() })
-                .delete(|| async { config_api::not_yet() }),
+                .put(config_api::device_write)
+                .patch(config_api::device_write)
+                .delete(config_api::device_write),
         )
         .route("/", get(|| async { ui::to_ui() }))
         .route("/ui", get(|| async { ui::to_ui() }))
@@ -675,7 +887,9 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/ui/{*path}", get(|Path(path): Path<String>| async move { ui::serve(&path) }))
         .fallback(not_found)
         .with_state(state.clone())
-        .merge(config_api::routes(config))
+        .merge(config_api::routes(config.clone()))
+        .layer(axum::Extension(audit))
+        .layer(axum::Extension(config_api::Writes::new(&config)))
         .layer(middleware::from_fn_with_state(state, guard))
 }
 
@@ -743,6 +957,8 @@ mod tests {
     #[derive(Default)]
     struct FakePoller {
         reloads: AtomicUsize,
+        identity_asks: AtomicUsize,
+        connected: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
@@ -782,6 +998,55 @@ mod tests {
         fn support(&self) -> Value {
             json!({"product": "opencap", "config_revision": "0123456789abcdef"})
         }
+        fn device_system_values(&self, id: &str) -> Option<Value> {
+            (id == DEV).then(|| json!({"_System._Error": {"value": false, "quality": "good", "source_ts": null}}))
+        }
+        fn device_dtypes(&self, id: &str, sys: bool) -> Option<serde_json::Map<String, Value>> {
+            let mut m = serde_json::Map::new();
+            m.insert("FLOW_1".into(), "float32".into());
+            if sys {
+                m.insert("_System._Error".into(), "bool".into());
+            }
+            (id == DEV).then_some(m)
+        }
+        fn events(&self, q: &opencap_core::eventlog::EventQuery) -> Value {
+            let ring = opencap_core::eventlog::EventRing::new(10);
+            for (t, l, e) in [
+                ("01", "info", "device.online"),
+                ("02", "warning", "device.offline"),
+                ("03", "error", "mqtt_disconnected"),
+            ] {
+                ring.push_line(
+                    &json!({"timestamp": format!("2026-01-01T00:00:{t}.000000Z"), "level": l, "event": e}).to_string(),
+                );
+            }
+            ring.query(q)
+        }
+        fn validate(&self, site: Option<&str>, verbose: bool) -> Option<Value> {
+            Some(json!({"ok": site.is_none(), "site": site, "verbose": verbose}))
+        }
+        async fn test_device(&self, device: Value) -> Result<Value, String> {
+            if device["driver"] == "bad" {
+                return Err("device: unknown driver".into());
+            }
+            Ok(json!({"ok": true, "echo": device["host"]}))
+        }
+        fn device_plan(&self, id: &str) -> Option<Value> {
+            (id == DEV).then(|| json!({"id": id, "blocks": 1, "block_plan": []}))
+        }
+        async fn device_identity(&self, id: &str) -> Result<Value, ReadOnceError> {
+            if id == "Site 001/BOOM" {
+                return Err(ReadOnceError::Failed("the identity request timed out".into()));
+            }
+            if id != DEV {
+                return Err(ReadOnceError::UnknownDevice);
+            }
+            self.identity_asks.fetch_add(1, Ordering::SeqCst);
+            let connected = self.connected.load(Ordering::SeqCst);
+            Ok(
+                json!({"connected": connected, "identity": if connected { json!({"vendor": "ACME"}) } else { json!({}) }}),
+            )
+        }
     }
 
     async fn call(app: &Router, method: &str, path: &str, token: Option<&str>) -> (StatusCode, Value) {
@@ -815,6 +1080,337 @@ mod tests {
 
     fn env(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[tokio::test]
+    async fn channel_writes_need_admin_and_if_match_and_are_audited() {
+        let d = std::env::temp_dir().join(format!("opencap-api-writes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let send_body =
+            |method: &'static str, path: &'static str, token: &'static str, im: Option<String>, body: &'static str| {
+                let a = a.clone();
+                async move {
+                    let mut req = Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("Host", "127.0.0.1")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json");
+                    if let Some(im) = im {
+                        req = req.header("If-Match", im);
+                    }
+                    let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                    let st = resp.status();
+                    let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+                    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                    (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), etag)
+                }
+            };
+        let (_, status, _) = (StatusCode::OK, call(&a, "GET", "/api/v1/project/status", Some("view")).await.1, ());
+        let rev = status["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            send_body("POST", "/api/v1/channels", "view", Some(rev.clone()), r#"{"name":"B"}"#).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send_body("POST", "/api/v1/channels", "adm", None, r#"{"name":"B"}"#).await.0,
+            StatusCode::PRECONDITION_REQUIRED
+        );
+        assert_eq!(
+            send_body("POST", "/api/v1/channels", "adm", Some("old".into()), r#"{"name":"B"}"#).await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(
+            send_body("POST", "/api/v1/channels", "adm", Some(rev.clone()), "{").await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let (st, body, etag) = send_body("POST", "/api/v1/channels", "adm", Some(rev.clone()), r#"{"name":"B"}"#).await;
+        assert_eq!(st, StatusCode::CREATED, "{body}");
+        let rev2 = body["revision"].as_str().unwrap().to_string();
+        assert_eq!((body["files"][0].as_str(), etag), (Some("devices.json"), Some(format!("\"{rev2}\""))));
+        let (st, up, _) =
+            send_body("PATCH", "/api/v1/channels/B", "adm", Some(rev2.clone()), r#"{"enabled": false}"#).await;
+        assert_eq!((st, up["data"]["enabled"].clone()), (StatusCode::OK, json!(false)));
+        let rev3 = up["revision"].as_str().unwrap().to_string();
+        let dev = r#"{"name":"D 1","driver":"simulator","host":"192.0.2.5","port":502}"#;
+        let (st, c, _) = send_body("POST", "/api/v1/channels/B/devices", "adm", Some(rev3.clone()), dev).await;
+        assert_eq!((st, c["data"]["id"].clone()), (StatusCode::CREATED, json!("B/D 1")), "{c}");
+        let rev4 = c["revision"].as_str().unwrap().to_string();
+        let (st, p, _) =
+            send_body("PATCH", "/api/v1/devices/B/D%201", "adm", Some(rev4), r#"{"host":"192.0.2.6"}"#).await;
+        assert_eq!((st, p["data"]["host"].clone()), (StatusCode::OK, json!("192.0.2.6")), "{p}");
+        let rev5 = p["revision"].as_str().unwrap().to_string();
+        let put = r#"{"driver":"simulator","host":"192.0.2.7","port":503}"#;
+        assert_eq!(send_body("PUT", "/api/v1/devices/B/D%201", "adm", Some(rev5), put).await.0, StatusCode::OK);
+        let current =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        let tag = r#"{"name":"T1","address":"1","dtype":"int16"}"#;
+        let (st, c, _) = send_body("POST", "/api/v1/devices/B/D%201/tags", "adm", Some(current), tag).await;
+        assert_eq!((st, c["target"].clone()), (StatusCode::CREATED, json!("B/D 1#T1")), "{c}");
+        let rev = c["revision"].as_str().unwrap().to_string();
+        let (st, _, _) =
+            send_body("PATCH", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev.clone()), r#"{"address":"2"}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        let put = r#"{"address":"3","dtype":"uint16"}"#;
+        assert_eq!(send_body("PUT", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev), put).await.0, StatusCode::OK);
+        let (_, t1) = call(&a, "GET", "/api/v1/devices/B/D%201/tags/T1", Some("view")).await;
+        assert_eq!((t1["tag"]["address"].clone(), t1["tag"]["dtype"].clone()), (json!("3"), json!("uint16")));
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            send_body("DELETE", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev), "").await.0,
+            StatusCode::OK
+        );
+        let current =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_eq!(send_body("DELETE", "/api/v1/devices/B/D%201", "adm", Some(current), "").await.0, StatusCode::OK);
+        let rev3 =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            send_body("DELETE", "/api/v1/channels/Nope", "adm", Some(rev3.clone()), "").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(send_body("DELETE", "/api/v1/channels/B", "adm", Some(rev3), "").await.0, StatusCode::OK);
+        let (_, log) = (0, call(&a, "GET", "/api/v1/audit", Some("view")).await.1);
+        let actions: Vec<_> = log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["action"].as_str().unwrap(), e["who"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ("channel.delete", "ops"),
+                ("device.delete", "ops"),
+                ("tag.delete", "ops"),
+                ("tag.update", "ops"),
+                ("tag.update", "ops"),
+                ("tag.create", "ops"),
+                ("device.update", "ops"),
+                ("device.update", "ops"),
+                ("device.create", "ops"),
+                ("channel.update", "ops"),
+                ("channel.create", "ops")
+            ]
+        );
+        let (_, revs) = (0, call(&a, "GET", "/api/v1/project/revisions", Some("view")).await.1);
+        assert_eq!(revs["revisions"].as_array().unwrap().len(), 11);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn v1_values_carry_dtype_and_take_include_system() {
+        let (a, _) = app();
+        let p = "/api/v1/devices/Site 001/8 PUMP/values";
+        let (st, v) = call(&a, "GET", p, Some("s3cret")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["FLOW_1"]["dtype"], "float32");
+        assert!(v.get("_System._Error").is_none());
+        let (_, v) = call(&a, "GET", &format!("{p}?include_system=true"), Some("s3cret")).await;
+        assert_eq!(
+            (v["FLOW_1"]["dtype"].as_str(), v["_System._Error"]["dtype"].as_str()),
+            (Some("float32"), Some("bool"))
+        );
+        // the legacy route is unchanged
+        let (_, v) = call(&a, "GET", "/devices/Site 001/8 PUMP/values", Some("s3cret")).await;
+        assert!(v["FLOW_1"].get("dtype").is_none());
+    }
+
+    #[tokio::test]
+    async fn validate_is_a_read_and_the_device_test_needs_admin() {
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router(Arc::new(FakePoller::default()), auth);
+        let (st, v) = call(&a, "GET", "/api/v1/project/validate?verbose=true", Some("view")).await;
+        assert_eq!((st, v["ok"].clone(), v["verbose"].clone()), (StatusCode::OK, json!(true), json!(true)));
+        let (_, v) = call(&a, "GET", "/api/v1/project/validate?site=A", Some("view")).await;
+        assert_eq!((v["ok"].clone(), v["site"].clone()), (json!(false), json!("A")));
+        assert_eq!(call(&a, "GET", "/api/v1/project/validate", None).await.0, StatusCode::UNAUTHORIZED);
+        let post = |token: &'static str, body: &'static str| {
+            let a = a.clone();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/devices/test")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = a.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        assert_eq!(post("view", r#"{"host":"192.0.2.1"}"#).await.0, StatusCode::FORBIDDEN);
+        let (st, v) = post("adm", r#"{"host":"192.0.2.1","driver":"modbus_tcp"}"#).await;
+        assert_eq!((st, v["echo"].clone()), (StatusCode::OK, json!("192.0.2.1")));
+        assert_eq!(post("adm", "{").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        let (st, v) = post("adm", r#"{"driver":"bad"}"#).await;
+        assert_eq!((st, v["detail"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("device: unknown driver")));
+    }
+
+    #[tokio::test]
+    async fn map_and_override_writes_say_when_comments_are_lost() {
+        let d = std::env::temp_dir().join(format!("opencap-api-yaml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        let dev =
+            r#"{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[]}"#;
+        std::fs::write(
+            d.join("devices.json"),
+            format!(r#"{{"version":1,"channels":[{{"name":"A","devices":[{dev}]}}]}}"#),
+        )
+        .unwrap();
+        std::fs::write(d.join("devices_map.yaml"), "# the map\ndevices:\n  A/S: {sub_device_id: OLD}\n").unwrap();
+        let a = router_with_audit(
+            Arc::new(FakePoller::default()),
+            Auth::single("tok"),
+            Some(d.clone()),
+            Some(d.join("audit.jsonl")),
+        );
+        let send = |method: &'static str, path: &'static str, im: String, body: &'static str| {
+            let a = a.clone();
+            async move {
+                let req = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", "Bearer tok")
+                    .header("If-Match", im)
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = a.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        let rev = |a: &Router| {
+            let a = a.clone();
+            async move {
+                call(&a, "GET", "/api/v1/project/status", Some("tok")).await.1["revision"].as_str().unwrap().to_string()
+            }
+        };
+        let (st, v) = send("PUT", "/api/v1/map/devices/A/S", rev(&a).await, r#"{"sub_device_id":"NEW"}"#).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["comments_lost"], json!(["devices_map.yaml"]));
+        assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("comments")));
+        assert!(std::fs::read_to_string(d.join("devices_map.yaml.bak")).unwrap().contains("# the map"));
+        let (_, m) = call(&a, "GET", "/api/v1/map/devices/A/S", Some("tok")).await;
+        assert_eq!(m["entry"]["sub_device_id"], "NEW");
+        let (st, v) = send("PUT", "/api/v1/map/defaults", rev(&a).await, r#"{"env":"test"}"#).await;
+        assert_eq!((st, v.get("comments_lost").cloned()), (StatusCode::OK, None), "{v}");
+        let (st, _) = send("PUT", "/api/v1/overrides/devices/A/S", rev(&a).await, r#"{"host":"192.0.2.2"}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = send("PATCH", "/api/v1/overrides/devices/A/S", rev(&a).await, r#"{"port":503}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, o) = call(&a, "GET", "/api/v1/overrides/devices/A/S", Some("tok")).await;
+        assert_eq!(
+            (o["override"]["host"].clone(), o["override"]["port"].clone()),
+            (json!("192.0.2.2"), json!(503)),
+            "{o}"
+        );
+        let (st, _) = send("PUT", "/api/v1/overrides/channels/A", rev(&a).await, r#"{"enabled":false}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            send("PUT", "/api/v1/overrides/channels/A", rev(&a).await, r#"{"enabled":"no"}"#).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            send("PUT", "/api/v1/map/devices/A/S", "stale".into(), "{}").await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(send("DELETE", "/api/v1/overrides/channels/A", rev(&a).await, "").await.0, StatusCode::OK);
+        assert_eq!(send("DELETE", "/api/v1/overrides/devices/A/S", rev(&a).await, "").await.0, StatusCode::OK);
+        assert_eq!(send("DELETE", "/api/v1/map/devices/A/S", rev(&a).await, "").await.0, StatusCode::OK);
+        assert_eq!(send("DELETE", "/api/v1/map/devices/A/S", rev(&a).await, "").await.0, StatusCode::NOT_FOUND);
+        let (_, log) = call(&a, "GET", "/api/v1/audit?action=map", Some("tok")).await;
+        let top = &log["entries"][log["entries"].as_array().unwrap().len() - 1];
+        assert_eq!(
+            (top["action"].clone(), top["detail"]["comments_lost"][0].clone()),
+            (json!("map.put"), json!("devices_map.yaml")),
+            "{log}"
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_audit_log_and_the_revisions_are_read_from_the_audit_file() {
+        use opencap_core::config::audit::{Actor, AuditLog, Change};
+        let d = std::env::temp_dir().join(format!("opencap-api-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), "[]").unwrap();
+        let path = d.join("audit.jsonl");
+        let log = AuditLog::new(Some(path.clone()));
+        let actor = Actor { who: "ops".into(), role: "admin".into(), via: "api".into() };
+        let change = |a: &str, rev: Option<&str>| Change {
+            action: a.into(),
+            target: "Site 001".into(),
+            revision: rev.map(Into::into),
+            files: rev.map(|_| vec!["devices.json".to_string()]),
+            ..Default::default()
+        };
+        log.record(&actor, &change("channel.create", Some("r1"))).unwrap();
+        log.record(&actor, &change("reload", None)).unwrap();
+        log.record(&actor, &change("device.update", Some("r2"))).unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), Auth::single("s3cret"), Some(d.clone()), Some(path));
+        let t = Some("s3cret");
+        let (st, v) = call(&a, "GET", "/api/v1/audit?limit=2", t).await;
+        assert_eq!(st, StatusCode::OK);
+        let actions: Vec<_> = v["entries"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+        assert_eq!(actions, ["device.update", "reload"]);
+        let (_, v) = call(&a, "GET", "/api/v1/audit?action=channel", t).await;
+        assert_eq!(v["entries"].as_array().unwrap().len(), 1);
+        let (_, v) = call(&a, "GET", "/api/v1/project/revisions", t).await;
+        let revs: Vec<_> = v["revisions"].as_array().unwrap().iter().map(|e| e["revision"].as_str().unwrap()).collect();
+        assert_eq!(revs, ["r2", "r1"], "only the entries that wrote files, newest first");
+        assert_eq!(call(&a, "GET", "/api/v1/audit?limit=0", t).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn events_are_newest_first_with_filters_and_paging() {
+        let (a, _) = app();
+        let names = |v: &Value| -> Vec<String> {
+            v["items"].as_array().unwrap().iter().map(|i| i["event"].as_str().unwrap().to_string()).collect()
+        };
+        let (st, v) = call(&a, "GET", "/api/v1/events", Some("s3cret")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(names(&v), ["mqtt_disconnected", "device.offline", "device.online"]);
+        let (_, v) = call(&a, "GET", "/api/v1/events?severity=warning&limit=1", Some("s3cret")).await;
+        assert_eq!(names(&v), ["mqtt_disconnected"]);
+        let cur = v["next_before"].as_u64().unwrap();
+        let (_, v) = call(&a, "GET", &format!("/api/v1/events?severity=warning&before={cur}"), Some("s3cret")).await;
+        assert_eq!(names(&v), ["device.offline"]);
+        let (_, v) = call(&a, "GET", "/api/v1/events?source=device&since=2026-01-01T00:00:02Z", Some("s3cret")).await;
+        assert_eq!(names(&v), ["device.offline"]);
+        for bad in ["limit=x", "severity=loud", "since=yesterday", "before=-1"] {
+            let (st, _) = call(&a, "GET", &format!("/api/v1/events?{bad}"), Some("s3cret")).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        }
+        let (st, _) = call(&a, "GET", "/api/v1/events", None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -914,14 +1510,55 @@ mod tests {
             .unwrap()
             .starts_with("attachment; filename=\"opencap-config-"));
         assert_eq!(call(&a, "GET", "/api/v1/audit", t).await.1["entries"], json!([]));
-        // writes are not ported: said plainly, and the guard still refuses a viewer first
-        assert_eq!(call(&a, "POST", "/api/v1/channels", t).await.0, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(call(&a, "PATCH", "/api/v1/devices/Site 001/PUMP2", t).await.0, StatusCode::NOT_IMPLEMENTED);
+        // the project import is not ported: said plainly, and the guard still refuses a viewer first
+        assert_eq!(call(&a, "POST", "/api/v1/project/import", t).await.0, StatusCode::NOT_IMPLEMENTED);
         assert_eq!(call(&a, "GET", "/api/v1/channels", None).await.0, StatusCode::UNAUTHORIZED);
         // without a config directory: 503, as Python's Unavailable
         let (bare, _) = app();
         assert_eq!(call(&bare, "GET", "/api/v1/channels", t).await.0, StatusCode::SERVICE_UNAVAILABLE);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn whoami_says_whether_the_caller_can_change_the_configuration() {
+        let d = std::env::temp_dir().join(format!("opencap-api-whoami-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        let auth = || {
+            Auth::new(
+                None,
+                &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+                env(&[("OPS", "adm"), ("WALL", "view")]),
+            )
+            .unwrap()
+        };
+        let a = router_with_config(Arc::new(FakePoller::default()), auth(), Some(d.clone()));
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
+        assert_eq!((v["role"].clone(), v["config_writable"].clone()), (json!("admin"), json!(true)));
+        assert!(v.get("config_writable_reason").is_none());
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("view")).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("viewer"), "{v}");
+        // without a config directory
+        let bare = router(Arc::new(FakePoller::default()), auth());
+        assert_eq!(call(&bare, "GET", "/api/v1/whoami", Some("adm")).await.1["config_writable"], false);
+        // open mode (no token): the caller is a viewer and the reason says how to get write access
+        let open = router_with_config(
+            Arc::new(FakePoller::default()),
+            Auth::new(None, &[], env(&[])).unwrap(),
+            Some(d.clone()),
+        );
+        let (_, v) = call(&open, "GET", "/api/v1/whoami", None).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("api.tokens"), "{v}");
+        // a project v2
+        std::fs::write(d.join("project.json"), "{}").unwrap();
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("v2"), "{v}");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[tokio::test]
@@ -932,7 +1569,7 @@ mod tests {
         let (code, who) = call(&a, "GET", "/api/v1/whoami", t).await;
         assert_eq!(
             (code, who["name"].as_str(), who["role"].as_str(), who["config_writable"].as_bool()),
-            (StatusCode::OK, Some("default"), Some("admin"), Some(false))
+            (StatusCode::OK, Some("default"), Some("admin"), Some(false)) // no config directory here
         );
         assert_eq!(call(&a, "GET", "/api/v1/whoami", None).await.0, StatusCode::UNAUTHORIZED);
         let (_, status) = call(&a, "GET", "/api/v1/status", t).await;
@@ -948,7 +1585,52 @@ mod tests {
         assert_eq!(fake.reloads.load(Ordering::SeqCst), 1);
         // no config directory in this app: the configuration reads answer 503, not 404
         assert_eq!(call(&a, "GET", &format!("/api/v1/devices/{DEV}"), t).await.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(call(&a, "GET", &format!("/api/v1/devices/{DEV}/plan"), t).await.0, StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn plan_and_identity_with_the_python_semantics() {
+        let (a, fake) = app();
+        let t = Some("s3cret");
+        let plan = call(&a, "GET", &format!("/api/v1/devices/{DEV}/plan"), t).await;
+        assert_eq!((plan.0, plan.1["blocks"].as_u64()), (StatusCode::OK, Some(1)));
+        assert_eq!(call(&a, "GET", "/api/v1/devices/NOPE/X/plan", t).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&a, "GET", "/api/v1/devices/NOPE/X/identity", t).await.0, StatusCode::NOT_FOUND);
+        // not connected: answered, never cached (the next ask goes to the engine again)
+        let id = format!("/api/v1/devices/{DEV}/identity");
+        let (_, v) = call(&a, "GET", &id, t).await;
+        assert_eq!((v["connected"].as_bool(), v["cached"].as_bool()), (Some(false), Some(false)));
+        call(&a, "GET", &id, t).await;
+        assert_eq!(fake.identity_asks.load(Ordering::SeqCst), 2);
+        // connected: asked once, then served from the cache with its age
+        fake.connected.store(true, Ordering::SeqCst);
+        let (_, v) = call(&a, "GET", &id, t).await;
+        assert_eq!((v["identity"]["vendor"].as_str(), v["cached"].as_bool()), (Some("ACME"), Some(false)));
+        let (_, v) = call(&a, "GET", &id, t).await;
+        assert_eq!((v["cached"].as_bool(), v["age_s"].as_u64()), (Some(true), Some(0)));
+        assert_eq!(fake.identity_asks.load(Ordering::SeqCst), 3);
+        // refresh asks again (admin)
+        let (_, v) = call(&a, "GET", &format!("{id}?refresh=true"), t).await;
+        assert_eq!(v["cached"].as_bool(), Some(false));
+        assert_eq!(fake.identity_asks.load(Ordering::SeqCst), 4);
+        // an engine error is reported in the body, not as a failure
+        let (code, v) = call(&a, "GET", "/api/v1/devices/Site 001/BOOM/identity", t).await;
+        assert_eq!(
+            (code, v["connected"].as_bool(), v["error"].as_str()),
+            (StatusCode::OK, Some(true), Some("the identity request timed out"))
+        );
+    }
+
+    #[test]
+    fn a_viewer_may_not_refresh_the_identity() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let fake = Arc::new(FakePoller::default());
+            let auth = Auth::new(None, &[spec("v", Role::Viewer, "V")], env(&[("V", "vtok")])).unwrap();
+            let a = router(fake, auth);
+            let id = format!("/api/v1/devices/{DEV}/identity");
+            assert_eq!(call(&a, "GET", &id, Some("vtok")).await.0, StatusCode::OK);
+            assert_eq!(call(&a, "GET", &format!("{id}?refresh=true"), Some("vtok")).await.0, StatusCode::FORBIDDEN);
+        });
     }
 
     #[tokio::test]

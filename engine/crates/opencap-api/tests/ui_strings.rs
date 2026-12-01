@@ -1,6 +1,7 @@
 //! Discipline of the web UI bundle (`engine/ui/`), ported from the Python engine's `tests/unit/test_ui.py`
 //! (which only checks the old copy): every visible string comes from `i18n/en.json`, every key the code uses
-//! is in the table and none is left over, and nothing in the bundle offers to write to a PLC (ADR-0008).
+//! is in the table and none is left over, and nothing in the bundle offers to write to a PLC (ADR-0008, amended by D-115: RFC 0002 allows
+//! writes only as a separate `writes` feature, which does not exist yet; until it does the UI offers none).
 
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -212,6 +213,10 @@ fn no_loop_variable_hides_the_translation_helpers() {
     }
 }
 
+/// Until the `writes` feature ships (RFC 0002 §10, phase 1) the bundle has no write wording at all. When
+/// the feature is built, its strings live under one `writes.` key prefix in `en.json`, are shown only when
+/// the engine says writes are on, and this test then skips exactly those keys and still scans the rest.
+/// That is the whole change it will need; it does not need to change before.
 #[test]
 fn the_ui_never_offers_a_plc_write() {
     let all = format!("{}{}{}", ui_file("index.html"), ui_file("app.js"), ui_file("i18n/en.json"))
@@ -229,6 +234,9 @@ fn the_ui_never_offers_a_plc_write() {
         "set value",
         "set-value",
     ] {
-        assert!(!lower.contains(bad), "the bundle mentions \"{bad}\"");
+        assert!(
+            !lower.contains(bad),
+            "the bundle mentions \"{bad}\": no UI write before the writes feature (RFC 0002, D-115)"
+        );
     }
 }

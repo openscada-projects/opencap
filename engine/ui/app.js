@@ -275,6 +275,17 @@
   };
 
   // poll fn() every `ms` while the tab is visible; returns a stop function
+  // Per-browser preferences (theme, pane sizes). localStorage can be blocked: the page works without it.
+  var THEME_KEY = "opencap.theme";
+  var SIZES_KEY = "opencap.ws.sizes";
+  function readPref(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }
+  function writePref(k, v) { try { if (v) { localStorage.setItem(k, v); } else { localStorage.removeItem(k); } } catch (e) { /* blocked */ } }
+  function applyTheme(t) {
+    var r = document.documentElement;
+    if (t === "dark" || t === "light") r.setAttribute("data-theme", t); else r.removeAttribute("data-theme");
+  }
+  function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+
   function poll(fn, ms) {
     var id = setInterval(function () { if (!document.hidden) fn(); }, ms);
     return function () { clearInterval(id); };
@@ -343,18 +354,19 @@
         pendingText: function () {
           var p = Alpine.store("app").pending;
           if (!p) return "";
-          if (!p.disk_valid) return tr("pending.disk_invalid", { error: p.error });
+          if (p.disk_valid === false) return tr("pending.disk_invalid", { error: p.error });      // an engine that does not say (Rust) is taken as valid: a write is validated before it is made
           var parts = [];
           var c = p.channels || {};
           if (c.changed && c.changed.length) parts.push(tr("pending.changed", { n: c.changed.length, names: c.changed.slice(0, 3).join(", ") + (c.changed.length > 3 ? ", …" : "") }));
           if (c.added && c.added.length) parts.push(tr("pending.added", { n: c.added.length }));
           if (c.removed && c.removed.length) parts.push(tr("pending.removed", { n: c.removed.length }));
           if (p.poller_changed && p.poller_changed.length) parts.push(tr("pending.poller", { fields: p.poller_changed.join(", ") }));
+          if (!parts.length) return tr("pending.unspecified");
           var text = tr("pending.text", { parts: parts.join("; ") });
           if (p.restart_needed && p.restart_needed.length) text += " " + tr("pending.restart", { names: p.restart_needed.join(", ") });
           return text;
         },
-        canReload: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!(p && p.disk_valid); },
+        canReload: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!p && p.disk_valid !== false; },
         reload: function () {
           var self = this;
           call("POST", "/api/v1/reload").then(function (r) {
@@ -729,6 +741,8 @@
     // right. It uses only the routes every engine serves: /api/v1/status, /devices/<id>/status and /values, and
     // /system/tags. The route is #/tree/<kind>/<path>: ch/<channel>, dev/<channel>/<device>,
     // tag/<channel>/<device>/<tag>, sys, sys/<path>.
+    var DRIVER_NAMES = ["modbus_tcp", "modbus_rtu", "ab_logix", "ab_pccc", "ab_df1", "s7", "melsec_mc", "omron_fins", "opcua_client", "simulator"];
+    var DEVICE_DEFAULTS = { port: "", scan_ms: 1000, min_scan_ms: 1000, timeout_ms: 3000, retries: 2, demote_after: 3, demote_for_ms: 30000 };
     var TREE_TAG_ROWS = 500;           // tag rows drawn per device; the filter narrows the rest
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
     var TREE_LOAD_ALL = 60;            // devices loaded to search their tags
@@ -738,8 +752,24 @@
       return Object.assign({}, helpers, {
         data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
+        menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
+        events: [], eventsState: "loading", evMin: "info", hint: "",
+        wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" },
+        devDlg: { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" },
+        driverNames: DRIVER_NAMES, theme: "", paneFilter: "",
         init: function () {
           var self = this;
+          this.theme = readPref(THEME_KEY) || "";
+          applyTheme(this.theme);
+          this._fit = function () { self.fit(); };
+          window.addEventListener("resize", this._fit);
+          if (window.ResizeObserver) { this._ro = new ResizeObserver(this._fit); this._ro.observe(document.body); }      // banners appear after the first paint
+          this._key = function (e) { self.onGlobalKey(e); };
+          window.addEventListener("keydown", this._key);
+          this.restoreSizes();
+          setTimeout(function () { self.fit(); }, 0);
+          this.loadEvents();
+          this._stopEvents = poll(function () { self.loadEvents(); self.fit(); }, 5000);
           routed(this, this.select);
           this.select();
           this.loadStatus();
@@ -749,7 +779,13 @@
           this._stopCfg = poll(function () { self.loadConfig(); }, 10000);
           this._stopDevs = poll(function () { self.refreshDevices(); }, 2000);
         },
-        destroy: function () { if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); if (this._stopCfg) this._stopCfg(); unrouted(this); },
+        destroy: function () {
+          if (this._fit) window.removeEventListener("resize", this._fit);
+          if (this._ro) this._ro.disconnect();
+          if (this._key) window.removeEventListener("keydown", this._key);
+          if (this._stopEvents) this._stopEvents();
+          this.endDrag();
+          if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); if (this._stopCfg) this._stopCfg(); unrouted(this); },
 
         // ---- route -> selection
         select: function () {
@@ -761,6 +797,7 @@
           else if (kind === "dev" && parts.length >= 3) { s.kind = "device"; s.id = parts[1] + "/" + parts[2]; }
           else if (kind === "tag" && parts.length >= 4) { s.kind = "tag"; s.id = parts[1] + "/" + parts[2]; s.tag = parts.slice(3).join("/"); }
           else if (kind === "sys") { s.kind = parts.length > 1 ? "systag" : "sys"; s.path = parts.slice(1).join("/"); }
+          else if (kind === "aliases" || kind === "advanced" || kind === "events") { s.kind = kind; }
           this.sel = s;
           var o = Object.assign({}, this.opened);
           o.root = true;
@@ -1053,8 +1090,8 @@
             return names.length;
           }
           var rootOpen = searching || this.isOpen("root");
-          out.push(row("root", "root", 0, tr("tree.root"), { expandable: true, open: rootOpen, href: "#/tree", selected: s.kind === "root" }));
-          if (!rootOpen) return this.finishRows(out);
+          out.push(row("root", "root", 0, tr("ws.connectivity"), { expandable: true, open: rootOpen, href: "#/tree", selected: s.kind === "root" }));
+          if (!rootOpen) { this.extraRows(out, row, searching); return this.finishRows(out); }
           this.channelList().forEach(function (ch) {
             var devs = [], chHit = self.matches(ch.name);
             ch.devices.forEach(function (d) {
@@ -1084,14 +1121,23 @@
             var sysHits = this.sys.filter(function (t) { return !searching || self.matches(t.path); });
             if (!searching || sysHits.length) {
               var sOpen = searching || this.isOpen("sys");
-              out.push(row("sys", "sys", 1, "_System", { expandable: true, open: sOpen, href: "#/tree/sys", hint: String(this.sys.length), selected: s.kind === "sys" }));
+              out.push(row("sys", "sys", 0, "_System", { expandable: true, open: sOpen, href: "#/tree/sys", hint: String(this.sys.length), selected: s.kind === "sys" }));
               if (sOpen) sysHits.forEach(function (t) {
-                out.push(row("systag:" + t.path, "systag", 2, t.path.replace(/^_System\./, ""), { quality: t.quality || "", hint: self.fmt(t.value),
+                out.push(row("systag:" + t.path, "systag", 1, t.path.replace(/^_System\./, ""), { quality: t.quality || "", hint: self.fmt(t.value),
                                                                                                    href: "#/tree/sys/" + encId(t.path), selected: s.kind === "systag" && s.path === t.path }));
               });
             }
           }
+          this.extraRows(out, row, searching);
           return this.finishRows(out);
+        },
+        // Aliases, Advanced Tags and the Event Log close the tree (KEPServerEX-style project layout)
+        extraRows: function (out, row, searching) {
+          var s = this.sel;
+          if (searching) return;
+          out.push(row("aliases", "aliases", 0, tr("ws.aliases"), { href: "#/tree/aliases", selected: s.kind === "aliases" }));
+          out.push(row("advanced", "advanced", 0, tr("ws.advanced"), { href: "#/tree/advanced", selected: s.kind === "advanced" }));
+          out.push(row("events", "events", 0, tr("ws.event_log"), { href: "#/tree/events", selected: s.kind === "events", hint: this.events.length ? String(this.events.length) : "" }));
         },
         finishRows: function (out) {
           if (out.length === 1 && !this.channelList().length && this.data) out.push({ key: "empty", kind: "note", depth: 1, cls: "tree-row d1", label: tr("tree.empty"), expandable: false, open: false, state: "", quality: "", hint: "", href: "", selected: false, level: 2 });
@@ -1123,6 +1169,630 @@
           if (next >= 0 && next < links.length) links[next].focus();
         },
 
+        // ---- the Configuration window: menus, context menu, splitters, event log, status bar
+        wsEl: function () { return document.getElementById("view-tree"); },
+        fit: function () {
+          var el = this.wsEl();
+          if (!el) return;
+          var top = el.getBoundingClientRect().top + window.pageYOffset;
+          el.style.height = Math.max(360, window.innerHeight - top - 2) + "px";
+        },
+        sizes: { tree: 300, log: 190 },
+        restoreSizes: function () {
+          var saved = null;
+          try { saved = JSON.parse(readPref(SIZES_KEY) || "null"); } catch (e) { saved = null; }
+          if (saved && saved.tree && saved.log) this.sizes = { tree: clamp(saved.tree, 160, 700), log: clamp(saved.log, 60, 600) };
+          this.applySizes();
+        },
+        applySizes: function () {
+          var el = this.wsEl();
+          if (!el) return;
+          el.style.setProperty("--ws-tree", this.sizes.tree + "px");
+          el.style.setProperty("--ws-log", this.sizes.log + "px");
+        },
+        saveSizes: function () { writePref(SIZES_KEY, JSON.stringify(this.sizes)); },
+        beginDrag: function (ev, which) {
+          var self = this, el = this.wsEl();
+          if (!el) return;
+          ev.preventDefault();
+          var rect = el.getBoundingClientRect();
+          this.endDrag();
+          this._mv = function (e) {
+            if (which === "tree") self.sizes = { tree: clamp(e.clientX - rect.left, 160, Math.max(200, rect.width - 260)), log: self.sizes.log };
+            else self.sizes = { tree: self.sizes.tree, log: clamp(rect.bottom - e.clientY - 26, 60, Math.max(80, rect.height - 200)) };
+            self.applySizes();
+          };
+          this._up = function () { self.endDrag(); self.saveSizes(); };
+          window.addEventListener("pointermove", this._mv);
+          window.addEventListener("pointerup", this._up);
+        },
+        endDrag: function () {
+          if (this._mv) window.removeEventListener("pointermove", this._mv);
+          if (this._up) window.removeEventListener("pointerup", this._up);
+          this._mv = null; this._up = null;
+        },
+        dragTree: function (ev) { this.beginDrag(ev, "tree"); },
+        dragLog: function (ev) { this.beginDrag(ev, "log"); },
+        splitTreeKey: function (ev) {
+          var d = ev.key === "ArrowLeft" ? -24 : ev.key === "ArrowRight" ? 24 : 0;
+          if (!d) return;
+          ev.preventDefault();
+          this.sizes = { tree: clamp(this.sizes.tree + d, 160, 700), log: this.sizes.log };
+          this.applySizes(); this.saveSizes();
+        },
+        splitLogKey: function (ev) {
+          var d = ev.key === "ArrowUp" ? 24 : ev.key === "ArrowDown" ? -24 : 0;
+          if (!d) return;
+          ev.preventDefault();
+          this.sizes = { tree: this.sizes.tree, log: clamp(this.sizes.log + d, 60, 600) };
+          this.applySizes(); this.saveSizes();
+        },
+        onGlobalKey: function (e) {
+          if (e.key === "Escape") {
+            if (this.devDlg.open) this.closeDv(); else if (this.wr.open) this.closeWr(); else if (this.dlg.open) this.closeDlg(); else if (this.ctx.open) this.ctx = { open: false, kind: "", href: "" }; else this.menu = "";
+            return;
+          }
+          var tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
+          var typing = tag === "input" || tag === "select" || tag === "textarea";
+          if (e.key === "F5") { e.preventDefault(); this.refreshAll(); this.say(tr("ws.refreshed")); return; }
+          if (typing || this.dlg.open || this.wr.open || this.devDlg.open || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (e.key === "F2" && this.hasProps()) { e.preventDefault(); this.openProps("general"); }
+          else if (e.key === "Delete" && this.hasProps()) { e.preventDefault(); if (this.canDeleteHere()) this.openDelete(); else this.say(this.writeBlocked("delete")); }
+        },
+        // ---- channel changes (D-119 routes): New Channel, Delete, enable/disable. Admin token and a writable config.
+        channelEnabled: function (name) { var c = this.cfgChannels[name]; return !c || c.enabled !== false; },
+        canDeleteHere: function () { return this.canEdit() && (this.sel.kind === "channel" || this.sel.kind === "device"); },
+        // the device the selection stands for (a tag belongs to its device), and the channel a new device would join
+        selDeviceId: function () { return this.sel.kind === "device" || this.sel.kind === "tag" ? this.sel.id : ""; },
+        newDeviceChannel: function () {
+          if (this.sel.kind === "channel") return this.sel.id;
+          var d = this.selDeviceId();
+          return d ? this.channelOf(d) : "";
+        },
+        // why an item is off: the reason the config cannot be changed, or that devices and tags come later
+        writeBlocked: function (key) {
+          if (!this.canEdit()) return this.editBlockedText();
+          if (key === "delete" && !this.canDeleteHere()) return tr("ws.needs_config_api");
+          if (key === "new_device" && !this.newDeviceChannel()) return tr("ws.pick_channel");
+          if (key === "edit_device" && !this.selDeviceId()) return tr("ws.pick_device");
+          return "";
+        },
+        openNewChannel: function () { this.wr = { open: true, mode: "new", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; this.focusWr(); },
+        openDelete: function () {
+          if (!this.canDeleteHere()) return;
+          var id = this.sel.id, ch = this.channelList().filter(function (c) { return c.name === id; })[0];
+          if (this.sel.kind === "device") {
+            var cd = this.cfgDevices[id];
+            this.wr = { open: true, mode: "delete", what: "device", name: id, enabled: true, busy: false, error: "", fieldError: "",
+                        info: tr("ws.delete_device_info", { name: id, n: cd && cd.tags !== undefined ? cd.tags : "?" }) };
+          } else {
+            this.wr = { open: true, mode: "delete", what: "channel", name: id, enabled: true, busy: false, error: "", fieldError: "",
+                        info: tr("ws.delete_info", { name: id, n: ch ? ch.devices.length : 0 }) };
+          }
+          this.focusWr();
+        },
+        focusWr: function () { setTimeout(function () { var d = document.getElementById("ws-wdlg"); if (d) d.focus(); }, 0); },
+        closeWr: function () { this.wr = { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; },
+        wrTitle: function () { return this.wr.mode === "delete" ? tr(this.wr.what === "device" ? "ws.delete_device" : "ws.delete_channel") : tr("ws.new_channel"); },
+        wrOk: function () { return this.wr.mode === "delete" ? tr("ws.delete") : tr("ws.create"); },
+        wrIsNew: function () { return this.wr.mode === "new"; },
+        wrIsDelete: function () { return this.wr.mode === "delete"; },
+        wrDisabled: function () { return this.wr.busy || (this.wr.mode === "new" && !this.wr.name.trim()); },
+        // the message for a refused change: what the engine said, or that it does not serve the route
+        // the loader's message names the probe copy of devices.json it validated; the person needs only what is wrong
+        clean: function (text) { return String(text || "").replace(/(^|\s)\S*opencap-probe[^\s:]*\/devices\.json: /g, "$1"); },
+        failText: function (e) {
+          var d404 = e.data && typeof e.data.detail === "string" ? e.data.detail : "";
+          if (e.status === 501 || (e.status === 404 && (!d404 || d404 === "Not Found"))) return tr("ws.write_unavailable");
+          if (e.status === 404) return d404;
+          if (e.status === 412 || e.status === 428) return tr("ws.write_stale");
+          if (e.status === 403) return tr("ws.write_forbidden");
+          var s = splitErrors(e, ["name"]);
+          return this.clean(s.general.join(" ") || e.message);
+        },
+        submitWr: function () {
+          var self = this, w = this.wr, req;
+          if (this.wrDisabled()) return;
+          w.busy = true; w.error = ""; w.fieldError = "";
+          var rev = this.cfgRevision;
+          if (w.mode === "new") req = call("POST", "/api/v1/channels", { body: { name: w.name.trim(), enabled: !!w.enabled }, rev: rev });
+          else if (w.what === "device") req = call("DELETE", "/api/v1/devices/" + encId(w.name), { rev: rev });
+          else req = call("DELETE", "/api/v1/channels/" + enc(w.name), { rev: rev });
+          req.then(function () {
+            var mode = w.mode, name = w.name.trim(), what = w.what;
+            self.closeWr(); changed(); self.refreshAll();
+            if (mode === "new") { self.say(tr("ws.channel_created", { name: name })); location.hash = "#/tree/ch/" + enc(name); }
+            else if (what === "device") { self.say(tr("ws.device_deleted", { name: name })); location.hash = "#/tree/ch/" + enc(self.channelOf(name)); }
+            else { self.say(tr("ws.channel_deleted", { name: name })); location.hash = "#/tree"; }
+          }).catch(function (e) {
+            var cur = self.wr;
+            cur.busy = false;
+            if (e.status === 422 && e.data && Array.isArray(e.data.detail)) {
+              var sp = splitErrors(e, ["name"]);
+              cur.fieldError = sp.fields.name || ""; cur.error = self.clean(sp.general.join(" "));
+            } else cur.error = self.failText(e);
+            if (e.status === 412 || e.status === 428) self.refreshAll();
+          });
+        },
+        toggleChannel: function () {
+          var self = this, name = this.sel.id, to = !this.channelEnabled(name);
+          if (!this.canEdit() || this.sel.kind !== "channel") return;
+          call("PATCH", "/api/v1/channels/" + enc(name), { body: { enabled: to }, rev: this.cfgRevision }).then(function () {
+            changed(); self.refreshAll(); self.say(tr(to ? "ws.channel_enabled" : "ws.channel_disabled", { name: name }));
+          }).catch(function (e) { self.say(self.failText(e)); if (e.status === 412) self.refreshAll(); });
+        },
+        // ---- device changes (D-160 routes): New, Edit, Test connection. The dialog sends only what the form says.
+        devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled"]; },
+        blankDevice: function () { return { name: "", driver: "modbus_tcp", host: "", port: "502", enabled: true, scan_ms: "", min_scan_ms: "", timeout_ms: "", retries: "", demote_after: "", demote_for_ms: "", params: "" }; },
+        openNewDevice: function () {
+          var ch = this.newDeviceChannel();
+          if (!this.canEdit() || !ch) return;
+          this.devDlg = { open: true, mode: "new", channel: ch, id: "", orig: null, f: this.blankDevice(), errors: {}, error: "", busy: false, test: "", testClass: "" };
+          this.focusDv();
+        },
+        openEditDevice: function () {
+          var id = this.selDeviceId(), d = id ? this.cfg[id] : null;
+          if (!this.canEdit() || !id) return;
+          if (!d) { this.say(tr("tree.meta_pending")); return; }
+          var f = { name: d.name, driver: d.driver, host: d.host, port: String(d.port), enabled: d.enabled !== false, params: pretty(d.params) };
+          ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
+          this.dlg = { open: false, tab: "general", kind: "" };
+          this.devDlg = { open: true, mode: "edit", channel: d.channel, id: id, orig: JSON.parse(JSON.stringify(d)), f: f, errors: {}, error: "", busy: false, test: "", testClass: "" };
+          this.focusDv();
+        },
+        focusDv: function () { setTimeout(function () { var d = document.getElementById("ws-ddlg"); if (d) d.focus(); }, 0); },
+        closeDv: function () { this.devDlg = { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" }; },
+        dvTitle: function () { return this.devDlg.mode === "edit" ? tr("ws.edit_device_title", { name: this.devDlg.id }) : tr("ws.new_device_title", { channel: this.devDlg.channel }); },
+        dvIsNew: function () { return this.devDlg.mode === "new"; },
+        dvOk: function () { return tr(this.devDlg.mode === "edit" ? "ws.save" : "ws.create"); },
+        dvErr: function (k) { return this.devDlg.errors[k] || ""; },
+        dvDefault: function (k) { return DEVICE_DEFAULTS[k] === undefined ? "" : String(DEVICE_DEFAULTS[k]); },
+        dvCanSubmit: function () { return !this.devDlg.busy && !!this.devDlg.f.host && !!this.devDlg.f.driver && (this.devDlg.mode === "edit" || !!(this.devDlg.f.name || "").trim()); },
+        // the form as values: numbers parsed, empty optional numbers left out, params as an object; errors by field
+        dvValues: function (errs) {
+          var f = this.devDlg.f, out = {};
+          function num(k, required) {
+            var t = String(f[k] === undefined ? "" : f[k]).trim();
+            if (!t) { if (required) errs[k] = tr("ws.field_required"); return; }
+            if (!/^-?[0-9]+$/.test(t)) { errs[k] = tr("ws.field_integer"); return; }
+            out[k] = parseInt(t, 10);
+          }
+          out.driver = String(f.driver).trim(); out.host = String(f.host).trim(); out.enabled = !!f.enabled;
+          num("port", true);
+          ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { num(k, false); });
+          var perr = {}, params = parseJsonField(f.params, "params", perr);
+          if (params === undefined) errs.params = perr.params; else out.params = params || {};
+          return out;
+        },
+        // a merge patch (RFC 7386) against the device as loaded: changed keys only, removed params keys as null
+        dvPatch: function (vals) {
+          var o = this.devDlg.orig, patch = {}, self = this;
+          ["driver", "host", "enabled", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) {
+            if (vals[k] !== undefined && vals[k] !== o[k]) patch[k] = vals[k];
+          });
+          var oldP = o.params || {}, newP = vals.params || {}, pp = {}, any = false;
+          Object.keys(newP).forEach(function (k) { if (JSON.stringify(newP[k]) !== JSON.stringify(oldP[k])) { pp[k] = newP[k]; any = true; } });
+          Object.keys(oldP).forEach(function (k) { if (!(k in newP)) { pp[k] = null; any = true; } });
+          if (any) patch.params = pp;
+          return patch;
+        },
+        submitDv: function () {
+          var self = this, d = this.devDlg, errs = {};
+          if (!this.dvCanSubmit()) return;
+          var vals = this.dvValues(errs);
+          d.errors = errs; d.error = "";
+          if (Object.keys(errs).length) return;
+          var req, rev = this.cfgRevision;
+          if (d.mode === "new") {
+            vals.name = String(d.f.name).trim();
+            req = call("POST", "/api/v1/channels/" + enc(d.channel) + "/devices", { body: vals, rev: rev });
+          } else {
+            var patch = this.dvPatch(vals);
+            if (!Object.keys(patch).length) { this.closeDv(); this.say(tr("ws.no_changes")); return; }
+            req = call("PATCH", "/api/v1/devices/" + encId(d.id), { body: patch, rev: rev });
+          }
+          d.busy = true;
+          req.then(function () {
+            var mode = d.mode, id = d.mode === "new" ? d.channel + "/" + vals.name : d.id;
+            self.closeDv(); changed(); self.cfg = {}; self.cfgTags = {}; self.refreshAll();
+            self.say(tr(mode === "new" ? "ws.device_created" : "ws.device_saved", { name: id }));
+            location.hash = "#/tree/dev/" + encId(id);
+          }).catch(function (e) {
+            var cur = self.devDlg;
+            cur.busy = false;
+            if (e.status === 422 && e.data && Array.isArray(e.data.detail)) {
+              var sp = splitErrors(e, self.devFieldKeys());
+              cur.errors = sp.fields; cur.error = self.clean(sp.general.join(" "));
+            } else cur.error = self.failText(e);
+            if (e.status === 412 || e.status === 428) self.refreshAll();
+          });
+        },
+        // Test connection: the unsaved device, connect once (POST /devices/test), nothing is saved
+        testDv: function () {
+          var self = this, d = this.devDlg, errs = {};
+          var vals = this.dvValues(errs);
+          d.errors = errs; d.test = ""; d.testClass = "";
+          if (Object.keys(errs).length) return;
+          vals.name = d.mode === "edit" ? d.f.name : String(d.f.name || "").trim() || "test";
+          vals.channel = d.channel;
+          d.test = tr("ws.testing"); d.testClass = "muted";
+          call("POST", "/api/v1/devices/test", { body: vals }).then(function (r) {
+            var cur = self.devDlg;
+            if (r && r.ok === false) { cur.test = tr("ws.test_failed", { error: r.error || r.message || "" }); cur.testClass = "error"; }
+            else {
+              var ms = r && (r.ms !== undefined ? r.ms : r.latency_ms);
+              cur.test = ms !== undefined && ms !== null ? tr("ws.test_ok_ms", { ms: Math.round(ms) }) : tr("ws.test_ok"); cur.testClass = "ok";
+            }
+          }).catch(function (e) {
+            var cur = self.devDlg;
+            cur.test = (e.status === 404 || e.status === 501) ? tr("ws.test_unavailable") : tr("ws.test_failed", { error: self.failText(e) });
+            cur.testClass = "error";
+          });
+        },
+        canEditDlg: function () { return this.dlg.open && this.dlg.kind === "device" && this.canEdit(); },
+        editFromDlg: function () { this.openEditDevice(); },
+        // a short message in the status bar
+        say: function (text) {
+          var self = this;
+          this.hint = text;
+          if (this._hintTimer) clearTimeout(this._hintTimer);
+          this._hintTimer = setTimeout(function () { self.hint = ""; }, 4000);
+        },
+        isDark: function () { return this.theme === "dark" || (this.theme === "" && !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)); },
+        toggleTheme: function () { this.theme = this.isDark() ? "light" : "dark"; writePref(THEME_KEY, this.theme); applyTheme(this.theme); },
+
+        // menus: data, not markup, so the labels stay in the string table
+        nodeKind: function () { return this.sel.kind; },
+        hasProps: function () { var k = this.sel.kind; return k === "root" || k === "channel" || k === "device" || k === "tag"; },
+        newDeviceItem: function () {
+          return { key: "new_device", label: tr("ws.new_device"), disabled: !this.canEdit() || !this.newDeviceChannel(), title: this.writeBlocked("new_device") };
+        },
+        editDeviceItem: function () {
+          return { key: "edit_device", label: tr("ws.edit_device"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("edit_device") };
+        },
+        newItems: function (kind) {
+          var wip = tr("ws.needs_config_api"), out = [];
+          if (kind === "root" || kind === "channel" || kind === "device" || kind === "tag" || kind === "group") {
+            if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") });
+            if (kind === "channel") out.push(this.newDeviceItem());
+            if (kind === "device" || kind === "tag" || kind === "group") out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: true, title: wip });
+          }
+          return out;
+        },
+        editItems: function (kind) {
+          var wip = tr("ws.needs_config_api");
+          var out = this.newItems(kind);
+          var node = kind === "root" || kind === "channel" || kind === "device" || kind === "tag";
+          if (out.length) out.push({ key: "sep1", label: "", sep: true });
+          if (node) {
+            if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
+            out.push({ key: "properties", label: tr("ws.properties"), shortcut: "F2" });
+            out.push({ key: "delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete"), shortcut: "Del" });
+            if (kind === "channel") out.push({ key: "toggle_channel", label: tr(this.channelEnabled(this.sel.id) ? "ws.disable_channel" : "ws.enable_channel"), disabled: !this.canEdit(), title: this.writeBlocked("toggle_channel") });
+            out.push({ key: "diagnostics", label: tr("ws.diagnostics") });
+            out.push({ key: "sep2", label: "", sep: true });
+          }
+          if (kind === "device" || kind === "tag") out.push({ key: "go", href: this.quickTarget(), label: tr("common.quick_client") });
+          if (kind === "root" || kind === "channel") out.push({ key: "expand_all", label: tr("ws.expand_all") });
+          out.push({ key: "refresh", label: tr("ws.refresh"), shortcut: "F5" });
+          return out;
+        },
+        menus: function () {
+          var self = this, wip = tr("ws.needs_config_api");
+          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem()]);
+          return [
+            { id: "file", label: tr("ws.menu_file"), items: [
+              { key: "go", href: "#/config", label: tr("ws.project_settings") },
+              { key: "go", href: "#/import", label: tr("common.import") },
+              { key: "go", href: "#/audit", label: tr("shell.audit") },
+              { key: "sep", label: "", sep: true },
+              { key: "new_project", label: tr("ws.new_project"), disabled: true, title: wip }] },
+            { id: "edit", label: tr("ws.menu_edit"), items: all.concat([{ key: "sep", label: "", sep: true }],
+              [{ key: "properties", label: tr("ws.properties"), disabled: !this.hasProps(), shortcut: "F2" },
+               { key: "delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete"), shortcut: "Del" },
+               { key: "diagnostics", label: tr("ws.diagnostics"), disabled: !this.hasProps() }]) },
+            { id: "view", label: tr("ws.menu_view"), items: [
+              { key: "expand_all", label: tr("ws.expand_all") },
+              { key: "collapse_all", label: tr("ws.collapse_all") },
+              { key: "sep", label: "", sep: true },
+              { key: "toggle_log", label: tr(this.logOpen ? "ws.hide_log" : "ws.show_log") },
+              { key: "toggle_theme", label: tr(self.isDark() ? "ws.theme_light" : "ws.theme_dark") },
+              { key: "refresh", label: tr("ws.refresh"), shortcut: "F5" }] },
+            { id: "tools", label: tr("ws.menu_tools"), items: [
+              { key: "go", href: "#/quick", label: tr("common.quick_client") },
+              { key: "quick_window", label: tr("ws.quick_window") },
+              { key: "go", href: "#/dashboard", label: tr("common.dashboard") },
+              { key: "go", href: "#/check", label: tr("ws.check_project") }] },
+            { id: "runtime", label: tr("ws.menu_runtime"), items: [
+              { key: "refresh", label: tr("ws.refresh") },
+              { key: "reload", label: tr("ws.reload_project"), disabled: !this.canReloadNow(), title: tr("ws.reload_hint") },
+              { key: "sep", label: "", sep: true },
+              { key: "connect", label: tr("ws.disconnect"), disabled: true, title: tr("ws.desktop_only") }] },
+            { id: "help", label: tr("ws.menu_help"), items: [
+              { key: "about", label: tr("ws.about") }] },
+          ];
+        },
+        // Quick Client of the selected device (or all devices), as a page or in its own window
+        quickTarget: function () { return this.sel.id && (this.sel.kind === "device" || this.sel.kind === "tag") ? href("quick", this.sel.id) : "#/quick"; },
+        openQuickWindow: function () {
+          var w = window.open(location.pathname + this.quickTarget(), "_blank", "width=1000,height=640");
+          if (!w) { location.hash = this.quickTarget(); return; }      // a shell that blocks pop-ups: open it in this window
+          try { w.opener = null; } catch (e) { /* cross-origin: nothing to cut */ }
+        },
+        canReloadNow: function () { var p = Alpine.store("app").pending; return this.isAdmin() && !!(p && p.disk_valid !== false && p.pending_reload); },
+        toolbarItems: function () {
+          var wip = tr("ws.needs_config_api"), dis = !this.hasProps();
+          return [
+            { key: "new_channel", icon: "ico-new-channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") },
+            { key: "new_device", icon: "ico-new-device", label: tr("ws.new_device"), disabled: !this.canEdit() || !this.newDeviceChannel(), title: this.writeBlocked("new_device") },
+            { key: "new_tag", icon: "ico-new-tag", label: tr("ws.new_tag"), disabled: true, title: wip },
+            { key: "gap", icon: "", label: "", gap: true },
+            { key: "properties", icon: "ico-props", label: tr("ws.properties"), disabled: dis, title: tr("ws.properties") },
+            { key: "diagnostics", icon: "ico-diag", label: tr("ws.diagnostics"), disabled: dis, title: tr("ws.diagnostics") },
+            { key: "delete", icon: "ico-delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete") },
+            { key: "gap", icon: "", label: "", gap: true },
+            { key: "refresh", icon: "ico-refresh", label: tr("ws.refresh"), title: tr("ws.refresh") },
+            { key: "go", href: this.quickTarget(), icon: "ico-quick", label: tr("common.quick_client"), title: tr("common.quick_client") },
+            { key: "quick_window", icon: "ico-quick-window", label: tr("ws.quick_window"), title: tr("ws.quick_window") },
+            { key: "toggle_log", icon: "ico-log", label: tr("ws.event_log"), title: tr("ws.event_log"), pressed: this.logOpen },
+            { key: "toggle_theme", icon: "ico-theme", label: tr("ws.theme"), title: tr("ws.theme") },
+          ];
+        },
+        isDisabled: function (it) { return !!it.disabled; },     // always a boolean: Alpine keeps the attribute on undefined
+        itemClass: function (it) { return (it.gap ? "tb-gap" : "tb-btn") + (it.pressed ? " on" : ""); },
+        pressedAttr: function (it) { return it.pressed === undefined ? null : (it.pressed ? "true" : "false"); },
+        iconClass: function (it) { return "ico " + it.icon; },
+        toggleMenu: function (m) { this.menu = this.menu === m.id ? "" : m.id; this.ctx = { open: false, kind: "", href: "" }; },
+        hoverMenu: function (m) { if (this.menu) this.menu = m.id; },
+        closeMenus: function () { this.menu = ""; },
+        menuOpen: function (m) { return this.menu === m.id; },
+        menuAria: function (m) { return this.menu === m.id ? "true" : "false"; },
+        itemRole: function (it) { return it.sep ? "separator" : "menuitem"; },
+        runItem: function (it) {
+          if (!it || it.disabled || it.sep) return;
+          var kind = it.key;
+          this.menu = ""; this.ctx = { open: false, kind: "", href: "" };
+          if (kind === "go") { location.hash = it.href; }
+          else if (kind === "properties") this.openProps("general");
+          else if (kind === "diagnostics") this.openProps("diag");
+          else if (kind === "about") this.openProps("about");
+          else if (kind === "expand_all") this.setAll(true);
+          else if (kind === "collapse_all") this.setAll(false);
+          else if (kind === "toggle_log") { this.logOpen = !this.logOpen; var self = this; setTimeout(function () { self.fit(); }, 0); }
+          else if (kind === "toggle_theme") this.toggleTheme();
+          else if (kind === "quick_window") this.openQuickWindow();
+          else if (kind === "new_channel") this.openNewChannel();
+          else if (kind === "new_device") this.openNewDevice();
+          else if (kind === "edit_device") this.openEditDevice();
+          else if (kind === "delete") this.openDelete();
+          else if (kind === "toggle_channel") this.toggleChannel();
+          else if (kind === "refresh") this.refreshAll();
+          else if (kind === "reload") { var sh = Alpine.$data(document.body); if (sh && sh.reload) sh.reload(); }
+        },
+        setAll: function (open) {
+          var o = {}, self = this;
+          if (open) {
+            o.root = true; o.sys = true;
+            this.channelList().forEach(function (c) { o["ch:" + c.name] = true; c.devices.forEach(function (d) { o["dev:" + d.id] = true; self.loadDevice(d.id); }); });
+          } else { o.root = true; }
+          this.opened = o;
+        },
+        refreshAll: function () { this.loadStatus(); this.loadSystem(); this.loadConfig(); this.loadEvents(); this.refreshDevices(); },
+        // context menu (right-click on a tree row or a table row)
+        openCtx: function (ev, kind, hrefTo) {
+          ev.preventDefault();
+          this.menu = "";
+          if (hrefTo && location.hash !== hrefTo) location.hash = hrefTo;
+          this.ctx = { open: true, kind: kind, href: hrefTo || "" };
+          var self = this, x = ev.clientX, y = ev.clientY;
+          setTimeout(function () {
+            var m = document.getElementById("ws-ctx");
+            if (!m) return;
+            m.style.left = Math.max(0, Math.min(x, window.innerWidth - m.offsetWidth - 4)) + "px";
+            m.style.top = Math.max(0, Math.min(y, window.innerHeight - m.offsetHeight - 4)) + "px";
+            var first = m.querySelector("button:not(:disabled)");
+            if (first) first.focus();
+          }, 0);
+        },
+        openTreeCtx: function (ev, r) { this.openCtx(ev, r.kind === "group" ? "group" : r.kind, r.href); },
+        ctxItems: function () { return this.ctx.open ? this.editItems(this.ctx.kind) : []; },
+        closeCtx: function () { this.ctx = { open: false, kind: "", href: "" }; },
+        onCtxKey: function (ev) {
+          var m = document.getElementById("ws-ctx");
+          if (!m) return;
+          var items = Array.prototype.slice.call(m.querySelectorAll("button:not(:disabled)"));
+          var i = items.indexOf(document.activeElement);
+          if (ev.key === "ArrowDown") { ev.preventDefault(); items[(i + 1) % items.length].focus(); }
+          else if (ev.key === "ArrowUp") { ev.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+        },
+        // the properties dialog
+        openProps: function (tab) { this.dlg = { open: true, tab: tab || "general", kind: this.sel.kind }; var self = this; setTimeout(function () { var d = document.getElementById("ws-dlg"); if (d) d.focus(); }, 0); },
+        closeDlg: function () { this.dlg = { open: false, tab: "general", kind: "" }; },
+        dlgTitle: function () { return this.dlg.tab === "about" ? tr("ws.about") : tr("ws.properties_of", { kind: this.kindText(), name: this.title() }); },
+        dlgTabs: function () {
+          if (this.dlg.tab === "about") return [];
+          var k = this.dlg.kind, keys;
+          if (k === "channel") keys = ["general", "write_opt", "advanced"];
+          else if (k === "device") keys = ["general", "scan_mode", "timing", "demotion", "tag_gen", "redundancy"];
+          else if (k === "tag") keys = ["general", "scaling"];
+          else keys = ["general"];
+          var out = keys.map(function (key) { return { key: key, label: tr("ws.tab_" + key) }; });
+          out.push({ key: "diag", label: tr("ws.diagnostics") });
+          return out;
+        },
+        // the read-only tabs after General: settings of the selected node, from the configuration read routes
+        isRowsTab: function () { var t = this.dlg.tab; return this.dlg.open && t !== "general" && t !== "diag" && t !== "about"; },
+        tabRows: function () {
+          var s = this.sel, t = this.dlg.tab, self = this, rows = [];
+          function add(label, value) { rows.push({ label: label, value: value === null || value === undefined || value === "" ? "—" : String(value), cls: "" }); }
+          var cd = s.id ? (this.cfg[s.id] || this.cfgDevices[s.id]) : null, cc = s.kind === "channel" ? this.cfgChannels[s.id] : null;
+          if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); add(tr("common.override_title"), cc.override ? this.short(cc.override, 300) : tr("common.none")); }
+          else if (t === "scan_mode" && cd) {
+            add(tr("tree.scan"), cd.scan_ms ? this.ms(cd.scan_ms) : null); add(tr("tree.min_scan"), cd.min_scan_ms ? this.ms(cd.min_scan_ms) : null);
+            var own = ((this.cfg[s.id] && this.cfg[s.id].tags) || []).filter(function (x) { return x.scan_ms; }).length;
+            add(tr("ws.tag_scan_overrides"), own);
+          } else if (t === "timing" && cd) { add(tr("tree.timeout"), cd.timeout_ms ? this.ms(cd.timeout_ms) : null); add(tr("tree.retries"), cd.retries); }
+          else if (t === "demotion" && cd) { add(tr("ws.demote_after"), cd.demote_after); add(tr("ws.demote_for"), cd.demote_for_ms ? this.ms(cd.demote_for_ms) : null); }
+          else if (t === "tag_gen" && cd) { add(tr("common.tags"), cd.tags && cd.tags.length !== undefined ? cd.tags.length : cd.tags); }
+          else if (t === "redundancy" && cd) { add(tr("common.subdeviceid"), cd.sub_device_id || tr("common.none")); add(tr("tree.topic"), cd.topic); }
+          else if (t === "scaling" && s.kind === "tag") {
+            var tc = this.tagConf(s.id, s.tag);
+            if (tc && tc.scale) Object.keys(tc.scale).forEach(function (k) { add(k, typeof tc.scale[k] === "object" ? self.short(tc.scale[k], 100) : tc.scale[k]); });
+            else if (tc) add(tr("tree.scaling"), tr("common.none"));
+          }
+          return rows;
+        },
+        tabNote: function () {
+          var t = this.dlg.tab;
+          if (t === "write_opt") return tr("ws.note_write_opt");
+          if (t === "tag_gen") return tr("ws.note_tag_gen");
+          if (t === "redundancy") return tr("ws.note_redundancy");
+          if (this.tabRows().length === 0) return tr("tree.meta_pending");
+          return "";
+        },
+        tabAria: function (t) { return this.dlg.tab === t.key ? "true" : "false"; },
+        tabClass: function (t) { return this.dlg.tab === t.key ? "tab on" : "tab"; },
+        setTab: function (t) { this.dlg = { open: true, tab: t.key, kind: this.dlg.kind }; },
+        showTab: function (name) { return this.dlg.open && this.dlg.tab === name; },
+        aboutRows: function () {
+          var h = (this.data && this.data.health) || {}, rows = [];
+          rows.push({ label: tr("tree.instance"), value: h.instance || "—", cls: "" });
+          rows.push({ label: tr("tree.version"), value: h.version || "—", cls: "" });
+          return rows;
+        },
+        // event log
+        // #294: items[] newest first {timestamp, severity, source, event, device, reason}
+        loadEvents: function () {
+          var self = this;
+          return call("GET", "/api/v1/events?limit=200").then(function (r) {
+            var list = Array.isArray(r) ? r : (r.events || r.items || []);
+            self.events = list.map(function (e) {
+              var lv = String(e.severity || e.level || e.min_level || "info").toLowerCase();
+              return { ts: String(e.ts || e.time || e.timestamp || "").replace("T", " ").replace(/(\.\d{3})\d*/, "$1").replace(/Z$/, ""),
+                       source: (e.source || e.component || "") + (e.device ? " " + e.device : ""),
+                       message: (e.message || e.event || e.msg || "") + (e.old !== undefined && e.new !== undefined ? ": " + e.old + " → " + e.new : "") + (e.reason ? " (" + e.reason + ")" : ""),
+                       sev: lv === "error" || lv === "critical" || lv === "fatal" ? "error" : (lv === "warn" || lv === "warning" ? "warning" : "info") };
+            });
+            self.eventsState = "ok";
+          }).catch(function (e) { self.events = []; self.eventsState = (e.status === 404 || e.status === 501) ? "missing" : "error"; });
+        },
+        // the rows the panes show: at or above the chosen severity
+        shownEvents: function () {
+          var rank = { info: 0, warning: 1, error: 2 }, min = rank[this.evMin] || 0;
+          return this.events.filter(function (e) { return rank[e.sev] >= min; });
+        },
+        sevChoices: function () { return [{ key: "info", label: tr("ws.sev_all") }, { key: "warning", label: tr("ws.sev_warning_up") }, { key: "error", label: tr("ws.sev_error") }]; },
+        eventNote: function () {
+          if (this.eventsState === "missing") return tr("ws.events_missing");
+          if (this.eventsState === "error") return tr("ws.events_error");
+          if (this.eventsState === "ok" && !this.events.length) return tr("ws.events_none");
+          if (this.eventsState === "ok" && !this.shownEvents().length) return tr("ws.events_filtered");
+          return "";
+        },
+        sevClass: function (e) { return "sev sev-" + e.sev; },
+        sevText: function (e) { return tr("ws.sev_" + e.sev); },
+        // status bar
+        statusEngine: function () { var h = (this.data && this.data.health) || {}; return tr("ws.status_engine", { name: h.instance || "—", version: h.version || "—" }); },
+        statusDevices: function () {
+          var dv = (((this.data && this.data.health) || {}).devices) || {};
+          return tr("ws.status_devices", { n: this.deviceList().length, ok: dv.ok || 0, offline: dv.offline || 0, demoted: dv.demoted || 0 });
+        },
+        statusCounts: function () {
+          var tags = 0, known = false, self = this;
+          Object.keys(this.cfgDevices).forEach(function (id) { known = true; tags += self.cfgDevices[id].tags || 0; });
+          return tr("ws.status_counts", { channels: this.channelList().length, tags: known ? tags : "—" });
+        },
+        connClass: function () { return "conn " + (this.error ? "bad" : (this.data ? "ok" : "wait")); },
+        connText: function () { return this.error ? tr("ws.conn_lost") : (this.data ? tr("ws.conn_ok") : tr("ws.conn_wait")); },
+        // right pane tables
+        paneKind: function () {
+          var k = this.sel.kind;
+          if (k === "root") return "channels";
+          if (k === "channel") return "devices";
+          if (k === "device" || k === "tag") return "tags";
+          if (k === "sys" || k === "systag") return "sys";
+          return k;                // aliases, advanced, events
+        },
+        isPane: function (name) { return this.paneKind() === name; },
+        channelRows: function () {
+          var self = this, f = this.paneFilter.trim().toLowerCase();
+          return this.channelList().filter(function (c) { return !f || c.name.toLowerCase().indexOf(f) !== -1; }).map(function (c) {
+            var drivers = {}, n = 0, bad = 0;
+            c.devices.forEach(function (d) { drivers[d.driver] = true; n += (self.cfgDevices[d.id] ? self.cfgDevices[d.id].tags : 0); if (d.state && d.state !== "ok" && d.state !== "disabled" && d.state !== "not_polled") bad += 1; });
+            var cc = self.cfgChannels[c.name];
+            return { name: c.name, href: "#/tree/ch/" + encId(c.name), drivers: Object.keys(drivers).sort().join(", ") || "—", devices: c.devices.length, tags: n,
+                     enabled: cc ? self.yesNo(cc.enabled) : "—", dim: !!(cc && cc.enabled === false), icon: "ico-q " + (bad ? "ico-q-bad" : "ico-q-good") };
+          });
+        },
+        deviceRows: function () {
+          var self = this, f = this.paneFilter.trim().toLowerCase();
+          return this.channelDevices().filter(function (d) { return !f || d.id.toLowerCase().indexOf(f) !== -1; }).map(function (d) {
+            var cd = self.cfgDevices[d.id] || {};
+            return { name: self.deviceLabel(d), href: self.devTreeHref(d), driver: d.driver || cd.driver || "—", host: cd.host || "—", scan: cd.scan_ms ? self.ms(cd.scan_ms) : "—",
+                     tags: cd.tags === undefined ? "—" : cd.tags, state: d.state || "offline", dim: d.state === "disabled" || d.state === "not_polled" };
+          });
+        },
+        sysRows: function () {
+          var f = this.paneFilter.trim().toLowerCase(), self = this;
+          return this.sys.filter(function (t) { return !f || t.path.toLowerCase().indexOf(f) !== -1; }).slice(0, TREE_TAG_ROWS).map(function (t) {
+            return { path: t.path, href: "#/tree/sys/" + encId(t.path), dtype: t.dtype || "", value: self.fmt(t.value), quality: t.quality || "", selected: self.sel.kind === "systag" && self.sel.path === t.path };
+          });
+        },
+        paneTitle: function () { return this.title(); },
+        paneCount: function () {
+          var k = this.paneKind();
+          if (k === "channels") return this.channelRows().length;
+          if (k === "devices") return this.deviceRows().length;
+          if (k === "tags") return this.tagTable().length;
+          if (k === "sys") return this.sysRows().length;
+          if (k === "events") return this.shownEvents().length;
+          return 0;
+        },
+        paneCountText: function () { var k = this.paneKind(); return k === "aliases" || k === "advanced" ? "" : tr("ws.items_n", { n: this.paneCount() }); },
+        paneNote: function () {
+          var k = this.paneKind();
+          if (k === "aliases") return tr("ws.aliases_empty");
+          if (k === "advanced") return tr("ws.advanced_empty");
+          if (k === "channels" && !this.channelRows().length && this.data) return this.paneFilter.trim() ? tr("ws.no_match") : tr("tree.empty");
+          if (k === "devices" && this.data && !this.deviceRows().length) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_devices");
+          if (k === "tags" && this.data && !this.tagTable().length) {
+            var e = this.devs[this.sel.id];
+            if (this.paneFilter.trim()) return tr("ws.no_match");
+            if (e && e.loaded && !this.tagList(this.sel.id).length && !e.error) return tr("ws.no_tags");
+          }
+          if (k === "sys" && this.sysLoaded && !this.sysRows().length) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_system");
+          return "";
+        },
+        rowPick: function (hrefTo) { if (hrefTo && location.hash !== hrefTo) location.hash = hrefTo; },
+        rowOpen: function (hrefTo) { this.rowPick(hrefTo); this.openProps("general"); },
+        onRowKey: function (ev, hrefTo) {
+          if (ev.key === "Enter") { ev.preventDefault(); this.rowOpen(hrefTo); }
+          else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+            var tr_ = ev.target.closest("tr"), n = ev.key === "ArrowDown" ? tr_.nextElementSibling : tr_.previousElementSibling;
+            if (n && n.tagName === "TR" && n.hasAttribute("tabindex")) { ev.preventDefault(); n.focus(); }
+          }
+        },
+        tagKey: function (ev, t) { this.onRowKey(ev, t.href); },
+        chKey: function (ev, c) { this.onRowKey(ev, c.href); },
+        devKey: function (ev, d) { this.onRowKey(ev, d.href); },
+        sysKey: function (ev, t) { this.onRowKey(ev, t.href); },
+        tagPick: function (t) { this.rowPick(t.href); },
+        chPick: function (c) { this.rowPick(c.href); },
+        devPick: function (d) { this.rowPick(d.href); },
+        sysPick: function (t) { this.rowPick(t.href); },
+        tagOpen: function (t) { this.rowOpen(t.href); },
+        chOpen: function (c) { this.rowOpen(c.href); },
+        devOpen: function (d) { this.rowOpen(d.href); },
+        sysOpen: function (t) { this.rowPick(t.href); },
+        tagCtx: function (ev, t) { this.openCtx(ev, "tag", t.href); },
+        chCtx: function (ev, c) { this.openCtx(ev, "channel", c.href); },
+        devCtx: function (ev, d) { this.openCtx(ev, "device", d.href); },
+        treeCtx: function (ev, r) { this.openTreeCtx(ev, r); },
+        trSel: function (r) { return r.selected ? "true" : null; },
+        trClass: function (r) { return (r.selected ? "sel" : "") + (r.dim ? " dim" : ""); },
+        iconCls: function (r) { return "ico " + this.iconOf(r); },
+        iconOf: function (r) { return "ico-" + r.kind; },
+
         // ---- properties panel
         current: function () {
           var s = this.sel, e = s.id ? this.devs[s.id] : null;
@@ -1134,9 +1804,12 @@
           if (s.kind === "tag") return s.id + " · " + s.tag;
           if (s.kind === "sys") return "_System";
           if (s.kind === "systag") return s.path;
-          return tr("tree.root");
+          if (s.kind === "aliases") return tr("ws.aliases");
+          if (s.kind === "advanced") return tr("ws.advanced");
+          if (s.kind === "events") return tr("ws.event_log");
+          return tr("ws.connectivity");
         },
-        kindText: function () { return tr("tree.kind_" + this.sel.kind); },
+        kindText: function () { return this.sel.kind === "root" ? "" : tr("tree.kind_" + this.sel.kind); },
         props: function () {
           var s = this.sel, self = this, rows = [];
           function add(label, value, cls) { rows.push({ label: label, value: value === null || value === undefined || value === "" ? "—" : String(value), cls: cls || "" }); }
@@ -1246,21 +1919,26 @@
           if (s.kind !== "device" || !e || !e.error || !this.cfgDevices[s.id]) return "";
           return this.cfgDevices[s.id].enabled === false ? tr("tree.disabled_note") : tr("tree.not_polled_note");
         },
-        showTable: function () { return this.sel.kind === "device" && this.tagTable().length > 0; },
+        showTable: function () { return (this.sel.kind === "device" || this.sel.kind === "tag") && this.tagTable().length > 0; },
         tableMeta: function () { return !!this.cfg[this.sel.id]; },
         // the read-only tag table of the selected device: the configuration joined with the live values
         tagTable: function () {
           var s = this.sel;
-          if (s.kind !== "device") return [];
+          if (s.kind !== "device" && s.kind !== "tag") return [];
           var self = this, id = s.id, e = this.devs[id], names = this.tagList(id).slice(0, TREE_TAG_ROWS);
+          var cd = this.cfgDevices[id], f = this.paneFilter.trim().toLowerCase();
+          if (f) names = names.filter(function (n) { return n.toLowerCase().indexOf(f) !== -1; });
           return names.map(function (n) {
             var c = self.tagConf(id, n) || {}, v = (e && e.values && e.values[n]) || null;
+            var scan = c.scan_ms || (cd && cd.scan_ms) || null;
             return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: c.dtype || "", on: c.enabled !== false,
-                     value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false };
+                     scan: scan ? self.ms(scan) : "—", scaling: c.scale ? self.short(c.scale, 60) : "—", description: c.description || "",
+                     value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false,
+                     selected: s.kind === "tag" && s.tag === n, icon: "ico-q ico-q-" + (v ? v.quality : "none") };
           });
         },
         tableNote: function () {
-          var n = this.sel.kind === "device" ? this.tagList(this.sel.id).length : 0;
+          var n = this.sel.kind === "device" || this.sel.kind === "tag" ? this.tagList(this.sel.id).length : 0;
           return n > TREE_TAG_ROWS ? tr("tree.more", { n: n - TREE_TAG_ROWS }) : "";
         },
         showEdit: function () { return this.hasDevice() && this.canEdit(); },

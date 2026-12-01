@@ -1,5 +1,8 @@
 # L1 SCADA compatibility suite
 
+> **Status: not run in CI.** The pytest harness, the asyncua client and `.github/workflows/scada-l1.yml` were removed with the Python engine (D-156, D-159). The Milo and open62541 client sources stay here for a Rust harness later. Parts of this page describe the removed harness.
+
+
 Level L1 of [`docs/architecture/scada-compatibility.md`](../../docs/architecture/scada-compatibility.md):
 the OPC UA server is tested in CI with the OPC UA client stacks SCADA products use.
 Ignition's OPC UA client is Eclipse Milo, so the Milo client is the closest CI stand-in for

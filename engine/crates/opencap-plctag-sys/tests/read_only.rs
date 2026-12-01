@@ -1,6 +1,12 @@
 //! ADR-0008 / ADR-0018: no write path to a PLC through libplctag. The FFI crate may declare only
 //! the allow-listed read functions, and no engine source may mention a libplctag write or set
 //! function. (libplctag's own write code is compiled in but unreachable from Rust.)
+//!
+//! ADR-0008 was amended by D-115 (RFC 0002 accepted): writes will exist, but only behind a separate
+//! `writes` cargo feature (RFC 0002 §10) that nothing enables yet. These tests therefore stay as they
+//! are for every build. When the feature is written, the write functions are declared and called only
+//! in a module compiled with it, these tests skip that one module, and a build without the feature must
+//! still pass them unchanged (RFC 0002 §12). Nothing here may be loosened before then.
 
 use std::path::{Path, PathBuf};
 
