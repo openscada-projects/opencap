@@ -23,7 +23,7 @@ driver-simulator = ["dep:opencap-driver-simulator"]
 driver-opcua-client = ["dep:opencap-driver-opcua-client"]
 driver-ab-df1 = ["dep:opencap-driver-ab-df1"]
 driver-ab-pccc = ["dep:opencap-driver-ab-pccc-eip"]
-writes = ["opencap-core/writes", "opencap-driver-simulator?/writes"]
+writes = ["opencap-core/writes", "opencap-driver-simulator?/writes", "opencap-driver-modbus-tcp?/writes", "opencap-driver-ab-logix?/writes"]
 
 [dependencies]
 opencap-core.workspace = true

@@ -19,7 +19,7 @@ User-visible first. "Gap" means the Python engine has it and `opencap-engine` do
 
 | Python | Rust today | Gap |
 |---|---|---|
-| `opencap import-kep project.json [--format v1\|v2]` | none | KEPServerEX project import: JSON export to `devices.json`, `devices_map.yaml` stubs, `overrides.yaml`, `reports/import_summary.json`, `reports/same_address.csv` (`config/kep_import.py`, 1085 lines) |
+| `opencap import-kep project.json [--format v1\|v2]` | `opencap-engine import-kep` (v1 layout; D-177) | KEPServerEX project import: JSON export to `devices.json`, `devices_map.yaml` stubs, `overrides.yaml`, `reports/import_summary.json`, `reports/same_address.csv` (`config/kep_import.py`, 1085 lines) |
 | `opencap tags export` / `tags import` (CSV) | `opencap-engine tags export`/`import` (D-178) | KEPServerEX tag-list CSV import and export (`config/kep_csv.py`, 281 lines) |
 | `opencap browse <device> --out tags.json` | none | read the tag list from a PLC (Logix; `core/browse.py`) |
 | `opencap config migrate [--dry-run]` | none | v1 to project v2 (`config/migrate.py`) |

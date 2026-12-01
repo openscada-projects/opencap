@@ -5,9 +5,25 @@ OPC UA NodeIds (`ns=2;s=<channel>.<device>.<tag>`), so a SCADA client changes on
 
 ## Status
 
-**Reading a KEPServerEX project file is not available in this release's engine.** You build the configuration yourself: add
-channels and devices in the [web UI](../web-ui.md) and the tags in `devices.json` (see [Configuration](../configuration/index.md)),
-using the same addresses you used in KEPServerEX.
+`opencap-engine import-kep project.json [-c config] [--reports reports]` reads a KEPServerEX JSON export (Save as
+JSON from the KEPServerEX Configuration) and writes:
+
+| File | Behaviour |
+|---|---|
+| `config/devices.json` | overwritten on every import |
+| `config/devices_map.yaml` | never rewritten: stub entries (`stub: true`, `SUB_<SITE>_<DEVICE>`) are appended for device ids it does not have; confirm each SubDeviceId with the backend, then delete the `stub` line |
+| `config/overrides.yaml` | a commented template, written only when the file is missing |
+| `reports/same_address.csv` | tags that read the same address, suspect groups first, for review |
+| `reports/import_summary.json` | counts, what was excluded and why, and every problem found |
+
+Mapped drivers: Modbus TCP/IP Ethernet, Allen-Bradley ControlLogix (symbolic and data-table) and Micro800, Siemens
+TCP/IP Ethernet, Mitsubishi Ethernet, OPC UA Client, Allen-Bradley DF1 (serial, skipped until `overrides.yaml`
+`serial_ports` maps its COM port) and Omron FINS Ethernet. Simulator, MQTT Client and U-CON devices, devices with
+data collection off and devices without a usable host are listed as excluded. **An import never creates a write
+grant** ([RFC 0002](../rfc/0002-write-safety.md)): tags that were Read/Write in KEPServerEX stay read-only.
+Credentials in the export (OPC UA user and password) are not copied; the device gets the names of the environment
+variables to set. Importing into a project v2 directory is refused (import into an empty one). The staged upload in
+the web UI is not part of the Rust engine yet; use the command.
 
 ## How KEPServerEX settings map
 

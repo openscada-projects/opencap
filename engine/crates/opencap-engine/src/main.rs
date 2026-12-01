@@ -121,6 +121,17 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TagsCmd,
     },
+    /// Import a KEPServerEX `project.json` export: writes `devices.json`, appends stubs to `devices_map.yaml`,
+    /// writes an `overrides.yaml` template when there is none, and review reports. Never writes a grant.
+    ImportKep {
+        /// The KEPServerEX JSON export
+        project: PathBuf,
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+        /// Where to write the review reports
+        #[arg(long, default_value = "reports")]
+        reports: PathBuf,
+    },
     /// Check the audit log's hash chain (`api.audit_log` of the config, relative to the working
     /// directory): exit 0 when every line follows the one before, 1 and the first break otherwise.
     AuditVerify {
@@ -285,6 +296,24 @@ fn cmd_tags(cmd: TagsCmd) -> Result<i32> {
     }
 }
 
+fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: &std::path::Path) -> Result<i32> {
+    use opencap_core::config::kep_import::{import_kep, write_outputs};
+    if opencap_core::config::is_v2(config) {
+        bail!(
+            "{} exists: re-importing into a project v2 is not supported; import into an empty directory",
+            config.join(opencap_core::config::loader::PROJECT_FILE).display()
+        );
+    }
+    let mut result =
+        import_kep(project, &opencap_core::config::PollerConfig::default().defaults).map_err(|e| anyhow::anyhow!(e))?;
+    let written = write_outputs(&mut result, config, reports).context("write the import outputs")?;
+    println!("{}", result.summary_text());
+    for path in written {
+        println!("wrote {}", path.display());
+    }
+    Ok(0)
+}
+
 /// Which of the schema's drivers (`KNOWN_DRIVERS`, in its order) this build can poll:
 /// `implemented` (compiled in), `not_compiled_in` (a crate exists, its Cargo feature is off),
 /// `not_implemented` (no Rust crate yet).
@@ -376,10 +405,16 @@ async fn cmd_run(
     let only = if sites.is_empty() { None } else { Some(sites) };
     // `audit_log` (relative to the working directory, as in the Python engine); empty keeps none
     let audit_path = Some(loaded.poller.api.audit_log.clone()).filter(|p| !p.is_empty()).map(PathBuf::from);
+    // `writes.audit_retention_days` (at least 365, RFC 0002 §11) is how long a rotated audit file is kept
+    let retention_days = audit_retention_days(loaded.poller.writes.audit_retention_days);
     let poller = runtime::Poller::new(config_dir.to_path_buf(), loaded, only, opencap_drivers::default_factory());
     poller.start().await?;
     // one audit log instance for the config audit and the write audit: the hash chain has one head
-    let audit_log = Arc::new(opencap_core::config::audit::AuditLog::new(audit_path.clone()));
+    let audit_log = Arc::new(opencap_core::config::audit::AuditLog::with_limits(
+        audit_path.clone(),
+        opencap_core::config::audit::MAX_BYTES,
+        retention_days,
+    ));
     #[cfg(feature = "writes")]
     let write_service = {
         let svc = opencap_core::writes::service::WriteService::new(
@@ -391,6 +426,7 @@ async fn cmd_run(
         );
         poller.set_write_service(svc.clone());
         warn_writes_state(&svc, audit_path.is_some());
+        svc.audit_node_state("start");
         svc
     };
     let view: Arc<dyn opencap_api::EngineView> = poller.clone();
@@ -497,6 +533,7 @@ fn main() {
                 Ok(0)
             }
             Cmd::Tags { cmd } => cmd_tags(cmd),
+            Cmd::ImportKep { project, config, reports } => cmd_import_kep(&project, &config, &reports),
             Cmd::AuditVerify { config, file } => {
                 let path = match file {
                     Some(f) => f,
@@ -551,6 +588,11 @@ fn main() {
     std::process::exit(code);
 }
 
+/// The retention of rotated audit files: the node's setting, never below the year RFC 0002 §11 asks for.
+fn audit_retention_days(configured: i64) -> u64 {
+    u64::try_from(configured).unwrap_or(0).max(opencap_core::config::audit::DEFAULT_RETENTION_DAYS)
+}
+
 /// What a node with the `writes` feature says at start-up about the write path (RFC 0002).
 #[cfg(feature = "writes")]
 fn warn_writes_state(svc: &opencap_core::writes::service::WriteService, has_audit: bool) {
@@ -577,6 +619,14 @@ fn warn_writes_state(svc: &opencap_core::writes::service::WriteService, has_audi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_configured_audit_retention_is_honoured_and_never_below_a_year() {
+        assert_eq!(audit_retention_days(730), 730);
+        assert_eq!(audit_retention_days(365), 365);
+        assert_eq!(audit_retention_days(30), 365);
+        assert_eq!(audit_retention_days(-1), 365);
+    }
 
     /// The process does not run without its API (D-079): a taken port, and open mode on a
     /// non-loopback bind, end `run` with status 1 before anything is started.

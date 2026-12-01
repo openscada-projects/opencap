@@ -215,6 +215,12 @@ impl Conn {
         if cip::WRITE_SERVICES.contains(&request[0]) {
             return Err(NetError::Protocol(format!("opencap is read-only: CIP service {:#04x} refused", request[0])));
         }
+        self.send_connected_unchecked(request).await
+    }
+
+    /// The connected round trip itself, without the read-only refusal above. Only the `writes` feature's
+    /// `send_write` calls it (it checks the one service it may carry); `send_connected` stays a read.
+    pub(crate) async fn send_connected_unchecked(&mut self, request: &[u8]) -> Result<CipReply, NetError> {
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
         let (_, body) =

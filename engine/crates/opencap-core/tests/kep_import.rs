@@ -1,0 +1,258 @@
+//! The KEPServerEX importer (`opencap-core::config::kep_import`): the golden output of the Python importer for
+//! the sample export, and the cases the heuristics and the device mappings turn on.
+
+use std::path::{Path, PathBuf};
+
+use opencap_core::config::kep_import::{
+    classify_pair, env_slug, import_kep, parse_device_id, same_address_csv_text, stub_sub_device_id, write_outputs,
+};
+use opencap_core::config::{DeviceDefaults, PollerConfig};
+use serde_json::{json, Value};
+
+fn repo(p: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(p)
+}
+
+fn defaults() -> DeviceDefaults {
+    PollerConfig::default().defaults
+}
+
+fn strip_nulls(v: Value) -> Value {
+    match v {
+        Value::Object(o) => {
+            Value::Object(o.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, strip_nulls(v))).collect())
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(strip_nulls).collect()),
+        other => other,
+    }
+}
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("opencap-kep-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn import_text(name: &str, project: &Value) -> opencap_core::config::kep_import::ImportResult {
+    let d = tmp(name);
+    let f = d.join("project.json");
+    std::fs::write(&f, project.to_string()).unwrap();
+    let r = import_kep(&f, &defaults()).expect("import");
+    let _ = std::fs::remove_dir_all(&d);
+    r
+}
+
+#[test]
+fn the_sample_export_gives_what_the_python_importer_gave() {
+    let expected: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo("tests/conformance/kep_import/project_sample.expected.json")).unwrap(),
+    )
+    .unwrap();
+    let mut r = import_kep(&repo("tests/fixtures/project_sample.json"), &defaults()).expect("import");
+    let d = tmp("golden");
+    write_outputs(&mut r, &d.join("config"), &d.join("reports")).unwrap();
+    let mut devices: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("config/devices.json")).unwrap()).unwrap();
+    devices.as_object_mut().unwrap().remove("generated_at");
+    assert_eq!(strip_nulls(devices), expected["devices"]);
+    let mut summary: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("reports/import_summary.json")).unwrap()).unwrap();
+    summary.as_object_mut().unwrap().remove("outputs");
+    assert_eq!(summary, expected["summary_and_problems"]);
+    assert_eq!(
+        std::fs::read_to_string(d.join("reports/same_address.csv")).unwrap(),
+        expected["same_address_csv"].as_str().unwrap()
+    );
+    // the files the engine loads: devices.json is a valid v1 project together with the stubs written beside it
+    let loaded = opencap_core::config::load_config(&d.join("config")).expect("the import loads as a project");
+    assert_eq!(loaded.channels.iter().map(|c| c.devices.len()).sum::<usize>(), 10);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_import_never_creates_a_write_grant() {
+    let r = import_kep(&repo("tests/fixtures/project_sample.json"), &defaults()).unwrap();
+    for c in &r.devices_file.channels {
+        for d in &c.devices {
+            assert!(d.writes.is_none(), "{}", d.id);
+            assert!(d.tags.iter().all(|t| t.write.is_none()), "{}", d.id);
+        }
+    }
+}
+
+#[test]
+fn device_ids_and_slugs() {
+    for (raw, host, rest) in [
+        ("192.0.2.1", "192.0.2.1", ""),
+        ("192.0.2.1 ", "192.0.2.1", ""),
+        ("<192.0.2.1>", "192.0.2.1", ""),
+        ("<192.0.2.1>.0", "192.0.2.1", ".0"),
+        ("<192.0.2.1>,1,0", "192.0.2.1", ",1,0"),
+        ("192.0.2.1,1,0", "192.0.2.1", ",1,0"),
+        ("192.0.2.1.5", "192.0.2.1", ".5"),
+        ("plc-1.example", "plc-1.example", ""),
+    ] {
+        assert_eq!(parse_device_id(raw), (host.to_string(), rest.to_string()), "{raw}");
+    }
+    assert_eq!(env_slug("Test_OPC1"), "TEST_OPC1");
+    assert_eq!(env_slug("  Café --- Süd "), "CAFE_SUD");
+    assert_eq!(stub_sub_device_id("SITE A", "PLC 1", true), "SUB_SITE_A_PLC");
+    assert_eq!(stub_sub_device_id("SITE A", "PLC 1", false), "SUB_SITE_A_PLC_1");
+    assert_eq!(stub_sub_device_id("", "", false), "SUB_SITE_DEVICE");
+}
+
+#[test]
+fn same_address_pairs_are_classified_as_the_python_heuristic_did() {
+    let c = |a: &str, b: &str, da: &str, db: &str| classify_pair(a, b, da, db);
+    assert_eq!(c("X", "Y", "int16", "float32").0, "suspect");
+    assert_eq!(c("FLOW", "flow", "int16", "int16"), ("alias", "same name".to_string()));
+    assert_eq!(c("SEWAGE_LAST_DAY", "SEWAGE_LAST_DAY_1", "int16", "int16").1, "numbered copy");
+    assert_eq!(c("RAW_MAX", "RAW_MAX1", "int16", "int16").1, "numbered copy");
+    assert_eq!(c("PUMP_3_RFB", "PUMP3_RFB", "bool", "bool").1, "same name, other punctuation");
+    assert_eq!(c("PUMP_1_CURRENT_Y", "PUMP_1_CURRENT_B", "float32", "float32").0, "suspect");
+    assert_eq!(c("LEVEL_1", "LEVEL_2", "float32", "float32").1, "same name, different index");
+    assert_eq!(c("EU_MAX", "LEVEL_1_MAX", "float32", "float32"), ("alias", "same signal (MAX)".to_string()));
+}
+
+fn project(driver: &str, channel: Value, device: Value) -> Value {
+    let mut ch =
+        json!({"common.ALLTYPES_NAME": "CH", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": driver, "devices": [device]});
+    ch.as_object_mut().unwrap().extend(channel.as_object().unwrap().clone());
+    json!({"project": {"channels": [ch]}})
+}
+
+fn tag(name: &str, addr: &str, ty: i64) -> Value {
+    json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": addr, "servermain.TAG_DATA_TYPE": ty})
+}
+
+#[test]
+fn what_each_mapped_driver_gets() {
+    // Modbus: unit id from `.n`, retries = attempts - 1, scan modes
+    let r = import_text(
+        "modbus",
+        &project(
+            "Modbus TCP/IP Ethernet",
+            json!({}),
+            json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "<192.0.2.5>.7",
+                   "servermain.DEVICE_RETRY_ATTEMPTS": 3, "servermain.DEVICE_SCAN_MODE": 2,
+                   "servermain.DEVICE_SCAN_MODE_RATE_MS": 5000, "tags": [tag("T", "400001", 4)]}),
+        ),
+    );
+    let d = &r.devices_file.channels[0].devices[0];
+    assert_eq!(
+        (d.driver.as_str(), d.host.as_str(), d.port, d.retries, d.scan_ms),
+        ("modbus_tcp", "192.0.2.5", 502, 2, 5000)
+    );
+    assert_eq!(d.params["unit_id"], 7);
+    assert!(d.tags[0].scan_ms.is_none(), "all-at-scan-rate drops the tag rates");
+    // DF1: station, COM port, unmapped transport, and a problem that says why it is skipped
+    let r = import_text(
+        "df1",
+        &project(
+            "Allen-Bradley DF1",
+            json!({"servermain.CHANNEL_SERIAL_COMMUNICATIONS_COM_ID": 112, "servermain.CHANNEL_SERIAL_COMMUNICATIONS_BAUD_RATE": 9600,
+                   "servermain.CHANNEL_SERIAL_COMMUNICATIONS_PARITY": 69}),
+            json!({"common.ALLTYPES_NAME": "SLC", "servermain.DEVICE_ID_STRING": "3", "tags": [tag("N", "N7:0", 4)]}),
+        ),
+    );
+    let d = &r.devices_file.channels[0].devices[0];
+    assert_eq!(
+        (d.driver.as_str(), d.host.as_str(), d.params["transport"].as_str()),
+        ("ab_df1", "COM112", Some("unmapped"))
+    );
+    assert_eq!(
+        (d.params["baudrate"].clone(), d.params["parity"].clone(), d.params["station"].clone()),
+        (json!(9600), json!("E"), json!(3))
+    );
+    assert!(r.problems.iter().any(|p| p.contains("serial_ports maps COM112")), "{:?}", r.problems);
+    // OPC UA: the endpoint loses its credentials, which are never copied
+    let r = import_text(
+        "opcua",
+        &project(
+            "OPC UA Client",
+            json!({"opcuaclient.CHANNEL_UA_SERVER_ENDPOINT_URL": "opc.tcp://user:secret@Host.example:4841/ua",
+                   "opcuaclient.CHANNEL_AUTHENTICATION_USERNAME": "user", "opcuaclient.CHANNEL_AUTHENTICATION_PASSWORD": "secret"}),
+            json!({"common.ALLTYPES_NAME": "U", "tags": [tag("T", "ns=2;s=x", 8)]}),
+        ),
+    );
+    let d = &r.devices_file.channels[0].devices[0];
+    assert_eq!(
+        (d.host.as_str(), d.port, d.params["endpoint"].as_str()),
+        ("host.example", 4841, Some("opc.tcp://host.example:4841/ua"))
+    );
+    assert_eq!(d.params["username_env"], "OPENCAP_OPCUA_CH_USER");
+    assert!(!serde_json::to_string(&r.devices_file).unwrap().contains("secret"));
+    assert!(r.problems.iter().any(|p| p.contains("password over security policy None")));
+}
+
+#[test]
+fn what_is_left_out_says_why() {
+    let mk = |driver: &str, dev: Value| import_text("excl", &project(driver, json!({}), dev));
+    let r = mk("Simulator", json!({"common.ALLTYPES_NAME": "S", "tags": [tag("T", "R0", 4)]}));
+    assert_eq!(r.devices_file.excluded[0].reason, "Simulator driver: no real device");
+    let r = mk(
+        "Modbus TCP/IP Ethernet",
+        json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", "servermain.DEVICE_DATA_COLLECTION": false, "tags": []}),
+    );
+    assert_eq!(r.devices_file.excluded[0].reason, "data collection disabled in KEPServer");
+    let r = mk(
+        "Modbus TCP/IP Ethernet",
+        json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "not a host!", "tags": []}),
+    );
+    assert_eq!(r.devices_file.excluded[0].reason, "no usable host in DEVICE_ID_STRING");
+    let r = mk(
+        "Modbus TCP/IP Ethernet",
+        json!({"common.ALLTYPES_NAME": "_System", "servermain.DEVICE_ID_STRING": "192.0.2.1", "tags": []}),
+    );
+    assert_eq!(r.devices_file.excluded[0].reason, "device name is reserved for system tags");
+}
+
+#[test]
+fn tags_are_mapped_with_their_problems() {
+    let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", "tags": [
+        tag("A", "400001", 2), tag("B", "400002", 10), tag("C", "", 4), tag("D", "400004", 99), tag("A", "400009", 4),
+        tag("_System", "400010", 4)],
+        "tag_groups": [{"common.ALLTYPES_NAME": "G", "tags": [tag("X", "400020", 8)]}]});
+    let r = import_text("tags", &project("Modbus TCP/IP Ethernet", json!({}), dev));
+    let tags = &r.devices_file.channels[0].devices[0].tags;
+    let names: Vec<(&str, bool)> = tags.iter().map(|t| (t.name.as_str(), t.enabled)).collect();
+    assert_eq!(
+        names,
+        [("A", true), ("B", false), ("G.X", true)],
+        "BCD is imported disabled; no address, unknown type and duplicates are skipped"
+    );
+    let text = r.problems.join("\n");
+    for needle in [
+        "Char imported as int16",
+        "BCD has no decoder yet",
+        "has no address",
+        "unsupported KEPServer data type",
+        "duplicate tag name 'A'",
+    ] {
+        assert!(text.contains(needle), "{needle}\n{text}");
+    }
+}
+
+#[test]
+fn the_csv_orders_suspect_groups_of_included_devices_first_and_quotes_cells() {
+    let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", "tags": [
+        tag("A_1", "400001", 4), tag("A_2, \"x\"", "400001", 4), tag("P_Y", "400002", 8), tag("P_B", "400002", 8)]});
+    let r = import_text("csv", &project("Modbus TCP/IP Ethernet", json!({}), dev));
+    let text = same_address_csv_text(&r.same_address);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "channel,device,address,tags,dtypes,n_tags,n_pairs,classification,reason,status");
+    assert!(lines[1].contains("suspect"), "{text}");
+    assert!(text.contains("\"A_1 | A_2, \"\"x\"\"\""), "{text}");
+}
+
+#[test]
+fn a_file_that_is_not_an_export_is_refused() {
+    let d = tmp("bad");
+    for (name, body) in [("a.json", "[]"), ("b.json", "{\"project\": {}}"), ("c.json", "not json")] {
+        std::fs::write(d.join(name), body).unwrap();
+        assert!(import_kep(&d.join(name), &defaults()).is_err(), "{name}");
+    }
+    assert!(import_kep(&d.join("missing.json"), &defaults()).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}

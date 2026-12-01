@@ -210,6 +210,14 @@ impl WriteFrame {
         }
     }
 
+    /// A frame that no check approved, for the **tests** of a driver's `Writer` (they cannot run the pipeline
+    /// without a device). Production code never calls it: `the_writer_capability_exists_only_in_the_writes_module`
+    /// fails the build if a `src/` directory does.
+    #[doc(hidden)]
+    pub fn unchecked_for_tests(device: &Device, tag: &crate::config::Tag, raw: Value) -> Self {
+        Self::new(device, tag, raw)
+    }
+
     pub fn device(&self) -> &str {
         &self.device
     }
@@ -250,6 +258,12 @@ pub enum WriteOutcome {
 /// A driver exposes it through `Driver::as_writer` in a build with the `writes` feature.
 #[async_trait]
 pub trait Writer: Send {
+    /// A reason this driver cannot write `tag` (its address is a bit in a word, an array, a read-only area ...), or
+    /// `None`. Pure: nothing is sent. The pipeline asks before it validates a value.
+    fn refusal(&self, _tag: &crate::config::Tag) -> Option<String> {
+        None
+    }
+
     /// One attempt, never retried. The frame carries the address of a tag the pipeline approved; anything else is
     /// refused before the socket.
     async fn write(&mut self, frame: &WriteFrame) -> WriteOutcome;
@@ -269,8 +283,9 @@ pub trait WriteHost: Send + Sync + 'static {
     fn config_revision(&self) -> String;
     /// The identity the device reports now over its open connection; `None` = not connected.
     async fn identity(&self, device: &str) -> Option<Map<String, Json>>;
-    /// A reason the driver cannot write this tag's address, or `None` (a bit inside a word, ...).
-    fn address_refusal(&self, _device: &Device, _tag: &crate::config::Tag) -> Option<String> {
+    /// A reason the driver cannot write this tag's address (`BitInWord`: a bit inside a word, an array, a read-only
+    /// area; `NoWriter`: the driver has no write capability), or `None`.
+    fn address_refusal(&self, _device: &Device, _tag: &crate::config::Tag) -> Option<Refusal> {
         None
     }
     /// Send one approved frame through the device's channel (the wire lock) and its driver's [`Writer`].
