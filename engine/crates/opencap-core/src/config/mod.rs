@@ -5,6 +5,7 @@ pub mod grants;
 pub mod loader;
 pub mod models;
 pub mod reader;
+pub mod serial_ports;
 pub mod writer;
 pub mod writes;
 

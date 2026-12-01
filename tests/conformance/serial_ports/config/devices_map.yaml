@@ -1,0 +1,4 @@
+defaults: {}
+devices:
+  LC_DF1/Device1: {sub_device_id: DF1_1}
+  RTU/R1: {sub_device_id: RTU_1}
