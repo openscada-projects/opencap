@@ -307,6 +307,174 @@
     return function () { clearInterval(id); };
   }
 
+
+  // ---------------------------------------------------------------- output streams (RFC 0006): the page's model and summaries
+  var SCRIPT_TEMPLATE = "/** @type {typeof import(\"opencap-script\").default} */\nexport default function shape(frame, ctx) {\n  const out = {};\n  for (const s of frame.samples) out[s.path] = s.value;\n  return { payload: out, key: frame.stream };\n}\n";
+  var STREAM_ID = /^[a-z0-9][a-z0-9-]*$/;
+  function lines(text) { return String(text || "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean); }
+  function period(ms) { return ms % 1000 === 0 ? (ms / 1000) + " s" : ms + " ms"; }
+  function triggerSummary(t) {
+    if (!t) return "";
+    if (t.kind === "on_change") return tr("streams.sum_on_change", { per: t.per === "stream" ? tr("streams.per_stream") : tr("streams.per_tag") });
+    if (t.kind === "interval") return tr("streams.sum_interval", { every: period(t.every_ms) });
+    if (t.kind === "quality_change") return tr("streams.sum_quality", { to: tr("streams.quality_to_" + (t.to || "any")) });
+    if (t.kind === "event") return tr("streams.sum_event", { n: (t.events || []).length });
+    if (t.kind === "batch") return tr("streams.sum_batch", { flush: tr("streams.flush_" + (t.flush || "window")) });
+    if (t.kind === "any_of") return tr("streams.sum_any_of", { n: (t.triggers || []).length });
+    return String(t.kind);
+  }
+  function shapeSummary(s) {
+    if (!s) return "";
+    if (s.kind === "template") return tr("streams.shape_template");
+    if (s.kind === "jq") return tr("streams.shape_jq");
+    if (s.kind === "script") return s.file ? tr("streams.shape_script_file", { file: s.file }) : tr("streams.shape_script");
+    if (s.kind === "preset") return tr("streams.shape_preset", { name: s.name });
+    return String(s.kind);
+  }
+  function sinkSummary(k) { return k && k.type === "mqtt" ? k.connection + " · " + k.topic : ""; }
+
+  function blankStream() {
+    return {
+      id: "", name: "", enabled: true,
+      include: "", exclude: "", quality: "any", system: false,
+      tkind: "on_change", per: "tag", db_kind: "none", db_val: "", heartbeat: "", every: "1000", align: "none", offset: "0", to: "any",
+      ev_status: true, ev_values: false, flush: "window", max_samples: "", window: "",
+      skind: "script", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
+      connection: "", topic: "", qos: "1", retain: false,
+      durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: ""
+    };
+  }
+  // a stored stream as form fields; what the form cannot edit (any_of triggers, presets, script files) is kept as it is
+  function streamToForm(s) {
+    var f = blankStream(), sel = s.select || {}, t = s.trigger || {}, sh = s.shape || {}, k = s.sink || {}, d = s.delivery || {};
+    f.id = s.id; f.name = s.name || ""; f.enabled = s.enabled !== false;
+    f.include = (sel.include || []).join("\n"); f.exclude = (sel.exclude || []).join("\n"); f.quality = sel.quality || "any"; f.system = !!sel.system;
+    f.tkind = t.kind || "on_change";
+    f.per = t.per || "tag";
+    if (t.deadband && t.deadband.absolute !== undefined) { f.db_kind = "absolute"; f.db_val = String(t.deadband.absolute); }
+    else if (t.deadband && t.deadband.percent !== undefined) { f.db_kind = "percent"; f.db_val = String(t.deadband.percent); }
+    if (t.heartbeat_ms) f.heartbeat = String(t.heartbeat_ms);
+    if (t.every_ms) f.every = String(t.every_ms);
+    f.align = t.align || "none"; f.offset = String(t.offset_ms || 0); f.to = t.to || "any";
+    f.ev_status = (t.events || []).indexOf("device_status_changed") !== -1; f.ev_values = !!t.include_values;
+    f.flush = t.flush || "window"; f.max_samples = t.max_samples ? String(t.max_samples) : ""; f.window = t.window_ms ? String(t.window_ms) : "";
+    f.skind = sh.kind === "script" && sh.file ? "script_file" : (sh.kind || "script");
+    f.template = sh.template || ""; f.ctype = sh.content_type || "json"; f.program = sh.program || "";
+    f.source = sh.kind === "script" && sh.source ? sh.source : SCRIPT_TEMPLATE; f.persist = !!sh.persist;
+    f.connection = k.connection || ""; f.topic = k.topic || ""; f.qos = String(k.qos === undefined ? 1 : k.qos); f.retain = !!k.retain;
+    f.durable = d.durable !== false; f.max_mb = d.max_bytes ? String(Math.round(d.max_bytes / 1048576)) : "256"; f.drop = d.drop || "oldest";
+    f.retry_initial = String((d.retry && d.retry.initial_ms) || 500); f.retry_max = String((d.retry && d.retry.max_ms) || 30000);
+    f.rate = d.rate_limit && d.rate_limit.messages_per_s ? String(d.rate_limit.messages_per_s) : "";
+    return f;
+  }
+  // a number from a text field: undefined (and an error under `key`) when it is not one in range
+  function numberField(text, key, errs, o) {
+    var t = String(text === undefined || text === null ? "" : text).trim();
+    if (t === "") { if (o.optional) return null; errs[key] = tr("streams.need_number"); return undefined; }
+    var n = Number(t);
+    if (!isFinite(n)) { errs[key] = tr("streams.need_number"); return undefined; }
+    if (o.int && Math.floor(n) !== n) { errs[key] = tr("streams.need_integer"); return undefined; }
+    if (o.min !== undefined && n < o.min) { errs[key] = tr("streams.at_least", { n: o.min }); return undefined; }
+    if (o.max !== undefined && n > o.max) { errs[key] = tr("streams.at_most", { n: o.max }); return undefined; }
+    return n;
+  }
+  // the form as a stream (JSON), or null with the errors by field
+  function formToStream(f, keep, errs) {
+    var s = { id: f.id.trim(), enabled: !!f.enabled };
+    if (!s.id) errs.id = tr("streams.need_id");
+    else if (s.id.length > 40 || !STREAM_ID.test(s.id)) errs.id = tr("streams.bad_id");
+    if (f.name.trim()) s.name = f.name.trim();
+    s.select = { include: lines(f.include), exclude: lines(f.exclude), quality: f.quality, system: !!f.system };
+    if (!s.select.include.length && !f.system) errs["select.include"] = tr("streams.need_select");
+    var t;
+    if (keep.trigger) t = keep.trigger;
+    else if (f.tkind === "on_change") {
+      t = { kind: "on_change", per: f.per };
+      if (f.db_kind !== "none") {
+        var dv = numberField(f.db_val, "trigger.deadband", errs, { min: 0, max: f.db_kind === "percent" ? 100 : undefined });
+        if (dv !== undefined) t.deadband = f.db_kind === "percent" ? { percent: dv } : { absolute: dv };
+      }
+      var hb = numberField(f.heartbeat, "trigger.heartbeat_ms", errs, { optional: true, int: true, min: 50, max: 604800000 });
+      if (hb) t.heartbeat_ms = hb;
+    } else if (f.tkind === "interval") {
+      t = { kind: "interval", align: f.align };
+      var ev = numberField(f.every, "trigger.every_ms", errs, { int: true, min: 50, max: 604800000 });
+      if (ev !== undefined) t.every_ms = ev;
+      var of = numberField(f.offset, "trigger.offset_ms", errs, { int: true, min: 0 });
+      if (of !== undefined) t.offset_ms = of;
+    } else if (f.tkind === "quality_change") t = { kind: "quality_change", to: f.to };
+    else if (f.tkind === "event") {
+      t = { kind: "event", events: f.ev_status ? ["device_status_changed"] : [], include_values: !!f.ev_values };
+      if (!t.events.length) errs["trigger.events"] = tr("streams.need_event");
+    } else {
+      t = { kind: "batch", flush: f.flush };
+      var w = numberField(f.window, "trigger.window_ms", errs, { optional: true, int: true, min: 50, max: 604800000 });
+      if (w) t.window_ms = w;
+      var ms = numberField(f.max_samples, "trigger.max_samples", errs, { optional: true, int: true, min: 1, max: 100000 });
+      if (ms) t.max_samples = ms;
+      if (f.flush === "window" && !t.window_ms) errs["trigger.window_ms"] = tr("streams.need_window");
+      if (f.flush === "count" && !t.max_samples) errs["trigger.max_samples"] = tr("streams.need_count");
+    }
+    s.trigger = t;
+    var sh;
+    if (keep.shape) sh = keep.shape;
+    else if (f.skind === "template") { sh = { kind: "template", template: f.template, content_type: f.ctype }; if (!f.template.trim()) errs["shape.template"] = tr("streams.need_template"); }
+    else if (f.skind === "jq") { sh = { kind: "jq", program: f.program }; if (!f.program.trim()) errs["shape.program"] = tr("streams.need_program"); }
+    else { sh = { kind: "script", source: f.source, persist: !!f.persist }; if (!f.source.trim()) errs["shape.source"] = tr("streams.need_script"); }
+    s.shape = sh;
+    s.sink = { type: "mqtt", connection: f.connection.trim(), topic: f.topic.trim(), qos: parseInt(f.qos, 10), retain: !!f.retain };
+    if (!s.sink.connection) errs["sink.connection"] = tr("streams.need_connection");
+    else if (!STREAM_ID.test(s.sink.connection)) errs["sink.connection"] = tr("streams.bad_id");
+    if (!s.sink.topic) errs["sink.topic"] = tr("streams.need_topic");
+    else if (/[+#]/.test(s.sink.topic)) errs["sink.topic"] = tr("streams.topic_wildcards");
+    var d = { durable: !!f.durable, drop: f.drop, retry: {} };
+    var mb = numberField(f.max_mb, "delivery.max_bytes", errs, { int: true, min: 1, max: 1048576 });
+    if (mb !== undefined) d.max_bytes = mb * 1048576;
+    var ri = numberField(f.retry_initial, "delivery.retry", errs, { int: true, min: 10, max: 3600000 });
+    var rm = numberField(f.retry_max, "delivery.retry", errs, { int: true, min: 10, max: 86400000 });
+    if (ri !== undefined) d.retry.initial_ms = ri;
+    if (rm !== undefined) d.retry.max_ms = rm;
+    var rl = numberField(f.rate, "delivery.rate_limit", errs, { optional: true, min: 0.001, max: 100000 });
+    if (rl) d.rate_limit = { messages_per_s: rl };
+    s.delivery = d;
+    return Object.keys(errs).length ? null : s;
+  }
+  // the server's field errors ({loc, msg}) as {field: message} by the form's own keys; the rest as general text
+  function streamErrors(e) {
+    var fields = {}, general = [];
+    if (e instanceof ApiError && e.data && Array.isArray(e.data.detail)) {
+      e.data.detail.forEach(function (x) {
+        var loc = (x.loc || []).map(String);
+        if (loc[0] === "body") loc.shift();
+        var key = loc.length === 0 ? "" : (["id", "name", "enabled"].indexOf(loc[0]) !== -1 ? loc[0] : loc.slice(0, 2).join("."));
+        var rest = loc.slice(key.split(".").length);
+        var msg = (rest.length ? rest.join(".") + ": " : "") + (x.msg || "");
+        if (key && !fields[key]) fields[key] = msg; else general.push((key ? key + ": " : "") + msg);
+      });
+    } else general.push(e && e.message ? e.message : String(e));
+    return { fields: fields, general: general };
+  }
+  // the editor document, in an iframe made here (the CSP build of Alpine does not evaluate expressions on an iframe)
+  function makeEditorFrame(hostId) {
+    var host = document.getElementById(hostId);
+    if (!host || document.getElementById("script-frame")) return;
+    var f = document.createElement("iframe");
+    f.id = "script-frame"; f.className = "script-frame"; f.src = "editor.html"; f.title = tr("script.frame_title");
+    f.setAttribute("referrerpolicy", "same-origin");
+    host.appendChild(f);
+  }
+  // a message from the editor document of this page (same origin, this frame), or null
+  function fromEditor(ev) {
+    var f = document.getElementById("script-frame");
+    if (ev.origin !== location.origin || !f || ev.source !== f.contentWindow || !ev.data || typeof ev.data.type !== "string") return null;
+    return ev.data;
+  }
+  function toEditor(msg) { var f = document.getElementById("script-frame"); if (f && f.contentWindow) f.contentWindow.postMessage(msg, location.origin); }
+  function darkNow() {
+    var t = document.documentElement.getAttribute("data-theme");
+    return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+
   document.addEventListener("alpine:init", function () {
     Alpine.store("i18n", Object.assign({}, I18N));
     Alpine.directive("rich", function (el, dir, utils) {
@@ -2682,42 +2850,153 @@
     // ------------------------------------------------------------ check
     // ---- the script editor (D-200): the page around the editor document. Step 1 is a scratch editor: nothing is stored yet.
     Alpine.data("scriptView", function () {
-      var TEMPLATE = "/** @type {typeof import(\"opencap-script\").default} */\nexport default function shape(frame, ctx) {\n  const out = {};\n  for (const s of frame.samples) out[s.path] = s.value;\n  return { payload: out, key: frame.stream };\n}\n";
       return Object.assign({}, helpers, {
-        frameSrc: "editor.html", ready: false, problems: [], source: TEMPLATE, status: "", _onMessage: null,
+        ready: false, problems: [], source: SCRIPT_TEMPLATE, status: "", _onMessage: null,
         init: function () {
           var self = this;
           this._onMessage = function (ev) {
-            var f = document.getElementById("script-frame");
-            // only the editor document of this origin, in this page's frame
-            if (ev.origin !== location.origin || !f || ev.source !== f.contentWindow || !ev.data || typeof ev.data.type !== "string") return;
-            var d = ev.data;
-            if (d.type === "ready") { self.ready = true; self.post({ type: "open", source: self.source, dark: self.dark() }); }
+            var d = fromEditor(ev);
+            if (!d) return;
+            if (d.type === "ready") { self.ready = true; toEditor({ type: "open", source: self.source, dark: darkNow() }); }
             else if (d.type === "change") self.source = d.source;
             else if (d.type === "save") { self.source = d.source; self.status = tr("script.saved_note"); }
             else if (d.type === "problems") self.problems = d.list || [];
           };
           window.addEventListener("message", this._onMessage);
-          // the frame is made here, not bound in the page: the CSP build of Alpine does not evaluate expressions on an iframe
-          setTimeout(function () {
-            var host = document.getElementById("script-host");
-            if (!host || document.getElementById("script-frame")) return;
-            var f = document.createElement("iframe");
-            f.id = "script-frame"; f.className = "script-frame"; f.src = self.frameSrc; f.title = tr("script.frame_title");
-            f.setAttribute("referrerpolicy", "same-origin");
-            host.appendChild(f);
-          }, 0);
+          setTimeout(function () { makeEditorFrame("script-host"); }, 0);
         },
         destroy: function () { if (this._onMessage) window.removeEventListener("message", this._onMessage); },
-        dark: function () {
-          var t = document.documentElement.getAttribute("data-theme");
-          return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-        },
-        post: function (msg) { var f = document.getElementById("script-frame"); if (f && f.contentWindow) f.contentWindow.postMessage(msg, location.origin); },
-        format: function () { this.status = ""; this.post({ type: "format" }); },
-        reset: function () { this.status = ""; this.source = TEMPLATE; this.post({ type: "open", source: TEMPLATE, dark: this.dark() }); },
+        format: function () { this.status = ""; toEditor({ type: "format" }); },
+        reset: function () { this.status = ""; this.source = SCRIPT_TEMPLATE; toEditor({ type: "open", source: SCRIPT_TEMPLATE, dark: darkNow() }); },
         problemsTitle: function () { return this.problems.length ? tr("script.problems_n", { n: this.problems.length }) : tr("script.problems_none"); },
         problemText: function (p) { return tr("script.problem_line", { line: p.line, column: p.column, message: p.message }); }
+      });
+    });
+
+    // ---- the Streams page (RFC 0006): the list, and one form per stream. The write permission is the admin role: the
+    // stream routes have their own rule (they are not the v1 file writers that `config_writable` describes).
+    Alpine.data("streamsView", function () {
+      return Object.assign({}, helpers, {
+        list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false,
+        init: function () { this.load(); },
+        mayEdit: function () { return Alpine.store("app").role === "admin"; },
+        load: function (keepError) {
+          var self = this;
+          call("GET", "/api/v1/streams").then(function (r) { self.list = r.streams || []; self.revision = r.revision || ""; self.loaded = true; if (!keepError) self.error = ""; })
+            .catch(function (e) { self.loaded = true; self.error = e.status === 404 ? tr("streams.not_available") : e.message; });
+        },
+        rows: function () { return this.list.slice().sort(function (x, y) { return x.id < y.id ? -1 : 1; }); },
+        none: function () { return this.loaded && !this.error && !this.list.length; },
+        title: function (s) { return s.name || s.id; },
+        stateText: function (s) { return tr(s.enabled === false ? "streams.state_disabled" : "streams.state_enabled"); },
+        triggerText: function (s) { return triggerSummary(s.trigger); },
+        shapeText: function (s) { return shapeSummary(s.shape); },
+        sinkText: function (s) { return sinkSummary(s.sink); },
+        editHref: function (s) { return href("stream", s.id); },
+        toggleText: function (s) { return tr(s.enabled === false ? "streams.enable" : "streams.disable"); },
+        toggle: function (s) {
+          var self = this, body = JSON.parse(JSON.stringify(s));
+          body.enabled = s.enabled === false;
+          this.busy = true; this.error = "";
+          call("PUT", "/api/v1/streams/" + enc(s.id), { body: body, rev: this.revision }).then(function () { self.busy = false; changed(); self.load(); })
+            .catch(function (e) { self.busy = false; self.error = e.status === 412 || e.status === 428 ? tr("streams.stale") : streamErrors(e).general.join(" "); if (e.status === 412 || e.status === 428) self.load(true); });
+        },
+        ask: function (s) { this.askDelete = s.id; },
+        cancelAsk: function () { this.askDelete = ""; },
+        askText: function () { return tr("streams.confirm_delete", { id: this.askDelete }); },
+        remove: function () {
+          var self = this, id = this.askDelete;
+          this.busy = true; this.error = "";
+          call("DELETE", "/api/v1/streams/" + enc(id), { rev: this.revision }).then(function () {
+            self.busy = false; self.askDelete = ""; changed(); shellFlash(tr("streams.deleted", { id: id }), "ok"); self.load();
+          }).catch(function (e) {
+            self.busy = false; self.askDelete = "";
+            self.error = e.status === 412 || e.status === 428 ? tr("streams.stale") : streamErrors(e).general.join(" ");
+            if (e.status === 412 || e.status === 428) self.load(true);
+          });
+        }
+      });
+    });
+
+    Alpine.data("streamEditView", function () {
+      return Object.assign({}, helpers, {
+        isNew: false, id: "", form: blankStream(), keep: {}, connections: null, revision: "", loaded: false, loadError: "",
+        tab: "script", errors: {}, general: [], busy: false, problems: [], frameReady: false, _onMessage: null,
+        init: function () {
+          var self = this, r = Alpine.store("app").route;
+          this.isNew = r.name === "streamnew";
+          this.id = this.isNew ? "" : r.arg;
+          this._onMessage = function (ev) {
+            var d = fromEditor(ev);
+            if (!d) return;
+            if (d.type === "ready") { self.frameReady = true; toEditor({ type: "open", source: self.form.source, dark: darkNow() }); }
+            else if (d.type === "change" || d.type === "save") self.form.source = d.source;
+            else if (d.type === "problems") self.problems = d.list || [];
+          };
+          window.addEventListener("message", this._onMessage);
+          call("GET", "/api/v1/connections").then(function (c) { self.connections = (c.connections || []).map(function (x) { return x.name; }); }).catch(function () { self.connections = null; });
+          call("GET", "/api/v1/streams").then(function (res) {
+            self.revision = res.revision || "";
+            if (!self.isNew) {
+              var found = (res.streams || []).filter(function (s) { return s.id === self.id; })[0];
+              if (!found) { self.loadError = tr("streams.not_found", { id: self.id }); self.loaded = true; return; }
+              self.form = streamToForm(found);
+              self.keep = {};
+              if (found.trigger && found.trigger.kind === "any_of") self.keep.trigger = found.trigger;
+              if (found.shape && (found.shape.kind === "preset" || found.shape.file)) self.keep.shape = found.shape;
+              self.tab = found.shape && found.shape.kind === "jq" ? "jq" : found.shape && found.shape.kind === "template" ? "template" : "script";
+            }
+            self.loaded = true;
+            if (self.tab === "script") self.showFrame();
+          }).catch(function (e) { self.loaded = true; self.loadError = e.status === 404 ? tr("streams.not_available") : e.message; });
+        },
+        destroy: function () { if (this._onMessage) window.removeEventListener("message", this._onMessage); },
+        mayEdit: function () { return Alpine.store("app").role === "admin"; },
+        err: function (k) { return this.errors[k] || ""; },
+        has: function (l) { return l.length > 0; },
+        heading: function () { return this.isNew ? tr("streams.new_title") : tr("streams.edit_title", { id: this.id }); },
+        showFrame: function () { setTimeout(function () { makeEditorFrame("stream-script-host"); }, 0); },
+        pickTab: function (name) {
+          if (this.keep.shape) return;
+          this.tab = name; this.form.skind = name;
+          if (name === "script") this.showFrame();
+        },
+        tabClass: function (name) { return this.tab === name ? "tab on" : "tab"; },
+        tabSelected: function (name) { return this.tab === name ? "true" : "false"; },
+        isTab: function (name) { return this.tab === name && !this.keep.shape; },
+        trig: function (kind) { return this.form.tkind === kind && !this.keep.trigger; },
+        keptTrigger: function () { return !!this.keep.trigger; },
+        keptShape: function () { return !!this.keep.shape; },
+        keptTriggerText: function () { return tr("streams.kept_trigger", { text: triggerSummary(this.keep.trigger) }); },
+        keptShapeText: function () { return tr("streams.kept_shape", { text: shapeSummary(this.keep.shape) }); },
+        deadbandOn: function () { return this.form.db_kind !== "none"; },
+        windowFlush: function () { return this.form.flush === "window"; },
+        countFlush: function () { return this.form.flush === "count"; },
+        hasConnections: function () { return this.connections !== null; },
+        noConnections: function () { return this.connections !== null && !this.connections.length; },
+        problemsTitle: function () { return this.problems.length ? tr("script.problems_n", { n: this.problems.length }) : tr("script.problems_none"); },
+        problemText: function (p) { return tr("script.problem_line", { line: p.line, column: p.column, message: p.message }); },
+        save: function () {
+          var self = this, errs = {};
+          if (!this.mayEdit() || this.busy) return;
+          this.general = []; this.errors = {};
+          var body = formToStream(this.form, this.keep, errs);
+          if (!body) { this.errors = errs; this.general = [tr("streams.fix_fields")]; return; }
+          this.busy = true;
+          var req = this.isNew ? call("POST", "/api/v1/streams", { body: body, rev: this.revision })
+                               : call("PUT", "/api/v1/streams/" + enc(this.id), { body: body, rev: this.revision });
+          req.then(function () {
+            self.busy = false; changed();
+            shellFlash(tr(self.isNew ? "streams.created" : "streams.saved", { id: body.id }), "ok");
+            go("streams");
+          }).catch(function (e) {
+            self.busy = false;
+            if (e.status === 412 || e.status === 428) { self.general = [tr("streams.stale")]; return; }
+            if (e.status === 403) { self.general = [tr("streams.forbidden")]; return; }
+            var sp = streamErrors(e);
+            self.errors = sp.fields; self.general = sp.general.length || Object.keys(sp.fields).length ? sp.general : [e.message];
+          });
+        }
       });
     });
 

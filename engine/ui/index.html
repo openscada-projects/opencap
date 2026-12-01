@@ -16,6 +16,7 @@
     <a href="#/tree" :aria-current="active('tree') ? 'page' : null" x-text="t('common.project')"></a>
     <a href="#/dashboard" :aria-current="active('dashboard device') ? 'page' : null" x-text="t('common.dashboard')"></a>
     <a href="#/quick" :aria-current="active('quick') ? 'page' : null" x-text="t('common.quick_client')"></a>
+    <a href="#/streams" :aria-current="active('streams stream streamnew script') ? 'page' : null" x-text="t('streams.nav')"></a>
     <a href="#/config" :aria-current="active('config channel edit check') ? 'page' : null" x-text="t('common.config')"></a>
     <a href="#/import" :aria-current="active('import') ? 'page' : null" x-text="t('common.import')"></a>
     <a href="#/audit" :aria-current="active('audit') ? 'page' : null" x-text="t('shell.audit')"></a>
@@ -918,6 +919,146 @@
       <template x-if="has(report.warnings)"><div><h2 x-text="t('common.warnings')"></h2><ul class="warnings"><template x-for="(w, i) in report.warnings" :key="i"><li x-text="w"></li></template></ul></div></template>
     </div>
   </template>
+</section>
+</template>
+
+<!-- ============================================================ streams (RFC 0006): list -->
+<template x-if="view('streams')">
+<section x-data="streamsView" id="view-streams">
+  <div class="toolbar">
+    <h1 x-text="t('streams.title')"></h1>
+    <div class="actions"><a class="button primary" id="streams-new" x-show="mayEdit()" href="#/streamnew" x-text="t('streams.new')"></a></div>
+  </div>
+  <p class="muted" x-rich="rich('streams.intro')"></p>
+  <p class="error" role="alert" id="streams-error" x-show="error" x-text="error"></p>
+  <p class="muted" id="streams-empty" x-show="none()" x-text="t('streams.empty')"></p>
+  <div class="error-box" id="streams-confirm" x-show="askDelete">
+    <p x-text="askText()"></p>
+    <div class="buttons"><button type="button" class="danger" id="streams-confirm-yes" :disabled="busy" @click="remove()" x-text="t('streams.delete')"></button> <button type="button" @click="cancelAsk()" x-text="t('ws.cancel')"></button></div>
+  </div>
+  <table class="grid" id="streams-table" x-show="rows().length">
+    <thead><tr>
+      <th x-text="t('streams.col_stream')"></th><th x-text="t('streams.col_state')"></th><th x-text="t('streams.col_trigger')"></th>
+      <th x-text="t('streams.col_shape')"></th><th x-text="t('streams.col_sink')"></th><th></th>
+    </tr></thead>
+    <tbody>
+      <template x-for="s in rows()" :key="s.id">
+        <tr :data-id="s.id">
+          <td><a :href="editHref(s)" x-text="s.id"></a><div class="muted small" x-show="s.name" x-text="s.name"></div></td>
+          <td x-text="stateText(s)"></td>
+          <td x-text="triggerText(s)"></td>
+          <td x-text="shapeText(s)"></td>
+          <td><code x-text="sinkText(s)"></code></td>
+          <td class="actions">
+            <a class="button" :href="editHref(s)" x-text="t('streams.edit')"></a>
+            <button type="button" class="stream-toggle" x-show="mayEdit()" :disabled="busy" @click="toggle(s)" x-text="toggleText(s)"></button>
+            <button type="button" class="danger stream-delete" x-show="mayEdit()" :disabled="busy" @click="ask(s)" x-text="t('streams.delete')"></button>
+          </td>
+        </tr>
+      </template>
+    </tbody>
+  </table>
+</section>
+</template>
+
+<!-- ============================================================ streams: one stream -->
+<template x-if="active('stream streamnew')">
+<section x-data="streamEditView" id="view-stream">
+  <p class="crumbs"><a href="#/streams" x-text="t('streams.title')"></a> ›</p>
+  <div class="toolbar"><h1 x-text="heading()"></h1></div>
+  <p class="error" role="alert" x-show="loadError" x-text="loadError"></p>
+  <p class="muted small" x-show="loaded && !mayEdit()" x-text="t('streams.admin_only')"></p>
+  <form id="stream-form" class="grid-form" x-show="loaded && !loadError" @submit.prevent="save()">
+    <fieldset :disabled="!mayEdit()">
+      <div class="error-box" id="stream-errors" x-show="has(general)"><strong x-text="t('common.not_saved')"></strong><ul><template x-for="(g, i) in general" :key="i"><li x-text="g"></li></template></ul></div>
+
+      <h3 x-text="t('streams.sec_general')"></h3>
+      <label><span x-text="t('streams.id')"></span> <input name="id" x-model="form.id" :readonly="!isNew" autocomplete="off" spellcheck="false"><span class="field-error" x-show="err('id')" x-text="err('id')"></span></label>
+      <label><span x-text="t('common.name')"></span> <input name="name" x-model="form.name" autocomplete="off"><span class="field-error" x-show="err('name')" x-text="err('name')"></span></label>
+      <div class="field"><label class="check"><input type="checkbox" name="enabled" x-model="form.enabled"> <span x-text="t('common.enabled')"></span></label></div>
+
+      <h3 x-text="t('streams.sec_select')"></h3>
+      <label class="wide"><span x-text="t('streams.include')"></span>
+        <textarea name="include" rows="3" spellcheck="false" x-model="form.include" :placeholder="t('streams.include_hint')"></textarea><span class="field-error" x-show="err('select.include')" x-text="err('select.include')"></span></label>
+      <label class="wide"><span x-text="t('streams.exclude')"></span>
+        <textarea name="exclude" rows="2" spellcheck="false" x-model="form.exclude"></textarea><span class="field-error" x-show="err('select.exclude')" x-text="err('select.exclude')"></span></label>
+      <label><span x-text="t('streams.quality')"></span>
+        <select name="quality" x-model="form.quality"><option value="any" x-text="t('streams.quality_any')"></option><option value="not_bad" x-text="t('streams.quality_not_bad')"></option><option value="good" x-text="t('streams.quality_good')"></option></select></label>
+      <div class="field"><label class="check"><input type="checkbox" name="system" x-model="form.system"> <span x-text="t('streams.system')"></span></label></div>
+
+      <h3 x-text="t('streams.sec_trigger')"></h3>
+      <p class="muted small wide" id="stream-kept-trigger" x-show="keptTrigger()" x-text="keptTriggerText()"></p>
+      <label x-show="!keptTrigger()"><span x-text="t('streams.trigger')"></span>
+        <select name="tkind" x-model="form.tkind"><option value="on_change" x-text="t('streams.kind_on_change')"></option><option value="interval" x-text="t('streams.kind_interval')"></option><option value="quality_change" x-text="t('streams.kind_quality')"></option><option value="event" x-text="t('streams.kind_event')"></option><option value="batch" x-text="t('streams.kind_batch')"></option></select></label>
+      <template x-if="trig('on_change')"><div class="grid-form wide">
+        <label><span x-text="t('streams.per')"></span><select name="per" x-model="form.per"><option value="tag" x-text="t('streams.per_tag')"></option><option value="stream" x-text="t('streams.per_stream')"></option></select></label>
+        <label><span x-text="t('streams.deadband')"></span><select name="db_kind" x-model="form.db_kind"><option value="none" x-text="t('streams.deadband_none')"></option><option value="absolute" x-text="t('streams.deadband_absolute')"></option><option value="percent" x-text="t('streams.deadband_percent')"></option></select></label>
+        <label x-show="deadbandOn()"><span x-text="t('streams.deadband_value')"></span><input name="db_val" x-model="form.db_val" inputmode="decimal"><span class="field-error" x-show="err('trigger.deadband')" x-text="err('trigger.deadband')"></span></label>
+        <label><span x-text="t('streams.heartbeat_ms')"></span><input name="heartbeat" x-model="form.heartbeat" inputmode="numeric" :placeholder="t('streams.none_placeholder')"><span class="field-error" x-show="err('trigger.heartbeat_ms')" x-text="err('trigger.heartbeat_ms')"></span></label>
+      </div></template>
+      <template x-if="trig('interval')"><div class="grid-form wide">
+        <label><span x-text="t('streams.every_ms')"></span><input name="every" x-model="form.every" inputmode="numeric"><span class="field-error" x-show="err('trigger.every_ms')" x-text="err('trigger.every_ms')"></span></label>
+        <label><span x-text="t('streams.align')"></span><select name="align" x-model="form.align"><option value="none" x-text="t('streams.align_none')"></option><option value="wall_clock" x-text="t('streams.align_wall')"></option></select></label>
+        <label><span x-text="t('streams.offset_ms')"></span><input name="offset" x-model="form.offset" inputmode="numeric"><span class="field-error" x-show="err('trigger.offset_ms')" x-text="err('trigger.offset_ms')"></span></label>
+      </div></template>
+      <template x-if="trig('quality_change')"><div class="grid-form wide">
+        <label><span x-text="t('streams.quality_to')"></span><select name="to" x-model="form.to"><option value="any" x-text="t('streams.quality_to_any')"></option><option value="bad" x-text="t('streams.quality_to_bad')"></option><option value="good" x-text="t('streams.quality_to_good')"></option></select></label>
+      </div></template>
+      <template x-if="trig('event')"><div class="grid-form wide">
+        <div class="field"><label class="check"><input type="checkbox" name="ev_status" x-model="form.ev_status"> <span x-text="t('streams.event_status')"></span></label><span class="field-error" x-show="err('trigger.events')" x-text="err('trigger.events')"></span></div>
+        <div class="field"><label class="check"><input type="checkbox" name="ev_values" x-model="form.ev_values"> <span x-text="t('streams.event_values')"></span></label></div>
+      </div></template>
+      <template x-if="trig('batch')"><div class="grid-form wide">
+        <label><span x-text="t('streams.flush')"></span><select name="flush" x-model="form.flush"><option value="window" x-text="t('streams.flush_window')"></option><option value="count" x-text="t('streams.flush_count')"></option><option value="first" x-text="t('streams.flush_first')"></option></select></label>
+        <label><span x-text="t('streams.window_ms')"></span><input name="window" x-model="form.window" inputmode="numeric"><span class="field-error" x-show="err('trigger.window_ms')" x-text="err('trigger.window_ms')"></span></label>
+        <label><span x-text="t('streams.max_samples')"></span><input name="max_samples" x-model="form.max_samples" inputmode="numeric"><span class="field-error" x-show="err('trigger.max_samples')" x-text="err('trigger.max_samples')"></span></label>
+      </div></template>
+
+      <h3 x-text="t('streams.sec_shape')"></h3>
+      <p class="muted small wide" id="stream-kept-shape" x-show="keptShape()" x-text="keptShapeText()"></p>
+      <div class="ws-tabs wide" role="tablist" x-show="!keptShape()">
+        <button type="button" role="tab" id="tab-template" :class="tabClass('template')" :aria-selected="tabSelected('template')" @click="pickTab('template')" x-text="t('streams.tab_template')"></button>
+        <button type="button" role="tab" id="tab-jq" :class="tabClass('jq')" :aria-selected="tabSelected('jq')" @click="pickTab('jq')" x-text="t('streams.tab_jq')"></button>
+        <button type="button" role="tab" id="tab-script" :class="tabClass('script')" :aria-selected="tabSelected('script')" @click="pickTab('script')" x-text="t('streams.tab_script')"></button>
+      </div>
+      <div class="wide" x-show="isTab('template')">
+        <label class="wide"><span x-text="t('streams.template')"></span>
+          <textarea name="template" rows="8" spellcheck="false" x-model="form.template"></textarea><span class="field-error" x-show="err('shape.template')" x-text="err('shape.template')"></span></label>
+        <label><span x-text="t('streams.content_type')"></span><select name="ctype" x-model="form.ctype"><option value="json" x-text="t('streams.content_json')"></option><option value="csv" x-text="t('streams.content_csv')"></option><option value="text" x-text="t('streams.content_text')"></option></select></label>
+      </div>
+      <div class="wide" x-show="isTab('jq')">
+        <label class="wide"><span x-text="t('streams.jq')"></span>
+          <textarea name="program" rows="8" spellcheck="false" x-model="form.program"></textarea><span class="field-error" x-show="err('shape.program')" x-text="err('shape.program')"></span></label>
+      </div>
+      <div class="wide" x-show="isTab('script')">
+        <div id="stream-script-host" class="script-host"></div>
+        <span class="field-error" x-show="err('shape.source')" x-text="err('shape.source')"></span>
+        <p class="muted small" id="stream-script-status" x-text="problemsTitle()"></p>
+        <ul class="script-problems" id="stream-script-problems"><template x-for="(p, i) in problems" :key="i"><li :class="p.severity === 'error' ? 'error' : 'warn'" x-text="problemText(p)"></li></template></ul>
+        <div class="field"><label class="check"><input type="checkbox" name="persist" x-model="form.persist"> <span x-text="t('streams.persist')"></span></label></div>
+      </div>
+
+      <h3 x-text="t('streams.sec_sink')"></h3>
+      <label><span x-text="t('streams.connection')"></span>
+        <select name="connection" x-model="form.connection" x-show="hasConnections()"><option value="" x-text="t('streams.choose')"></option><template x-for="c in connections" :key="c"><option :value="c" x-text="c"></option></template></select>
+        <input name="connection-text" x-model="form.connection" x-show="!hasConnections()" autocomplete="off" spellcheck="false">
+        <span class="muted small" x-show="noConnections()" x-text="t('streams.no_connections')"></span>
+        <span class="field-error" x-show="err('sink.connection')" x-text="err('sink.connection')"></span></label>
+      <label class="wide"><span x-text="t('streams.topic')"></span><input name="topic" x-model="form.topic" autocomplete="off" spellcheck="false"><span class="field-error" x-show="err('sink.topic')" x-text="err('sink.topic')"></span></label>
+      <label><span x-text="t('streams.qos')"></span><select name="qos" x-model="form.qos"><option value="0">0</option><option value="1">1</option><option value="2">2</option></select></label>
+      <div class="field"><label class="check"><input type="checkbox" name="retain" x-model="form.retain"> <span x-text="t('streams.retain')"></span></label></div>
+
+      <h3 x-text="t('streams.sec_delivery')"></h3>
+      <div class="field"><label class="check"><input type="checkbox" name="durable" x-model="form.durable"> <span x-text="t('streams.durable')"></span></label></div>
+      <label><span x-text="t('streams.max_mb')"></span><input name="max_mb" x-model="form.max_mb" inputmode="numeric"><span class="field-error" x-show="err('delivery.max_bytes')" x-text="err('delivery.max_bytes')"></span></label>
+      <label><span x-text="t('streams.drop')"></span><select name="drop" x-model="form.drop"><option value="oldest" x-text="t('streams.drop_oldest')"></option><option value="newest" x-text="t('streams.drop_newest')"></option></select></label>
+      <label><span x-text="t('streams.retry_initial')"></span><input name="retry_initial" x-model="form.retry_initial" inputmode="numeric"></label>
+      <label><span x-text="t('streams.retry_max')"></span><input name="retry_max" x-model="form.retry_max" inputmode="numeric"><span class="field-error" x-show="err('delivery.retry')" x-text="err('delivery.retry')"></span></label>
+      <label><span x-text="t('streams.rate')"></span><input name="rate" x-model="form.rate" inputmode="decimal" :placeholder="t('streams.none_placeholder')"><span class="field-error" x-show="err('delivery.rate_limit')" x-text="err('delivery.rate_limit')"></span></label>
+
+      <div class="buttons" x-show="mayEdit()"><button type="submit" class="primary" id="stream-save" :disabled="busy" x-text="t('streams.save')"></button> <a class="button" href="#/streams" x-text="t('ws.cancel')"></a></div>
+    </fieldset>
+  </form>
 </section>
 </template>
 

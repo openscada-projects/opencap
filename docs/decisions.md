@@ -3043,3 +3043,16 @@ and registered as the module `opencap-script`; a script types its entry point wi
 **Cost:** the five gzipped files add 2.85 MB of embedded data to the binary (`include_bytes!` stores them as they are; computed from the file sizes, not from a release build), plus 0.07 MB of licence text; the first load of the editor document pulls
 2.85 MB over the wire once, then caches (`immutable`). Monaco's own interface text (menus, quick pick) is English only. Licences: `NOTICE`.
 
+## D-214: the Streams page (RFC 0006 P1, UI step 2), built against a contract the engine does not serve yet
+
+**Decision.** `#/streams` lists streams and `#/stream/<id>`, `#/streamnew` edit one; the shape tab *JavaScript* is the Monaco
+editor of D-212 in the same iframe. The page assumes these routes (agreed with the lead; the core worker builds them, this note
+changes to match the real ones): `GET /api/v1/streams` gives `{streams: [StreamSpec], total, revision}` with the revision as
+`ETag`; `POST /api/v1/streams` (a `StreamSpec`), `PUT` and `DELETE /api/v1/streams/{id}` with `If-Match: "<revision>"`,
+admin only; `412`/`428` mean stale; `422` carries `{detail: [{loc, msg}]}` like the other config writes, with `loc` below
+`body` naming the stream's field (`sink.topic`, `trigger.every_ms`, `shape.source`, ...); `GET /api/v1/connections` gives
+`{connections: [{name, type}]}` (no secrets), and without it the connection is a text field. Write permission in the UI is the
+admin role, not `config_writable` (that flag describes the v1 file writers). The form shows what it can edit and keeps what it
+cannot (an `any_of` trigger, a preset shape, a script in a file) and saves it unchanged. The page is tested against an
+in-memory mock of this contract in Chromium and must be re-run against the real routes before it is merged.
+

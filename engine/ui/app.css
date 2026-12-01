@@ -368,3 +368,6 @@ table.grid code { background: none; padding: 0; }
 .script-frame { width: 100%; height: calc(100vh - 440px); min-height: 300px; border: 1px solid var(--line, #d0d7de); background: transparent; }
 .script-problems { margin: 0 0 1rem; padding-left: 1.2rem; font-size: 13px; }
 
+
+#stream-script-host .script-frame { height: 380px; min-height: 380px; width: 100%; }
+.ws-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); }
