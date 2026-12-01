@@ -17,12 +17,9 @@ use serde_json::Value;
 /// Documented in the contract, not served by the Rust engine yet (a route that answers 501 counts as not served).
 const NOT_YET: &[&str] = &[
     "/api/v1/devices/{}/tags/{}",
-    "/api/v1/drivers",
-    "/api/v1/drivers/{}",
     "/api/v1/project/import",
     "/api/v1/project/import/{}",
     "/api/v1/project/import/{}/apply",
-    "/api/v1/project/schema",
     "/api/v1/ws",
 ];
 
