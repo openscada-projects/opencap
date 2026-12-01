@@ -3043,6 +3043,22 @@ and registered as the module `opencap-script`; a script types its entry point wi
 **Cost:** the five gzipped files add 2.85 MB of embedded data to the binary (`include_bytes!` stores them as they are; computed from the file sizes, not from a release build), plus 0.07 MB of licence text; the first load of the editor document pulls
 2.85 MB over the wire once, then caches (`immutable`). Monaco's own interface text (menus, quick pick) is English only. Licences: `NOTICE`.
 
+## D-220: the Streams page (RFC 0006 P1, UI step 2), on the streams API of D-215
+
+**Decision.** `#/streams` lists streams and `#/stream/<id>`, `#/streamnew` edit one; the shape tab *JavaScript* is the Monaco
+editor of D-212 in the same iframe. The page uses the core worker's contract: `GET /api/v1/streams` gives `{revision, streams: [StreamSpec], total, supported}` with
+the revision as `ETag` (`supported: false` on a v1 project: the page says it needs a project v2); `POST /api/v1/streams` (a
+`StreamSpec`), `PUT` and `DELETE /api/v1/streams/{id}` with `If-Match: "<revision>"`, admin only; `412`/`428` mean stale;
+`422` carries `{detail: [{loc: ["streams", "<id>", field...], msg}]}`, shown next to the field (`sink.topic`, `trigger.every_ms`,
+`shape.source`, ...); `GET /api/v1/connections` gives `{revision, connections: [{name, type, used_by}]}` (no secrets; without it
+the connection is a text field). Write permission in the UI is `whoami.streams_writable` (admin, config directory, v2), not
+`config_writable` (that flag describes the v1 file writers and stays false for v2); on the Streams pages the amber "configuration
+editing is off" banner is hidden when `streams_writable` is true. The form shows what it can edit and keeps what it
+cannot (an `any_of` trigger, a preset shape, a script in a file) and saves it unchanged. Tested in Chromium against a real engine with a project v2
+(list, create with a script from the Monaco iframe, a server 422 on `select.include`, duplicate id 409, edit of an `any_of` stream
+kept, enable, stale 412, delete, the `used_by` of connections, viewer read-only, the banner on and off). Moving between
+`#/streamnew` and `#/stream/<id>` reuses one page element, so the form reloads on `hashchange`.
+
 
 ## D-215: the streams API: the one part of a project v2 the API may change (RFC 0006, P1)
 
