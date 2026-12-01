@@ -1851,6 +1851,7 @@ dependencies = [
  "opencap-driver-opcua-client",
  "opencap-driver-s7",
  "opencap-driver-simulator",
+ "opencap-serial",
  "serde_json",
 ]
 

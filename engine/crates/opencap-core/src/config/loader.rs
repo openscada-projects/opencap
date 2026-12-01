@@ -30,6 +30,29 @@ pub const PROJECT_FILE: &str = "project.json"; // project v2 (ADR-0013)
 pub const NODE_FILE: &str = "node.yaml";
 
 const SERIAL_DRIVERS: [&str; 2] = ["ab_df1", "modbus_rtu"];
+
+/// A check the driver crates add to every load: it sees the channels as loaded (overrides applied) and
+/// returns warnings, or an error text that makes the configuration invalid. Core cannot see the drivers, so
+/// `opencap-drivers` registers its checks at start-up (`register_load_checks`).
+pub type LoadCheck = fn(&[Channel]) -> Result<Vec<String>, String>;
+
+static LOAD_CHECKS: std::sync::Mutex<Vec<LoadCheck>> = std::sync::Mutex::new(Vec::new());
+
+/// Add a driver check to every following load (a check already added is not added twice).
+pub fn register_load_check(check: LoadCheck) {
+    let mut checks = LOAD_CHECKS.lock().unwrap_or_else(|e| e.into_inner());
+    if !checks.iter().any(|c| std::ptr::fn_addr_eq(*c, check)) {
+        checks.push(check);
+    }
+}
+
+fn run_load_checks(channels: &[Channel], warnings: &mut Vec<String>) -> Result<(), ConfigError> {
+    let checks: Vec<LoadCheck> = LOAD_CHECKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for check in checks {
+        warnings.extend(check(channels).map_err(invalid)?);
+    }
+    Ok(())
+}
 const LIST_LIMIT: usize = 5;
 
 const DEVICE_SCALARS: [&str; 9] =
@@ -516,6 +539,7 @@ pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
     }
 
     warnings.extend(duplicate_warnings(&channels.iter().flat_map(|c| c.devices.iter()).collect::<Vec<_>>()));
+    run_load_checks(&channels, &mut warnings)?;
 
     if devices_file.version < 2 {
         // names starting with '_' are an error from v2 on (spec 3.2)
@@ -655,6 +679,7 @@ pub fn finalize_project(
         ));
     }
     warnings.extend(duplicate_warnings(&all));
+    run_load_checks(&channels, &mut warnings)?;
     warnings.extend(sparkplug_checks(&node, &channels).map_err(invalid)?);
     let validated = ProjectV2 { channels, ..project.clone() };
     validated.validate().map_err(invalid)?;

@@ -492,6 +492,7 @@ async fn cmd_run(
 
 fn main() {
     let cli = Cli::parse();
+    opencap_drivers::register_load_checks();
     // The SCM runs `service run` and its dispatcher owns the thread; it starts its own runtime.
     #[cfg(windows)]
     if let Cmd::Service { action } = cli.cmd {

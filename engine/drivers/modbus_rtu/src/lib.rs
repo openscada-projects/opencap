@@ -13,7 +13,7 @@
 //!   port opens once, many gateways accept one TCP client. An error that closes the line closes
 //!   it for every unit on it; they reconnect on their next request.
 //! - RTU has no transaction id: a reply arriving after its request timed out could be taken for
-//!   the next request's. `close_on_timeout` (default true, as for Modbus TCP) closes the line
+//!   the next request's. `close_on_timeout` (default true when the device is alone on its line, false on a multi-drop line unless set explicitly) closes the line
 //!   after a timeout, throwing such late bytes away. A reply from another unit id, or with
 //!   another function code, also closes it then (the line is out of step).
 //! - CRC errors: tokio-modbus drops bytes until a frame with a valid CRC arrives; a corrupted
@@ -85,6 +85,8 @@ pub struct ModbusRtuDriver {
     /// seconds of silence kept between frames on the line
     pub gap_s: f64,
     pub local_echo: bool,
+    /// `close_on_timeout` is set in the device's params: it then wins on a multi-drop line (#68)
+    close_explicit: bool,
     owner: u64,
     lease: Option<Lease<RtuLine>>,
     endpoint: Option<Endpoint>,
@@ -107,6 +109,7 @@ impl ModbusRtuDriver {
             settings,
             gap_s,
             local_echo,
+            close_explicit: device.params.get("close_on_timeout").is_some_and(|v| !v.is_null()),
             owner: new_owner_id(),
             lease: None,
             endpoint: None,
@@ -174,7 +177,9 @@ impl ModbusRtuDriver {
         line.last_io = Some(Instant::now());
         let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
         let dev = self.device.id.as_str();
-        let close = self.params.close_on_timeout;
+        // multi-drop: one silent unit must not reopen the line under the others, unless close_on_timeout is set
+        // explicitly (#68)
+        let close = self.params.close_on_timeout && (self.close_explicit || lease.users() <= 1);
         match res {
             Err(_) => {
                 debug!(device = %dev, request = %what, unit, result = "timeout", closed = close, ms, "modbus_rtu request");

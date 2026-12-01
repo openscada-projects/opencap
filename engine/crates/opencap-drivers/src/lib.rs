@@ -158,6 +158,32 @@ pub fn catalogue_entries() -> Vec<serde_json::Value> {
     compiled_in().into_iter().filter_map(|n| catalogue_entry(n).cloned()).collect()
 }
 
+/// Serial lines at load time (#68): devices on one line must agree on how it is run (an error naming both
+/// devices and the setting), and an explicit DF1 `ack_timeout_ms` that leaves no room for the ENQ retries is a
+/// warning. Only for the serial drivers compiled in.
+#[cfg(any(feature = "driver-modbus-rtu", feature = "driver-ab-df1"))]
+fn serial_line_check(channels: &[opencap_core::config::Channel]) -> Result<Vec<String>, String> {
+    let running = opencap_serial::line_check::running_serial_devices(channels);
+    opencap_serial::line_check::check_shared_lines(&running)?;
+    #[allow(unused_mut)]
+    let mut warnings: Vec<String> = Vec::new();
+    #[cfg(feature = "driver-ab-df1")]
+    warnings.extend(
+        running
+            .iter()
+            .filter(|d| d.driver == "ab_df1")
+            .filter_map(|d| opencap_driver_ab_df1::params::timing_warning(d)),
+    );
+    Ok(warnings)
+}
+
+/// Add the driver crates' checks to every configuration load. Call once at start-up, before the first load
+/// (idempotent). A load without it (core tests) skips them.
+pub fn register_load_checks() {
+    #[cfg(any(feature = "driver-modbus-rtu", feature = "driver-ab-df1"))]
+    opencap_core::config::loader::register_load_check(serial_line_check);
+}
+
 /// The factory the engine uses for every channel.
 pub fn default_factory() -> DriverFactory {
     Arc::new(create_driver)

@@ -173,7 +173,10 @@ The importer does not create modbus_rtu devices (the migrated project has none);
 **Rust engine** (`engine/drivers/modbus_rtu`, D-070): same keys and messages. Its serial library cannot open a
 port with mark/space parity or 1.5 stop bits (the connect error says so). Its loader applies `serial_ports`
 (D-179): a device at `transport: unmapped` takes the transport, host and port of its `com_port`'s entry, or is
-disabled with a warning when there is none.
+disabled with a warning when there is none. The rules of #68 are applied too (D-196): at load, devices on one line must agree on driver, line
+settings and (`ab_df1`) `error_check` (the error names both devices and the setting), an explicit DF1 `ack_timeout_ms`
+that leaves no room for the ENQ retries is a warning, and `close_on_timeout`, when unset, is off on a multi-drop line
+(an explicit value always wins).
 
 ## ab_df1  (Allen-Bradley DF1 full duplex: SLC 500 / MicroLogix data tables over a serial line)
 Addresses, block planning and decoding are `ab_pccc`'s, so `max_elements` (100), `max_gap` (4) and `request_size`
