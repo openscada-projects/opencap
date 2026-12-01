@@ -1,5 +1,5 @@
 # systemd unit for the Rust engine, opencap-engine (#57). Install and usage: docs/deployment.md,
-# "Rust engine (opencap-engine) as a service". Same layout and hardening as opencap.service (Python).
+# "Rust engine (opencap-engine) as a service".
 #
 #   /usr/local/bin/opencap-engine   the engine binary (a release build, or from the release page)
 #   /etc/opencap/                   poller.yaml, devices.json, devices_map.yaml, overrides.yaml
@@ -10,8 +10,6 @@
 # poller and bound the API (READY=1), so `systemctl start` fails if the config does not load.
 # Logs are JSON lines on stdout -> journald:  journalctl -u opencapd -f -o cat
 # Reload the config without a restart:        systemctl reload opencapd   (SIGHUP, diff reload)
-# Run either this unit or opencap.service on a machine, not both: they share /etc/opencap and the
-# API port.
 
 [Unit]
 Description=opencap read-only PLC connectivity server, Rust engine (polls PLCs, publishes to MQTT)
