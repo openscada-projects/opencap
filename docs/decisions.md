@@ -2910,6 +2910,17 @@ Seen on a live engine: a Modbus tag `hello` and `999999`, a Modbus `string` with
 **Differences.** The tag lines of `devices.json` are written compactly (as the config API writes them); `null` values inside `params` and `source` are left out (a null meant the default). `--format v2` is not offered, and a directory that already has a `project.json` is refused. **An import never creates a write grant** (RFC 0002 §14.2): the models it builds have none, and a test checks it.
 
 **Not done.** The staged import of the web UI (`/project/import…`, which also takes an opencap export), `tags export`/`tags import` (CSV) and the v2 output. They follow as separate changes.
+## D-191: the web UI write dialog, writes panel and kill-switch control (RFC 0002 phase 1, UI step)
+
+**Decision.** The UI offers writes only when `GET /api/v1/writes/status` says the engine is built with them and has them
+on (404 or `built: false` gives an honest "no write support" state and the old read-only wording). All write wording lives
+under the `writes.` key prefix of `en.json`; the `ui_strings` "never offers a PLC write" test skips exactly those keys and
+still scans the rest of the bundle. A write is two steps (preview, then the value typed again with the token), two-person
+requests wait in a panel where another principal approves, and the kill switch can be pulled from the UI but never undone.
+**Browsers cannot set `Date`**, so the write request route accepts `X-Request-Date` (same format, same ±60 s) when `Date`
+is absent; the UI sends only that. The UI hides nothing the engine would allow and allows nothing it would refuse: every
+refusal is shown with the engine's reason code.
+
 ## D-192: a browser client sends the request time in `X-Request-Date` (follows D-190)
 
 **Decision.** `POST /api/v1/writes/request` takes the request's own time (the replay window of ±60 s, RFC 0002 §9) from `Date`, or from `X-Request-Date` when `Date` is absent: `Date` is a forbidden header name for `fetch` and XHR, so a browser drops it, and every write from the web UI would have been refused. Same RFC 9110 format. If both are present they must be the same instant, otherwise the request is refused (`write.bad_request`); neither present or an unparsable value is refused too. The ±60 s check and the `Idempotency-Key` rule are unchanged.
