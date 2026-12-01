@@ -73,7 +73,7 @@ pub enum Per {
     /// A change of one tag gives a frame of that tag.
     #[default]
     Tag,
-    /// A change of any selected tag gives a frame of the whole selection.
+    /// The changes of one batch (one device write) give one frame with all the samples that changed.
     Stream,
 }
 
@@ -588,8 +588,9 @@ fn check_trigger(path: &str, t: &TriggerSpec, nested: bool) -> Result<(), String
             if *flush == Flush::Count && max_samples.is_none() {
                 return Err(format!("{path}.flush: \"count\" needs max_samples"));
             }
-            if *flush == Flush::Window && window_ms.is_none() {
-                return Err(format!("{path}.flush: \"window\" needs window_ms"));
+            if matches!(flush, Flush::Window | Flush::First) && window_ms.is_none() {
+                let name = if *flush == Flush::Window { "window" } else { "first" };
+                return Err(format!("{path}.flush: \"{name}\" needs window_ms"));
             }
         }
         TriggerSpec::AnyOf { triggers } => {
@@ -925,6 +926,7 @@ mod tests {
         assert!(p(json!({"kind": "batch"})).contains("window_ms, max_samples or both"));
         assert!(p(json!({"kind": "batch", "max_samples": 10, "flush": "window"})).contains("needs window_ms"));
         assert!(p(json!({"kind": "batch", "window_ms": 100, "flush": "count"})).contains("needs max_samples"));
+        assert!(p(json!({"kind": "batch", "max_samples": 5, "flush": "first"})).contains("\"first\" needs window_ms"));
         assert!(p(json!({"kind": "any_of", "triggers": [{"kind": "quality_change"}]})).contains("2 to 8"));
         let nested = json!({"kind": "any_of", "triggers": [{"kind": "quality_change"},
             {"kind": "any_of", "triggers": [{"kind": "quality_change"}, {"kind": "interval", "every_ms": 1000}]}]});

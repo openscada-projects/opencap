@@ -28,6 +28,7 @@ publish = false            # not published to crates.io; internal path dependenc
 opencap-core = { path = "crates/opencap-core" }
 opencap-drivers = { path = "crates/opencap-drivers", default-features = false }   # drivers chosen by opencap-engine features
 opencap-north = { path = "crates/opencap-north" }
+opencap-streams = { path = "north/streams" }
 opencap-api = { path = "crates/opencap-api" }
 opencap-serial = { path = "crates/opencap-serial" }
 opencap-driver-modbus-tcp = { path = "drivers/modbus_tcp" }
