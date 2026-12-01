@@ -19,6 +19,8 @@ pub mod params;
 pub mod plan;
 pub mod tags;
 pub mod upload;
+#[cfg(feature = "writes")]
+pub mod write;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -447,6 +449,11 @@ impl Driver for AbLogixDriver {
             }
         }
         Ok(self.values(block, &results, &missing))
+    }
+
+    #[cfg(feature = "writes")]
+    fn as_writer(&mut self) -> Option<&mut dyn opencap_core::writes::Writer> {
+        Some(self)
     }
 
     async fn identity(&mut self) -> Map<String, Json> {

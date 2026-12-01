@@ -5,9 +5,25 @@ OPC UA NodeIds (`ns=2;s=<channel>.<device>.<tag>`), so a SCADA client changes on
 
 ## Status
 
-**Reading a KEPServerEX project file is not available in this release's engine.** You build the configuration yourself: add
-channels and devices in the [web UI](../web-ui.md) and the tags in `devices.json` (see [Configuration](../configuration/index.md)),
-using the same addresses you used in KEPServerEX.
+`opencap-engine import-kep project.json [-c config] [--reports reports]` reads a KEPServerEX JSON export (Save as
+JSON from the KEPServerEX Configuration) and writes:
+
+| File | Behaviour |
+|---|---|
+| `config/devices.json` | overwritten on every import |
+| `config/devices_map.yaml` | never rewritten: stub entries (`stub: true`, `SUB_<SITE>_<DEVICE>`) are appended for device ids it does not have; confirm each SubDeviceId with the backend, then delete the `stub` line |
+| `config/overrides.yaml` | a commented template, written only when the file is missing |
+| `reports/same_address.csv` | tags that read the same address, suspect groups first, for review |
+| `reports/import_summary.json` | counts, what was excluded and why, and every problem found |
+
+Mapped drivers: Modbus TCP/IP Ethernet, Allen-Bradley ControlLogix (symbolic and data-table) and Micro800, Siemens
+TCP/IP Ethernet, Mitsubishi Ethernet, OPC UA Client, Allen-Bradley DF1 (serial, skipped until `overrides.yaml`
+`serial_ports` maps its COM port) and Omron FINS Ethernet. Simulator, MQTT Client and U-CON devices, devices with
+data collection off and devices without a usable host are listed as excluded. **An import never creates a write
+grant** ([RFC 0002](../rfc/0002-write-safety.md)): tags that were Read/Write in KEPServerEX stay read-only.
+Credentials in the export (OPC UA user and password) are not copied; the device gets the names of the environment
+variables to set. Importing into a project v2 directory is refused (import into an empty one). The staged upload in
+the web UI is not part of the Rust engine yet; use the command.
 
 ## How KEPServerEX settings map
 
@@ -39,3 +55,21 @@ Not carried over: Advanced Tags, alarms, the data logger, IoT Gateway REST agent
    servers do not compete for the PLC's connections. For PLCs with few free connections (Micro800), skip this and cut over directly.
 4. Cut over channel by channel: disable the channel in KEPServerEX, remove the slow-down override, reload.
 5. Watch `/metrics` (`poll_requests_total{result="conn_error"}` should stay flat), the device status topics and the Event Log.
+
+## Tag lists as CSV
+
+KEPServerEX keeps a device's tags as a CSV file (Tag Management, Export CSV / Import CSV). opencap reads and writes
+the same file, so a tag list can be edited in a spreadsheet and moved both ways:
+
+```
+opencap-engine tags export "Plant A/PLC1" plc1.csv [-c config]
+opencap-engine tags import plc1.csv --driver modbus_tcp --out tags.json [--default-type int16]
+```
+
+`export` writes the device's tags (UTF-8, CRLF, no BOM; an `Enabled` column only when a tag is disabled; delete it
+before importing the file into KEPServerEX). `import` converts a CSV to a JSON tag list for `devices.json`: nothing is
+written when a row fails, every failing row is listed with its line number, and each tag's address is checked with the
+driver's planner (a bad address is a warning). `Read/Write` tags are imported as read-only: an import never creates a
+[write grant](../rfc/0002-write-safety.md). Char and Byte become `int16`/`uint16`, BCD, LBCD and Date are imported
+disabled, `Default` needs `--default-type`, array types are refused.
+

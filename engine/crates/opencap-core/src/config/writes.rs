@@ -1044,6 +1044,33 @@ mod tests {
         (d.clone(), ConfigWriter::new(d), audit)
     }
 
+    /// A project v2 is edited in its file on the node, never through the API: no route can add a grant (RFC 0002 §14.2).
+    #[test]
+    fn a_project_v2_cannot_be_changed_through_the_api_so_it_cannot_gain_a_grant() {
+        let (d, w, audit) = setup("v2closed");
+        let project =
+            r#"{"version": 2, "revision": 1, "name": "p", "channels": [{"name": "Site 001", "devices": []}]}"#;
+        fs::write(d.join("project.json"), project).unwrap();
+        fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        let rev = config_revision(&d);
+        let dev = json!({"id": "Site 001/NEW", "channel": "Site 001", "name": "NEW", "driver": "simulator", "host": "h", "port": 1,
+            "writes": {"enabled": true, "identity": "none"},
+            "tags": [{"name": "G", "address": "2", "dtype": "int16", "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10}}]});
+        let tag = json!({"name": "G", "address": "2", "dtype": "int16",
+            "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10}});
+        let e = w.create_device(&audit, &actor(), "Site 001", &dev, Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 409, "{e:?}");
+        let e = w.create_tags(&audit, &actor(), "Site 001/PUMP", &tag, Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 409, "{e:?}");
+        let e = w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &tag, true, Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 409, "{e:?}");
+        let e = w.create_channel(&audit, &actor(), &json!({"name": "Other", "devices": []}), Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 409, "{e:?}");
+        assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), project, "the project file is untouched");
+        assert!(!fs::read_to_string(d.join("devices.json")).unwrap().contains("\"G\""), "and so is the v1 file");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn the_v1_api_cannot_create_a_write_grant() {
         let (d, w, audit) = setup("nogrant");

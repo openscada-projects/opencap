@@ -30,7 +30,7 @@ mod winsvc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use clap::{Parser, Subcommand};
 use tracing::{error, info};
 
@@ -45,6 +45,32 @@ use opencap_core::worker::{ChannelWorker, WorkerOptions};
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum TagsCmd {
+    /// Write a configured device's tags as a KEPServerEX tag CSV
+    Export {
+        /// `<channel>/<device>`, e.g. `Plant A/PLC1`
+        device: String,
+        /// CSV file to write
+        out: PathBuf,
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+    },
+    /// Convert a KEPServerEX tag CSV to a JSON tag list (nothing is written if a row fails)
+    Import {
+        csv_file: PathBuf,
+        /// opencap driver the tags belong to, e.g. modbus_tcp
+        #[arg(long)]
+        driver: String,
+        /// JSON tag list to write
+        #[arg(long)]
+        out: PathBuf,
+        /// opencap dtype for `Default` rows, e.g. int16
+        #[arg(long)]
+        default_type: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -90,6 +116,22 @@ enum Cmd {
     /// Print, as JSON, which of the drivers the config schema knows this build implements.
     /// The acceptance harness (tests/helpers/engine.py) skips suites for drivers not ported yet.
     Drivers,
+    /// Tag lists as KEPServerEX-compatible CSV files.
+    Tags {
+        #[command(subcommand)]
+        cmd: TagsCmd,
+    },
+    /// Import a KEPServerEX `project.json` export: writes `devices.json`, appends stubs to `devices_map.yaml`,
+    /// writes an `overrides.yaml` template when there is none, and review reports. Never writes a grant.
+    ImportKep {
+        /// The KEPServerEX JSON export
+        project: PathBuf,
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+        /// Where to write the review reports
+        #[arg(long, default_value = "reports")]
+        reports: PathBuf,
+    },
     /// Check the audit log's hash chain (`api.audit_log` of the config, relative to the working
     /// directory): exit 0 when every line follows the one before, 1 and the first break otherwise.
     AuditVerify {
@@ -205,6 +247,73 @@ async fn cmd_identity(config_dir: &Path, device_id: &str) -> Result<i32> {
     Ok(0)
 }
 
+fn cmd_tags(cmd: TagsCmd) -> Result<i32> {
+    use opencap_core::config::kep_csv::{parse_kep_csv, render_kep_csv, tag_json_without_defaults};
+    match cmd {
+        TagsCmd::Export { device, out, config } => {
+            let loaded = load_config(&config).map_err(|e| anyhow::anyhow!("config: {e}"))?;
+            let Some(dev) = loaded.channels.iter().flat_map(|c| &c.devices).find(|d| d.id == device) else {
+                bail!("no device {device:?} in {}", config.display());
+            };
+            std::fs::write(&out, render_kep_csv(&dev.tags)).with_context(|| format!("write {}", out.display()))?;
+            println!("wrote {} tags to {}", dev.tags.len(), out.display());
+            Ok(0)
+        }
+        TagsCmd::Import { csv_file, driver, out, default_type } => {
+            let bytes = std::fs::read(&csv_file).with_context(|| format!("read {}", csv_file.display()))?;
+            let text = String::from_utf8_lossy(&bytes);
+            let factory = opencap_drivers::default_factory();
+            // best effort: a driver that cannot plan without parameters is not judged
+            let check = |driver: &str, tag: &opencap_core::config::Tag| -> Option<String> {
+                let dev = opencap_core::config::Device::new(
+                    "csv/check",
+                    "csv",
+                    "check",
+                    driver,
+                    "192.0.2.1",
+                    1,
+                    vec![tag.clone()],
+                );
+                opencap_core::registry::plan_device(&dev, &factory).invalid().get(&tag.name).cloned()
+            };
+            let r = parse_kep_csv(&text, &driver, default_type.as_deref(), &check);
+            for w in &r.warnings {
+                eprintln!("warning: {w}");
+            }
+            if !r.errors.is_empty() {
+                for e in &r.errors {
+                    eprintln!("error: {e}");
+                }
+                eprintln!("{} row(s) failed; {} not written", r.errors.len(), out.display());
+                return Ok(1);
+            }
+            let list: Vec<serde_json::Value> = r.tags.iter().map(tag_json_without_defaults).collect();
+            let text = format!("{}\n", serde_json::to_string_pretty(&list)?);
+            std::fs::write(&out, text).with_context(|| format!("write {}", out.display()))?;
+            println!("wrote {} tags to {}", r.tags.len(), out.display());
+            Ok(0)
+        }
+    }
+}
+
+fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: &std::path::Path) -> Result<i32> {
+    use opencap_core::config::kep_import::{import_kep, write_outputs};
+    if opencap_core::config::is_v2(config) {
+        bail!(
+            "{} exists: re-importing into a project v2 is not supported; import into an empty directory",
+            config.join(opencap_core::config::loader::PROJECT_FILE).display()
+        );
+    }
+    let mut result =
+        import_kep(project, &opencap_core::config::PollerConfig::default().defaults).map_err(|e| anyhow::anyhow!(e))?;
+    let written = write_outputs(&mut result, config, reports).context("write the import outputs")?;
+    println!("{}", result.summary_text());
+    for path in written {
+        println!("wrote {}", path.display());
+    }
+    Ok(0)
+}
+
 /// Which of the schema's drivers (`KNOWN_DRIVERS`, in its order) this build can poll:
 /// `implemented` (compiled in), `not_compiled_in` (a crate exists, its Cargo feature is off),
 /// `not_implemented` (no Rust crate yet).
@@ -296,10 +405,16 @@ async fn cmd_run(
     let only = if sites.is_empty() { None } else { Some(sites) };
     // `audit_log` (relative to the working directory, as in the Python engine); empty keeps none
     let audit_path = Some(loaded.poller.api.audit_log.clone()).filter(|p| !p.is_empty()).map(PathBuf::from);
+    // `writes.audit_retention_days` (at least 365, RFC 0002 §11) is how long a rotated audit file is kept
+    let retention_days = audit_retention_days(loaded.poller.writes.audit_retention_days);
     let poller = runtime::Poller::new(config_dir.to_path_buf(), loaded, only, opencap_drivers::default_factory());
     poller.start().await?;
     // one audit log instance for the config audit and the write audit: the hash chain has one head
-    let audit_log = Arc::new(opencap_core::config::audit::AuditLog::new(audit_path.clone()));
+    let audit_log = Arc::new(opencap_core::config::audit::AuditLog::with_limits(
+        audit_path.clone(),
+        opencap_core::config::audit::MAX_BYTES,
+        retention_days,
+    ));
     #[cfg(feature = "writes")]
     let write_service = {
         let svc = opencap_core::writes::service::WriteService::new(
@@ -311,6 +426,7 @@ async fn cmd_run(
         );
         poller.set_write_service(svc.clone());
         warn_writes_state(&svc, audit_path.is_some());
+        svc.audit_node_state("start");
         svc
     };
     let view: Arc<dyn opencap_api::EngineView> = poller.clone();
@@ -416,6 +532,8 @@ fn main() {
                 println!("{}", drivers_json());
                 Ok(0)
             }
+            Cmd::Tags { cmd } => cmd_tags(cmd),
+            Cmd::ImportKep { project, config, reports } => cmd_import_kep(&project, &config, &reports),
             Cmd::AuditVerify { config, file } => {
                 let path = match file {
                     Some(f) => f,
@@ -470,6 +588,11 @@ fn main() {
     std::process::exit(code);
 }
 
+/// The retention of rotated audit files: the node's setting, never below the year RFC 0002 §11 asks for.
+fn audit_retention_days(configured: i64) -> u64 {
+    u64::try_from(configured).unwrap_or(0).max(opencap_core::config::audit::DEFAULT_RETENTION_DAYS)
+}
+
 /// What a node with the `writes` feature says at start-up about the write path (RFC 0002).
 #[cfg(feature = "writes")]
 fn warn_writes_state(svc: &opencap_core::writes::service::WriteService, has_audit: bool) {
@@ -496,6 +619,14 @@ fn warn_writes_state(svc: &opencap_core::writes::service::WriteService, has_audi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_configured_audit_retention_is_honoured_and_never_below_a_year() {
+        assert_eq!(audit_retention_days(730), 730);
+        assert_eq!(audit_retention_days(365), 365);
+        assert_eq!(audit_retention_days(30), 365);
+        assert_eq!(audit_retention_days(-1), 365);
+    }
 
     /// The process does not run without its API (D-079): a taken port, and open mode on a
     /// non-loopback bind, end `run` with status 1 before anything is started.

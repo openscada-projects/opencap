@@ -1,4 +1,6 @@
-//! A TCP proxy that parses the client-to-server direction as Modbus TCP frames and counts them by function code.
+//! A TCP proxy that parses the client-to-server direction and counts the requests it carries: Modbus TCP frames by
+//! function code, or EtherNet/IP CIP requests by service code. Bytes are forwarded as they came; counting never
+//! changes what the server sees.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -9,16 +11,148 @@ use tokio::task::JoinHandle;
 
 /// Function codes that only read (Modbus read coils, discrete inputs, holding, input registers, device identification).
 pub const READ_FCS: [u8; 5] = [1, 2, 3, 4, 43];
+/// CIP services that only read: Get Attributes All, Get Attribute List, Multiple Service Packet (its members are
+/// counted on their own), Get Attribute Single, Read Tag, Read Tag Fragmented, Get Instance Attribute List.
+pub const READ_SERVICES: [u8; 7] = [0x01, 0x03, 0x0A, 0x0E, 0x4C, 0x52, 0x55];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Protocol {
+    Modbus,
+    Eip,
+}
 
 pub struct CountingProxy {
     addr: SocketAddr,
     frames: Arc<Mutex<Vec<u8>>>,
+    protocol: Protocol,
     task: JoinHandle<()>,
 }
 
+/// Take every whole Modbus TCP frame off `pending`; the function codes.
+fn modbus_frames(pending: &mut Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    while pending.len() >= 8 {
+        let len = usize::from(u16::from_be_bytes([pending[4], pending[5]]));
+        if pending.len() < 6 + len {
+            break;
+        }
+        out.push(pending[7]);
+        pending.drain(..6 + len);
+    }
+    out
+}
+
+/// Take the first whole EtherNet/IP encapsulation frame off `pending`.
+fn next_eip_frame(pending: &mut Vec<u8>) -> Option<Vec<u8>> {
+    if pending.len() < 24 {
+        return None;
+    }
+    let len = usize::from(u16::from_le_bytes([pending[2], pending[3]]));
+    (pending.len() >= 24 + len).then(|| pending.drain(..24 + len).collect())
+}
+
+/// Every whole frame off `pending`; the CIP service codes of the requests in them (those to the Connection Manager,
+/// which open and close the connection, are not counted).
+fn eip_frames(pending: &mut Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(frame) = next_eip_frame(pending) {
+        eip_codes(&frame, &mut out);
+    }
+    out
+}
+
+fn eip_codes(frame: &[u8], out: &mut Vec<u8>) {
+    {
+        let command = u16::from_le_bytes([frame[0], frame[1]]);
+        if (command == 0x6F || command == 0x70) && frame.len() >= 32 {
+            let items = usize::from(u16::from_le_bytes([frame[30], frame[31]]));
+            let mut at = 32;
+            for _ in 0..items {
+                if at + 4 > frame.len() {
+                    break;
+                }
+                let (kind, n) = (
+                    u16::from_le_bytes([frame[at], frame[at + 1]]),
+                    usize::from(u16::from_le_bytes([frame[at + 2], frame[at + 3]])),
+                );
+                let body = &frame[(at + 4).min(frame.len())..(at + 4 + n).min(frame.len())];
+                match kind {
+                    0x00B2 => cip_requests(body, out),
+                    0x00B1 if body.len() > 2 => cip_requests(&body[2..], out),
+                    _ => {}
+                }
+                at += 4 + n;
+            }
+        }
+    }
+}
+
+/// The body of a List Identity reply: one identity item (a ControlLogix 1756-L83E, revision 32.11).
+pub(crate) fn list_identity_body() -> Vec<u8> {
+    let name = b"1756-L83E/B";
+    let mut item = Vec::new();
+    item.extend(1u16.to_le_bytes()); // encapsulation protocol version
+    item.extend([0, 2, 0xAF, 0x12, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]); // socket address (AF_INET, 44818, 127.0.0.1)
+    item.extend(1u16.to_le_bytes()); // vendor: Rockwell Automation/Allen-Bradley
+    item.extend(0x0Eu16.to_le_bytes()); // device type: programmable logic controller
+    item.extend(0x0089u16.to_le_bytes()); // product code
+    item.extend([32, 11]); // revision
+    item.extend(0x0030u16.to_le_bytes()); // status
+    item.extend(0x00A1_B2C3u32.to_le_bytes()); // serial number
+    item.push(name.len() as u8);
+    item.extend(name);
+    item.push(3); // state
+    let mut body = Vec::new();
+    body.extend(1u16.to_le_bytes()); // one item
+    body.extend(0x000Cu16.to_le_bytes());
+    body.extend((item.len() as u16).to_le_bytes());
+    body.extend(item);
+    body
+}
+
+/// One CIP request (and the requests inside a Multiple Service Packet).
+fn cip_requests(req: &[u8], out: &mut Vec<u8>) {
+    if req.len() < 2 {
+        return;
+    }
+    let service = req[0];
+    let path_len = usize::from(req[1]) * 2;
+    let path = req.get(2..2 + path_len).unwrap_or(&[]);
+    // Forward Open / Close and Unconnected Send go to the Connection Manager (class 0x06)
+    if path.starts_with(&[0x20, 0x06]) {
+        return;
+    }
+    out.push(service);
+    if service == 0x0A {
+        let data = req.get(2 + path_len..).unwrap_or(&[]);
+        if data.len() < 2 {
+            return;
+        }
+        let n = usize::from(u16::from_le_bytes([data[0], data[1]]));
+        let offsets: Vec<usize> = (0..n)
+            .filter_map(|i| data.get(2 + 2 * i..4 + 2 * i).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]]))))
+            .collect();
+        for (i, start) in offsets.iter().enumerate() {
+            let end = offsets.get(i + 1).copied().unwrap_or(data.len());
+            if let Some(member) = data.get(*start..end) {
+                cip_requests(member, out);
+            }
+        }
+    }
+}
+
 impl CountingProxy {
-    /// Listen on a free loopback port and forward every connection to `upstream`.
+    /// Listen on a free loopback port and forward every connection to the Modbus TCP server at `upstream`.
     pub async fn start(upstream: SocketAddr) -> std::io::Result<Self> {
+        Self::launch(upstream, Protocol::Modbus).await
+    }
+
+    /// The same for an EtherNet/IP (CIP) server: counts CIP service codes.
+    pub async fn start_eip(upstream: SocketAddr) -> std::io::Result<Self> {
+        Self::launch(upstream, Protocol::Eip).await
+    }
+
+    async fn launch(upstream: SocketAddr, protocol: Protocol) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
         let frames = Arc::new(Mutex::new(Vec::new()));
@@ -38,17 +172,13 @@ impl CountingProxy {
                             if n == 0 {
                                 break;
                             }
-                            // count only whole frames; the bytes are forwarded as they came
                             pending.extend_from_slice(&buf[..n]);
-                            while pending.len() >= 8 {
-                                let len = usize::from(u16::from_be_bytes([pending[4], pending[5]]));
-                                if pending.len() < 6 + len {
-                                    break;
-                                }
-                                let fc = pending[7];
-                                seen.lock().unwrap_or_else(|e| e.into_inner()).push(fc);
-                                pending.drain(..6 + len);
-                            }
+                            // count only whole frames; the bytes are forwarded as they came
+                            let codes = match protocol {
+                                Protocol::Modbus => modbus_frames(&mut pending),
+                                Protocol::Eip => eip_frames(&mut pending),
+                            };
+                            seen.lock().unwrap_or_else(|e| e.into_inner()).extend(codes);
                             if sw.write_all(&buf[..n]).await.is_err() {
                                 break;
                             }
@@ -66,34 +196,105 @@ impl CountingProxy {
                 });
             }
         });
-        Ok(Self { addr, frames, task })
+        Ok(Self { addr, frames, protocol, task })
     }
 
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
 
-    /// Every request seen, by function code, in order.
+    /// Every request seen, by function code (Modbus) or CIP service code (EtherNet/IP), in order.
     pub fn frames(&self) -> Vec<u8> {
         self.frames.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn count(&self, fc: u8) -> usize {
-        self.frames().iter().filter(|f| **f == fc).count()
+    pub fn count(&self, code: u8) -> usize {
+        self.frames().iter().filter(|f| **f == code).count()
     }
 
-    /// Requests that are not a read: any function code outside [`READ_FCS`].
+    fn is_read(&self, code: u8) -> bool {
+        match self.protocol {
+            Protocol::Modbus => READ_FCS.contains(&code),
+            Protocol::Eip => READ_SERVICES.contains(&code),
+        }
+    }
+
+    /// Requests that are not a read: any function (service) code outside the read list of the protocol.
     pub fn non_read_frames(&self) -> Vec<u8> {
-        self.frames().into_iter().filter(|f| !READ_FCS.contains(f)).collect()
+        self.frames().into_iter().filter(|f| !self.is_read(*f)).collect()
     }
 
     pub fn reads(&self) -> usize {
-        self.frames().iter().filter(|f| READ_FCS.contains(f)).count()
+        self.frames().iter().filter(|f| self.is_read(**f)).count()
     }
 }
 
 impl Drop for CountingProxy {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rr(cip: &[u8]) -> Vec<u8> {
+        // SendRRData: handle, timeout, 2 items (null address, unconnected data)
+        let mut body = vec![0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0xB2, 0];
+        body.extend((cip.len() as u16).to_le_bytes());
+        body.extend(cip);
+        let mut f = vec![0x6F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        f[2..4].copy_from_slice(&(body.len() as u16).to_le_bytes());
+        f.extend(body);
+        f
+    }
+
+    fn unit(cip: &[u8]) -> Vec<u8> {
+        let mut data = vec![1, 0];
+        data.extend(cip);
+        let mut body = vec![0, 0, 0, 0, 0, 0, 2, 0, 0xA1, 0, 4, 0, 1, 2, 3, 4, 0xB1, 0];
+        body.extend((data.len() as u16).to_le_bytes());
+        body.extend(data);
+        let mut f = vec![0x70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        f[2..4].copy_from_slice(&(body.len() as u16).to_le_bytes());
+        f.extend(body);
+        f
+    }
+
+    #[test]
+    fn cip_services_are_found_at_the_top_level_and_inside_a_multiple_service_packet() {
+        // Read Tag "A": 4C, 2 words of path (0x91 len 'A' pad), 1 element
+        let read = vec![0x4C, 2, 0x91, 1, b'A', 0, 1, 0];
+        let write = vec![0x4D, 2, 0x91, 1, b'A', 0, 0xC4, 0, 1, 0, 5, 0, 0, 0];
+        // Multiple Service Packet holding both
+        let mut msp = vec![0x0A, 2, 0x20, 0x02, 0x24, 0x01, 2, 0];
+        let first = 2 + 4; // count + two offsets
+        msp.extend((first as u16).to_le_bytes());
+        msp.extend(((first + read.len()) as u16).to_le_bytes());
+        msp.extend(&read);
+        msp.extend(&write);
+        let mut pending = Vec::new();
+        pending.extend(unit(&read));
+        pending.extend(rr(&write));
+        pending.extend(unit(&msp));
+        // Forward Open goes to the Connection Manager and is not counted
+        pending.extend(rr(&[0x54, 2, 0x20, 0x06, 0x24, 0x01, 0, 0]));
+        assert_eq!(eip_frames(&mut pending), [0x4C, 0x4D, 0x0A, 0x4C, 0x4D]);
+        assert!(pending.is_empty());
+        // a frame split in two is counted once, when it is whole
+        let whole = unit(&write);
+        let mut half = whole[..30].to_vec();
+        assert!(eip_frames(&mut half).is_empty());
+        half.extend(&whole[30..]);
+        assert_eq!(eip_frames(&mut half), [0x4D]);
+    }
+
+    #[test]
+    fn modbus_frames_are_counted_whole() {
+        let mut p = vec![0, 1, 0, 0, 0, 6, 1, 3, 0, 0, 0, 1, 0, 2, 0, 0, 0, 6, 1, 6, 0, 0];
+        assert_eq!(modbus_frames(&mut p), [3]);
+        p.extend([0, 5]);
+        assert_eq!(modbus_frames(&mut p), [6]);
     }
 }
