@@ -69,6 +69,7 @@ exclude_docs: |
   /decisions.md
   /BOARD.md
   /release.md
+  /ci.md
   /deployment.md
   /run-linux.md
   /driver_params.md

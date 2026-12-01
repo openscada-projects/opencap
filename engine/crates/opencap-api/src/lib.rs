@@ -61,6 +61,11 @@ pub trait EngineView: Send + Sync + 'static {
     fn device_dtypes(&self, _device_id: &str, _include_system: bool) -> Option<serde_json::Map<String, Value>> {
         None
     }
+    /// The tags of `device` (a device object as `devices.json` has it) that its driver cannot plan:
+    /// `(tag name, reason)`, what would be `bad_config` after a reload. Empty = all fine or unknown.
+    fn check_device_tags(&self, _device: &Value) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// `GET /api/v1/system/tags[?prefix=]`: `{"items": [{path, dtype, value, quality, source_ts}], "revision"}`.
     fn system_tags(&self, _prefix: &str) -> Value {
         serde_json::json!({"items": [], "revision": ""})
@@ -864,6 +869,7 @@ pub fn router_with_options(view: Arc<dyn EngineView>, auth: Auth, opts: ApiOptio
 }
 
 fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiOptions) -> Router {
+    let view_for_writes = view.clone();
     let audit = Arc::new(opencap_core::config::audit::AuditLog::new(opts.audit_path));
     let config = opts.config_dir.map(|d| Arc::new(opencap_core::config::reader::ConfigReader::new(d)));
     let live = live::LiveHub::new(view.clone(), opts.live);
@@ -912,7 +918,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .with_state(state.clone())
         .merge(config_api::routes(config.clone()))
         .layer(axum::Extension(audit))
-        .layer(axum::Extension(config_api::Writes::new(&config)))
+        .layer(axum::Extension(config_api::Writes::new(&config, view_for_writes)))
         .layer(middleware::from_fn_with_state(state, guard))
 }
 

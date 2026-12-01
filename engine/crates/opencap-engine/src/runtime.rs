@@ -587,6 +587,14 @@ impl EngineView for Poller {
         out
     }
 
+    fn check_device_tags(&self, device: &Value) -> Vec<(String, String)> {
+        let Ok(device) = opencap_core::config::loader::from_json::<opencap_core::config::Device>(device.clone()) else {
+            return Vec::new(); // the model check of the write reports what is wrong with the document
+        };
+        let plan = opencap_core::registry::plan_device(&device, &self.factory);
+        plan.invalid().into_iter().collect()
+    }
+
     fn validate(&self, site: Option<&str>, verbose: bool) -> Option<Value> {
         Some(crate::check::check_report(&self.config_dir, site, verbose, &self.factory))
     }
