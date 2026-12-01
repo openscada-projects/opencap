@@ -27,11 +27,11 @@ pub struct WriteFailure {
 }
 
 impl WriteFailure {
-    fn new(status: u16, message: impl Into<String>) -> Self {
+    pub(super) fn new(status: u16, message: impl Into<String>) -> Self {
         Self { status, message: message.into(), errors: Vec::new() }
     }
 
-    fn invalid(message: impl Into<String>, loc: &[&str]) -> Self {
+    pub(super) fn invalid(message: impl Into<String>, loc: &[&str]) -> Self {
         let message = message.into();
         let errors = vec![json!({"loc": loc, "msg": message, "type": "value_error"})];
         Self { status: 422, message, errors }
@@ -73,8 +73,8 @@ impl Outcome {
 }
 
 pub struct ConfigWriter {
-    dir: PathBuf,
-    lock: Mutex<()>,
+    pub(super) dir: PathBuf,
+    pub(super) lock: Mutex<()>,
     tag_check: Option<TagCheck>,
 }
 
