@@ -84,6 +84,77 @@
       "title": "CheckCfg",
       "type": "object"
     },
+    "ConnectionCfg": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "client_id": {
+              "anyOf": [
+                {
+                  "maxLength": 92,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "host": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "port": {
+              "default": 1883,
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tls": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "const": "mqtt",
+              "type": "string"
+            },
+            "username": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "host"
+          ],
+          "title": "MqttConnection",
+          "type": "object"
+        }
+      ],
+      "title": "ConnectionCfg"
+    },
     "DeviceDefaults": {
       "additionalProperties": false,
       "properties": {
@@ -460,6 +531,43 @@
       "title": "SafCfg",
       "type": "object"
     },
+    "ScriptLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "call_budget": {
+          "default": 1000000,
+          "maximum": 1000000000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "memory_mib": {
+          "default": 16,
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "output_max_bytes": {
+          "default": 1048576,
+          "maximum": 67108864,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "threads": {
+          "default": 2,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "default": 50,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "title": "ScriptLimits",
+      "type": "object"
+    },
     "SparkplugCfg": {
       "additionalProperties": false,
       "description": "Sparkplug B 3.0 edge node (#51, docs/spec/payload-sparkplug.md). Served by the Rust engine;\nthe Python engine loads and validates it, and warns. Uses the broker of `mqtt` on its own\nconnection (its own client id and Will).",
@@ -529,6 +637,44 @@
         }
       },
       "title": "SparkplugCfg",
+      "type": "object"
+    },
+    "StreamsNodeCfg": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "max_selected_tags": {
+          "default": 100000,
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_streams": {
+          "default": 64,
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "outbox_dir": {
+          "default": "data/outbox",
+          "minLength": 1,
+          "type": "string"
+        },
+        "script": {
+          "$ref": "#/$defs/ScriptLimits",
+          "default": {
+            "call_budget": 1000000,
+            "memory_mib": 16,
+            "output_max_bytes": 1048576,
+            "threads": 2,
+            "wall_ms": 50
+          }
+        }
+      },
+      "title": "StreamsNodeCfg",
       "type": "object"
     },
     "WriteLimits": {
@@ -630,6 +776,13 @@
     "check": {
       "$ref": "#/$defs/CheckCfg"
     },
+    "connections": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ConnectionCfg"
+      },
+      "title": "Connections",
+      "type": "object"
+    },
     "defaults": {
       "$ref": "#/$defs/DeviceDefaults"
     },
@@ -662,6 +815,9 @@
       "default": 300.0,
       "title": "Stats Interval S",
       "type": "number"
+    },
+    "streams": {
+      "$ref": "#/$defs/StreamsNodeCfg"
     },
     "writes": {
       "$ref": "#/$defs/WritesCfg"

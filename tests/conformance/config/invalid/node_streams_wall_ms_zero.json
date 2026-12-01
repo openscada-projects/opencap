@@ -1,0 +1,12 @@
+{
+  "document": "node",
+  "expected_error": "streams.script.wall_ms",
+  "semantic": true,
+  "data": {
+    "streams": {
+      "script": {
+        "wall_ms": 0
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "document": "node",
+  "expected_error": "without scheme or path",
+  "semantic": true,
+  "data": {
+    "connections": {
+      "historian": {
+        "type": "mqtt",
+        "host": "mqtts://192.0.2.30"
+      }
+    }
+  }
+}

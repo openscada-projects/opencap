@@ -386,6 +386,9 @@ pub fn load_node(path: &Path) -> Result<PollerConfig, ConfigError> {
     poller.opcua_server.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.sparkplug.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.writes.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    poller.streams.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    super::streams::validate_connections(&poller.connections)
+        .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     Ok(poller)
 }
 
@@ -641,6 +644,10 @@ pub fn finalize_project(
     warnings.extend(
         super::grants::grant_warnings(&project.channels, &node.writes, cfg!(feature = "writes"))
             .map_err(|e| invalid(format!("{PROJECT_FILE}: {e}")))?,
+    );
+    // RFC 0006: streams are validated against the node's connections and limits; no build runs them yet
+    warnings.extend(
+        super::streams::check_streams(&project.streams, &node).map_err(|e| invalid(format!("{PROJECT_FILE}: {e}")))?,
     );
     let mut channels: Vec<Channel> = Vec::new();
     for ch in &project.channels {

@@ -120,6 +120,39 @@ true.
 A grant is refused at load on a disabled tag, on a driver without write support (phase 1: `modbus_tcp`,
 `ab_logix`, `simulator`), and on a tag whose scale cannot be inverted (square-root, empty range).
 
+## Output streams (project v2)
+
+A project v2 can list **output streams** (RFC 0006): each one selects tags, says when to send, shapes the data and names where it goes. In this build streams are **checked but not run**: a project with streams loads, and every enabled stream adds one load warning ("does not run streams yet"). The engine arrives in the next steps of RFC 0006 P1.
+
+`project.json`:
+
+```json
+"streams": [{
+  "id": "plant-a-json",
+  "select":   {"include": ["Plant A/**"], "exclude": ["**/_Debug*"], "quality": "any"},
+  "trigger":  {"kind": "on_change", "deadband": {"percent": 0.5}, "heartbeat_ms": 60000},
+  "shape":    {"kind": "template", "content_type": "json", "template": "{\"v\": {{value}}}"},
+  "sink":     {"type": "mqtt", "connection": "historian", "topic": "plant-a/{{device.name | slug}}/data", "qos": 1},
+  "delivery": {"durable": true, "max_bytes": 268435456, "drop": "oldest", "rate_limit": {"messages_per_s": 200}}
+}]
+```
+
+`node.yaml` holds the **connections** (a stream names one, never a host) and the limits:
+
+```yaml
+connections:
+  historian: {type: mqtt, host: 192.0.2.30, port: 8883, tls: true, username: opencap, password_env: HISTORIAN_PASSWORD}
+streams:
+  max_streams: 64
+  script: {wall_ms: 50, memory_mib: 16}
+```
+
+- A stream id is a slug (`[a-z0-9-]`, up to 40); ids starting with `_` are the built-in presets and cannot be used.
+- Triggers: `on_change`, `interval`, `quality_change`, `event`, `batch`, `any_of` (no nesting); every period is at least 50 ms.
+- Shapes: `template`, `jq`, `script` (`file: scripts/<name>.js` or `source`). `preset` cannot be written in a project.
+- No secret in a project: a stream has no host, user or password field (an unknown key is an error); a connection names the **environment variable** that holds its password.
+- The load refuses: an unknown or wrong-typed connection, a duplicate id, a trigger below the floor, a topic with `+` or `#`, a script path that leaves `scripts/`, more streams than `streams.max_streams`.
+
 ## `devices_map.yaml`: SubDeviceId, topic and env per device
 
 Names each device on the wire: the `SubDeviceId` in the payload, an optional topic and environment.

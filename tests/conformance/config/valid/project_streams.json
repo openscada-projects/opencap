@@ -1,0 +1,145 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "FLOW_1",
+                "address": "400001",
+                "dtype": "float32"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "streams": [
+      {
+        "id": "plant-a-json",
+        "name": "Plant A to the historian",
+        "enabled": true,
+        "select": {
+          "include": [
+            "Plant A/**",
+            "group:Plant A/PLC1/Pumps",
+            "event:device_status_changed"
+          ],
+          "exclude": [
+            "**/_Debug*"
+          ],
+          "system": false,
+          "quality": "any"
+        },
+        "trigger": {
+          "kind": "on_change",
+          "deadband": {
+            "percent": 0.5
+          },
+          "per": "tag",
+          "heartbeat_ms": 60000
+        },
+        "shape": {
+          "kind": "template",
+          "content_type": "json",
+          "template": "{\"site\":\"{{channel}}\",\"v\":{{value | round 2 | json}}}"
+        },
+        "sink": {
+          "type": "mqtt",
+          "connection": "historian",
+          "topic": "plant-a/{{device.name | slug}}/data",
+          "qos": 1,
+          "retain": false
+        },
+        "delivery": {
+          "durable": true,
+          "max_bytes": 268435456,
+          "drop": "oldest",
+          "rate_limit": {
+            "messages_per_s": 200.0
+          },
+          "retry": {
+            "initial_ms": 500,
+            "max_ms": 30000
+          }
+        }
+      },
+      {
+        "id": "hourly-report",
+        "select": {
+          "include": [
+            "group:Plant A/PLC1/Energy"
+          ]
+        },
+        "trigger": {
+          "kind": "any_of",
+          "triggers": [
+            {
+              "kind": "interval",
+              "every_ms": 3600000,
+              "align": "wall_clock",
+              "offset_ms": 0
+            },
+            {
+              "kind": "event",
+              "events": [
+                "device_status_changed"
+              ],
+              "include_values": true
+            }
+          ]
+        },
+        "shape": {
+          "kind": "jq",
+          "program": "{site: .samples[0].channel, ts: .at}"
+        },
+        "sink": {
+          "type": "mqtt",
+          "connection": "erp-broker",
+          "topic": "reports/hourly",
+          "qos": 0
+        }
+      },
+      {
+        "id": "scripted",
+        "select": {
+          "include": [
+            "Plant A/PLC1/*"
+          ],
+          "quality": "not_bad"
+        },
+        "trigger": {
+          "kind": "batch",
+          "window_ms": 1000,
+          "max_samples": 500,
+          "flush": "first"
+        },
+        "shape": {
+          "kind": "script",
+          "file": "scripts/scripted.js",
+          "persist": true
+        },
+        "sink": {
+          "type": "mqtt",
+          "connection": "historian",
+          "topic": "scripted"
+        },
+        "delivery": {
+          "durable": false,
+          "drop": "newest"
+        }
+      }
+    ]
+  }
+}

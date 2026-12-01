@@ -164,3 +164,59 @@ fn a_project_with_grants_loads_with_one_warning_per_grant_and_nothing_else_chang
     assert!(e.contains("not in this node's writes.interfaces"), "{e}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// RFC 0006 P1: streams are part of the schema, checked against the node's connections at load, and run nowhere yet.
+#[test]
+fn streams_are_checked_against_the_nodes_connections_and_limits() {
+    let d = std::env::temp_dir().join(format!("opencap-streams-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let conf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/conformance/config/valid");
+    let read = |f: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(conf.join(f)).unwrap()).unwrap() };
+    let project = read("project_streams.json")["data"].clone();
+    let node = read("node_connections.json")["data"].clone();
+    write(&d, PROJECT_FILE, project.to_string());
+    write(&d, NODE_FILE, serde_yaml_ng::to_string(&node).unwrap());
+    let loaded = load_config(&d).expect("a project with streams loads");
+    let stream_warnings: Vec<_> = loaded.warnings.iter().filter(|w| w.starts_with("stream ")).collect();
+    assert_eq!(stream_warnings.len(), 3, "{:?}", loaded.warnings);
+    assert!(stream_warnings.iter().all(|w| w.contains("does not run streams yet")));
+    // streams change nothing that is read
+    let mut plain = project.clone();
+    plain.as_object_mut().unwrap().remove("streams");
+    write(&d, PROJECT_FILE, plain.to_string());
+    let bare = load_config(&d).unwrap();
+    assert_eq!(loaded.channels[0].devices.len(), bare.channels[0].devices.len());
+    assert!(bare.warnings.iter().all(|w| !w.starts_with("stream ")));
+    // a sink that names a connection the node does not have stops the load, and the message names both
+    write(&d, PROJECT_FILE, project.to_string());
+    let mut no_conn = node.clone();
+    no_conn["connections"].as_object_mut().unwrap().remove("erp-broker");
+    write(&d, NODE_FILE, serde_yaml_ng::to_string(&no_conn).unwrap());
+    let e = load_config(&d).unwrap_err().to_string();
+    assert!(
+        e.contains("streams[1] (hourly-report).sink.connection")
+            && e.contains("erp-broker")
+            && e.contains("known: historian"),
+        "{e}"
+    );
+    // more streams than the node allows
+    let mut few = node.clone();
+    few["streams"]["max_streams"] = json!(2);
+    write(&d, NODE_FILE, serde_yaml_ng::to_string(&few).unwrap());
+    let e = load_config(&d).unwrap_err().to_string();
+    assert!(e.contains("max_streams"), "{e}");
+    // the switch off: still loads, says so
+    let mut off = node.clone();
+    off["streams"]["enabled"] = json!(false);
+    write(&d, NODE_FILE, serde_yaml_ng::to_string(&off).unwrap());
+    assert!(load_config(&d).unwrap().warnings.iter().any(|w| w.contains("streams.enabled is false")));
+    // connections are the node's: a project cannot carry them
+    let mut smuggled = project.clone();
+    smuggled["connections"] = node["connections"].clone();
+    write(&d, PROJECT_FILE, smuggled.to_string());
+    write(&d, NODE_FILE, serde_yaml_ng::to_string(&node).unwrap());
+    let e = load_config(&d).unwrap_err().to_string();
+    assert!(e.contains("connections") && e.contains("unknown field"), "{e}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
