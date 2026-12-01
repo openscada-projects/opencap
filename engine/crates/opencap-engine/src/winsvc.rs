@@ -13,8 +13,8 @@
 //!   poller stops, the outbox is kept and the `offline` status is published.
 //! - **Recovery:** restart after 5 s, 5 s, then 30 s; the failure count resets after a day, and a
 //!   non-zero exit counts as a failure too.
-//! - **Event log:** source `opencap-engine` under Application, created by `eventcreate.exe` (its
-//!   message file shows the text as written). The service writes "started", "stopped" and the
+//! - **Event log:** source `opencap-engine` under Application, registered with `reg add` (`EventCreate.exe` as its
+//!   message file, which shows the text as written; events go through `Write-EventLog`). It writes "started", "stopped" and the
 //!   error that ended a failed run.
 
 use std::ffi::OsString;
@@ -223,7 +223,7 @@ fn config_label() -> String {
 
 /// The Application event log source `opencap-engine`, through Windows' own `eventcreate.exe`
 /// and `reg.exe`: the workspace forbids `unsafe` (no FFI to ReportEventW), and `eventcreate`
-/// registers a new source with its message file, in which ids 1–1000 show the text as written.
+/// writes the events (its executable is the message file, in which ids 1–1000 show the text as written); the source key itself is created by `reg add`.
 mod eventlog {
     use std::io;
     use std::os::windows::process::CommandExt as _;
@@ -239,26 +239,43 @@ mod eventlog {
         Error,
     }
 
-    /// Creates the source and writes an "installed" event; needs an elevated prompt. Installing again with the
-    /// source already registered is fine (the event is then best effort); when creating it fails, the error
-    /// carries the whole command output, whether the process is elevated and whether the source key exists.
+    /// Registers the source and writes an "installed" event; needs an elevated prompt. The source is created
+    /// here with `reg add` (the values `eventcreate` itself writes: its own executable as the message file and
+    /// the three event types), never by `eventcreate`, whose first run both creates the key and writes the
+    /// event and answers `Access is denied` when the second step fails after the first has left the key (CI,
+    /// D-174). When the key is there nothing is created again. The "installed" event is best effort: a failure
+    /// is printed, not returned. When the key cannot be created, the error carries the whole command output,
+    /// whether the process is elevated and whether the key exists.
     pub fn register() -> io::Result<()> {
-        let text = format!("{SERVICE_NAME} service installed");
-        if source_exists() == Ok(true) {
-            if let Err(e) = write(Level::Info, &text) {
-                eprintln!("note: the event source {SERVICE_NAME} exists; the installed event was not written: {e}");
+        if source_exists() != Ok(true) {
+            let created = run(Command::new("reg").args([
+                "add",
+                KEY,
+                "/v",
+                "EventMessageFile",
+                "/t",
+                "REG_EXPAND_SZ",
+                "/d",
+                r"%SystemRoot%\System32\EventCreate.exe",
+                "/f",
+            ]))
+            .and_then(|()| {
+                run(Command::new("reg").args(["add", KEY, "/v", "TypesSupported", "/t", "REG_DWORD", "/d", "7", "/f"]))
+            });
+            if let Err(e) = created {
+                let groups = capture(Command::new("whoami").arg("/groups"));
+                let key = source_exists();
+                return Err(io::Error::other(crate::svcdiag::register_failure(
+                    &e.to_string(),
+                    groups.as_deref().map_err(String::as_str),
+                    key.as_ref().map(|b| *b).map_err(String::as_str),
+                )));
             }
-            return Ok(());
         }
-        write(Level::Info, &text).map_err(|e| {
-            let groups = capture(Command::new("whoami").arg("/groups"));
-            let key = source_exists();
-            io::Error::other(crate::svcdiag::register_failure(
-                &e.to_string(),
-                groups.as_deref().map_err(String::as_str),
-                key.as_ref().map(|b| *b).map_err(String::as_str),
-            ))
-        })
+        if let Err(e) = write(Level::Info, &format!("{SERVICE_NAME} service installed")) {
+            eprintln!("note: the event source {SERVICE_NAME} is registered; the installed event was not written: {e}");
+        }
+        Ok(())
     }
 
     /// Is the source's registry key there? `reg query` ends 1 when it is not (and says so), and anything else
@@ -306,23 +323,22 @@ mod eventlog {
         let _ = write(level, text);
     }
 
+    /// `eventcreate` refuses a source it did not register itself ("used to identify custom
+    /// applications only", seen in CI on the key made by `reg add`), so the event is written by Windows
+    /// PowerShell's `Write-EventLog`, which takes any registered source. The text goes through the
+    /// environment, not the command line, so no quoting can change it.
     fn write(level: Level, text: &str) -> io::Result<()> {
         let (kind, id) = match level {
-            Level::Info => ("INFORMATION", "1"),
-            Level::Error => ("ERROR", "2"),
+            Level::Info => ("Information", "1"),
+            Level::Error => ("Error", "2"),
         };
-        run(Command::new("eventcreate").args([
-            "/L",
-            "APPLICATION",
-            "/T",
-            kind,
-            "/SO",
-            SERVICE_NAME,
-            "/ID",
-            id,
-            "/D",
-            text,
-        ]))
+        let script = format!(
+            "Write-EventLog -LogName Application -Source '{SERVICE_NAME}' -EntryType {kind} -EventId {id} \
+             -Message $env:OPENCAP_EVENT_TEXT -ErrorAction Stop"
+        );
+        run(Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .env("OPENCAP_EVENT_TEXT", text))
     }
 
     /// Run a command; a failure carries the command line, its exit code and both outputs.
