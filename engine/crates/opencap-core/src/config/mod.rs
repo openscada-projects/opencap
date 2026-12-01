@@ -8,6 +8,7 @@ pub mod loader;
 pub mod models;
 pub mod reader;
 pub mod serial_ports;
+pub mod stream_edit;
 pub mod streams;
 pub mod writer;
 pub mod writes;

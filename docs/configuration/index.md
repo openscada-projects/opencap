@@ -151,6 +151,7 @@ streams:
 - Triggers: `on_change`, `interval`, `quality_change`, `event`, `batch`, `any_of` (no nesting); every period is at least 50 ms.
 - Shapes: `template`, `jq`, `script` (`file: scripts/<name>.js` or `source`). `preset` cannot be written in a project.
 - No secret in a project: a stream has no host, user or password field (an unknown key is an error); a connection names the **environment variable** that holds its password.
+- Through the API (admin, `If-Match`): `GET/POST /api/v1/streams`, `GET/PUT/DELETE /api/v1/streams/{id}`, `GET /api/v1/connections`; the only part of a project v2 the API changes. Each change is audited (`stream.create`, `stream.update`, `stream.delete`) and shows as a pending reload.
 - The load refuses: an unknown or wrong-typed connection, a duplicate id, a trigger below the floor, a topic with `+` or `#`, a script path that leaves `scripts/`, more streams than `streams.max_streams`.
 
 ## `devices_map.yaml`: SubDeviceId, topic and env per device
