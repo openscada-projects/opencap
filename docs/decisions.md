@@ -2795,3 +2795,11 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 **Effect on configs.** Both keys are now unknown, and unknown keys are errors (`deny_unknown_fields`): a config that still says `plugins:` or `plugin: python` is refused at load with "unknown field". Fixtures: `valid/devices_plugin_python.json` and `valid/poller_plugins.json` are deleted, `invalid/devices_unknown_plugin.json` and `invalid/poller_plugins_empty_command.json` become `invalid/devices_plugin_field_removed.json` and `invalid/poller_plugins_removed.json` (expecting the unknown-field error), and `plugin: python` is dropped from the valid overrides fixture. The `drivers` output no longer lists plugin hosts.
 
 **Kept.** `proto/third_party/sparkplug_b.proto`, which the Rust Sparkplug crate compiles. If out-of-process drivers are wanted again, the protocol comes back with a design, not from this history.
+
+## D-171: a test fails the build when a conflict marker is committed
+
+**Context.** Merging `main` into long-lived branches left the markers of an unresolved README conflict in the file, and the merge reached `main` (fixed in #336) because no check looked at documentation.
+
+**Decision.** `opencap-core/tests/no_conflict_markers.rs` walks the repository (not `.git`, `target`, `node_modules`) and fails on any text file with a line that starts with seven `<` or seven `>` and a space. It runs in the normal Rust test job, so every PR is checked, documentation included. The detector is itself tested, and the file builds the markers at run time so it does not contain one.
+
+**Rejected.** A separate CI step with `git grep`: it would need a second place to maintain, and a Rust test also runs on a developer's machine.
