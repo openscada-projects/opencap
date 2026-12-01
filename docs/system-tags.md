@@ -1,0 +1,46 @@
+# System tags
+
+Besides your own tags, opencap serves diagnostic values about itself, its channels and its devices. They appear in the web
+UI under `_System`, in `GET /api/v1/system/tags` (and in a device's values with `?include_system=true`), in the OPC UA
+server next to the device's tags, and in the MQTT payload when a device sets `publish.include_system_tags: true`.
+Names starting with `_System` and `_Statistics` are reserved: a channel may not be called `_System`, and a device may not be
+called `_System` or `_Statistics`.
+
+## Node: `_System.*`
+
+| Tags | Meaning |
+|---|---|
+| `_ProductName`, `_ProductVersion`, `_Version`, `_Engine`, `_Instance` | what is running (`_Instance` is `poller.yaml` `instance`) |
+| `_ProjectName`, `_ProjectTitle`, `_ProjectRevision` | the loaded configuration and its revision |
+| `_StartTime`, `_UptimeS` | when the process started and for how long it has run |
+| `_DateTime`, `_DateTimeLocal`, `_Date`, `_Time`, `_Date_Day`, `_Date_DayOfWeek`, `_Date_Month`, `_Date_Year2`, `_Date_Year4`, `_Time_Hour`, `_Time_Hour24`, `_Time_Minute`, `_Time_Second`, `_Time_PM` | the clock; local values use `payload.timezone` |
+| `_TotalTagCount`, `_ActiveTagCount` | enabled tags, and those currently scanned |
+| `_ClientCount`, `_OpcClientNames` | OPC UA client sessions |
+| `_DevicesOk`, `_DevicesOffline`, `_DevicesDemoted`, `_DevicesDisabled` | device counts by state |
+| `_MqttConnected` | the broker connection |
+| `_OutboxMessages`, `_OutboxAgeS`, `_OutboxDropped` | store-and-forward queue length, age of the oldest message, messages dropped by the size cap |
+| `_North.mqtt.*` | the MQTT agent: `_Connected`, `_LastError`, `_Published`, and the `_Outbox*` values (messages, bytes, capacity, free disk, full) |
+| `_Redundancy._Mode`, `_Redundancy._Role` | `standalone` / `active` (no redundancy yet) |
+
+## Channel: `<Channel>._System.*` and `<Channel>._Statistics.*`
+
+`_System`: `_Enabled`, `_Driver`, `_Description`, `_DeviceCount`.
+`_Statistics`: `_SuccessfulReads`, `_FailedReads`, `_RequestsOk`, `_Timeouts`, `_ConnErrors`, `_BadConfig`, `_OtherErrors`,
+`_PendingReads`, `_MaxPendingReads`, `_Overruns`.
+
+## Device: `<Channel>.<Device>._System.*` and `._Statistics.*`
+
+| Tags | Meaning |
+|---|---|
+| `_State` | `ok`, `offline` or `demoted` |
+| `_Error`, `_NoError`, `_SecondsInError`, `_ErrorCount`, `_LastError` | whether the device is failing, for how long, and the last error text |
+| `_Connected`, `_FailedConnection`, `_AutoDemoted` | connection and demotion state |
+| `_LastGood` | time of the last good read |
+| `_CycleMs`, `_Overruns` | duration of the last poll cycle; cycles longer than the scan rate |
+| `_Enabled`, `_Driver`, `_DeviceId`, `_Description`, `_Simulated` | configuration mirrors |
+| `_ScanMode`, `_ScanRateMs`, `_RequestTimeout`, `_RequestAttempts` | scan and retry settings |
+| `_AutoDemotionEnabled`, `_AutoDemotedFailureCount`, `_AutoDemotionIntervalMS` | demotion settings |
+| `_Statistics._SuccessfulReads`, `_FailedReads`, `_RequestsOk`, `_Timeouts`, `_ConnErrors`, `_BadConfig`, `_OtherErrors` | read counters |
+
+Counters named like KEPServerEX's (`_SuccessfulReads`, `_FailedReads`) are 32-bit and wrap; opencap's own counters are 64-bit.
+The same numbers are in `/metrics` and `/health` ([API reference](api/index.md)).

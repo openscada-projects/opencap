@@ -1,114 +1,125 @@
-# Deleting Python: what needs a Rust replacement first
+# Deleting Python: what the Rust engine still lacks, and what depends on Python
 
-Status: **inventory only, nothing is deleted** (lead's request, 2026-11-29). It extends step 8 of
-[the v0.1 plan](v0.1-rust.md). Everything below was read from the repository on `main` at the time of
-writing; items marked *check* were not verified one by one.
+Status: **decided** (owner, relayed by the lead, 2026-11-30): stop porting the Python tests; delete the Python engine and
+driver code (`src/opencap`, `pyproject.toml`, the tests that only test it); write in Rust whatever is still missing. The
+Python driver host (#49) is dropped. The `v0.1.0` tag still waits for field validation. This replaces the earlier
+"port every test first" plan (the testkit PRs #318 and #319 were closed unmerged).
 
-The rule from the plan stays: one PR per step, CI green on each, `tests/conformance/` data kept.
+Read from `main` on 2026-11-30. Items marked *check* were not verified one by one.
 
-## 1. What is there
+Rules: one PR per step, Rust CI green on each, no test skipped to get green, `tests/conformance/` data and
+`tests/fixtures/` kept, no new Python. The docs toolchain (`docs/requirements.txt`, mkdocs) stays: it is build-time
+only and is not the engine.
 
-| Area | Size | Used by |
+## 1. What the Rust engine lacks compared with `src/opencap`
+
+User-visible first. "Gap" means the Python engine has it and `opencap-engine` does not.
+
+### Commands
+
+| Python | Rust today | Gap |
 |---|---|---|
-| `src/opencap/` (engine, API, drivers, north, plugin host) | 68 files | the Python engine; the Python driver host (#49); the CI reference jobs below |
-| `tests/` | 161 files; `tests/helpers/` is 8.4k lines of simulators and harness | `pytest` jobs in `ci.yml`, `rust-engine.yml`, `scada-l1.yml`, `bench.yml` |
-| `scripts/*.py` | generators for the conformance vectors, OpenAPI, licence check, docs hooks | CI, release, docs |
-| `bench/` | `run.py`, `test_bench.py` | `bench.yml` |
-| `pyproject.toml` | extras `dev`, `all`, drivers | every pip install in CI |
+| `opencap import-kep project.json [--format v1\|v2]` | none | KEPServerEX project import: JSON export to `devices.json`, `devices_map.yaml` stubs, `overrides.yaml`, `reports/import_summary.json`, `reports/same_address.csv` (`config/kep_import.py`, 1085 lines) |
+| `opencap tags export` / `tags import` (CSV) | none | KEPServerEX tag-list CSV import and export (`config/kep_csv.py`, 281 lines) |
+| `opencap browse <device> --out tags.json` | none | read the tag list from a PLC (Logix; `core/browse.py`) |
+| `opencap config migrate [--dry-run]` | none | v1 to project v2 (`config/migrate.py`) |
+| `check`, `read`, `identity`, `info`, `run` | present (plus `drivers`, `healthcheck`, `service`) | none; `read` and `check` output parity was tested against Python, those goldens are not committed (section 3) |
 
-## 2. What the Rust CI still needs Python for
+### Configuration
 
-`rust-engine.yml` has three steps that install the Python package:
+| Gap | Detail |
+|---|---|
+| Project v2 | `project.json` + `node.yaml` load (ADR-0013, `config/loader.py`); the Rust loader reads v1 only (#186) |
+| `serial_ports` COM-port mapping | `overrides.yaml` `serial_ports` is parsed but not applied by the Rust loader: serial devices need `transport` set per device |
+| Config diff / yaml editing | `config/diff.py`, `config/yamledit.py` (comment-preserving edits of `devices_map.yaml` and `overrides.yaml`): the Rust writer covers channels and devices only |
 
-1. **`build-test`: golden payloads, CLI parity, outbox, API and reload** run `pytest` on
-   `test_payload_golden`, `test_rust_engine_{cli,outbox,api,rtu,ab_logix,melsec,s7,fins}`,
-   `test_engine_harness`, `test_sparkplug_conformance`, `test_sparkplug_node`. They start the Rust binary
-   and drive it with Python simulators and a Python MQTT broker.
-2. **`build-test`: config conformance** (`tests/conformance/config/compare.py`) compares the Rust models
-   with the Python models. It disappears with the Python models; the committed `valid/` and `invalid/`
-   cases stay and are already read by the Rust `config_conformance` test.
-3. **`acceptance-rust`: `pytest -m acceptance`** with `OPENCAP_ENGINE=rust` (12 files: phase 1 to 3,
-   `s7_melsec`, `serial`, `opcua`, `opcua_scale`, `live_load`, `mosquitto_restart`, `ui_browser`, the Rust
-   FINS and RTU suites), and the **Python driver host** tests (`test_plugin_host`, `test_rust_engine_plugin`).
+### Admin API (`/api/v1`)
 
-Other workflows: `scada-l1.yml` (Python harness with asyncua, open62541 and Milo clients), `bench.yml`
-(Python bench against both engines), `licenses.yml` (Python licence gate), `docs.yml` (mkdocs; this stays,
-it needs only `docs/requirements.txt`, not the package).
+| Gap | Detail |
+|---|---|
+| Tag writes | `POST/PUT/PATCH/DELETE /devices/{id}/tags[/{tag}]`: answer 501 in Rust (core's #311) |
+| Map and override writes | `PUT /map/defaults`, `/map/devices/{id}`, `/overrides/channels/{c}`, `/overrides/devices/{id}`: 501 in Rust |
+| Project import | `POST /project/import`, `GET /project/import/{id}`, `POST .../apply`, `DELETE`: 501 in Rust; the Python wizard stages an import and shows a dry-run diff (`api/imports.py`) |
+| Driver catalogue | `GET /api/v1/drivers`, `/drivers/{name}`: params JSON Schema, dtypes and address examples (`drivers/catalogue.py`, `_schema.py`); Rust has only `opencap-engine drivers` (a list) |
+| JSON schemas | `GET /api/v1/project/schema` |
+| Live WebSocket | `/api/v1/ws` (protocol `opencap.v1`, subscriptions with token in the subprotocol; `api/live.py`, 400+ lines). The UI's Quick Client uses it when present *check the Rust fallback*; no Rust server side |
+| OpenAPI | Python serves `/openapi.json` and `/docs` (FastAPI) and `api/openapi.json` is generated from it; Rust serves neither |
+| Renames | channel/device rename (the id moves with its map and override entries): 409 in Rust |
 
-## 3. Simulators and harness in `tests/helpers/`
+### Drivers and north interfaces
 
-Rust replacement status, with the Rust evidence where there is some.
+| Gap | Detail |
+|---|---|
+| OPC UA client subscriptions | Python subscribes to its nodes and uses the server's SourceTimestamp; the Rust client does polled reads only |
+| OPC UA server | Python server (`north/opcua_server.py`, `opcua_security.py`, `opcua_services.py`): the Rust server exists (`engine/north/opcua`); security policies, users, X.509 users, limits and `Bad_NotWritable` behaviour: *check parity against `tests/integration/test_opcua_server_hardening.py` before deleting it* |
+| Sparkplug B, IoT Gateway JSON, system tags | present in Rust; conformance vectors exist for system tags, payload and sparkplug (section 3) |
+| Python driver host | dropped (#49): `plugin: python` devices stop working; `opencap-plugin`'s Python host tests go with it |
+| Redundancy | not in either engine |
 
-| Helper | Lines | Serves | Rust replacement today | Needed before deletion |
-|---|---|---|---|---|
-| `modbus_sim.py` | 639 | Modbus TCP and RTU suites | `fake_modbus` inside `runtime.rs` tests; `modbus_rtu/tests/rtu_slave.rs` | one reusable Modbus slave test crate (TCP, RTU over a pty or socket pair), with write-attempt counting (RFC 0002 §12) |
-| `s7_sim.py` | 459 | S7 suites | `s7/tests/client.rs`, `batch.rs` (in-test servers) | move the server to a shared crate; add the acceptance flow (kill, restart, bad address) |
-| `mc_sim.py` | 679 | MELSEC | `melsec_mc/tests/client.rs` | same |
-| `fins_sim.py` | 934 | FINS | none (only `address_vectors`, `plan_decode`) | a Rust FINS server (UDP and TCP), or an OSS one (*check*) |
-| `cip_sim.py` | 1219 | Logix, browse | `opencap-ab-server` (libplctag `ab_server`, ControlLogix and Micro800) | check it covers browse (#173) and the Logix error cases the Python tests use |
-| `pccc_sim.py` | 675 | PCCC | `opencap-ab-server` (PLC/5, SLC 500) and `crates/opencap-ab-server/tests/pccc_eip.rs` | same check |
-| `df1_sim.py`, `pty_bridge.py` | 370, 211 | DF1 serial | `ab_df1/tests/driver.rs`, `opencap-serial` | a pty bridge for the engine-level serial acceptance |
-| `opcua_sim.py` | 328 | OPC UA client driver | `opcua_client/tests/against_server.rs` (our own Rust server) | none beyond the acceptance flow |
-| `broker.py`, `mosquitto.py` | 504, 311 | MQTT link, outage, restart | none; Mosquitto in Docker is already used for the restart test | a small Rust broker for tests (or `rumqttd`, *check* its licence) and the Mosquitto restart test in Rust |
-| `sparkplug_ref.py` | 616 | Sparkplug reference decoder | `north/sparkplug/tests/vectors.rs` (vectors) | a Rust reference decoder in the test crate, or vectors only |
-| `payload_golden.py` | 182 | golden MQTT payloads | the golden files themselves are data | a Rust test that compares the publisher output with the files |
-| `engine.py`, `fake_poller.py`, `fake_driver.py`, `configdir.py` | 387, 150, 343, 54 | start and drive the engine | none | a Rust test harness (`opencap-engine` as a library plus a process helper) |
-| `netcut.py` | 120 | cut a TCP link in a test | none | a small Rust TCP proxy that can drop and delay |
-| `plugin_host.py` | 88 | Python driver host | `opencap-plugin` tests with `fake_plugin.rs` | see 5 |
-| `ws_load_client.py`, `opcua_scale_client.py` | 80, 57 | load tests | `north/opcua/tests/bench.rs` covers OPC UA load | a WebSocket load client |
+Nothing else under `src/opencap` is user-visible and missing: the pollers, MQTT and outbox, the eight drivers (Modbus TCP and
+RTU, AB Logix, PCCC and DF1, S7, MELSEC, FINS, simulator, OPC UA client), system tags, audit, events, health and metrics
+exist in Rust.
 
-## 4. Suites that have no Rust equivalent yet
+## 2. What depends on the Python package
 
-Group by what they prove, not by file:
+### Workflows
 
-- **Acceptance (phase 1 to 3, serial, S7/MELSEC, live load, OPC UA, UI browser):** need the harness and
-  simulators above, then one Rust test crate (`engine/tests-e2e` or similar) that starts the release binary.
-  The UI browser test already has a Node script (`tests/ui/browser_smoke.js`); it needs a runner that is
-  not `pytest`.
-- **Unit suites of Python-only code** (`test_config_store`, `test_config_api*`, `test_import_wizard`,
-  `test_kep_*`, `test_api*`, `test_audit`, `test_loader`, `test_models`, `test_ui`, `test_windows_compat`):
-  they test code that is deleted. What they check must exist in Rust first, or be dropped on purpose:
-  - config writes and the audit log: in progress (D-118, D-119, D-160); the **import** paths
-    (`project/import`, staged import, KEP CSV and JSON import, DF1 and FINS import) are **not ported**;
-  - the driver catalogue (`test_driver_catalogue`) and the OpenAPI contract test (`test_openapi_contract`)
-    need Rust equivalents (see 6).
-- **Conformance runners** (`test_conformance_*`, `test_conformance_vectors`): the Rust crate
-  `opencap-conformance` and the north crates already read the vector directories `ab_df1`, `ab_logix`,
-  `ab_pccc`, `config`, `melsec_mc`, `payload`, `reasons`, `s7`, `scaling`, `system_tags` and `timezones`.
-  A search of the Rust sources finds no runner for `tests/conformance/modbus`, and only data-type or
-  address code (no vector test) for `omron_fins`, `quality`, `simulator` and `sparkplug`: confirm each has a
-  Rust test that reads its vectors, and add the missing ones before the Python runners go.
-- **SCADA L1 matrix** (`tests/scada`, `scada-l1.yml`): clients are Python (asyncua) plus open62541 and
-  Milo binaries. Decide: keep a Python-only test job with a pinned `requirements-test.txt` (no package),
-  or port the asyncua client to the Rust OPC UA client crate.
-- **Bench** (`bench/`): `--engine rust` already exists; needs a Rust or shell driver for the load and the
-  JSONL output.
+| Workflow | Python use | Plan |
+|---|---|---|
+| `rust-engine.yml` `conformance` | `pytest` on golden payloads, `test_rust_engine_*`, Sparkplug; `tests/conformance/config/compare.py` | drop; keep committed vectors read by Rust tests |
+| `rust-engine.yml` `acceptance-rust` | `pytest -m acceptance` against the Rust binary; Python driver host tests | drop; keep Rust tests |
+| `rust-engine.yml` `windows` | `pip install -e .[dev,all]` for the test broker; `deploy/windows/engine_service_smoke.py` | replace by a Rust or PowerShell smoke; no pip |
+| `rust-engine.yml` path filters | `src/**`, `tests/**`, `pyproject.toml` | remove those paths |
+| `ci.yml` | `tests (Python 3.12/3.13)`, `wheel and container image`, `Windows (Python 3.12)` (incl. WinSW smoke), `acceptance (PR)`, `acceptance (nightly)`, `changes` (path filter on `src/opencap`) | delete the file or reduce it to nothing the Python package needs |
+| `bench.yml` | `pytest bench/test_bench.py`, `bench/run.py --engine python\|rust` | Rust-only bench (the Rust OPC UA bench exists: `north/opcua/tests/bench.rs`) or drop |
+| `scada-l1.yml` | asyncua, open62541 and Milo clients driven by `tests/scada` (pytest) | keep the matrix only if it can run with a pinned test requirements file and no package; otherwise port the asyncua client to the Rust OPC UA client crate. Decision needed (section 4) |
+| `licenses.yml` `python` | `scripts/check_licenses.py`, `licenses/python-allow.toml` | delete with `pyproject.toml`; the Rust and desktop `cargo-deny` jobs stay |
+| `docs.yml` | `docs/requirements.txt` only | stays |
+| `release.yml`, `desktop.yml` | Rust only (the `Dockerfile` is Rust-only) | none |
 
-## 5. Decisions for the owner or lead
+### Files
 
-1. **The Python driver host (#49).** `plugin: python` devices run drivers in a Python process. If it ships
-   in v0.1, Python stays a runtime dependency of that feature and `src/opencap/plugin/` and
-   `plugin_host.py` cannot be deleted. If it does not, delete it with `opencap-plugin`'s Python tests.
-   Everything else in step 8 waits on this answer.
-2. **Generated artefacts.** `api/openapi.json` (from `scripts/gen_openapi.py`), `schema/*.json` (from the
-   pydantic models) and the conformance vector generators (`scripts/gen_conformance*.py`) all need Python.
-   Either freeze them (committed, edited by hand, with a Rust drift test) or generate them from Rust
-   (`schemars` for the schemas, a route table for OpenAPI). Freezing is the smaller change.
-3. **Licence gate.** `licenses.yml` has a Python job; it goes with `pyproject.toml`. `deny.toml` covers Rust.
-4. **Docs toolchain** keeps its own `docs/requirements.txt` and Python (mkdocs); that is not the engine.
+| Path | What | Plan |
+|---|---|---|
+| `src/opencap/` | 68 files, the Python engine, API, drivers, north, plugin host | delete |
+| `pyproject.toml`, `.dockerignore` lines, `licenses/python-allow.toml` | | delete (keep `deny.toml`) |
+| `tests/` (161 files) | helpers 8.4k lines, unit, integration, scada, ui | delete what only tests Python; keep `tests/conformance/` data (and the vectors' readers in Rust), `tests/fixtures/`, `tests/scada/` and `tests/ui/browser_smoke.js` if their jobs stay |
+| `scripts/gen_conformance*.py` | generate the vectors from the Python engine | delete; vectors become frozen files |
+| `scripts/gen_openapi.py`, `api/openapi.json` | OpenAPI from FastAPI | freeze `api/openapi.json`; add a small Rust drift test that checks it against the Rust route table |
+| `schema/*.json`, `scripts` that write them | JSON schemas from the pydantic models | freeze; Rust drift test that validates the committed examples and the loader against them |
+| `scripts/check_licenses.py` | Python licence gate | delete |
+| `scripts/mkdocs_hooks.py` | docs build | stays |
+| `bench/*.py` | Python bench | see `bench.yml` |
+| `deploy/windows/*.py`, `opencap-service.xml` | WinSW and native-service smoke scripts | replace the engine one; delete the WinSW (Python) one |
+| `demo/run_demo.sh`, `quickstart/` | use the Rust binary (*check*) | keep |
+| `proto/` and `src/opencap/plugin/v1/*` | plugin stubs, drift test `test_plugin_proto.py` | the Python stubs and the test go; keep `proto/` for `opencap-plugin` only if the Rust plugin crate stays, otherwise drop with it (*decision*) |
+| `README.md`, `CONTRIBUTING.md`, `docs/` | Python mentions | CONTRIBUTING and the dev docs need a Rust-only pass |
 
-## 6. Proposed order (each its own PR, CI green)
+## 3. Vector directories and Rust readers
 
-1. Rust test harness crate: start the engine binary, temp config dir, wait for ready, read the API and the
-   log; plus the Modbus slave, the TCP cut proxy and a test MQTT broker. No Python removed.
-2. Port the Python-driven Rust-engine suites one family at a time (Modbus, S7, MELSEC, FINS, AB, serial,
-   OPC UA, Sparkplug, outbox, CLI), deleting each pytest file when its Rust test runs in CI.
-3. Port or drop the payload goldens and the config compare (replace by committed fixtures).
-4. Freeze or generate `api/openapi.json` and `schema/*.json`; replace the drift tests.
-5. Decide the driver host (5.1). Remove the Python acceptance job from `rust-engine.yml`.
-6. Delete `src/opencap/`, `tests/` (except `tests/conformance/` data and `tests/fixtures/`), `bench/*.py`,
-   `scripts/*.py` that are not needed, `pyproject.toml`, the Python jobs of `ci.yml`, `bench.yml`,
-   `scada-l1.yml`, `licenses.yml`, and the Python-only docs.
+`tests/conformance/` data stays. The Rust crate `opencap-conformance` and the north crates read `ab_df1`, `ab_logix`, `ab_pccc`,
+`config`, `melsec_mc`, `payload`, `reasons`, `s7`, `scaling`, `system_tags` and `timezones`. A search of the Rust sources finds no
+runner for `modbus`, and only data-type or address code (no vector test) for `omron_fins`, `quality`, `simulator` and `sparkplug`:
+each needs a Rust test that reads its vectors before its Python runner is deleted (or the vectors are dropped on purpose). The
+golden publisher payloads and the `read`/`check` text goldens become committed files with a Rust comparison.
 
-Not part of this list: anything that makes a new Python file. Python tests and scripts are not added to
-reach any of these steps.
+## 4. Decisions still open
+
+1. **SCADA L1 matrix** (`scada-l1.yml`): keep as a Python-only test job with a pinned `requirements-test.txt` (no package), or
+   port the asyncua client to Rust, or drop asyncua and keep Milo and open62541.
+2. **`opencap-plugin` crate and `proto/`:** with the Python driver host dropped, remove them too, or keep the plugin protocol for
+   future out-of-process drivers?
+3. **Which gaps in section 1 block v0.1.0** and which wait (the lead gives the list to core).
+
+## 5. Steps (each its own PR, Rust CI green)
+
+1. **This document** (inventory): done by this PR.
+2. **CI first, so main never goes red:** make `rust-engine.yml`, `ci.yml`, `bench.yml`, `scada-l1.yml`, `licenses.yml` (and
+   `docs.yml` if needed) independent of the Python package; drop the pytest acceptance jobs that only test deleted code; replace
+   the OpenAPI and schema generators by committed frozen files plus a small Rust drift test; keep Python only for mkdocs. Rust
+   tests that check what the pytest suites checked and has no Rust equivalent yet are added or the check is dropped on purpose,
+   with a line in the decision log.
+3. **Delete:** `src/opencap`, `pyproject.toml`, the tests, helpers and scripts that only serve them, the Python wheel/image jobs
+   (the `Dockerfile` stays Rust-only), the Python mentions in docs.
+
+Not part of any step: new Python files.

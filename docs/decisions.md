@@ -2657,6 +2657,16 @@ Status: accepted.
 
 **Decision.** The Configuration window answers F5 (refresh), F2 (Properties) and Del (disabled, with a status-bar note until the write routes land) when focus is not in a text field; context menus list only what fits the node (New Device on a channel, New Tag on a device, Quick Client on a device or tag, Refresh everywhere) with shortcut hints; panes say why they are empty (no devices, no tags, no match for the filter); the status bar adds channel and tag counts; the window height follows the layout (a resize observer), so banners that appear late no longer push the status bar off screen. Theme choice (light, dark, or the OS) is kept in the browser.
 
+## D-161: `GET /api/v1/project/validate` and `POST /api/v1/devices/test` (G7, #140)
+
+**Decision.** `GET /api/v1/project/validate[?site=&verbose=true]` (viewer) answers the `opencap check` numbers as JSON, in the shape of the Python engine's `plan_report`: per channel and device the enabled tags, bad-config tags, rate groups, blocks, wire requests, estimated cycle and load (at `check.est_rtt_ms`), per channel the totals and an overload flag, the driver counts and the config warnings; `verbose` adds each device's block plan and invalid tags. A config that does not load, or an unknown `site`, answers 200 with `{"ok": false, "error", "errors"}`. `POST /api/v1/devices/test` (admin, like every POST) takes a device in the `devices.json` shape, plans it, connects and reads it once in a throw-away worker, at most four times its `timeout_ms` (2 to 30 s), and answers what it saw: `ok`, `stage` (`plan` or `read`), the values with quality, `elapsed_ms`, or the error. An unreachable host is a report with `ok: false`, not an HTTP error; a body that is not a device is a 422. Both go through `EngineView` hooks (`validate`, `test_device`); the test is read-only toward the PLC (ADR-0008), is not written to the audit log (it changes nothing) and logs `device.test_requested` with the caller.
+
+**Why.** The editor's Check button and the device wizard's Test connection need these before anything is written.
+
+**Not done.** A test that picks up the device's override or the project's defaults (the body is taken as it stands); testing a tag address on its own; the driver list route.
+
+**Rejected.** A test that stores the device first (a failed test would leave a half-made device).
+
 ## D-162: the read-only guard tests name RFC 0002 and wait for the `writes` feature (D-115)
 
 **Decision.** No behaviour changes and no write is enabled. The guard tests keep failing on any write wording or write call: `ui_strings` (`the_ui_never_offers_a_plc_write`) and the libplctag FFI guard (`opencap-plctag-sys/tests/read_only.rs`) now say in their comments that ADR-0008 was amended by D-115, that writes will exist only behind a separate `writes` cargo feature (RFC 0002 §10), and what they will need then: the UI's write strings move under one `writes.` key prefix and the test skips exactly those keys; the write functions live in one module compiled with the feature, the FFI test skips that module, and a build without the feature must pass both unchanged (§12). New: `opencap-core/tests/no_write_in_driver_trait.rs` fails if the `Driver` trait gains a method that looks like a write, or if a `Writer` trait or a `writes` feature appears in the core before it is built on purpose.
@@ -2689,8 +2699,82 @@ Status: accepted.
 
 **Also.** A `dv` method of the tree view (diagnostic values) was shadowed by the first name of this dialog's state; the state is `devDlg`.
 
+<<<<<<< HEAD
 ## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
 
 **Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
 
 **Not done.** `schema/poller.schema.json` still lists `viewer` and `admin`: it is generated from the Python models and its drift test would fail on a hand edit; it gains `operator` when the Python models are removed. No route yet checks the operator role (no write route exists); a role per tag is part of the grants schema (step 3).
+=======
+## D-166: the audit log is hash-chained and rotates without loss (RFC 0002 §11, step 1 of the writes build order)
+
+**Decision.** Every audit line carries `seq` (1, 2, ...) and `prev`, the SHA-256 (hex) of the previous line's bytes without the newline; the first line has the all-zero `prev`. A log that started before this change continues the chain: the first chained line's `prev` is the hash of the last old line, and old lines stay valid. `opencap-engine audit-verify [--config DIR | --file PATH]` and `AuditLog::verify` walk every file from the oldest line and report the first break (a changed, removed or inserted line, a `seq` gap, an unchained line after chained ones); exit code 0 or 1. `AuditLog::head` gives `(seq, hash)` of the last line to keep elsewhere, because the chain cannot show that the **last** line was removed or edited.
+
+Rotation at 16 MiB renames the file to `<name>.<UTC time>` (never over an existing file; a suffix is added on a clash) instead of over `<name>.1`, which dropped the older data. A rotated file is deleted only by `AuditLog::prune`, and only when its newest line is older than `retention_days` (default 365, `AuditLog::with_limits`); the current file and a file whose time cannot be read are never deleted. Reads (`GET /api/v1/audit`, `project/revisions`) cover the current file, the rotated ones and a pre-chain `<name>.1`, newest first. The extra `seq` and `prev` fields appear in the API's audit entries; nothing else in the answers changes.
+
+**Not done.** Compressing the rotated files (RFC 0002 §11) needs a compression crate and its licence review; at 16 MiB a file, a year of config audit is small, and the write audit is not built. The `writes.audit_retention_days` key (minimum 365) and calling `prune` at start-up come with the `writes` config in step 3. Syslog forwarding.
+
+**Rejected.** A separate file for the write audit (two logs to rotate, verify and retain; D-118 chose one).
+
+## D-168: the OPC UA client/server tests reserve their port; a server that cannot bind ends the plugin (Windows CI flake)
+
+**Symptom.** `users_come_from_environment_variables_and_a_wrong_password_is_refused` failed on Windows with `ConnectionRefused` (10061) on the good connect, after a "bad password" connect that had passed.
+
+**Root cause.** The test helper took a port from `free_port()` (bind port 0, drop) and let the server bind it later. In between, another test's socket (a client's ephemeral port, or another test's `free_port()`; the ephemeral range is shared on Windows) could take it, so the server's bind failed. Two things hid that: `OpcUaNorth::run` spawned the async-opcua server and ignored its result, so the plugin went on ticking with no listener and only a log line saying why; and the helper's readiness loop gave up after 5 s (100 x 50 ms) without failing. The CI log shows it: the test took 5.85 s, the 5 s being that loop. The "wrong password" assertion only checked for `ConnectionLost`, which a refused connection is too, so the first connect passed for the wrong reason and the good connect then failed.
+
+**Fix.** (1) `OpcUaNorth::run` now ends with `Err("opcua: the server stopped: <reason>")` when the server ends before shutdown, so a port that cannot be bound is reported by the plugin (the engine logs a failed north plugin) instead of being invisible; a test proves it against a held port (it fails without the change: the plugin runs on silently). (2) `OpcUaNorth::with_listener` serves on a listener the caller bound (async-opcua's `run_with`); the tests bind port 0 themselves and keep the listener, so no other socket can have the port and a client that connects at once waits in the queue until the server accepts. The readiness loops are gone. A returning server on the same port (`a_lost_server_...`) binds that port again, retrying only the bind while the OS releases it. (3) The wrong-password test now asserts that the refusal is not `ConnectionRefused`. Run 16 at a time, the test binary passed 16 of 16.
+
+**Not done.** The engine itself still binds the endpoint's port in `run()` (`with_listener` is not used outside tests); a port taken at engine start-up now ends the plugin with its reason.
+
+## D-169: `service install` says why the event log source could not be created, and is safe to repeat (Windows CI)
+
+**Symptom.** The Windows service smoke test (`opencap-engine.exe service install`) failed once with `register the event log source: ERROR: Access is denied.` and passed on other runs of the same job. The message did not say who was asking, what was already registered, or which command had run.
+
+**What is known, and not.** `eventcreate.exe` creates the source `opencap-engine` under Application (#57); it needs an elevated process, and it writes under `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application`. The hosted runner's session is elevated and the same step passed on other runs, so a standing lack of rights is unlikely; the two causes this change can tell apart are a session that was not elevated this time, and a source key that is in a state `eventcreate` cannot write (already present, or being deleted by the event log service). This cannot be reproduced off Windows, so the change makes the next failure name its cause instead of guessing: no retry is added.
+
+**Decision.** `eventlog::register` first looks the source key up (`reg query`); if it exists, the "installed" event is best effort (a note on stderr if it fails) and the install goes on, so installing twice, or after a half-finished install, works. If the key is absent and `eventcreate` fails, the error is the command line, its exit code, stderr and stdout, then whether the process is elevated (from the mandatory-label SID in `whoami /groups`: High or System yes, Medium or Low no, with the label's line) and whether the source key exists after all. `unregister` does nothing when the key is not there. Every command failure of this module carries the command line, exit code and both outputs. The text handling is in `svcdiag.rs` and tested on every platform; the Windows glue was compile- and clippy-checked for `x86_64-pc-windows-gnu`. The CI job prints `whoami /groups` and the source key before the smoke test, and the key and `sc query` after a failure.
+
+**Not done.** A change of cause once the diagnostics have shown it (for instance creating the source with `reg add` instead of `eventcreate`, which would need a message file); a real Windows run of this branch happens in CI.
+
+## D-156: CI no longer needs the Python package (python-removal step 2)
+
+**Context.** The owner decided to delete the Python engine and drivers and to stop porting the Python tests (relayed by the lead, 2026-11-30). Main must stay green, so the workflows stop depending on `src/opencap` before anything is deleted.
+
+**Decision.**
+- `rust-engine.yml`: the `conformance` job (pytest against the Python reference: golden payloads, CLI parity, outbox, API, Sparkplug, per-driver `test_rust_engine_*`, and the config model compare) and the `acceptance-rust` job (`pytest -m acceptance` with `OPENCAP_ENGINE=rust`, and the Python driver host tests) are removed. What stays: fmt, clippy, `cargo test --locked` (which includes the conformance vectors the Rust crates read), systemd verification, cargo-deny, and the Windows job. The `outage_s` input goes with them. Path filters no longer list `src/**`, `pyproject.toml`.
+- The Windows service smoke test (`deploy/windows/engine_service_smoke.py`, which used the Python simulator and broker) becomes `engine/crates/opencap-engine/tests/windows_service.rs`: the same install, SCM-registration, start, `/health`, stop (exit code 0, `poller_stopped`, event log entries), uninstall flow, against a simulator device and no broker. It runs only on Windows with `OPENCAP_SERVICE_SMOKE=1`, which the CI job sets, so a developer's `cargo test` never touches the service manager.
+- `ci.yml` keeps only what no other workflow covers: the check that every action is pinned by commit SHA (job `action pins`, was part of `changed paths, action pins`). The Python test, wheel/image, Windows and acceptance jobs are removed.
+- `licenses.yml`: the Python licence gate is removed; the Rust and desktop `cargo-deny` jobs stay.
+- `bench.yml` (Python load generator and Python engine) and `scada-l1.yml` (a pytest harness built on the Python package and its simulators, plus the asyncua client, which is dropped) are deleted. The Milo and open62541 clients stay in `tests/scada/` for a Rust harness later; the Rust OPC UA server has its own tests and a bench in `engine/north/opcua/tests`.
+
+**Coverage given up on purpose.** The engine-level pytest suites that drove the Rust binary with Python simulators and a Python broker: the broker-outage and store-and-forward acceptance flow, the Mosquitto restart, the serial/S7/MELSEC/FINS/Modbus/AB suites at engine level, the browser smoke test of the UI, the live-load test, and the SCADA L1 matrix. The driver crates keep their own simulator tests, and the conformance vectors are read by Rust tests. The gaps are listed in `docs/plan/python-removal.md`.
+
+**Branch protection.** The required checks that disappear are `tests (Python 3.12/3.13)`, `Windows (Python 3.12)`, `wheel and container image`, `acceptance (PR, Python 3.12)`, `conformance vs the Python reference`, `acceptance suites against the Rust engine (release build)` and `Python licence gate`; `changed paths, action pins` is now `action pins`.
+
+## D-157: `api/openapi.json` and `schema/*.json` are frozen files with Rust drift tests (python-removal step 2)
+
+**Context.** Both were generated by Python (`scripts/gen_openapi.py` from FastAPI, `python -m opencap.config.schema` from the pydantic models), which goes away with `src/opencap` (D-156).
+
+**Decision.** They stay as committed files, edited by hand together with the Rust routes and models, and Rust tests keep them honest instead of a generator:
+- `opencap-api/tests/openapi_drift.rs` reads the router's `.route("...")` paths from the crate's own source. A served route missing from the contract fails; a documented path that is neither served nor in the explicit `NOT_YET` list fails; a `NOT_YET` path that becomes served fails (the list can only shrink). A route that only answers 501 counts as not served.
+- `opencap-core/tests/schema_drift.rs` loads each valid conformance fixture with the Rust model, writes it out and checks the result against the committed schema (no key the schema lacks, every required key present). It was checked to fail when a schema property is removed.
+- The three routes the Rust engine serves and the contract lacked (`GET /api/v1/events`, `GET /api/v1/system/tags`, `POST /api/v1/devices/test`) are added to `api/openapi.json` (version 1.6.0, additive); their response bodies are described loosely.
+
+**Not done.** The contract still documents the routes in `NOT_YET` (drivers, project import and schema, tag by name, the live WebSocket, `map/defaults`); they are the v0.1 blockers listed in `docs/plan/python-removal.md`. The Python drift tests (`test_openapi_contract`, `test_config_schema`) are no longer run by CI and are deleted in step 3; `test_openapi_contract` would fail locally now that the file has the three new routes.
+
+## D-164: tag writes (G7, #140, fourth slice)
+
+**Decision.** `POST /api/v1/devices/{id}/tags` (201; an object or a list), `PUT`, `PATCH` and `DELETE /api/v1/devices/{id}/tags/{tag}` work through the same `ConfigWriter` run (D-119, D-160): admin, `If-Match`, validation by loading the result, `.bak`, audit lines `tag.create`, `tag.update`, `tag.delete` (target `<device>#<tag>`, or `<device> (N tags)` for a list). `name` and `address` must not be empty; duplicate names in one request are 422, a name the device already has is 409. `PUT` keeps the name unless the body gives another, `PATCH` is a merge patch whose `null` removes a key. A rename of a tag that has an override in `overrides.yaml`, and deleting such a tag, answer 409 because the override would have to move or go with it (the YAML edit is not written yet); a change that keeps the name is allowed.
+
+**Not done.** The map and override writes (`PUT/PATCH/DELETE /map/...`, `/overrides/...`), which need the YAML edit with comments kept; `?apply=true`; `pending_reload` in the answer.
+
+## D-165: map and override writes, and the YAML rewrite (G7, #140, fifth slice)
+
+**Decision.** `PUT /api/v1/map/defaults`, `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}`, `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}` and `PUT`, `DELETE /api/v1/overrides/channels/{c}` work through the writer of D-119 (admin, `If-Match`, `.bak`, audit actions `map.defaults`, `map.put`, `map.update`, `map.delete`, `override.put`, `override.update`, `override.delete`, `override.channel`, `override.channel_delete`). A map entry or override must name a device that is in `devices.json` (404 otherwise); `PATCH` is an RFC 7386 merge patch and needs an existing entry (404); a channel override takes only `enabled`, a boolean. The result is checked as a model (`DeviceMap`, `Overrides`) and by loading the whole directory with it.
+
+The files are written by serialising the document (`serde_yaml_ng`), so **comments and layout are not kept**. When the old text had a comment, the answer carries `comments_lost: ["<file>"]` and a warning, the audit line has `detail.comments_lost`, and the old text stays in `<file>.bak`. A change that leaves the document equal writes nothing.
+
+**Not done.** A comment-preserving edit (the Python engine's `yamledit`); the renames that move entries in these files (a channel, device or tag rename), still 409; deleting a channel, device or tag that these files name, still 409.
+
+**Rejected.** Hand-editing the YAML text to keep comments (a second YAML writer to maintain, for a file the API's own writes now own).
+>>>>>>> origin/main
