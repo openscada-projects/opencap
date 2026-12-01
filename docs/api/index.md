@@ -44,6 +44,7 @@ removes a key).
 | `GET /api/v1/channels`, `/channels/{channel}`, `/devices` | read channels and devices |
 | `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | create, change (`enabled`) and delete channels |
 | `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch and delete devices |
+| `POST /api/v1/devices/{id}/tags` (one tag or a list) · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}/tags/{tag}` | create, replace, merge-patch and delete tags; admin, `If-Match`, audited. A tag name the device has is 409; renaming or deleting a tag that has an override answers 409 for now |
 | `GET /api/v1/devices/{id}/status`, `/values`, `/plan`, `/identity`, `/tags` · `POST …/read-once` | the running device; `/values?include_system=true` adds the system tags |
 | `GET /api/v1/system/tags` | all [system tags](../system-tags.md) |
 | `GET /api/v1/map`, `/overrides` | `devices_map.yaml` and `overrides.yaml` (read-only for now) |
