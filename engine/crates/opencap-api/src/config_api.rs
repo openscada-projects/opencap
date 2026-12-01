@@ -388,8 +388,8 @@ async fn create_device(
     .await
 }
 
-/// `PUT`, `PATCH` and `DELETE /api/v1/devices/{id}` (ids contain `/`); the tag routes under a device are
-/// not implemented yet.
+/// `PUT`, `PATCH` and `DELETE /api/v1/devices/{id}` and `/devices/{id}/tags/{tag}` (ids contain `/`).
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
 pub async fn device_write(
     Extension(w): Extension<Writes>,
     Extension(audit): Extension<Arc<AuditLog>>,
@@ -400,8 +400,26 @@ pub async fn device_write(
     Path(path): Path<String>,
     body: axum::body::Bytes,
 ) -> Response {
-    if path.ends_with("/tags") || path.contains("/tags/") || path.ends_with("/plan") || path.ends_with("/identity") {
+    if path.ends_with("/plan") || path.ends_with("/identity") || path.ends_with("/tags") {
         return not_yet();
+    }
+    if let Some((id, tag)) = path.rsplit_once("/tags/") {
+        let (id, tag) = (id.to_string(), tag.to_string());
+        if method == axum::http::Method::DELETE {
+            return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+                w.delete_tag(a, who, &id, &tag, im)
+            })
+            .await;
+        }
+        let body = match json_body(&body) {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let partial = method == axum::http::Method::PATCH;
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.update_tag(a, who, &id, &tag, &body, partial, im)
+        })
+        .await;
     }
     if method == axum::http::Method::DELETE {
         return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
@@ -501,6 +519,26 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/project/import/{*rest}", any(writes_not_yet))
         .route("/api/v1/audit", get(audit))
         .with_state(reader)
+}
+
+/// `POST /api/v1/devices/{id}/tags`: one tag or a list (201).
+pub async fn tags_create(
+    w: Writes,
+    audit: Arc<AuditLog>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    id: String,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_tags(a, who, &id, &body, im)
+    })
+    .await
 }
 
 /// `PUT /api/v1/map/defaults`.

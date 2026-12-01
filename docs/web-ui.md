@@ -1,0 +1,100 @@
+# Web UI guide
+
+The engine serves a web UI at **`http://<engine>:8080/ui/`** (default `http://127.0.0.1:8080/ui/`). It needs no
+installation and works at phone width. The [desktop app](#desktop-app) opens the same UI in a native window.
+
+![The Configuration window](assets/ui/ws-root.png)
+
+## Tokens and roles
+
+Name your tokens in `poller.yaml`; each secret lives in an environment variable:
+
+```yaml
+api:
+  tokens:
+    - {name: alice, role: admin, token_env: OPENCAP_TOKEN_ALICE}      # may change the configuration
+    - {name: grafana, role: viewer, token_env: OPENCAP_TOKEN_GRAFANA} # read-only
+  audit_log: data/audit.jsonl
+```
+
+`viewer` can read everything. `admin` can also change the configuration, reload and run a one-off read. The single
+variable `OPENCAP_API_TOKEN` (`api.token_env`) is an admin token named `default`. Log in to the UI with a token; it is kept
+in that browser tab only and sent as a bearer token. With no token configured, the UI answers only on localhost and
+is read-only. Bind the API to localhost or a VPN address only.
+
+## The Project (Configuration) window
+
+- **Left, the project tree:** Connectivity (channels, devices, and tags grouped by their dotted names), `_System`
+  ([system tags](system-tags.md)), Aliases, Advanced Tags and Event Log. Arrow keys move; Right and Left expand and
+  collapse. The filter box searches channels, devices and tags.
+- **Right, a table for the selected node:** channels, devices, or the tags of a device (name, address, data type, scan rate,
+  scaling, description, value, with a quality icon).
+- **Properties:** double-click a row, press **Enter** or **F2**. Channel, device and tag properties are shown in tabs.
+- **Bottom, the Event Log** with a severity filter, and a **status bar** with engine, version, device and tag counts and
+  the connection state.
+- **Menus and toolbar:** File, Edit, View, Tools, Runtime, Help. **F5** refreshes. View switches between the light and dark
+  theme (remembered in the browser). Right-click a row for the actions that fit it.
+
+![Device properties](assets/ui/props-device.png)
+
+## Add, edit and delete channels and devices
+
+With an admin token you can create, change and delete channels and devices.
+
+1. Select **Connectivity** and choose **New Channel** (toolbar, File or right-click). Fill in the name and save.
+2. Select the channel and choose **New Device**: name, driver, host, port, scan and timeout settings and the driver's
+   `params`. Save.
+3. Edit with **Properties**; delete with **Delete**.
+
+![New channel](assets/ui/real-new-channel.png)
+
+Every change is validated the way the engine will load it (a tag address the driver cannot read is refused, and
+each error is shown next to its field), written atomically, and recorded in the audit log. The previous file is
+kept as `devices.json.bak`.
+
+!!! note
+    A change is written to the files but not applied until you **reload** (Runtime menu, `POST /api/v1/reload`, or SIGHUP);
+    only the channels that changed restart. The UI shows a banner while a reload is pending. If someone else changed the
+    configuration since you opened it, the save is refused (`412`): reload the page and apply your change again. If the
+    config directory is read-only, the UI turns editing off.
+
+Tags, the device map and `overrides.yaml` are edited in the files for now (see [Configuration](configuration/index.md)).
+The UI shows tags, their live values and their properties.
+
+## Quick Client
+
+**Tools > Quick Client** (or the Quick Client tab) shows live values of the tags you pick, with quality and timestamp,
+updated every second or two. Type an address such as `Water Plant.Tank1.Level_pct` to add one. It reads from the
+engine's cache; it does not add load to the PLC.
+
+![Quick Client](assets/ui/quick-window.png)
+
+## Diagnostics
+
+Select a device to see its state (`ok`, `offline`, `demoted`), last good time, errors, cycle time, read plan and identity
+(vendor and model if the PLC reports them). **Read once** performs one read now. The `_System` and `_Statistics` tags
+carry the same numbers ([system tags](system-tags.md)).
+
+![Device diagnostics](assets/ui/diag-device.png)
+
+## Event Log
+
+The Event Log pane lists the engine's recent events, newest first: device connect and state changes, MQTT, reloads and
+errors. Filter by severity. The same list is available from `GET /api/v1/events`.
+
+## Other tabs
+
+- **Dashboard:** every channel and device with state, last good, errors and cycle time, the MQTT link and the outbox size.
+- **Config:** the configuration as the engine sees it, validation results and the pending-reload status.
+- **Audit:** who changed what and when (the audit log, `api.audit_log`).
+
+Languages: the UI follows the browser's language and falls back to English.
+
+## Desktop app
+
+The desktop app (Linux AppImage and deb, Windows MSI) keeps **connection profiles** (a name and an engine address) and
+opens each engine's UI in its own window. It shows each engine's health and says plainly when the engine is
+unreachable, needs a token or refused it. Tokens are stored in the system keychain, never in a file. Preferences, all off
+by default: a tray icon, keep running in the tray when the window is closed, and start at login.
+
+![Dark theme](assets/ui/ws-dark.png)

@@ -85,6 +85,15 @@ pub trait EngineView: Send + Sync + 'static {
     fn config_status(&self) -> Value {
         json!({"available": false, "pending_reload": false})
     }
+    /// `GET /api/v1/project/validate`: the `check` report of the config on disk. `None` = not offered.
+    fn validate(&self, _site: Option<&str>, _verbose: bool) -> Option<Value> {
+        None
+    }
+    /// `POST /api/v1/devices/test`: connect with a device config that is not in the project and read
+    /// it once (never writes). `Err` carries the message of a refusal (400/422).
+    async fn test_device(&self, _device: Value) -> Result<Value, String> {
+        Err("testing a device is not offered by this engine".into())
+    }
     /// `GET /api/v1/events` (G6): the engine's recent log lines, newest first.
     fn events(&self, _query: &opencap_core::eventlog::EventQuery) -> Value {
         json!({"items": [], "next_before": null})
@@ -483,14 +492,33 @@ async fn v1_auth_info(State(st): St) -> Response {
 
 async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>) -> Response {
     let (name, role) = principal.map_or(("unknown".to_string(), Role::Viewer), |p| (p.0.name, p.0.role));
-    Json(json!({
+    // writable: the configuration API has a directory, the project is a v1 one (a v2 project cannot be
+    // changed through the API yet) and the caller is an admin
+    let (writable, reason) = match (&st.config, role) {
+        (None, _) => (false, Some("the API runs without a config directory")),
+        (Some(c), _) if opencap_core::config::is_v2(c.dir()) => {
+            (false, Some("this is a project v2 (project.json); it cannot be changed through the API yet"))
+        }
+        (Some(_), Role::Viewer) => (
+            false,
+            Some(if st.auth.is_open() {
+                "no API token is configured, so the API is read-only: set api.tokens (or api.token_env) in poller.yaml to make changes"
+            } else {
+                "this token has the viewer role: configuration changes need the admin role"
+            }),
+        ),
+        (Some(_), Role::Admin) => (true, None),
+    };
+    let mut body = json!({
         "name": name,
         "role": if role == Role::Admin { "admin" } else { "viewer" },
         "open": st.auth.is_open(),
-        "config_writable": false,
-        "config_writable_reason": "configuration writes are not implemented in the Rust engine yet (#140)",
-    }))
-    .into_response()
+        "config_writable": writable,
+    });
+    if let Some(r) = reason {
+        body["config_writable_reason"] = json!(r);
+    }
+    Json(body).into_response()
 }
 
 async fn v1_status(State(st): St) -> Response {
@@ -530,6 +558,32 @@ async fn v1_events(State(st): St, Query(q): Query<HashMap<String, String>>) -> R
     };
     Json(st.view.events(&query)).into_response()
 }
+
+/// `GET /api/v1/project/validate?site=&verbose=` (viewer): `opencap check` as JSON.
+async fn v1_validate(State(st): St, Query(q): Query<HashMap<String, String>>) -> Response {
+    let verbose = matches!(q.get("verbose").map(String::as_str), Some("true" | "1"));
+    let site = q.get("site").filter(|s| !s.is_empty()).map(String::as_str);
+    match st.view.validate(site, verbose) {
+        Some(report) => Json(report).into_response(),
+        None => config_api::not_yet(),
+    }
+}
+
+/// `POST /api/v1/devices/test` (admin): a device config in the body, read once, nothing stored.
+async fn v1_device_test(State(st): St, caller: Option<axum::Extension<Caller>>, body: axum::body::Bytes) -> Response {
+    let device: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, format!("invalid JSON: {e}")),
+    };
+    let who = caller.map_or_else(|| UNKNOWN_WHO.to_string(), |axum::Extension(c)| c.who);
+    tracing::info!(who = %who, "device.test_requested");
+    match st.view.test_device(device).await {
+        Ok(report) => Json(report).into_response(),
+        Err(message) => detail(StatusCode::UNPROCESSABLE_ENTITY, message),
+    }
+}
+
+const UNKNOWN_WHO: &str = "unknown";
 
 async fn v1_pending(State(st): St) -> Response {
     Json(st.view.config_status()).into_response()
@@ -621,7 +675,20 @@ async fn device_identity(st: &AppState, id: &str, refresh: bool, admin: bool) ->
     }
 }
 
-async fn v1_device_post(State(st): St, Path(path): Path<String>) -> Response {
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
+async fn v1_device_post(
+    State(st): St,
+    axum::Extension(w): axum::Extension<config_api::Writes>,
+    axum::Extension(audit): axum::Extension<Arc<opencap_core::config::audit::AuditLog>>,
+    principal: Option<axum::Extension<Principal>>,
+    caller: Option<axum::Extension<Caller>>,
+    headers: HeaderMap,
+    Path(path): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(id) = path.strip_suffix("/tags") {
+        return config_api::tags_create(w, audit, principal, caller, headers, id.to_string(), body).await;
+    }
     let Some(id) = path.strip_suffix("/read-once") else {
         return config_api::not_yet();
     };
@@ -731,6 +798,8 @@ fn build(
         .route("/api/v1/status", get(v1_status))
         .route("/api/v1/project/pending", get(v1_pending))
         .route("/api/v1/events", get(v1_events))
+        .route("/api/v1/project/validate", get(v1_validate))
+        .route("/api/v1/devices/test", post(v1_device_test))
         .route(
             "/api/v1/devices/{*path}",
             get(v1_device_get)
@@ -880,6 +949,15 @@ mod tests {
             }
             ring.query(q)
         }
+        fn validate(&self, site: Option<&str>, verbose: bool) -> Option<Value> {
+            Some(json!({"ok": site.is_none(), "site": site, "verbose": verbose}))
+        }
+        async fn test_device(&self, device: Value) -> Result<Value, String> {
+            if device["driver"] == "bad" {
+                return Err("device: unknown driver".into());
+            }
+            Ok(json!({"ok": true, "echo": device["host"]}))
+        }
         fn device_plan(&self, id: &str) -> Option<Value> {
             (id == DEV).then(|| json!({"id": id, "blocks": 1, "block_plan": []}))
         }
@@ -1003,8 +1081,27 @@ mod tests {
         assert_eq!(send_body("PUT", "/api/v1/devices/B/D%201", "adm", Some(rev5), put).await.0, StatusCode::OK);
         let current =
             call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
-        let tag = send_body("PATCH", "/api/v1/devices/B/D%201/tags/T", "adm", Some(current.clone()), "{}").await;
-        assert_eq!(tag.0, StatusCode::NOT_IMPLEMENTED);
+        let tag = r#"{"name":"T1","address":"1","dtype":"int16"}"#;
+        let (st, c, _) = send_body("POST", "/api/v1/devices/B/D%201/tags", "adm", Some(current), tag).await;
+        assert_eq!((st, c["target"].clone()), (StatusCode::CREATED, json!("B/D 1#T1")), "{c}");
+        let rev = c["revision"].as_str().unwrap().to_string();
+        let (st, _, _) =
+            send_body("PATCH", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev.clone()), r#"{"address":"2"}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        let put = r#"{"address":"3","dtype":"uint16"}"#;
+        assert_eq!(send_body("PUT", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev), put).await.0, StatusCode::OK);
+        let (_, t1) = call(&a, "GET", "/api/v1/devices/B/D%201/tags/T1", Some("view")).await;
+        assert_eq!((t1["tag"]["address"].clone(), t1["tag"]["dtype"].clone()), (json!("3"), json!("uint16")));
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            send_body("DELETE", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev), "").await.0,
+            StatusCode::OK
+        );
+        let current =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
         assert_eq!(send_body("DELETE", "/api/v1/devices/B/D%201", "adm", Some(current), "").await.0, StatusCode::OK);
         let rev3 =
             call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
@@ -1025,6 +1122,10 @@ mod tests {
             [
                 ("channel.delete", "ops"),
                 ("device.delete", "ops"),
+                ("tag.delete", "ops"),
+                ("tag.update", "ops"),
+                ("tag.update", "ops"),
+                ("tag.create", "ops"),
                 ("device.update", "ops"),
                 ("device.update", "ops"),
                 ("device.create", "ops"),
@@ -1033,7 +1134,7 @@ mod tests {
             ]
         );
         let (_, revs) = (0, call(&a, "GET", "/api/v1/project/revisions", Some("view")).await.1);
-        assert_eq!(revs["revisions"].as_array().unwrap().len(), 7);
+        assert_eq!(revs["revisions"].as_array().unwrap().len(), 11);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1053,6 +1154,44 @@ mod tests {
         // the legacy route is unchanged
         let (_, v) = call(&a, "GET", "/devices/Site 001/8 PUMP/values", Some("s3cret")).await;
         assert!(v["FLOW_1"].get("dtype").is_none());
+    }
+
+    #[tokio::test]
+    async fn validate_is_a_read_and_the_device_test_needs_admin() {
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router(Arc::new(FakePoller::default()), auth);
+        let (st, v) = call(&a, "GET", "/api/v1/project/validate?verbose=true", Some("view")).await;
+        assert_eq!((st, v["ok"].clone(), v["verbose"].clone()), (StatusCode::OK, json!(true), json!(true)));
+        let (_, v) = call(&a, "GET", "/api/v1/project/validate?site=A", Some("view")).await;
+        assert_eq!((v["ok"].clone(), v["site"].clone()), (json!(false), json!("A")));
+        assert_eq!(call(&a, "GET", "/api/v1/project/validate", None).await.0, StatusCode::UNAUTHORIZED);
+        let post = |token: &'static str, body: &'static str| {
+            let a = a.clone();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/devices/test")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = a.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        assert_eq!(post("view", r#"{"host":"192.0.2.1"}"#).await.0, StatusCode::FORBIDDEN);
+        let (st, v) = post("adm", r#"{"host":"192.0.2.1","driver":"modbus_tcp"}"#).await;
+        assert_eq!((st, v["echo"].clone()), (StatusCode::OK, json!("192.0.2.1")));
+        assert_eq!(post("adm", "{").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        let (st, v) = post("adm", r#"{"driver":"bad"}"#).await;
+        assert_eq!((st, v["detail"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("device: unknown driver")));
     }
 
     #[tokio::test]
@@ -1298,16 +1437,55 @@ mod tests {
             .unwrap()
             .starts_with("attachment; filename=\"opencap-config-"));
         assert_eq!(call(&a, "GET", "/api/v1/audit", t).await.1["entries"], json!([]));
-        // the device writes are not ported: said plainly, and the guard still refuses a viewer first
-        assert_eq!(
-            call(&a, "PATCH", "/api/v1/devices/Site 001/PUMP2/tags/B.C", t).await.0,
-            StatusCode::NOT_IMPLEMENTED
-        );
+        // the project import is not ported: said plainly, and the guard still refuses a viewer first
+        assert_eq!(call(&a, "POST", "/api/v1/project/import", t).await.0, StatusCode::NOT_IMPLEMENTED);
         assert_eq!(call(&a, "GET", "/api/v1/channels", None).await.0, StatusCode::UNAUTHORIZED);
         // without a config directory: 503, as Python's Unavailable
         let (bare, _) = app();
         assert_eq!(call(&bare, "GET", "/api/v1/channels", t).await.0, StatusCode::SERVICE_UNAVAILABLE);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn whoami_says_whether_the_caller_can_change_the_configuration() {
+        let d = std::env::temp_dir().join(format!("opencap-api-whoami-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        let auth = || {
+            Auth::new(
+                None,
+                &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+                env(&[("OPS", "adm"), ("WALL", "view")]),
+            )
+            .unwrap()
+        };
+        let a = router_with_config(Arc::new(FakePoller::default()), auth(), Some(d.clone()));
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
+        assert_eq!((v["role"].clone(), v["config_writable"].clone()), (json!("admin"), json!(true)));
+        assert!(v.get("config_writable_reason").is_none());
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("view")).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("viewer"), "{v}");
+        // without a config directory
+        let bare = router(Arc::new(FakePoller::default()), auth());
+        assert_eq!(call(&bare, "GET", "/api/v1/whoami", Some("adm")).await.1["config_writable"], false);
+        // open mode (no token): the caller is a viewer and the reason says how to get write access
+        let open = router_with_config(
+            Arc::new(FakePoller::default()),
+            Auth::new(None, &[], env(&[])).unwrap(),
+            Some(d.clone()),
+        );
+        let (_, v) = call(&open, "GET", "/api/v1/whoami", None).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("api.tokens"), "{v}");
+        // a project v2
+        std::fs::write(d.join("project.json"), "{}").unwrap();
+        let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
+        assert_eq!(v["config_writable"], false);
+        assert!(v["config_writable_reason"].as_str().unwrap().contains("v2"), "{v}");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[tokio::test]
@@ -1318,7 +1496,7 @@ mod tests {
         let (code, who) = call(&a, "GET", "/api/v1/whoami", t).await;
         assert_eq!(
             (code, who["name"].as_str(), who["role"].as_str(), who["config_writable"].as_bool()),
-            (StatusCode::OK, Some("default"), Some("admin"), Some(false))
+            (StatusCode::OK, Some("default"), Some("admin"), Some(false)) // no config directory here
         );
         assert_eq!(call(&a, "GET", "/api/v1/whoami", None).await.0, StatusCode::UNAUTHORIZED);
         let (_, status) = call(&a, "GET", "/api/v1/status", t).await;

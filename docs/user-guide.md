@@ -4,9 +4,9 @@ This page takes you from an unpacked download to live PLC data on an MQTT broker
 
 ## 1. What opencap is
 
-opencap is an open-source industrial data collector. It polls PLCs (programmable logic controllers) over their industrial protocols, publishes the values as JSON to an MQTT broker, and keeps them in a local SQLite outbox while the broker is unreachable, so nothing is lost in a short outage. The engine is **read-only**: it has no write path to a PLC.
+opencap is an open-source industrial data collector. It polls PLCs (programmable logic controllers) over their industrial protocols, publishes the values as JSON to an MQTT broker, and keeps them in a local SQLite outbox while the broker is unreachable, so nothing is lost in a short outage. opencap reads from PLCs; it never writes a value to one.
 
-**Status: early test version.** This is version 0.1.0 (test build 2, Linux x86_64). Nothing has run against real PLCs yet, and secure OPC UA is untested. Use it on a test bench first.
+**Status: early release.** This is version 0.1.0. Try it on a test bench first: some drivers have not yet been checked against real equipment, and secure OPC UA is untested.
 
 ## 2. Quick start with no PLC (simulator)
 
@@ -20,14 +20,14 @@ sudo apt install mosquitto mosquitto-clients
 
 Mosquitto listens on port 1883, which is the broker address in the quickstart `poller.yaml` files.
 
-**Unpack the quickstart.** Use the build 2 archive, `opencap-linux-x86_64-build2.tar.gz`, which matches this guide:
+**Unpack the release.** Download `opencap-engine-X.Y.Z-linux-x86_64.tar.gz` from the release page ([install options](install.md)):
 
 ```bash
-tar xzf opencap-linux-x86_64-build2.tar.gz
-cd opencap-linux-x86_64
+tar xzf opencap-engine-*-linux-x86_64.tar.gz
+cd opencap-engine-*-linux-x86_64
 ```
 
-The folder holds the `opencap-engine` binary, a `README.txt`, and three ready-made config folders: `config-sim`, `config-modbus` and `config-opcua`. Run every command below from inside this folder, because the output path `data/saf.sqlite` is relative to the current directory.
+The folder holds the `opencap-engine` binary and ready-made config folders such as `config-sim`, `config-modbus` and `config-opcua` (or `example-config`). Run every command below from inside this folder, because the output path `data/saf.sqlite` is relative to the current directory.
 
 **Check the build:**
 
@@ -40,8 +40,10 @@ This prints the read plan and a cycle-time estimate for each device.
 **Run it:**
 
 ```bash
-./opencap-engine run --config config-sim
+OPENCAP_API_TOKEN=change-me ./opencap-engine run --config config-sim
 ```
+
+`OPENCAP_API_TOKEN` is the admin token for the web UI and API; without it they are limited to localhost and cannot change the configuration. Pick your own secret.
 
 **In a second terminal, watch the data and check the health endpoint:**
 
@@ -52,20 +54,9 @@ curl localhost:8080/health/ready
 
 You should see messages on topics such as `opencap/water_plant/tank1/data` (the topic layout is explained in [section 4](#4-what-gets-published-to-mqtt)). `/health/ready` returns 200 once every polled device has finished one cycle, and 503 with the devices still waiting until then.
 
-**Open the web UI** at <http://localhost:8080/ui/>. It is partly limited in this version, because the admin API is still being completed.
+**Open the web UI** at <http://localhost:8080/ui/> and log in with the token. The [web UI guide](web-ui.md) walks through the screens.
 
-### The web UI: the Configuration window
-
-The project page is laid out like an industrial configuration tool, read-only for now:
-
-- **Left, the project tree:** Connectivity (channels, devices, tags grouped by their dotted names), `_System`, Aliases, Advanced Tags and Event Log. Arrow keys move, Right and Left expand and collapse.
-- **Right, a table for the selected node:** channels, devices, or the tags of a device (Tag Name, Address, Data Type, Scan Rate, Scaling, Description, Value, with a quality icon). Double-click or **Enter** opens read-only Properties; **F2** does the same.
-- **Bottom, the Event Log** from the engine, with a severity filter. **Status bar:** engine and version, device and tag counts, connection state.
-- **Menus and toolbar:** File, Edit, View, Tools, Runtime, Help. New Channel/Device/Tag and Delete are present but disabled until the configuration write routes are available. **F5** refreshes. View switches the light and dark theme (remembered in this browser). Drag the splitters, or focus one and use the arrow keys.
-- **Right-click** a tree row or table row for the actions that fit that node. Tools opens the Quick Client, also in its own window.
-
-![The Configuration window](https://github.com/openscada-projects/opencap/blob/main/docs/ui/screenshots/ws-root.png?raw=true)
-![The dark theme](https://github.com/openscada-projects/opencap/blob/main/docs/ui/screenshots/ws-dark.png?raw=true)
+The web UI is laid out like an industrial configuration tool: a project tree on the left, a table for the selected node on the right, an event log at the bottom. [Web UI guide](web-ui.md) has the details and screenshots.
 
 Stop `run` with Ctrl-C. It shuts down cleanly.
 
@@ -92,7 +83,7 @@ Run `./opencap-engine drivers` to list the drivers this build implements. The pe
 
 ### Config folder layout
 
-A config folder holds these files (the engine also reads an `overrides.yaml` if you add one, which you can skip for a first setup):
+A config folder holds these files (the engine also reads an `overrides.yaml` if you add one; skip it for a first setup):
 
 ```text
 config-modbus/
@@ -205,7 +196,7 @@ opencap publishes on these topics. `opencap` is the default topic prefix (`mqtt.
 
 A data message carries only tags with good quality in `Data`. If a tag is not good, `DataValid` is false and the tag is listed in `BadTags`. `DateTime` is the time of the newest good read. A device with no good read since start publishes only status messages. Delivery is QoS 1, so after a reconnect a message can arrive twice.
 
-For the complete topic and quality rules, see the [payload spec](spec/payload-iotgw-json.md).
+For the complete topic and quality rules, see the [payload spec](northbound/payload-iotgw-json.md).
 
 ## 5. Test store-and-forward (broker outage)
 
@@ -240,11 +231,11 @@ Read the output before you post it anywhere public.
 
 ## 7. Limits of this version
 
-- **Early test version (0.1.0).** Linux x86_64 only. Nothing has run against real PLCs yet.
-- **Read-only today.** The engine has no write path to a PLC yet. Writes will come later, off by default and with an audit record of every write (RFC 0002).
-- **OPC UA client:** polled reads only, no subscriptions yet. Security policy `None` is the tested path. Secure policies against a real PLC are untested.
-- **OPC UA server** (for SCADA clients) is read-only and off by default.
-- **Drivers differ in maturity.** `opencap-engine drivers` lists what your build implements. The engine README records that some drivers were still being ported when it was written, and the project README marks S7, MELSEC and OPC UA as still needing a field check.
-- **Serial lines:** in the Rust engine, the loader does not yet apply the `serial_ports` mapping. Give `modbus_rtu` and `ab_df1` devices `transport: tcp` or `transport: serial` directly in their `params`.
-- **Web UI and admin API:** partly limited. Admin API parity is still in progress.
-- **Health and support endpoints** (`/health/ready`, `/health/live`, `/api/v1/about`, `/api/v1/support`) are open. With no API token configured, the admin API is read-only and answers only requests from localhost.
+- **Early release (0.1.0).** Some drivers have not yet been tried against real equipment: S7, MELSEC, FINS and OPC UA are the first to check on a bench.
+- **opencap reads, it does not write.** There is no way to write a value to a PLC. When writes arrive they will be off by default and every write will be recorded in an audit log.
+- **OPC UA client:** polled reads only, no subscriptions. Security policy `None` is the tested path; secure policies are untested against a real PLC.
+- **OPC UA server** (for SCADA clients) is off by default and read-only; see [OPC UA server](northbound/opcua-server/index.md).
+- **Serial lines:** give `modbus_rtu` and `ab_df1` devices `transport: tcp` (a serial-over-TCP gateway) or `transport: serial` (a local port) in their `params`. See [Serial lines](drivers/serial/index.md).
+- **Web UI:** you can add, edit and delete channels and devices. Editing tags, the device map and overrides in the UI is not available yet; edit those files and reload (see [Configuration](configuration/index.md)).
+- **KEPServerEX import** is not available in this engine yet; see [Import from KEPServerEX](import/index.md).
+- **Open endpoints:** `/health`, `/health/ready`, `/health/live`, `/metrics`, `/api/v1/about` and `/api/v1/support` need no token. With no token configured, the rest of the API is read-only and answers only requests from localhost.

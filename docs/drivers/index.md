@@ -1,10 +1,45 @@
-<!-- This page includes README.md, docs/driver_params.md at build time (#9): edit that file, not this page. -->
 # Drivers
 
-{% include-markdown "../../README.md" start="## Driver support" end="### OPC UA server for SCADA" %}
+Each device in `devices.json` names a `driver`; each tag's `address` is written in that driver's
+syntax. `opencap-engine drivers` prints the drivers your build includes.
 
-## Device parameters
+| Driver | Protocol | Typical devices | Page |
+|---|---|---|---|
+| `modbus_tcp` | Modbus TCP | any Modbus TCP server or gateway | [Modbus TCP](modbus-tcp/index.md) |
+| `modbus_rtu` | Modbus RTU, serial or over TCP | RTU devices, serial gateways | [Modbus RTU](modbus-rtu/index.md) |
+| `ab_logix` | EtherNet/IP, CIP symbolic tags | ControlLogix, CompactLogix, Micro800 | [Allen-Bradley Logix](ab-logix/index.md) |
+| `ab_pccc` | EtherNet/IP, PCCC | SLC 500, MicroLogix, PLC-5 | [Allen-Bradley PCCC](ab-pccc/index.md) |
+| `ab_df1` | DF1 full duplex, serial | SLC 500, MicroLogix | [Allen-Bradley DF1](ab-df1/index.md) |
+| `s7` | S7comm (ISO-on-TCP) | S7-300, 400, 1200, 1500 | [Siemens S7](s7/index.md) |
+| `melsec_mc` | MC protocol, 3E frame | MELSEC Q, L, iQ-R | [Mitsubishi MC](melsec-mc/index.md) |
+| `omron_fins` | FINS over UDP or TCP | CS1, CJ1, CJ2 | [Omron FINS](omron-fins/index.md) |
+| `opcua_client` | OPC UA, polled reads | any OPC UA server | [OPC UA client](opcua-client/index.md) |
+| `simulator` | none (computed values) | demos and testing | [Simulator](simulator/index.md) |
 
-{% include-markdown "../driver_params.md" start="# `Device.params` contract per driver" end="## modbus_tcp" %}
+Serial devices (`modbus_rtu`, `ab_df1`) also need the settings on the [Serial lines](serial/index.md) page.
 
-One page per driver: see the navigation, or [all of them on one page](../driver_params.md).
+## Common device fields
+
+Every device has these fields regardless of driver (see [Configuration](../configuration/index.md)):
+
+| Field | Meaning |
+|---|---|
+| `host`, `port` | where the PLC (or gateway) is |
+| `params` | the driver's own keys, described on each driver page |
+| `scan_ms`, `min_scan_ms` | how often to read; a tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)` |
+| `timeout_ms`, `retries` | how long to wait for a reply and how many times to retry before the read is `bad_comm` |
+| `demote_after`, `demote_for_ms` | after this many failed cycles the device is read only every `demote_for_ms` until it answers |
+
+## Data types and quality
+
+`dtype` is one of `bool`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`, `float32`,
+`float64` and `string`, subject to what the driver supports. A value carries a quality:
+`good`, `bad_comm` (the device did not answer), `bad_config` (the address cannot be read; `check`
+reports it before anything goes on the wire), `bad_decode` (the reply did not fit the data type)
+and `stale` (no good read for three scan periods).
+
+## Ready for the field?
+
+Modbus TCP, Modbus RTU and the Allen-Bradley drivers are the best exercised. S7, MELSEC, FINS and
+OPC UA have been tested against simulators and still need a check against real equipment: compare
+one `read` with a value you know from the PLC before relying on the numbers.
