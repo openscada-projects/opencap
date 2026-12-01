@@ -30,7 +30,7 @@ mod winsvc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use clap::{Parser, Subcommand};
 use tracing::{error, info};
 
@@ -90,6 +90,17 @@ enum Cmd {
     /// Print, as JSON, which of the drivers the config schema knows this build implements.
     /// The acceptance harness (tests/helpers/engine.py) skips suites for drivers not ported yet.
     Drivers,
+    /// Import a KEPServerEX `project.json` export: writes `devices.json`, appends stubs to `devices_map.yaml`,
+    /// writes an `overrides.yaml` template when there is none, and review reports. Never writes a grant.
+    ImportKep {
+        /// The KEPServerEX JSON export
+        project: PathBuf,
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+        /// Where to write the review reports
+        #[arg(long, default_value = "reports")]
+        reports: PathBuf,
+    },
     /// Check the audit log's hash chain (`api.audit_log` of the config, relative to the working
     /// directory): exit 0 when every line follows the one before, 1 and the first break otherwise.
     AuditVerify {
@@ -202,6 +213,24 @@ async fn cmd_identity(config_dir: &Path, device_id: &str) -> Result<i32> {
     .await;
     let identity = result?;
     println!("{}", serde_json::to_string_pretty(&identity)?);
+    Ok(0)
+}
+
+fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: &std::path::Path) -> Result<i32> {
+    use opencap_core::config::kep_import::{import_kep, write_outputs};
+    if opencap_core::config::is_v2(config) {
+        bail!(
+            "{} exists: re-importing into a project v2 is not supported; import into an empty directory",
+            config.join(opencap_core::config::loader::PROJECT_FILE).display()
+        );
+    }
+    let mut result =
+        import_kep(project, &opencap_core::config::PollerConfig::default().defaults).map_err(|e| anyhow::anyhow!(e))?;
+    let written = write_outputs(&mut result, config, reports).context("write the import outputs")?;
+    println!("{}", result.summary_text());
+    for path in written {
+        println!("wrote {}", path.display());
+    }
     Ok(0)
 }
 
@@ -423,6 +452,7 @@ fn main() {
                 println!("{}", drivers_json());
                 Ok(0)
             }
+            Cmd::ImportKep { project, config, reports } => cmd_import_kep(&project, &config, &reports),
             Cmd::AuditVerify { config, file } => {
                 let path = match file {
                     Some(f) => f,
