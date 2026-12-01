@@ -11353,7 +11353,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "description": "`{built, enabled, kill_switch, interfaces, audit_available, waiting, maintenance_windows, counters}`"
+                  "description": "`{built, enabled, kill_switch, interfaces, audit_available, waiting, maintenance_windows, counters, audit_head: {seq, hash}}`"
                 }
               }
             },
