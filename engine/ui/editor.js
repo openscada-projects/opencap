@@ -27,7 +27,7 @@
   function post(msg) { if (window.parent !== window) window.parent.postMessage(msg, ORIGIN); }
 
   function problems() {
-    return m.editor.getModelMarkers({ resource: model.uri }).filter(function (k) { return k.severity >= 2; }).slice(0, 100).map(function (k) {
+    return m.editor.getModelMarkers({ resource: model.uri }).filter(function (k) { return k.severity >= 2 && k.owner !== "preview"; }).slice(0, 100).map(function (k) {
       return { line: k.startLineNumber, column: k.startColumn, severity: k.severity >= 8 ? "error" : k.severity >= 4 ? "warning" : "info", message: k.message };
     });
   }
@@ -68,6 +68,13 @@
     else if (d.type === "theme") theme(!!d.dark);
     else if (d.type === "format") format().then(function () { post({ type: "change", source: model.getValue() }); });
     else if (d.type === "get") post({ type: "source", source: model.getValue() });
+    // the engine's findings about the script (the page's preview call): shown as squiggles, not as editor problems
+    else if (d.type === "markers" && Array.isArray(d.list)) {
+      m.editor.setModelMarkers(model, "preview", d.list.slice(0, 50).map(function (x) {
+        var line = Math.max(1, Math.min(model.getLineCount(), x.line | 0)), col = Math.max(1, x.column | 0);
+        return { severity: m.MarkerSeverity.Error, message: String(x.message || ""), startLineNumber: line, startColumn: col, endLineNumber: line, endColumn: Math.max(col + 1, model.getLineMaxColumn(line)) };
+      }));
+    }
   });
 
   fetch("editor/opencap-script.d.ts").then(function (r) { return r.text(); }).then(start);

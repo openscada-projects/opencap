@@ -3086,3 +3086,16 @@ kept, enable, stale 412, delete, the `used_by` of connections, viewer read-only,
 **Behaviours the RFC left open.** Holes are escaped for the content type (JSON string contents, CSV quoting, text as is); `json` writes a literal and is never escaped twice. Outside a loop the first sample's fields are in scope (a per-tag frame needs no loop); `device.name` and `tag.name` are the text itself. A missing name is empty; a list or an object in the text is an error (use `| json`). `round` leaves non-floats alone (a frame mixes types); `scale` and `unit` need numbers. A payload that renders to white space is "nothing to send" (zero messages). A topic that renders with `+`, `#`, NUL, a leading `$` or `/`, or an empty level drops the frame (a tag name must not choose a topic). `unit` pairs and `local` zones are checked at compile time.
 
 **Not done.** The compile check at project load (the loader lives in `opencap-core`, which cannot depend on this crate; the engine task and the preview/validate API call `TemplateShaper::new` and report), the `jq` and script shapers, the preset byte-identical goldens, the engine task, outbox and MQTT sink.
+
+## D-221: the live preview on the stream form (RFC 0006 P1, UI step 3)
+
+**Decision.** The form calls `POST /api/v1/streams/_preview` (admin) with `{stream: <the form as a StreamSpec>}` about 0.7 s after
+the last change (one call at a time, a late answer is dropped) and shows the always-200 answer: matched tags and paths, the
+frame with `frame_source` (live, synthetic, supplied), the messages (topic, content type, bytes, payload, encoding, cut-short
+flag), skipped count, warnings and errors by stage (spec, sink, select, frame, shape). No call is made while the form fails its
+own checks (the page says to complete it). An error of stage `shape` with `line` and `col` is sent to the editor document as
+`markers` and drawn as squiggles under its own owner, which the editor leaves out of its problems list so the page does not
+show it twice. An error whose text says the shape is "not available in this build" (jq and script until their engines land) is a
+notice. An engine without the route (404 or 405) turns the preview off for the page with one line saying so. Not built: a
+supplied frame (the request has room for one).
+

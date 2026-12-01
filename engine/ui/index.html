@@ -1057,6 +1057,26 @@
       <label><span x-text="t('streams.retry_max')"></span><input name="retry_max" x-model="form.retry_max" inputmode="numeric"><span class="field-error" x-show="err('delivery.retry')" x-text="err('delivery.retry')"></span></label>
       <label><span x-text="t('streams.rate')"></span><input name="rate" x-model="form.rate" inputmode="decimal" :placeholder="t('streams.none_placeholder')"><span class="field-error" x-show="err('delivery.rate_limit')" x-text="err('delivery.rate_limit')"></span></label>
 
+      <h3 x-text="t('streams.sec_preview')"></h3>
+      <div class="wide stack" id="stream-preview">
+        <p class="muted small" id="stream-preview-note" x-show="pvNote()" x-text="pvNote()"></p>
+        <template x-for="(n, i) in pvNotices()" :key="i"><p class="banner info" x-text="n"></p></template>
+        <div class="error-box" id="stream-preview-errors" x-show="pvErrors().length"><ul><template x-for="(e, i) in pvErrors()" :key="i"><li x-text="e"></li></template></ul></div>
+        <template x-if="pvHas()"><div class="stack">
+          <p class="small" id="stream-preview-matched"><strong x-text="pvMatched()"></strong></p>
+          <ul class="small preview-paths" id="stream-preview-paths"><template x-for="p in pvPaths()" :key="p"><li><code x-text="p"></code></li></template></ul>
+          <p class="muted small" x-show="pvTruncated()" x-text="t('streams.preview_paths_truncated')"></p>
+          <p class="small"><strong x-text="t('streams.preview_frame')"></strong> <span class="muted" id="stream-preview-source" x-text="pvFrameSource()"></span></p>
+          <pre class="preview-box" id="stream-preview-frame" x-text="pvFrame()"></pre>
+          <p class="small"><strong x-text="t('streams.preview_messages')"></strong> <span class="muted" x-text="pvSkipped()"></span></p>
+          <template x-for="m in pvMessages()" :key="m.id"><div class="preview-msg">
+            <div class="small"><code x-text="m.topic"></code> · <span x-text="m.type"></span> · <span x-text="m.size"></span> <span class="muted" x-text="m.note"></span></div>
+            <pre class="preview-box" x-text="m.payload"></pre>
+          </div></template>
+          <ul class="small" id="stream-preview-warnings"><template x-for="(w, i) in pvWarnings()" :key="i"><li class="warn" x-text="w"></li></template></ul>
+        </div></template>
+      </div>
+
       <div class="buttons" x-show="mayEdit()"><button type="submit" class="primary" id="stream-save" :disabled="busy" x-text="t('streams.save')"></button> <a class="button" href="#/streams" x-text="t('ws.cancel')"></a></div>
     </fieldset>
   </form>

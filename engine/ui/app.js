@@ -2926,6 +2926,7 @@
       return Object.assign({}, helpers, {
         isNew: false, id: "", form: blankStream(), keep: {}, connections: null, revision: "", loaded: false, loadError: "",
         tab: "script", errors: {}, general: [], busy: false, problems: [], frameReady: false, _onMessage: null,
+        pv: { busy: false, data: null, note: "", off: false }, _pvTimer: 0, _pvToken: 0,
         init: function () {
           var self = this;
           this._onMessage = function (ev) {
@@ -2939,6 +2940,8 @@
           this._onHash = function () { var n = Alpine.store("app").route.name; if (n === "stream" || n === "streamnew") self.load(); };
           window.addEventListener("message", this._onMessage);
           window.addEventListener("hashchange", this._onHash);
+          // the live preview follows the form (debounced); the form is replaced on a load, so this sees that too
+          this.$watch("form", function () { self.schedulePreview(); });
           call("GET", "/api/v1/connections").then(function (c) { self.connections = (c.connections || []).map(function (x) { return x.name; }); }).catch(function () { self.connections = null; });
           this.load();
         },
@@ -2965,7 +2968,69 @@
             }
           }).catch(function (e) { self.loaded = true; self.loadError = e.status === 404 ? tr("streams.not_available") : e.message; });
         },
-        destroy: function () { if (this._onMessage) window.removeEventListener("message", this._onMessage); if (this._onHash) window.removeEventListener("hashchange", this._onHash); },
+        destroy: function () {
+          if (this._onMessage) window.removeEventListener("message", this._onMessage);
+          if (this._onHash) window.removeEventListener("hashchange", this._onHash);
+          clearTimeout(this._pvTimer);
+        },
+        // ---- the live preview: POST /api/v1/streams/_preview {stream}, always 200 with the findings in the body
+        schedulePreview: function () {
+          var self = this;
+          clearTimeout(this._pvTimer);
+          if (!this.loaded || this.loadError || this.pv.off) return;
+          this._pvTimer = setTimeout(function () { self.runPreview(); }, 700);
+        },
+        runPreview: function () {
+          var self = this, errs = {}, body = formToStream(this.form, this.keep, errs), my = ++this._pvToken;
+          if (!body) { this.pv.data = null; this.pv.busy = false; this.pv.note = tr("streams.preview_incomplete"); toEditor({ type: "markers", list: [] }); return; }
+          this.pv.busy = true; this.pv.note = "";
+          call("POST", "/api/v1/streams/_preview", { body: { stream: body } }).then(function (r) {
+            if (my !== self._pvToken) return;
+            self.pv.busy = false; self.pv.data = r;
+            // errors of the shape stage with a position are marked in the editor; the rest are listed
+            toEditor({ type: "markers", list: self.pvShapeMarks() });
+          }).catch(function (e) {
+            if (my !== self._pvToken) return;
+            self.pv.busy = false; self.pv.data = null;
+            if (e.status === 404 || e.status === 405) { self.pv.off = true; self.pv.note = tr("streams.preview_unavailable"); }
+            else if (e.status === 403) self.pv.note = tr("streams.preview_forbidden");
+            else self.pv.note = e.message;
+          });
+        },
+        pvHas: function () { return !!this.pv.data; },
+        pvNote: function () { return this.pv.busy && !this.pv.data ? tr("streams.preview_busy") : this.pv.note; },
+        pvIsNotice: function (x) { return /not available in this build/i.test(x.message || ""); },
+        pvNotices: function () { var self = this; return ((this.pv.data && this.pv.data.errors) || []).filter(function (x) { return self.pvIsNotice(x); }).map(function (x) { return x.message; }); },
+        pvErrors: function () {
+          var self = this;
+          return ((this.pv.data && this.pv.data.errors) || []).filter(function (x) { return !self.pvIsNotice(x); }).map(function (x) {
+            var at = x.line ? tr("streams.preview_at", { line: x.line, col: x.col || 1 }) + " " : "";
+            return tr("streams.stage_" + x.stage) + ": " + at + x.message + (x.where ? " (" + x.where + ")" : "");
+          });
+        },
+        pvShapeMarks: function () {
+          return ((this.pv.data && this.pv.data.errors) || []).filter(function (x) { return x.stage === "shape" && x.line; })
+            .map(function (x) { return { line: x.line, column: x.col || 1, message: x.message }; });
+        },
+        pvMatched: function () {
+          var s = this.pv.data && this.pv.data.select;
+          return s ? tr("streams.preview_matched", { n: s.matched, events: s.events || 0 }) : "";
+        },
+        pvPaths: function () { var s = this.pv.data && this.pv.data.select; return s && s.paths ? s.paths : []; },
+        pvTruncated: function () { var s = this.pv.data && this.pv.data.select; return !!(s && s.truncated); },
+        pvFrameSource: function () { var d = this.pv.data; return d && d.frame_source ? tr("streams.preview_source_" + d.frame_source) : ""; },
+        pvFrame: function () { var d = this.pv.data; return d && d.frame ? JSON.stringify(d.frame, null, 2) : ""; },
+        pvMessages: function () {
+          var d = this.pv.data;
+          return ((d && d.messages) || []).map(function (m, i) {
+            var p = m.payload;
+            return { id: i, topic: m.topic, type: m.content_type, size: tr("streams.preview_bytes", { n: m.bytes }),
+              payload: typeof p === "string" ? p : JSON.stringify(p, null, 2),
+              note: (m.payload_encoding && m.payload_encoding !== "utf8" ? tr("streams.preview_encoding", { enc: m.payload_encoding }) + " " : "") + (m.truncated ? tr("streams.preview_truncated") : "") };
+          });
+        },
+        pvSkipped: function () { var d = this.pv.data; return d && d.skipped ? tr("streams.preview_skipped", { n: d.skipped }) : ""; },
+        pvWarnings: function () { var d = this.pv.data; return (d && d.warnings) || []; },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
         err: function (k) { return this.errors[k] || ""; },
         has: function (l) { return l.length > 0; },
