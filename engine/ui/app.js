@@ -449,7 +449,8 @@
         else if (loc[0] === "streams") loc = loc.slice(2);    // ["streams", "<id>", field...]: the id is the stream being saved
         var key = loc.length === 0 ? "" : (["id", "name", "enabled"].indexOf(loc[0]) !== -1 ? loc[0] : loc.slice(0, 2).join("."));
         var rest = loc.slice(key.split(".").length);
-        var msg = (rest.length ? rest.join(".") + ": " : "") + (x.msg || "");
+        var msg = (x.msg || "").replace(/^streams\[\d+\] \([^)]*\)\.[^:]*: /, "");
+        if (rest.length && !/^\d+$/.test(rest.join("."))) msg = rest.join(".") + ": " + msg;
         if (key && !fields[key]) fields[key] = msg; else general.push((key ? key + ": " : "") + msg);
       });
     } else general.push(e && e.message ? e.message : String(e));
@@ -2926,9 +2927,7 @@
         isNew: false, id: "", form: blankStream(), keep: {}, connections: null, revision: "", loaded: false, loadError: "",
         tab: "script", errors: {}, general: [], busy: false, problems: [], frameReady: false, _onMessage: null,
         init: function () {
-          var self = this, r = Alpine.store("app").route;
-          this.isNew = r.name === "streamnew";
-          this.id = this.isNew ? "" : r.arg;
+          var self = this;
           this._onMessage = function (ev) {
             var d = fromEditor(ev);
             if (!d) return;
@@ -2936,24 +2935,37 @@
             else if (d.type === "change" || d.type === "save") self.form.source = d.source;
             else if (d.type === "problems") self.problems = d.list || [];
           };
+          // new stream and edit stream share one page element, so a move between them (back, forward, a link) comes here
+          this._onHash = function () { var n = Alpine.store("app").route.name; if (n === "stream" || n === "streamnew") self.load(); };
           window.addEventListener("message", this._onMessage);
+          window.addEventListener("hashchange", this._onHash);
           call("GET", "/api/v1/connections").then(function (c) { self.connections = (c.connections || []).map(function (x) { return x.name; }); }).catch(function () { self.connections = null; });
+          this.load();
+        },
+        load: function () {
+          var self = this, r = Alpine.store("app").route;
+          this.isNew = r.name === "streamnew";
+          this.id = this.isNew ? "" : r.arg;
+          this.loaded = false; this.loadError = ""; this.errors = {}; this.general = []; this.problems = []; this.keep = {};
+          this.form = blankStream(); this.tab = "script";
           call("GET", "/api/v1/streams").then(function (res) {
             self.revision = res.revision || "";
             if (!self.isNew) {
               var found = (res.streams || []).filter(function (s) { return s.id === self.id; })[0];
               if (!found) { self.loadError = tr("streams.not_found", { id: self.id }); self.loaded = true; return; }
               self.form = streamToForm(found);
-              self.keep = {};
               if (found.trigger && found.trigger.kind === "any_of") self.keep.trigger = found.trigger;
               if (found.shape && (found.shape.kind === "preset" || found.shape.file)) self.keep.shape = found.shape;
               self.tab = found.shape && found.shape.kind === "jq" ? "jq" : found.shape && found.shape.kind === "template" ? "template" : "script";
             }
             self.loaded = true;
-            if (self.tab === "script") self.showFrame();
+            if (self.tab === "script") {
+              if (self.frameReady) toEditor({ type: "open", source: self.form.source, dark: darkNow() });
+              self.showFrame();
+            }
           }).catch(function (e) { self.loaded = true; self.loadError = e.status === 404 ? tr("streams.not_available") : e.message; });
         },
-        destroy: function () { if (this._onMessage) window.removeEventListener("message", this._onMessage); },
+        destroy: function () { if (this._onMessage) window.removeEventListener("message", this._onMessage); if (this._onHash) window.removeEventListener("hashchange", this._onHash); },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
         err: function (k) { return this.errors[k] || ""; },
         has: function (l) { return l.length > 0; },
