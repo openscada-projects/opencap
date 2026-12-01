@@ -43,6 +43,7 @@ removes a key).
 | `GET /api/v1/events` | the engine's recent log lines, newest first. Query: `since` (RFC 3339), `severity` (`debug`, `info`, `warning`, `error`), `source`, `limit` (default 100, max 1000), `before` (the previous page's `next_before`) |
 | `GET /api/v1/channels`, `/channels/{channel}`, `/devices` | read channels and devices |
 | `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | create, change (`enabled`) and delete channels |
+| `POST /api/v1/devices/{id}/tags` (one tag or a list) · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}/tags/{tag}` | create, replace, merge-patch and delete tags (a rename or delete of a tag that has an override answers 409) |
 | `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch and delete devices |
 | `POST /api/v1/devices/{id}/tags` (one tag or a list) · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}/tags/{tag}` | create, replace, merge-patch and delete tags; admin, `If-Match`, audited. A tag name the device has is 409; renaming or deleting a tag that has an override answers 409 for now. The device's driver plans the tag first: an address or dtype it cannot read is 422 with its message and nothing is stored |
 | `GET /api/v1/devices/{id}/status`, `/values`, `/plan`, `/identity`, `/tags` · `POST …/read-once` | the running device; `/values?include_system=true` adds the system tags |
@@ -54,7 +55,7 @@ removes a key).
 | `POST /api/v1/reload` | apply the config; only changed channels restart |
 | `GET /api/v1/support` | a support summary that hides addresses (open) |
 
-Tag, device-map, override and import writes answer `501` for now. A rename of a channel or device, and deleting one that has
+Device-map, override and import writes answer `501` for now. A rename of a channel or device, and deleting one that has
 map or override entries, answer `409`.
 
 ```bash
@@ -65,6 +66,6 @@ curl -s -H "$H" -H "If-Match: $REV" -H 'Content-Type: application/json' -X PATCH
 curl -s -H "$H" -X POST $API/reload
 ```
 
-Every change is checked by its model, the loader and the device's driver before anything is written; a `422` lists each error with
+Every change is checked by loading the result as the engine would (a tag address is not parsed per driver); a `422` lists each error with
 its field. The previous version is kept as `<file>.bak`, bodies are limited to 1 MiB, and every accepted change and reload is in
 the audit log. If the config directory is read-only, writes answer `503` with the path.
