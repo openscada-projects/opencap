@@ -46,7 +46,7 @@ jobs:
         run: |
           bin=target/release/opencap-js-spike; [ -f "$bin.exe" ] && bin="$bin.exe"
           for t in ctx w1 w2 w3 features globals sandbox; do timeout 300 "$bin" "$t"; done
-      - name: Limit tests (Linux only: they use ulimit and timeout)
+      - name: Limit tests (Linux only, they use ulimit and timeout)
         if: runner.os == 'Linux'
         run: |
           bin=target/release/opencap-js-spike
