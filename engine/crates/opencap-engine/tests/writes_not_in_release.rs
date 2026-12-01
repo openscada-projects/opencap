@@ -33,5 +33,8 @@ fn the_writes_feature_is_in_no_default_and_in_no_shipped_build() {
     }
     // the desktop app bundles the engine it builds itself: look at its manifest too
     let tauri = repo("desktop/src-tauri/Cargo.toml");
-    assert!(!tauri.contains("opencap-engine/writes") && !tauri.contains("features = [\"writes\"]"), "the desktop app turns writes on");
+    assert!(
+        !tauri.contains("opencap-engine/writes") && !tauri.contains("features = [\"writes\"]"),
+        "the desktop app turns writes on"
+    );
 }
