@@ -3,9 +3,9 @@
 **Everything is off by default.** opencap reads PLCs; it writes only where an engineer switched on every layer
 below, on a build that was compiled for it. [RFC 0002](../rfc/0002-write-safety.md) is the design, D-115 the decision.
 Phase 1 is REST writes (the web UI comes later) with a confirmation step and a two-person rule, for the
-**Modbus TCP** and **Logix** drivers. In this build the pipeline, the routes and the **simulator** driver exist; the
-Modbus TCP and Logix writers come with the next two steps of phase 1, and until then a grant on those drivers loads
-but no frame can be sent. Nothing has been validated on a real PLC yet: commissioning on
+**Modbus TCP** and **Logix** drivers. In this build the pipeline, the routes, the **simulator** and the native
+**Modbus TCP** writer exist; the Logix writer comes with the next step of phase 1, and until then a grant on a Logix
+device loads but no frame can be sent. Nothing has been validated on a real PLC yet: commissioning on
 a real PLC is done on site by the owner, with the checklist in `docs/plan/` for the phase.
 
 ## 1. A build that can write
@@ -93,6 +93,15 @@ A tag with `maintenance_only: true` is writable only inside a window an `admin` 
 reason, for at most `writes.maintenance_max_hours` (8). Windows end by themselves and are not kept across a
 restart.
 
+### Modbus TCP
+
+The function code follows the tag: a coil is written with FC05, a 16-bit holding register with FC06, a 32-bit
+integer or float with FC16 (two registers in the tag's word order), and a bit inside a register only with FC22 when the
+device sets `params.write_mask_register: true` (otherwise refused: a read-modify-write could overwrite a change the PLC made
+in between). Devices that lack FC05 or FC06 can set `write_use_fc15` or `write_use_fc16`. Discrete inputs, input
+registers, 64-bit types, strings and arrays are never written. The write is sent once; no answer after sending is
+**unknown**, settled by the read-back, never retried. Modbus has no device identity to pin: use `identity: "none"`.
+
 ## 4. The kill switch
 
 `POST /api/v1/writes/off` (any write role or admin) creates `writes.disabled` next to `node.yaml`, cancels
@@ -111,3 +120,10 @@ interlock results, the idempotency key, the config revision, the outcome with th
 `opencap-engine audit-verify` checks the chain. If a `write.request` or `write.sending` line cannot be written, the
 write is refused (fail closed); a `write.done` line that cannot be written is carried in the next line as
 `unlogged_outcome` and raises an error event.
+
+## 6. For a client: `GET /api/v1/whoami`
+
+`whoami` has a `writes` object in every build, so a UI shows or hides write controls without guessing:
+`{"built": true, "enabled": true, "kill_switch": false, "interfaces": ["rest"], "can_write": true, "can_maintain": false}`.
+`can_write` is true for an operator or admin token when writes are built, enabled and not killed; `can_maintain` for an
+admin. A tag still needs its own grant: ask the pipeline (a request answers with the reason).

@@ -57,7 +57,13 @@ pub fn evaluate(
             };
             let value = tv.value.as_ref().expect("fresh_good checked the value");
             let holds = equals(value, &term.value) == term.equal;
-            report.push(format!("{} {} {} = {}", term.tag, if term.equal { "==" } else { "!=" }, term.value, holds));
+            let shown = match &term.value {
+                Json::Number(n) if n.as_f64().is_some_and(|f| f.fract() == 0.0 && f.abs() < 1e15) => {
+                    format!("{}", n.as_f64().unwrap_or(0.0) as i64)
+                }
+                v => v.to_string(),
+            };
+            report.push(format!("{} {} {shown} = {holds}", term.tag, if term.equal { "==" } else { "!=" }));
             if !holds {
                 return Err(Refusal::new(
                     Code::Interlock,

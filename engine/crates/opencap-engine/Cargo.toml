@@ -31,6 +31,9 @@ driver-ab-pccc = ["opencap-drivers/driver-ab-pccc"]
 # RFC 0002 phase 1: the write path (REST, Modbus TCP, Logix). Off by default and not in the release build.
 writes = ["opencap-core/writes", "opencap-api/writes", "opencap-drivers/writes"]
 
+[dev-dependencies]
+opencap-testkit = { path = "../opencap-testkit" }
+
 [dependencies]
 opencap-core.workspace = true
 opencap-drivers.workspace = true

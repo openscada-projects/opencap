@@ -3,20 +3,15 @@
 //! only; nothing here can reach a PLC. Built and run only with `--features writes`.
 #![cfg(feature = "writes")]
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
+mod common;
+use common::Node;
+
 const TANK: &str = "Water Plant/Tank1";
 const PUMP: &str = "Water Plant/Pump1";
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
 
 fn quickstart_devices() -> Value {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../quickstart/config-sim/devices.json");
@@ -53,145 +48,9 @@ fn project(grants: bool) -> Value {
     json!({"version": 2, "revision": 1, "name": "writes-e2e", "title": "Writes e2e", "channels": v["channels"]})
 }
 
-struct Node {
-    dir: PathBuf,
-    port: u16,
-    child: Option<Child>,
-}
-
-impl Node {
-    fn new(name: &str, grants: bool, writes_enabled: bool) -> Node {
-        let dir = std::env::temp_dir().join(format!("opencap-e2e-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("cfg")).unwrap();
-        std::fs::write(dir.join("cfg/project.json"), project(grants).to_string()).unwrap();
-        let port = free_port();
-        let audit = dir.join("audit.jsonl");
-        std::fs::write(
-            dir.join("cfg/node.yaml"),
-            format!(
-                "instance: e2e\nmqtt: {{host: 127.0.0.1, port: 1, client_id: e2e}}\nsaf: {{path: {saf}}}\napi:\n  bind: 127.0.0.1\n  port: {port}\n  audit_log: {audit}\n  tokens:\n    - {{name: ada, role: admin, token_env: E2E_ADA}}\n    - {{name: olga, role: operator, token_env: E2E_OLGA}}\n    - {{name: omar, role: operator, token_env: E2E_OMAR}}\n    - {{name: vera, role: viewer, token_env: E2E_VERA}}\nwrites:\n  enabled: {writes_enabled}\n  interfaces: [rest]\n",
-                saf = dir.join("saf.sqlite").display(),
-                audit = audit.display()
-            ),
-        )
-        .unwrap();
-        let mut n = Node { dir, port, child: None };
-        n.start();
-        n
-    }
-
-    fn start(&mut self) {
-        let child = Command::new(env!("CARGO_BIN_EXE_opencap-engine"))
-            .args(["run", "--config"])
-            .arg(self.dir.join("cfg"))
-            .current_dir(&self.dir)
-            .env("E2E_ADA", "t-ada")
-            .env("E2E_OLGA", "t-olga")
-            .env("E2E_OMAR", "t-omar")
-            .env("E2E_VERA", "t-vera")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start opencap-engine");
-        self.child = Some(child);
-        let t0 = Instant::now();
-        loop {
-            if let Ok((200, _)) = self.try_http("GET", "/health/ready", None, &[], None) {
-                break;
-            }
-            assert!(t0.elapsed() < Duration::from_secs(30), "the engine did not become ready");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
-    fn stop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-
-    fn try_http(
-        &self,
-        method: &str,
-        path: &str,
-        token: Option<&str>,
-        headers: &[(&str, String)],
-        body: Option<&Value>,
-    ) -> std::io::Result<(u16, Value)> {
-        let mut s = TcpStream::connect(("127.0.0.1", self.port))?;
-        s.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
-        if let Some(t) = token {
-            req.push_str(&format!("Authorization: Bearer t-{t}\r\n"));
-        }
-        for (k, v) in headers {
-            req.push_str(&format!("{k}: {v}\r\n"));
-        }
-        req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
-        s.write_all(req.as_bytes())?;
-        let mut raw = String::new();
-        s.read_to_string(&mut raw)?;
-        let status = raw.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-        let text = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
-        // a chunked body: take the JSON between the first '{' or '[' and the last '}' or ']'
-        let start = text.find(['{', '[']).unwrap_or(0);
-        let end = text.rfind(['}', ']']).map_or(text.len(), |e| e + 1);
-        Ok((status, serde_json::from_str(&text[start..end]).unwrap_or(Value::Null)))
-    }
-
-    fn http(&self, method: &str, path: &str, token: &str, body: Option<&Value>) -> (u16, Value) {
-        self.try_http(method, path, Some(token), &[], body).expect("http")
-    }
-
-    /// A write request with a fresh Idempotency-Key and the current Date.
-    fn request(&self, token: &str, key: &str, device: &str, tag: &str, value: Value) -> (u16, Value) {
-        let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
-        self.try_http(
-            "POST",
-            "/api/v1/writes/request",
-            Some(token),
-            &[("Idempotency-Key", key.to_string()), ("Date", date)],
-            Some(&json!({"device": device, "tag": tag, "value": value})),
-        )
-        .expect("http")
-    }
-
-    fn value(&self, device: &str, tag: &str) -> Value {
-        let path = format!("/api/v1/devices/{}/values", device.replace(' ', "%20").replace('/', "%2F"));
-        self.http("GET", &path, "vera", None).1[tag]["value"].clone()
-    }
-
-    fn audit_lines(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.dir.join("audit.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
-    }
-
-    fn audit_verify(&self) -> bool {
-        Command::new(env!("CARGO_BIN_EXE_opencap-engine"))
-            .args(["audit-verify", "--file"])
-            .arg(self.dir.join("audit.jsonl"))
-            .status()
-            .unwrap()
-            .success()
-    }
-}
-
-impl Drop for Node {
-    fn drop(&mut self) {
-        self.stop();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 #[test]
 fn single_and_two_person_writes_against_a_real_engine() {
-    let n = Node::new("flow", true, true);
+    let n = node("flow", true, true);
     // a viewer reads the status and nothing else
     let (code, st) = n.http("GET", "/api/v1/writes/status", "vera", None);
     assert_eq!((code, st["built"].clone(), st["enabled"].clone()), (200, json!(true), json!(true)));
@@ -276,7 +135,7 @@ fn single_and_two_person_writes_against_a_real_engine() {
 
 #[test]
 fn the_kill_switch_stops_writes_and_survives_a_restart() {
-    let mut n = Node::new("kill", true, true);
+    let mut n = node("kill", true, true);
     let (_, p) = n.request("olga", "a1", PUMP, "RunHours", json!(2000));
     let id = p["request_id"].as_str().unwrap().to_string();
     let (code, out) = n.http("POST", "/api/v1/writes/off", "omar", Some(&json!({"reason": "e2e kill"})));
@@ -310,15 +169,20 @@ fn the_kill_switch_stops_writes_and_survives_a_restart() {
 #[test]
 fn writes_are_off_by_default_even_with_grants_in_the_project() {
     // the node does not enable them
-    let n = Node::new("off", true, false);
+    let n = node("off", true, false);
     let st = n.http("GET", "/api/v1/writes/status", "vera", None).1;
     assert_eq!((st["built"].clone(), st["enabled"].clone()), (json!(true), json!(false)));
     let (code, r) = n.request("olga", "o1", TANK, "Setpoint_pct", json!(80));
     assert_eq!((code, r["reason"].clone()), (403, json!("write.node_disabled")));
     assert_eq!(n.value(TANK, "Setpoint_pct"), json!(70.0));
     // and a node that enables them but whose project has no grants has nothing to write
-    let n2 = Node::new("nogrant", false, true);
+    let n2 = node("nogrant", false, true);
     let (code, r) = n2.request("olga", "o2", TANK, "Setpoint_pct", json!(80));
     assert_eq!((code, r["reason"].clone()), (403, json!("write.device_disabled")));
     assert_eq!(n2.value(TANK, "Setpoint_pct"), json!(70.0));
+}
+
+/// The quickstart project with (or without) grants, on a node whose writes switch is `writes_enabled`.
+fn node(name: &str, grants: bool, writes_enabled: bool) -> Node {
+    Node::with_project(name, project(grants), writes_enabled)
 }

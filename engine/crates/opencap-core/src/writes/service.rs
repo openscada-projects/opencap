@@ -371,8 +371,8 @@ impl WriteService {
             );
         }
         let validated = validate(&tag, &grant, value)?;
-        if let Some(why) = self.host.address_refusal(&device, &tag) {
-            return refuse(Code::BitInWord, why);
+        if let Some(r) = self.host.address_refusal(&device, &tag) {
+            return Err(r);
         }
         // the current value: good and fresh, or no write (RFC 0002 §14.8)
         let age = max_age_s(&device, &tag);
