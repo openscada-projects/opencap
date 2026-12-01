@@ -19,7 +19,6 @@ const NOT_YET: &[&str] = &[
     "/api/v1/devices/{}/tags/{}",
     "/api/v1/drivers",
     "/api/v1/drivers/{}",
-    "/api/v1/map/defaults",
     "/api/v1/project/import",
     "/api/v1/project/import/{}",
     "/api/v1/project/import/{}/apply",

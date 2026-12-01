@@ -2755,6 +2755,23 @@ Rotation at 16 MiB renames the file to `<name>.<UTC time>` (never over an existi
 
 **Not done.** The contract still documents the routes in `NOT_YET` (drivers, project import and schema, tag by name, the live WebSocket, `map/defaults`); they are the v0.1 blockers listed in `docs/plan/python-removal.md`. The Python drift tests (`test_openapi_contract`, `test_config_schema`) are no longer run by CI and are deleted in step 3; `test_openapi_contract` would fail locally now that the file has the three new routes.
 
+## D-164: tag writes (G7, #140, fourth slice)
+
+**Decision.** `POST /api/v1/devices/{id}/tags` (201; an object or a list), `PUT`, `PATCH` and `DELETE /api/v1/devices/{id}/tags/{tag}` work through the same `ConfigWriter` run (D-119, D-160): admin, `If-Match`, validation by loading the result, `.bak`, audit lines `tag.create`, `tag.update`, `tag.delete` (target `<device>#<tag>`, or `<device> (N tags)` for a list). `name` and `address` must not be empty; duplicate names in one request are 422, a name the device already has is 409. `PUT` keeps the name unless the body gives another, `PATCH` is a merge patch whose `null` removes a key. A rename of a tag that has an override in `overrides.yaml`, and deleting such a tag, answer 409 because the override would have to move or go with it (the YAML edit is not written yet); a change that keeps the name is allowed.
+
+**Not done.** The map and override writes (`PUT/PATCH/DELETE /map/...`, `/overrides/...`), which need the YAML edit with comments kept; `?apply=true`; `pending_reload` in the answer.
+
+## D-165: map and override writes, and the YAML rewrite (G7, #140, fifth slice)
+
+**Decision.** `PUT /api/v1/map/defaults`, `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}`, `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}` and `PUT`, `DELETE /api/v1/overrides/channels/{c}` work through the writer of D-119 (admin, `If-Match`, `.bak`, audit actions `map.defaults`, `map.put`, `map.update`, `map.delete`, `override.put`, `override.update`, `override.delete`, `override.channel`, `override.channel_delete`). A map entry or override must name a device that is in `devices.json` (404 otherwise); `PATCH` is an RFC 7386 merge patch and needs an existing entry (404); a channel override takes only `enabled`, a boolean. The result is checked as a model (`DeviceMap`, `Overrides`) and by loading the whole directory with it.
+
+The files are written by serialising the document (`serde_yaml_ng`), so **comments and layout are not kept**. When the old text had a comment, the answer carries `comments_lost: ["<file>"]` and a warning, the audit line has `detail.comments_lost`, and the old text stays in `<file>.bak`. A change that leaves the document equal writes nothing.
+
+**Not done.** A comment-preserving edit (the Python engine's `yamledit`); the renames that move entries in these files (a channel, device or tag rename), still 409; deleting a channel, device or tag that these files name, still 409.
+
+**Rejected.** Hand-editing the YAML text to keep comments (a second YAML writer to maintain, for a file the API's own writes now own).
+
+
 ## D-159: the Python engine, drivers and Python-only tests are deleted (python-removal step 3a)
 
 **Context.** The owner decided to delete the Python engine and drivers ("i allow", relayed by the lead, 2026-11-30); CI no longer needs the package (D-156) and the contract files are frozen with Rust drift tests (D-157).
@@ -2766,6 +2783,8 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 `CONTRIBUTING.md` is rewritten for the Rust engine (setup, CI table, how to add a driver against the `Driver` trait); the pull-request template and `plan/README.md` lose their Python steps; READMEs of `tests/conformance` and `tests/scada` say their Python parts are gone.
 
 **Not done here.** Step 3b removes the `opencap-plugin` crate, `proto/opencap/plugin` and the `plugins`/`plugin` config; the remaining Python mentions in the dev docs (`docs/adr`, `docs/architecture`, `docs/decisions.md` history, `ROADMAP.md`) are history and are not rewritten.
+
+
 
 ## D-170: the plugin host is removed: the `opencap-plugin` crate, `proto/opencap/plugin`, `plugins` and `plugin:` config (python-removal step 3b)
 
