@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod grants;
+pub mod kep_csv;
 pub mod kep_import;
 pub mod loader;
 pub mod models;

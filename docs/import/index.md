@@ -55,3 +55,21 @@ Not carried over: Advanced Tags, alarms, the data logger, IoT Gateway REST agent
    servers do not compete for the PLC's connections. For PLCs with few free connections (Micro800), skip this and cut over directly.
 4. Cut over channel by channel: disable the channel in KEPServerEX, remove the slow-down override, reload.
 5. Watch `/metrics` (`poll_requests_total{result="conn_error"}` should stay flat), the device status topics and the Event Log.
+
+## Tag lists as CSV
+
+KEPServerEX keeps a device's tags as a CSV file (Tag Management, Export CSV / Import CSV). opencap reads and writes
+the same file, so a tag list can be edited in a spreadsheet and moved both ways:
+
+```
+opencap-engine tags export "Plant A/PLC1" plc1.csv [-c config]
+opencap-engine tags import plc1.csv --driver modbus_tcp --out tags.json [--default-type int16]
+```
+
+`export` writes the device's tags (UTF-8, CRLF, no BOM; an `Enabled` column only when a tag is disabled; delete it
+before importing the file into KEPServerEX). `import` converts a CSV to a JSON tag list for `devices.json`: nothing is
+written when a row fails, every failing row is listed with its line number, and each tag's address is checked with the
+driver's planner (a bad address is a warning). `Read/Write` tags are imported as read-only: an import never creates a
+[write grant](../rfc/0002-write-safety.md). Char and Byte become `int16`/`uint16`, BCD, LBCD and Date are imported
+disabled, `Default` needs `--default-type`, array types are refused.
+
