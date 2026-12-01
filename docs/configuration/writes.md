@@ -51,7 +51,7 @@ writes:
 ## 3. Writing over REST
 
 Every request needs a token, an `Idempotency-Key` header (used once, remembered 24 h, also across restarts) and a
-`Date` header within 60 s of the node's clock.
+`Date` header within 60 s of the node's clock (a browser cannot set `Date`: it sends `X-Request-Date` with the same format instead; if both are present they must be the same time).
 
 ```bash
 DATE() { date -u -R | sed 's/+0000/GMT/'; }
