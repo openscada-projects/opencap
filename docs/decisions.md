@@ -2985,6 +2985,15 @@ refusal is shown with the engine's reason code.
 
 **Not done.** The Windows-only serial path check and the DF1 `stale_dropped` counter in the UI are not part of this change; the project v2 `serial_ports` mapping is not needed (a v2 project holds the transport itself).
 
+## D-210: JavaScript engine for stream scripts and derived tags is rquickjs (QuickJS), not Boa (RFC 0006, spike)
+
+**Decision.** RFC 0006 level 3 shaping and the derived tags run on **rquickjs 0.15 (QuickJS)**, wrapped in one module behind a small trait (`compile`, `call`, limits), with the hardening prelude (no `eval`, no `Function`, no dynamic-code constructors), a wall-time interrupt, a memory cap, a stack cap and an output cap, on a dedicated thread pool, a fresh context after any limit error. Boa stays the pure-Rust fallback once it can enforce the same limits; the spike workflow is kept until P3 so it can be re-run against new Boa releases.
+
+**Why.** The spike ([docs/spikes/js-engine.md](spikes/js-engine.md), CI on Linux x86-64, Linux arm64 and Windows MSVC, all green) found Boa 0.22 has a loop budget and a recursion limit but no wall-time interrupt and no memory cap: a memory bomb, a big array and a catastrophic regex ran for 20 s until killed, and a 1 GB string aborted the process. QuickJS stopped all of them inside the process in under 60 ms. QuickJS is also 6 to 10 times faster on the realistic workloads (W1 0.33 vs 1.9 ms per call, W2 2.6 vs 16 ms on Linux; Boa misses the W2 budget on arm64 and Windows) and its binary is about 14 MB smaller. Language support is identical on the probes (25 of 28, same three gaps).
+
+**ADR-0018.** The order "Rust crate before FFI" gives way here because the pure-Rust crate cannot meet RFC 0006 section 12 (CPU, wall, memory limits), a security requirement. Licences: rquickjs MIT, QuickJS MIT; 12 crates; needs a C compiler at build time (bundled SQLite already does). The crate goes through the engine's `cargo deny` gate when it is first added (ADR-0007).
+
+**Not done.** No stream code yet (only the first step of RFC 0006 was authorised); the RFC 0006 section 15 answers are recorded in the RFC itself.
 ## D-200: the script editor for output streams: Monaco in an isolated editor document (IDE spike)
 
 **Accepted** (lead, on the owner's delegation: "do what's best and easier for users", "rich embedded IDE"): Monaco, served as its own document `/ui/editor.html` with its own CSP, in a same-origin iframe; files embedded gzipped and served with `Content-Encoding: gzip`; lazy-loaded when the editor opens. CodeMirror 6 stays the documented fallback. No engine code until the core worker's script API exists. Spike in `engine/ui-spike/ide/`, result and numbers in `docs/plan/ide-spike.md`. Both Monaco and

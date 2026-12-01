@@ -1,0 +1,53 @@
+name: JavaScript engine spike
+
+# RFC 0006 section 16: builds the throw-away spike (engine/spikes/js-engine, a workspace of its own) with each
+# candidate engine on Linux x86-64, Linux arm64 and Windows (MSVC), runs the benchmark and the feature and
+# sandbox probes, and prints the numbers in the log. Runs only when the spike or this file changes, or by hand.
+# Not a gate for anything else; delete it with the spike once the engine is chosen.
+
+on:
+  pull_request:
+    paths: ["engine/spikes/js-engine/**", ".github/workflows/js-spike.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  spike:
+    name: ${{ matrix.engine }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+        engine: [boa, quickjs]
+    defaults:
+      run:
+        working-directory: engine/spikes/js-engine
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - name: Build (release) and time it
+        run: |
+          start=$(date +%s)
+          cargo build --release --features ${{ matrix.engine }}
+          echo "build seconds: $(( $(date +%s) - start ))"
+          bin=target/release/opencap-js-spike; [ -f "$bin.exe" ] && bin="$bin.exe"
+          echo "binary bytes: $(wc -c < "$bin")"
+      - name: Benchmark and probes
+        run: |
+          bin=target/release/opencap-js-spike; [ -f "$bin.exe" ] && bin="$bin.exe"
+          for t in ctx w1 w2 w3 features globals sandbox; do timeout 300 "$bin" "$t"; done
+      - name: Limit tests (Linux only, they use ulimit and timeout)
+        if: runner.os == 'Linux'
+        run: |
+          bin=target/release/opencap-js-spike
+          timeout 300 "$bin" limits
