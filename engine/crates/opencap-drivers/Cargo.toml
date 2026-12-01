@@ -27,6 +27,7 @@ writes = ["opencap-core/writes", "opencap-driver-simulator?/writes"]
 
 [dependencies]
 opencap-core.workspace = true
+serde_json.workspace = true
 opencap-driver-modbus-tcp = { path = "../../drivers/modbus_tcp", optional = true }
 opencap-driver-modbus-rtu = { path = "../../drivers/modbus_rtu", optional = true }
 opencap-driver-ab-logix = { path = "../../drivers/ab_logix", optional = true }

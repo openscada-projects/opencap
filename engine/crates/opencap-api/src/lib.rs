@@ -63,6 +63,11 @@ pub trait EngineView: Send + Sync + 'static {
     fn device_dtypes(&self, _device_id: &str, _include_system: bool) -> Option<serde_json::Map<String, Value>> {
         None
     }
+    /// `GET /api/v1/drivers`: the catalogue entries of the drivers this engine can poll (name, transport,
+    /// `supports_identity`, `supports_browse`, `params_schema`, `dtypes`, `address_examples`).
+    fn drivers(&self) -> Vec<Value> {
+        Vec::new()
+    }
     /// The tags of `device` (a device object as `devices.json` has it) that its driver cannot plan:
     /// `(tag name, reason)`, what would be `bad_config` after a reload. Empty = all fine or unknown.
     fn check_device_tags(&self, _device: &Value) -> Vec<(String, String)> {
@@ -585,6 +590,60 @@ async fn v1_status(State(st): St) -> Response {
         .into_response()
 }
 
+/// `GET /api/v1/drivers` (viewer): name, transport and abilities of every driver this engine can poll.
+async fn v1_drivers(State(st): St) -> Response {
+    let rows: Vec<Value> = st
+        .view
+        .drivers()
+        .iter()
+        .map(|e| {
+            json!({"name": e["name"], "transport": e["transport"],
+                        "supports_identity": e["supports_identity"], "supports_browse": e["supports_browse"]})
+        })
+        .collect();
+    Json(json!({"drivers": rows})).into_response()
+}
+
+/// `GET /api/v1/drivers/{name}` (viewer): one entry with the JSON Schema of its `params`.
+async fn v1_driver(State(st): St, Path(name): Path<String>) -> Response {
+    match st.view.drivers().into_iter().find(|e| e["name"] == name.as_str()) {
+        Some(e) => Json(e).into_response(),
+        None => detail(StatusCode::NOT_FOUND, format!("unknown driver {name:?}")),
+    }
+}
+
+/// `GET /api/v1/project/schema` (viewer): the JSON Schemas of the documents a client edits, from the frozen
+/// `schema/*.json`: `channel`, `device`, `tag`, `map_entry`, `map_defaults`, `device_override`.
+async fn v1_project_schema() -> Response {
+    static SCHEMAS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    Json(SCHEMAS.get_or_init(project_schemas).clone()).into_response()
+}
+
+fn project_schemas() -> Value {
+    let project: Value =
+        serde_json::from_str(include_str!("../../../../schema/project.schema.json")).expect("project schema");
+    let map: Value =
+        serde_json::from_str(include_str!("../../../../schema/devices_map.schema.json")).expect("map schema");
+    let over: Value =
+        serde_json::from_str(include_str!("../../../../schema/overrides.schema.json")).expect("overrides schema");
+    // one self-contained schema per name: the definition with the document's `$defs` beside it, so `$ref`s resolve
+    let one = |doc: &Value, def: &str| {
+        let mut s = doc["$defs"][def].clone();
+        if let (Some(o), Some(defs)) = (s.as_object_mut(), doc.get("$defs")) {
+            o.insert("$defs".into(), defs.clone());
+        }
+        s
+    };
+    json!({
+        "channel": one(&project, "Channel"),
+        "device": one(&project, "Device"),
+        "tag": one(&project, "Tag"),
+        "map_entry": one(&map, "DeviceMapEntry"),
+        "map_defaults": one(&project, "PublishCfg"),
+        "device_override": one(&over, "DeviceOverride"),
+    })
+}
+
 /// `GET /api/v1/events?since=&severity=&source=&limit=&before=` (G6, viewer).
 async fn v1_events(State(st): St, Query(q): Query<HashMap<String, String>>) -> Response {
     use opencap_core::eventlog::{rank, EventQuery};
@@ -926,6 +985,9 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/api/v1/project/pending", get(v1_pending))
         .route(live::PATH, get(v1_ws))
         .route("/api/v1/events", get(v1_events))
+        .route("/api/v1/drivers", get(v1_drivers))
+        .route("/api/v1/drivers/{name}", get(v1_driver))
+        .route("/api/v1/project/schema", get(v1_project_schema))
         .route("/api/v1/project/validate", get(v1_validate))
         .route("/api/v1/devices/test", post(v1_device_test))
         .route(
@@ -1069,6 +1131,10 @@ mod tests {
                 m.insert("_System._Error".into(), "bool".into());
             }
             (id == DEV).then_some(m)
+        }
+        fn drivers(&self) -> Vec<Value> {
+            vec![json!({"name": "modbus_tcp", "transport": "tcp", "supports_identity": true, "supports_browse": false,
+                        "params_schema": {"type": "object"}, "dtypes": ["int16"], "address_examples": ["400001"]})]
         }
         fn events(&self, q: &opencap_core::eventlog::EventQuery) -> Value {
             let ring = opencap_core::eventlog::EventRing::new(10);
@@ -1412,6 +1478,30 @@ mod tests {
             "{log}"
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_driver_catalogue_and_the_project_schemas_are_served_to_viewers() {
+        let a = router(Arc::new(FakePoller::default()), Auth::single("tok"));
+        let (st, v) = call(&a, "GET", "/api/v1/drivers", Some("tok")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["drivers"][0]["name"], "modbus_tcp");
+        assert!(v["drivers"][0].get("params_schema").is_none(), "the list is the summary only");
+        let (st, v) = call(&a, "GET", "/api/v1/drivers/modbus_tcp", Some("tok")).await;
+        assert_eq!(
+            (st, v["params_schema"]["type"].clone(), v["address_examples"][0].clone()),
+            (StatusCode::OK, json!("object"), json!("400001"))
+        );
+        let (st, v) = call(&a, "GET", "/api/v1/drivers/nope", Some("tok")).await;
+        assert_eq!((st, v["detail"].as_str().unwrap().contains("unknown driver")), (StatusCode::NOT_FOUND, true));
+        assert_eq!(call(&a, "GET", "/api/v1/drivers", None).await.0, StatusCode::UNAUTHORIZED);
+        let (st, v) = call(&a, "GET", "/api/v1/project/schema", Some("tok")).await;
+        assert_eq!(st, StatusCode::OK);
+        for k in ["channel", "device", "tag", "map_entry", "map_defaults", "device_override"] {
+            assert_eq!(v[k]["type"], "object", "{k}");
+            assert!(v[k]["properties"].is_object() && v[k]["$defs"].is_object(), "{k}");
+        }
+        assert!(v["tag"]["properties"]["dtype"]["enum"].as_array().unwrap().contains(&json!("float32")));
     }
 
     #[tokio::test]

@@ -132,7 +132,73 @@ pub fn create_driver(device: &Device) -> Result<Box<dyn Driver>, String> {
     }
 }
 
+/// The driver catalogue (API-16): per driver the transport, what it can do beyond reading, the JSON Schema
+/// of `Device.params`, the dtypes and address examples. The data is `catalogue.json` next to this crate's
+/// manifest (it was generated from the Python drivers, which are gone, and is edited by hand with a driver's
+/// params); the tests check that every known driver has exactly one entry.
+pub fn catalogue() -> &'static [serde_json::Value] {
+    static CATALOGUE: std::sync::OnceLock<Vec<serde_json::Value>> = std::sync::OnceLock::new();
+    CATALOGUE.get_or_init(|| {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../catalogue.json")).expect("catalogue.json is valid JSON");
+        doc["drivers"].as_array().cloned().expect("catalogue.json has a drivers list")
+    })
+}
+
+/// The entry of one driver, `None` when it is unknown or not compiled into this build.
+pub fn catalogue_entry(name: &str) -> Option<&'static serde_json::Value> {
+    if !compiled_in().contains(&name) {
+        return None;
+    }
+    catalogue().iter().find(|e| e["name"] == name)
+}
+
+/// The catalogue entries of the drivers this build can poll, in table order.
+pub fn catalogue_entries() -> Vec<serde_json::Value> {
+    compiled_in().into_iter().filter_map(|n| catalogue_entry(n).cloned()).collect()
+}
+
 /// The factory the engine uses for every channel.
 pub fn default_factory() -> DriverFactory {
     Arc::new(create_driver)
+}
+
+#[cfg(test)]
+mod catalogue_tests {
+    use super::*;
+
+    #[test]
+    fn every_known_driver_has_exactly_one_entry_and_nothing_else_does() {
+        let names: Vec<&str> = catalogue().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        for d in KNOWN_DRIVERS {
+            assert_eq!(names.iter().filter(|n| **n == d).count(), 1, "{d}");
+        }
+        assert_eq!(names.len(), KNOWN_DRIVERS.len(), "{names:?}");
+    }
+
+    #[test]
+    fn an_entry_has_what_the_contract_says() {
+        for e in catalogue() {
+            for key in [
+                "name",
+                "transport",
+                "supports_identity",
+                "supports_browse",
+                "params_schema",
+                "dtypes",
+                "address_examples",
+            ] {
+                assert!(!e[key].is_null(), "{} lacks {key}", e["name"]);
+            }
+            assert_eq!(e["params_schema"]["type"], "object", "{}", e["name"]);
+            assert!(!e["address_examples"].as_array().unwrap().is_empty(), "{}", e["name"]);
+        }
+    }
+
+    #[test]
+    fn the_entries_follow_the_compiled_in_drivers() {
+        let listed: Vec<String> = catalogue_entries().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(listed, compiled_in().iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(catalogue_entry("nope").is_none());
+    }
 }
