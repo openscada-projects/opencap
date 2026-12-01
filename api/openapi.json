@@ -4717,13 +4717,178 @@
             }
           }
         }
+      },
+      "StreamPreviewRequest": {
+        "title": "StreamPreviewRequest",
+        "type": "object",
+        "required": [
+          "stream"
+        ],
+        "properties": {
+          "stream": {
+            "$ref": "#/components/schemas/StreamSpec",
+            "description": "the stream as the editor holds it (a draft; not stored)"
+          },
+          "frame": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "a frame to shape instead of the live values (same shape as the script API's `Frame`: `samples` array required)",
+            "additionalProperties": true
+          }
+        }
+      },
+      "StreamPreview": {
+        "title": "StreamPreview",
+        "type": "object",
+        "required": [
+          "ok",
+          "errors",
+          "warnings",
+          "messages"
+        ],
+        "description": "What the stream would send now, by stage. 200 even when the draft is faulty: `ok` is false and `errors` locate each problem (`stage`, `line`, `col`). Nothing is stored, sent or audited.",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "stream": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "select": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "matched": {
+                "type": "integer"
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "events": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "frame": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "frame_source": {
+            "type": "string",
+            "enum": [
+              "live",
+              "synthetic",
+              "supplied"
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "topic": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "content_type": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bytes": {
+                  "type": "integer"
+                },
+                "payload": {
+                  "type": "string"
+                },
+                "payload_encoding": {
+                  "type": "string",
+                  "enum": [
+                    "utf8",
+                    "lossy"
+                  ]
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "skipped": {
+            "type": "boolean",
+            "description": "the shape gave nothing to send"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "stage",
+                "message"
+              ],
+              "properties": {
+                "stage": {
+                  "type": "string",
+                  "enum": [
+                    "spec",
+                    "sink",
+                    "select",
+                    "frame",
+                    "shape"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer"
+                },
+                "col": {
+                  "type": "integer"
+                },
+                "where": {
+                  "type": "string",
+                  "description": "template or sink.topic"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.7.0"
+    "version": "1.8.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6036,6 +6201,85 @@
           },
           "428": {
             "description": "If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/streams/_preview": {
+      "post": {
+        "operationId": "preview_stream_api_v1_streams__preview_post",
+        "summary": "Preview Stream",
+        "description": "Dry run (RFC 0006): select the tags of a draft stream, build a frame from their live values (or take the one supplied), shape it, and return the messages the stream would send. Admin only (a POST). The id `_preview` cannot clash with a stream: ids never start with `_`. The files on disk are used (what the node runs after a reload).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StreamPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response (also for a faulty draft: see `ok`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the configuration on disk cannot be loaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the body is not JSON or has no `stream` object",
             "content": {
               "application/json": {
                 "schema": {

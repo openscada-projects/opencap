@@ -48,3 +48,7 @@ The running server does not serve this document.
   is `["streams", id, ...field path]`. These are the **only** routes that change a project v2 (channels, devices and tags
   still answer 409 for it); `whoami.streams_writable` says whether the caller may use them. A stream is the
   `StreamSpec` of `schema/project.schema.json`.
+- **Stream preview** (since 1.8.0, RFC 0006, D-217): `POST /api/v1/streams/_preview` (admin) takes a draft `stream` and an optional `frame`
+  and returns what the stream would send now: the selected tag paths, the frame (live values, or synthetic, or the one you
+  supplied), the shaped messages and the errors by stage with line and column. A faulty draft is a 200 with `ok: false`; nothing
+  is stored, sent or audited. The id `_preview` cannot clash with a stream id (ids never start with `_`).

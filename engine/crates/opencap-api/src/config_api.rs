@@ -583,11 +583,89 @@ async fn delete_stream(
     .await
 }
 
+/// The live engine, for the preview's current values (a read only).
+#[derive(Clone)]
+pub struct PreviewView(pub Arc<dyn crate::EngineView>);
+
+/// `POST /api/v1/streams/_preview` (admin; the id cannot clash: stream ids never start with `_`).
+/// Body `{"stream": StreamSpec, "frame": Frame?}`. The answer is 200 with `ok` and the errors by stage, even for a
+/// stream that is invalid: the editor shows them inline. Nothing is stored or sent.
+async fn preview_stream(
+    State(r): State<Reader>,
+    Extension(view): Extension<PreviewView>,
+    body: axum::body::Bytes,
+) -> Response {
+    let rd = match reader(&r) {
+        Ok(rd) => rd,
+        Err(e) => return e,
+    };
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let bad = |msg: &str| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": [{"loc": ["body", "stream"], "msg": msg, "type": "value_error"}]})),
+        )
+            .into_response()
+    };
+    let Some(stream) = body.get("stream").filter(|s| s.is_object()) else {
+        return bad("the body needs a \"stream\" object");
+    };
+    let spec =
+        match opencap_core::config::loader::from_json::<opencap_core::config::streams::StreamSpec>(stream.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                // a draft that does not parse is an answer for the editor, not an HTTP error
+                return Json(
+                    json!({"ok": false, "stream": stream.get("id"), "select": null, "frame": null, "messages": [],
+                               "warnings": [], "errors": [{"stage": "spec", "message": e}]}),
+                )
+                .into_response();
+            }
+        };
+    let supplied = body.get("frame").filter(|f| !f.is_null()).cloned();
+    let dir = rd.dir().to_path_buf();
+    let out = tokio::task::spawn_blocking(move || {
+        // what the node would run after a reload: the files on disk
+        let loaded = opencap_core::config::load_config(&dir).map_err(|e| e.to_string())?;
+        let catalog = opencap_streams::catalog::Catalog::from_channels(&loaded.channels);
+        let connections: Vec<String> = loaded.poller.connections.keys().cloned().collect();
+        let cache = std::cell::RefCell::new(HashMap::<String, Option<Value>>::new());
+        let live = |t: &opencap_streams::catalog::CatalogTag| {
+            let mut c = cache.borrow_mut();
+            let values = c.entry(t.device_id.clone()).or_insert_with(|| view.0.device_values(&t.device_id));
+            let v = values.as_ref()?.get(&t.tag)?;
+            Some(opencap_streams::preview::LiveValue {
+                value: v.get("value").cloned().unwrap_or(Value::Null),
+                quality: v.get("quality").and_then(Value::as_str).unwrap_or("bad_comm").to_string(),
+                ts: v.get("source_ts").and_then(Value::as_str).map(str::to_string),
+            })
+        };
+        Ok::<Value, String>(opencap_streams::preview::preview(&opencap_streams::preview::PreviewInput {
+            spec: &spec,
+            catalog: &catalog,
+            connections: &connections,
+            supplied_frame: supplied,
+            live: &live,
+            now: chrono::Utc::now(),
+        }))
+    })
+    .await;
+    match out {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => detail(StatusCode::CONFLICT, format!("the configuration on disk cannot be loaded: {e}")),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the preview failed: {e}")),
+    }
+}
+
 /// The routes, with the reader as their state. Writes answer 501 on the same paths.
 pub fn routes(reader: Reader) -> Router {
     use axum::routing::any;
     Router::new()
         .route("/api/v1/streams", get(list_streams).post(create_stream))
+        .route("/api/v1/streams/_preview", axum::routing::post(preview_stream))
         .route("/api/v1/streams/{id}", get(get_stream).put(put_stream).delete(delete_stream))
         .route("/api/v1/connections", get(list_connections))
         .route("/api/v1/channels", get(list_channels).post(create_channel))
