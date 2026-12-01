@@ -3087,6 +3087,15 @@ kept, enable, stale 412, delete, the `used_by` of connections, viewer read-only,
 
 **Not done.** The compile check at project load (the loader lives in `opencap-core`, which cannot depend on this crate; the engine task and the preview/validate API call `TemplateShaper::new` and report), the `jq` and script shapers, the preset byte-identical goldens, the engine task, outbox and MQTT sink.
 
+## D-218: the streams task: select, trigger and shape wired to the tag store, the event feed and the clock (RFC 0006 P1)
+
+**Decision.** `opencap-streams::engine::StreamsPlugin` is a north plugin (`NorthPlugin`, agent `streams`) that owns every enabled stream's trigger state and runs as one task: it reads the tag store's change bus (`NorthContext`), an optional feed of engine events (`broadcast::Receiver<EventObs>`) and a timer set to the earliest trigger deadline, and hands each shaped message to a `MessageSink`. It reads only; it has no device, no driver and no write path (`tests/no_write_path.rs` still walks the dependency tree: the new dependency on `opencap-north` brings no driver crate). A `Change::Lagged` rebuilds every stream from a snapshot (frames marked `resync`). The clock is injected (`Clock`), so the tests run on tokio's paused time and a 1-second interval takes no time.
+
+**What is counted.** Per stream (`StreamStats`): `frames` (after the quality filter), `messages`, `skipped` (the shape gave nothing), `filtered` (the quality filter removed every sample), `errors` and the last error with its time (logged once, then at most once a minute). A stream that cannot be built (a template error, `jq` or script shapers not in this build, a preset) is listed in `problems()` with its reason, has stats carrying that reason, and does not stop the others. The mapping from a store change to the streams that selected it is the `tag -> streams` index, built once per layout.
+
+**Event lines.** `parse_event_line` turns an engine log line (`{"event": "device_status_changed", ...}`) into an `EventObs` (fields without `timestamp`, `level`, `event`); other lines are ignored. Feeding it from the log formatter is the runtime step.
+
+**Not done (next).** Starting the plugin from the runtime on start and reload (with the node's `streams.enabled` and `max_streams`), the event feed from the log, Prometheus and system tags for the counters, the outbox and the MQTT sink (so a stream sends), pause/resume, test-publish. Until then no build runs a stream: the load warning "does not run streams yet" stays.
 ## D-221: the live preview on the stream form (RFC 0006 P1, UI step 3)
 
 **Decision.** The form calls `POST /api/v1/streams/_preview` (admin) with `{stream: <the form as a StreamSpec>}` about 0.7 s after

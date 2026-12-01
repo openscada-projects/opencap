@@ -11,6 +11,7 @@
 //! crate, `opencap-plctag-sys` or the `writes` feature (`tests/no_write_path.rs`).
 
 pub mod catalog;
+pub mod engine;
 pub mod frame;
 pub mod pattern;
 pub mod preview;
