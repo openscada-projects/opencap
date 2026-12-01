@@ -3043,7 +3043,7 @@ and registered as the module `opencap-script`; a script types its entry point wi
 **Cost:** the five gzipped files add 2.85 MB of embedded data to the binary (`include_bytes!` stores them as they are; computed from the file sizes, not from a release build), plus 0.07 MB of licence text; the first load of the editor document pulls
 2.85 MB over the wire once, then caches (`immutable`). Monaco's own interface text (menus, quick pick) is English only. Licences: `NOTICE`.
 
-## D-214: the Streams page (RFC 0006 P1, UI step 2), built against a contract the engine does not serve yet
+## D-220: the Streams page (RFC 0006 P1, UI step 2), built against a contract the engine does not serve yet
 
 **Decision.** `#/streams` lists streams and `#/stream/<id>`, `#/streamnew` edit one; the shape tab *JavaScript* is the Monaco
 editor of D-212 in the same iframe. The page uses the core worker's contract: `GET /api/v1/streams` gives `{revision, streams: [StreamSpec], total, supported}` with
