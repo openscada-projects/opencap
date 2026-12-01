@@ -843,3 +843,112 @@ async fn writes_to_one_device_go_out_one_at_a_time() {
     }
     assert!(r.audit.verify().ok());
 }
+
+// --- the threat-model pass (docs/plan/writes-threat-model.md) ---------------------------------------------
+
+/// Two requests with one Idempotency-Key at the same moment: one is accepted, the other is a replay, and one frame goes
+/// out (the key is reserved when it is checked, not when the request is stored).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_key_used_by_many_requests_at_once_writes_once() {
+    let r = rig("race", Confirm::None);
+    let key = "same-key".to_string();
+    let mut handles = Vec::new();
+    for v in [10, 20, 30, 40, 50, 60] {
+        let svc = r.svc.clone();
+        let mut req = r.req("SETPOINT", json!(v));
+        req.idempotency_key = key.clone();
+        handles.push(tokio::spawn(async move { svc.request(&operator("olga"), req).await }));
+    }
+    let mut ok = 0;
+    let mut replay = 0;
+    for h in handles {
+        match h.await.unwrap() {
+            Ok(_) => ok += 1,
+            Err(e) if e.code == Code::Replay => replay += 1,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!((ok, replay), (1, 5));
+    assert_eq!(r.sends(), 1);
+}
+
+/// A key whose request could not be accepted (the audit line failed) is free again.
+#[tokio::test]
+async fn a_key_is_not_burned_by_a_request_that_was_never_accepted() {
+    let r = rig("keyfree", Confirm::None);
+    let dir = dir("keyfree-bad");
+    std::fs::write(dir.join("file"), "x").unwrap();
+    let broken = Arc::new(AuditLog::new(Some(dir.join("file").join("audit.jsonl"))));
+    let c2 = r.clock.clone();
+    let clk: Clock = Arc::new(move || *c2.lock().unwrap());
+    let svc = WriteService::new(r.host.clone(), broken, cfg(), r.dir.join("writes.disabled"), Some(clk));
+    let req = r.req("SETPOINT", json!(70));
+    assert_eq!(code(svc.request(&operator("olga"), req.clone()).await), Code::AuditUnavailable);
+    assert_eq!(code(svc.request(&operator("olga"), req).await), Code::AuditUnavailable, "still not a replay");
+    assert_eq!(r.sends(), 0);
+}
+
+/// If `writes.disabled` cannot be created, the kill switch still holds in memory, and the answer says it is not persistent.
+#[tokio::test]
+async fn the_kill_switch_holds_even_when_its_file_cannot_be_created() {
+    let r = rig("killmem", Confirm::TwoPerson);
+    let c2 = r.clock.clone();
+    let clk: Clock = Arc::new(move || *c2.lock().unwrap());
+    let nowhere = r.dir.join("no-such-dir").join("writes.disabled");
+    let svc = WriteService::new(r.host.clone(), r.audit.clone(), cfg(), nowhere.clone(), Some(clk));
+    let p = svc.request(&operator("olga"), r.req("SETPOINT", json!(70))).await.unwrap();
+    let id = p["request_id"].as_str().unwrap().to_string();
+    let out = svc.kill(&operator("olga"), "test").unwrap();
+    assert_eq!((out["kill_switch"].clone(), out["persistent"].clone()), (json!(true), json!(false)));
+    assert!(out["warning"].as_str().unwrap().contains("restart"), "{out}");
+    assert!(!nowhere.exists());
+    assert_eq!(svc.status()["kill_switch"], json!(true));
+    assert_eq!(code(svc.approve(&admin("ada"), &id).await), Code::State, "the pending request was cancelled");
+    assert_eq!(code(svc.request(&operator("olga"), r.req("SETPOINT", json!(71))).await), Code::Killswitch);
+    assert_eq!(r.sends(), 0);
+}
+
+/// The log shows when writes were switched on or off by a reload, and the status gives the audit head to keep elsewhere.
+#[tokio::test]
+async fn a_changed_node_switch_is_audited_and_the_status_gives_the_audit_head() {
+    let r = rig("nodestate", Confirm::None);
+    r.svc.reconfigure(cfg()); // no change: no line
+    assert!(r.actions().is_empty());
+    r.svc.reconfigure(WritesCfg { enabled: false, ..cfg() });
+    r.svc.reconfigure(cfg());
+    assert_eq!(r.actions(), ["write.node_state", "write.node_state"]);
+    let lines = r.audit.tail(2, 0, &AuditFilter::default());
+    assert_eq!(lines[0]["detail"]["enabled"], json!(true));
+    assert_eq!(lines[1]["detail"]["enabled"], json!(false));
+    assert_eq!(lines[0]["who"], "system");
+    let head = r.svc.status()["audit_head"].clone();
+    let (seq, hash) = r.audit.head().unwrap();
+    assert_eq!(head, json!({"seq": seq, "hash": hash}));
+    r.svc.request(&operator("olga"), r.req("SETPOINT", json!(70))).await.unwrap();
+    assert_ne!(r.svc.status()["audit_head"], head, "the head moves with every line");
+}
+
+/// A name that differs only in case is the same person for the two-person rule; a request is approved or confirmed only the way
+/// its mode says.
+#[tokio::test]
+async fn the_two_person_rule_ignores_case_and_the_modes_do_not_mix() {
+    let r = rig("modes", Confirm::TwoPerson);
+    let p = r.svc.request(&operator("olga"), r.req("SETPOINT", json!(70))).await.unwrap();
+    let id = p["request_id"].as_str().unwrap().to_string();
+    assert_eq!(code(r.svc.approve(&admin("OLGA"), &id).await), Code::SamePrincipal);
+    assert_eq!(
+        code(r.svc.confirm(&operator("olga"), &id, "x", &json!(70)).await),
+        Code::State,
+        "no token for a two-person request"
+    );
+    assert_eq!(r.sends(), 0);
+    let s = rig("modes2", Confirm::Single);
+    let p = s.svc.request(&operator("olga"), s.req("SETPOINT", json!(70))).await.unwrap();
+    let id = p["request_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        code(s.svc.approve(&admin("ada"), &id).await),
+        Code::State,
+        "a single-confirmation request is not approved by another"
+    );
+    assert_eq!(s.sends(), 0);
+}

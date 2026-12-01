@@ -1709,6 +1709,7 @@ dependencies = [
  "async-trait",
  "indexmap",
  "opencap-core",
+ "opencap-testkit",
  "rand 0.9.5",
  "regex",
  "serde_json",
