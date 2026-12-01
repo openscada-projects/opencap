@@ -2761,6 +2761,17 @@ Rotation at 16 MiB renames the file to `<name>.<UTC time>` (never over an existi
 
 **Not done.** The map and override writes (`PUT/PATCH/DELETE /map/...`, `/overrides/...`), which need the YAML edit with comments kept; `?apply=true`; `pending_reload` in the answer.
 
+## D-165: map and override writes, and the YAML rewrite (G7, #140, fifth slice)
+
+**Decision.** `PUT /api/v1/map/defaults`, `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}`, `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}` and `PUT`, `DELETE /api/v1/overrides/channels/{c}` work through the writer of D-119 (admin, `If-Match`, `.bak`, audit actions `map.defaults`, `map.put`, `map.update`, `map.delete`, `override.put`, `override.update`, `override.delete`, `override.channel`, `override.channel_delete`). A map entry or override must name a device that is in `devices.json` (404 otherwise); `PATCH` is an RFC 7386 merge patch and needs an existing entry (404); a channel override takes only `enabled`, a boolean. The result is checked as a model (`DeviceMap`, `Overrides`) and by loading the whole directory with it.
+
+The files are written by serialising the document (`serde_yaml_ng`), so **comments and layout are not kept**. When the old text had a comment, the answer carries `comments_lost: ["<file>"]` and a warning, the audit line has `detail.comments_lost`, and the old text stays in `<file>.bak`. A change that leaves the document equal writes nothing.
+
+**Not done.** A comment-preserving edit (the Python engine's `yamledit`); the renames that move entries in these files (a channel, device or tag rename), still 409; deleting a channel, device or tag that these files name, still 409.
+
+**Rejected.** Hand-editing the YAML text to keep comments (a second YAML writer to maintain, for a file the API's own writes now own).
+
+
 ## D-158: Test connection sends a whole device and says what the engine found (real-engine check of `POST /api/v1/devices/test`)
 
 **Context.** The device dialog's Test connection was written before core's route (#306, D-161) existed. Run against the real engine it always failed with "device: missing field `id`": the route reads the body as a whole device (`id`, `tags` have no defaults), and the dialog sent only the form's fields. The route also answers `ok: false` with no `error` for a device that answered but whose tags did not read, which the dialog showed as an empty message.

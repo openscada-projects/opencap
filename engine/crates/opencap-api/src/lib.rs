@@ -1195,6 +1195,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn map_and_override_writes_say_when_comments_are_lost() {
+        let d = std::env::temp_dir().join(format!("opencap-api-yaml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        let dev =
+            r#"{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[]}"#;
+        std::fs::write(
+            d.join("devices.json"),
+            format!(r#"{{"version":1,"channels":[{{"name":"A","devices":[{dev}]}}]}}"#),
+        )
+        .unwrap();
+        std::fs::write(d.join("devices_map.yaml"), "# the map\ndevices:\n  A/S: {sub_device_id: OLD}\n").unwrap();
+        let a = router_with_audit(
+            Arc::new(FakePoller::default()),
+            Auth::single("tok"),
+            Some(d.clone()),
+            Some(d.join("audit.jsonl")),
+        );
+        let send = |method: &'static str, path: &'static str, im: String, body: &'static str| {
+            let a = a.clone();
+            async move {
+                let req = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", "Bearer tok")
+                    .header("If-Match", im)
+                    .body(Body::from(body))
+                    .unwrap();
+                let resp = a.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        let rev = |a: &Router| {
+            let a = a.clone();
+            async move {
+                call(&a, "GET", "/api/v1/project/status", Some("tok")).await.1["revision"].as_str().unwrap().to_string()
+            }
+        };
+        let (st, v) = send("PUT", "/api/v1/map/devices/A/S", rev(&a).await, r#"{"sub_device_id":"NEW"}"#).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["comments_lost"], json!(["devices_map.yaml"]));
+        assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("comments")));
+        assert!(std::fs::read_to_string(d.join("devices_map.yaml.bak")).unwrap().contains("# the map"));
+        let (_, m) = call(&a, "GET", "/api/v1/map/devices/A/S", Some("tok")).await;
+        assert_eq!(m["entry"]["sub_device_id"], "NEW");
+        let (st, v) = send("PUT", "/api/v1/map/defaults", rev(&a).await, r#"{"env":"test"}"#).await;
+        assert_eq!((st, v.get("comments_lost").cloned()), (StatusCode::OK, None), "{v}");
+        let (st, _) = send("PUT", "/api/v1/overrides/devices/A/S", rev(&a).await, r#"{"host":"192.0.2.2"}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = send("PATCH", "/api/v1/overrides/devices/A/S", rev(&a).await, r#"{"port":503}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, o) = call(&a, "GET", "/api/v1/overrides/devices/A/S", Some("tok")).await;
+        assert_eq!(
+            (o["override"]["host"].clone(), o["override"]["port"].clone()),
+            (json!("192.0.2.2"), json!(503)),
+            "{o}"
+        );
+        let (st, _) = send("PUT", "/api/v1/overrides/channels/A", rev(&a).await, r#"{"enabled":false}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            send("PUT", "/api/v1/overrides/channels/A", rev(&a).await, r#"{"enabled":"no"}"#).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            send("PUT", "/api/v1/map/devices/A/S", "stale".into(), "{}").await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(send("DELETE", "/api/v1/overrides/channels/A", rev(&a).await, "").await.0, StatusCode::OK);
+        assert_eq!(send("DELETE", "/api/v1/overrides/devices/A/S", rev(&a).await, "").await.0, StatusCode::OK);
+        assert_eq!(send("DELETE", "/api/v1/map/devices/A/S", rev(&a).await, "").await.0, StatusCode::OK);
+        assert_eq!(send("DELETE", "/api/v1/map/devices/A/S", rev(&a).await, "").await.0, StatusCode::NOT_FOUND);
+        let (_, log) = call(&a, "GET", "/api/v1/audit?action=map", Some("tok")).await;
+        let top = &log["entries"][log["entries"].as_array().unwrap().len() - 1];
+        assert_eq!(
+            (top["action"].clone(), top["detail"]["comments_lost"][0].clone()),
+            (json!("map.put"), json!("devices_map.yaml")),
+            "{log}"
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[tokio::test]
     async fn the_audit_log_and_the_revisions_are_read_from_the_audit_file() {
         use opencap_core::config::audit::{Actor, AuditLog, Change};
         let d = std::env::temp_dir().join(format!("opencap-api-audit-{}", std::process::id()));
@@ -1351,8 +1437,8 @@ mod tests {
             .unwrap()
             .starts_with("attachment; filename=\"opencap-config-"));
         assert_eq!(call(&a, "GET", "/api/v1/audit", t).await.1["entries"], json!([]));
-        // the map and override writes are not ported: said plainly, and the guard still refuses a viewer first
-        assert_eq!(call(&a, "PUT", "/api/v1/map/devices/Site 001/PUMP2", t).await.0, StatusCode::NOT_IMPLEMENTED);
+        // the project import is not ported: said plainly, and the guard still refuses a viewer first
+        assert_eq!(call(&a, "POST", "/api/v1/project/import", t).await.0, StatusCode::NOT_IMPLEMENTED);
         assert_eq!(call(&a, "GET", "/api/v1/channels", None).await.0, StatusCode::UNAUTHORIZED);
         // without a config directory: 503, as Python's Unavailable
         let (bare, _) = app();
