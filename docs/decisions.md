@@ -3057,3 +3057,13 @@ editing is off" banner is hidden when `streams_writable` is true. The form shows
 cannot (an `any_of` trigger, a preset shape, a script in a file) and saves it unchanged. The page is tested against an
 in-memory mock of this contract in Chromium and must be re-run against the real routes before it is merged.
 
+
+## D-214: `opencap-streams`: select, triggers and frames as pure logic, before any I/O (RFC 0006, P1 step 3)
+
+**Decision.** A new crate `engine/north/streams` (`opencap-streams`) starts with the parts of a stream that need no I/O, so they can be tested to the millisecond and reused by the preview API: **`pattern`** (`*`, `**` as any number of levels including none, `?`, `group:`, `device:`, `event:`; case-sensitive), **`catalog`** (the tags a stream can see, built from the config; `Selector::resolve`; the `tag -> streams` index), **`trigger`** (state machines for `on_change` with deadband from the last *delivered* value, `per: tag|stream`, heartbeat, 50 ms floor that holds and coalesces changes; `interval` with wall-clock alignment and offset; `quality_change`; `event`; `batch` with `window`/`first`/`count`; `any_of`; resync after a bus lag), and **`frame`** (the §5.2 frame and its JSON, quality filter). Time is passed in (`now`), never read.
+
+**Choices the RFC left open.** (1) A wildcard never selects system tags (`_System.*`, `_Statistics.*`, channels starting with `_`); they are selected by `system: true` (the system tags of devices that have a selected tag) or by a pattern with a literal `_` level; `device:` and `group:` follow the same rule. (2) Quality seen by streams is three-valued: `stale` with a value is `uncertain`, a tag never read and every `bad_*` is `bad` (ADR-0006). (3) `quality_change` takes the first reading of a tag as a baseline, not a change. (4) A deadband is measured from the last delivered value, so creeping values are not lost; from zero any move passes; strings and bools are never hidden by it. (5) `batch`: `flush: window` is a fixed grid, `first` opens a window at the first change, `count` flushes every `max_samples` (a `window_ms` there is a timeout for a partial batch); `first` needs `window_ms` (load check added).
+
+**Proof it cannot write.** `tests/no_write_path.rs` walks `cargo metadata`: the crate has no (normal) dependency on a driver crate, `opencap-drivers`, `opencap-plctag-sys`, `opencap-serial` or the AB server, and its manifest has no features (RFC 0006 section 9.5). No new external crate.
+
+**Not done.** The engine task that feeds these from the tag store and the event log, the timer, the shapers, the outbox, the MQTT sink, REST and metrics (next steps).
