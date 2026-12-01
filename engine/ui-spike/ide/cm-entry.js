@@ -1,0 +1,10 @@
+import { EditorView, basicSetup } from "codemirror";
+import { EditorState, Compartment } from "@codemirror/state";
+import { keymap, hoverTooltip } from "@codemirror/view";
+import { javascript, javascriptLanguage } from "@codemirror/lang-javascript";
+import { autocompletion } from "@codemirror/autocomplete";
+import { linter, lintGutter, forceLinting } from "@codemirror/lint";
+import { MergeView } from "@codemirror/merge";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { indentWithTab, indentSelection, selectAll } from "@codemirror/commands";
+window.CM = { EditorView, basicSetup, EditorState, Compartment, keymap, hoverTooltip, javascript, javascriptLanguage, autocompletion, linter, lintGutter, forceLinting, MergeView, oneDark, indentWithTab, indentSelection, selectAll };

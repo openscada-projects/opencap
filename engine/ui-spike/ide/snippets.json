@@ -1,0 +1,6 @@
+[
+ {"label":"Flat JSON of all tags","code":"const out = {};\nfor (const name in tags) out[name] = tags[name].value;\nemit(out);\n"},
+ {"label":"Only good values, with timestamp","code":"const out = { ts: trigger.ts, values: {} };\nfor (const name in tags) {\n  if (tags[name].quality === \"good\") out.values[name] = tags[name].value;\n}\nemit(out, { key: \"plant\" });\n"},
+ {"label":"Alarm when above a limit","code":"const level = tag(\"Water Plant/Tank1/Level_pct\");\nif (level.quality !== \"good\" || Number(level.value) < 80) skip(\"below the limit\");\nelse emit({ alarm: \"high_level\", value: level.value, at: level.ts });\n"},
+ {"label":"Unit conversion (C to F)","code":"const t = Number(tag(\"Water Plant/Tank1/Temp_C\").value);\nemit({ temp_c: t, temp_f: Math.round((t * 9 / 5 + 32) * 10) / 10 });\n"}
+]

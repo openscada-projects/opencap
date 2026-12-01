@@ -17,3 +17,8 @@ This product includes vendored third-party files, kept unmodified with their lic
   https://github.com/eclipse-tahu/tahu/blob/v1.0.19/sparkplug_b/sparkplug_b.proto
   The Rust engine contains code that prost generates from this file at build time
   (engine/north/sparkplug); the file's source is the one above.
+
+Planned, not yet vendored (D-200, stream script editor): Monaco editor (MIT, Microsoft), the TypeScript compiler inside its
+language worker (Apache-2.0, Microsoft), and the codicon icon font (CC-BY-4.0, Microsoft; attribution required). Each entry,
+with its licence file, is added above in the PR that vendors the files.
+
