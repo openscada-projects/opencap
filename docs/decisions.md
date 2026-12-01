@@ -2798,3 +2798,58 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 `CONTRIBUTING.md` is rewritten for the Rust engine (setup, CI table, how to add a driver against the `Driver` trait); the pull-request template and `plan/README.md` lose their Python steps; READMEs of `tests/conformance` and `tests/scada` say their Python parts are gone.
 
 **Not done here.** Step 3b removes the `opencap-plugin` crate, `proto/opencap/plugin` and the `plugins`/`plugin` config; the remaining Python mentions in the dev docs (`docs/adr`, `docs/architecture`, `docs/decisions.md` history, `ROADMAP.md`) are history and are not rewritten.
+
+
+
+## D-170: the plugin host is removed: the `opencap-plugin` crate, `proto/opencap/plugin`, `plugins` and `plugin:` config (python-removal step 3b)
+
+**Context.** The Python driver host (#49) was the only user of the out-of-process plugin protocol, and the Python engine it hosted drivers from is deleted (D-159).
+
+**Decision.** Removed: the `opencap-plugin` crate (client, supervisor, `PluginDriver`, `PluginRegistry`), `proto/opencap/plugin/v1/driver.proto`, the plugin hooks in `Poller` (`Poller::new` no longer takes a registry) and in the `check`, `read` and `identity` commands, the `plugins` section of `poller.yaml` and the `plugin` field of a device and of a device override (Rust models, `schema/*.json`), the `plugins` key of `opencap-engine drivers`, and the plugin host section of `docs/deployment.md`. `Cargo.lock` drops about 160 lines of dependencies only the plugin crate used.
+
+**Effect on configs.** Both keys are now unknown, and unknown keys are errors (`deny_unknown_fields`): a config that still says `plugins:` or `plugin: python` is refused at load with "unknown field". Fixtures: `valid/devices_plugin_python.json` and `valid/poller_plugins.json` are deleted, `invalid/devices_unknown_plugin.json` and `invalid/poller_plugins_empty_command.json` become `invalid/devices_plugin_field_removed.json` and `invalid/poller_plugins_removed.json` (expecting the unknown-field error), and `plugin: python` is dropped from the valid overrides fixture. The `drivers` output no longer lists plugin hosts.
+
+**Kept.** `proto/third_party/sparkplug_b.proto`, which the Rust Sparkplug crate compiles. If out-of-process drivers are wanted again, the protocol comes back with a design, not from this history.
+
+## D-171: New Tag, Add tags in bulk, Edit tag and Delete tag in the Configuration window (real-engine check of D-164)
+
+**Decision.** With an admin token and a writable config the window enables **New Tag** (on a device, a tag or a group; the name starts with the group of the selected tag), **Add tags in bulk…** (a line per tag, `name, address[, data type]`, comma, semicolon or tab; one POST with a list, so it is all or nothing), **Edit tag…** and **Delete** (button, menu, Del key, confirmation). They call the D-164 routes with the revision of the last read as `If-Match`: `POST /devices/{id}/tags` (an object, or a list for the bulk box), `PATCH` and `DELETE /devices/{id}/tags/{tag}`. The form has name (fixed when editing), address, data type (a list), scan rate, description, enabled and a scaling block (type, raw and scaled low and high, units, clamp, negate) that is sent only when ticked. Edit sends a merge patch of the changed keys; clearing the description, the scan rate or the scaling sends `null`, so they leave the file. Errors follow D-151: a 422 goes under the field it names, a 409 (a name the device has, a tag with an override) and a 412/428 show the engine's text or the stale message, with a refresh. The dialog closes on Escape even after a failed save (the handler is on the window, because the Save button loses focus while busy).
+
+**Checked** with Playwright against a running engine (main build, admin token, copy of the quickstart config): create, the 422 for a reserved name (`_System.X`), the 409 for a duplicate and for a bulk request that contains an existing name (nothing written), edit with scaling on and off, a no-change save, a stale 412 followed by a retry that keeps the other change, bulk create with the local line checks, the group prefill, delete, the audit lines (`tag.create`, `tag.update`, `tag.delete`), and that a reload applies the new tags and they read `good`.
+
+**Finding.** The engine does not parse a tag's address when saving (the simulator accepted `not an address`): the tag shows `bad_config` after the reload and `opencap-engine check` names it. The dialog says so, and the user docs no longer claim that addresses are checked per driver on write. Per-driver address validation at write time is core's to add.
+
+## D-158: Test connection sends a whole device and says what the engine found (real-engine check of `POST /api/v1/devices/test`)
+
+**Context.** The device dialog's Test connection was written before core's route (#306, D-161) existed. Run against the real engine it always failed with "device: missing field `id`": the route reads the body as a whole device (`id`, `tags` have no defaults), and the dialog sent only the form's fields. The route also answers `ok: false` with no `error` for a device that answered but whose tags did not read, which the dialog showed as an empty message.
+
+**Decision.** The dialog sends the form plus `id` (`<channel>/<name>`) and `tags` (the device's own tags when editing, none for a new device). A report with `tags: 0` says the configuration is valid and nothing was read (a new device has no tags to read, so the dialog does not claim the connection works). A report without an `error` is summarised from its tag qualities: "0 of 7 tags could be read (bad_config 7)". Checked with Playwright against a running engine on a copy of the quickstart config: simulator device with its tags works; the same device pointed at a closed Modbus port reports `bad_config 7`; an unknown driver shows the engine's own 422 text; a new device with no tags gets the no-tags message; nothing is stored (the device list is unchanged).
+
+**Open.** Testing a new device needs a tag to be meaningful; the tag dialogs (after core's #311) can offer one.
+
+## D-172: a test fails the build when a conflict marker is committed
+
+**Context.** Merging `main` into long-lived branches left the markers of an unresolved README conflict in the file, and the merge reached `main` (fixed in #336) because no check looked at documentation.
+
+**Decision.** `opencap-core/tests/no_conflict_markers.rs` walks the repository (not `.git`, `target`, `node_modules`) and fails on any text file with a line that starts with seven `<` or seven `>` and a space. It runs in the normal Rust test job, so every PR is checked, documentation included. The detector is itself tested, and the file builds the markers at run time so it does not contain one.
+
+`.gitattributes` also sets `docs/decisions.md merge=union`: the log is append-only, so when two branches both append, git keeps both sides instead of stopping on a conflict (the numbers still have to be distinct; check them after a merge).
+
+**Rejected.** A separate CI step with `git grep`: it would need a second place to maintain, and a Rust test also runs on a developer's machine.
+## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
+
+**Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
+
+**Not done.** `schema/poller.schema.json` still lists `viewer` and `admin`: it is generated from the Python models and its drift test would fail on a hand edit; it gains `operator` when the Python models are removed. No route yet checks the operator role (no write route exists); a role per tag is part of the grants schema (step 3).
+
+## D-174: the event log source is registered with `reg add`, not by the first `eventcreate` (Windows CI, follows D-169)
+
+**Context.** `windows_service_installs_runs_stops_cleanly_and_uninstalls` failed on Windows with `eventcreate /SO opencap-engine /ID 1 ...: ERROR: Access is denied.` The D-169 diagnostics showed the process elevated (High mandatory label) and the source key present after the failure. So it was not a rights problem: `eventcreate` on an unknown source creates the key and then writes the event in one command, and the failure left the key behind. The old code treated "the key does not exist yet" as the signal to call `eventcreate`, so any failure of the combined step failed `service install`.
+
+**Decision.** `service install` creates the source itself with `reg add` (`EventMessageFile` = `%SystemRoot%\System32\EventCreate.exe`, `TypesSupported` = 7: the values `eventcreate` writes), only when the key is missing, and a failure there is the install error with the full output, the integrity level and the key state. Events are written with Windows PowerShell's `Write-EventLog` (the text through an environment variable): the first CI run showed that `eventcreate` refuses a source it did not register itself ("Source parameter is used to identify custom applications/scripts only"). The "installed" event is best effort: a failure is printed and does not fail the install. `service uninstall` deletes the key (unchanged; a missing key is fine). The smoke test runs `service uninstall` before `service install`, so a key left by an earlier run cannot decide the result, and the existing guard cleans up afterwards. No retry.
+
+**Not shown.** The original failure was never reproduced here (Linux); this removes the step that failed. The Windows smoke test checks that the install, the started and stopped events and the uninstall work with the new registration, and its result on this PR is the evidence.
+
+## D-172: stale Python references removed after the Python deletion (cleanup)
+
+Fixed where a user or a build would trip over them: `config/poller.yaml` loses the `plugins:` block (D-170 makes the key an error); `demo/run_demo.sh` and `demo/README.md` run `opencap-engine` instead of the Python package; `NOTICE` names the vendored Alpine files at `engine/ui/vendor/`; the env-file example makes a token with `openssl`; the loader's "devices.json not found" message no longer tells the user to run an importer the Rust engine does not have; the stale `docs/getting-started`, `docs/how-it-works` and `docs/contributing` pages (README includes, excluded from the site) are deleted, and with them `mkdocs-include-markdown-plugin` goes from `docs/requirements.txt` (the strict build was checked in a clean venv without it); `plan/architecture.md` states the Rust-only rules. History (ADRs, RFCs, decision log entries, the architecture write-up) keeps its Python wording on purpose.

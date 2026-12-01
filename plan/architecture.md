@@ -17,7 +17,7 @@ If this file and one of those disagree, **they win**; fix this file.
 
 | KEPServerEX (manual) | opencap | Where it is decided | Plan file |
 |---|---|---|---|
-| Runtime service (polls devices, serves clients) | `opencapd` engine process: Rust is the production target, Python is the reference and conformance harness | ADR-0002, RFC 0001 | [01](features/01-runtime-and-process-modes.md) |
+| Runtime service (polls devices, serves clients) | the `opencap-engine` process (Rust; the Python reference engine was removed, D-159) | ADR-0002, RFC 0001 | [01](features/01-runtime-and-process-modes.md) |
 | Process modes (service / interactive), service ports, application data folders | systemd unit / Windows service / container / desktop sidecar; node settings in `poller.yaml` (`node.yaml` in project v2) | 02 §2.5, ADR-0013 | [01](features/01-runtime-and-process-modes.md) |
 | Configuration client (Windows GUI) | One static web UI served at `/ui` by the engine, wrapped by the Tauri desktop app | ADR-0010 | [14](features/14-ui-and-tools.md) |
 | Administration menu (system tray), settings pages | Web UI settings pages + authenticated API; service manager of the OS | ADR-0010, 03 §3.6 | [09](features/09-administration-and-security.md) |
@@ -77,11 +77,11 @@ flowchart LR
    always audited.
 2. **One request on the wire per channel** (D-015). Concurrency is per channel, never per device.
 3. **One config contract** ([ADR-0003](../docs/adr/0003-shared-config-schema.md)). Every new
-   setting goes into the Pydantic model, the generated JSON Schema, the Rust serde model and a
-   conformance fixture in `tests/conformance/config/`; `compare.py` must stay green.
-4. **Same behaviour in both engines** ([ADR-0002](../docs/adr/0002-rust-engine-python-reference.md)).
-   Python defines behaviour; the Rust engine passes the same suites and vectors. Deliberate
-   differences are written down in `docs/decisions.md`.
+   setting goes into the Rust serde model, the frozen JSON Schema (`schema/*.json`) and a
+   conformance fixture in `tests/conformance/config/`; the drift tests (`schema_drift`, `config_conformance`) must stay green.
+4. **One engine** ([ADR-0018](../docs/adr/0018-rust-only-engine.md)). The Rust engine is the behaviour; the
+   conformance vectors in `tests/conformance/` are its frozen contract. Deliberate differences from KEPServerEX are
+   written down in `docs/decisions.md`.
 5. **Five qualities, two timestamps** ([ADR-0006](../docs/adr/0006-quality-and-timestamps.md)),
    one mapping table per north protocol.
 6. **South never waits for north** ([ADR-0005](../docs/adr/0005-north-plugins-tag-store-event-bus.md)).
@@ -104,8 +104,8 @@ flowchart LR
 
 | The feature is … | It lives in … | It also needs … |
 |---|---|---|
-| a protocol / device family | a driver (Python reference + Rust crate, ADR-0004) | a simulator in `tests/helpers/`, conformance vectors, read-only guard test |
-| a channel/device/tag setting | the config model (§3 rule 3) and the scheduler/worker or driver | importer mapping (`import-kep`, CSV), API field, UI form field |
+| a protocol / device family | a driver (a Rust crate, ADR-0004) | a test server in the crate's `tests/`, conformance vectors, read-only guard test |
+| a channel/device/tag setting | the config model (§3 rule 3) and the scheduler/worker or driver | KEPServerEX import mapping (when the importer exists in Rust), API field, UI form field |
 | a value consumer (SCADA, IT, cloud) | a north plugin (ADR-0005), outbox if durable (ADR-0011) | quality mapping table, L1 compatibility test (ADR-0009) |
 | a computed value (system/statistics tags) | the processing layer, as a virtual device | names in the system-tags spec (#22), metrics with the same data |
 | an operator action or setting | an `/api/v1` route (role, audit entry, OpenAPI) | a UI page or control, a CLI command where it helps |
@@ -117,11 +117,10 @@ A row in [`checklist.md`](checklist.md) becomes `Done` when all of this is true:
 
 1. **Spec:** the plan file's requirements are met; deviations are recorded in `docs/decisions.md`
    (next free number on `docs/BOARD.md`).
-2. **Config:** schema regenerated, Rust model updated, conformance fixture added (if it adds settings).
-3. **Python reference** implemented; **Rust** implemented, or the gap is recorded with its issue.
-4. **Tests:** unit tests, simulator tests for wire behaviour, both-engine conformance where the
-   Rust engine has the feature, UI smoke test for UI changes; `pytest -m "not acceptance"` green;
-   acceptance suite run when core, a driver, north or the loader changed.
+2. **Config:** Rust model and `schema/*.json` updated together, conformance fixture added (if it adds settings).
+3. **Rust** implemented, or the gap is recorded with its issue.
+4. **Tests:** unit tests, test-server tests for wire behaviour, conformance vectors, the UI run against a real
+   engine for UI changes; `cargo fmt`, `clippy -D warnings` and `cargo test --locked` green.
 5. **Surfaces:** API route + OpenAPI, UI, event names and metrics as the plan file requires.
 6. **Docs:** README / docs updated; new dependencies listed with licences.
 7. **Process:** one issue, one PR, CI green, reviewed and merged by the lead (CONTRIBUTING).

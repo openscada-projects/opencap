@@ -168,6 +168,8 @@ fn windows_service_installs_runs_stops_cleanly_and_uninstalls() {
     let log_file = Path::new(&program_data).join("opencap").join("logs").join("opencap-engine.log");
     log(&format!("config {}, API :{api_port}", config.display()));
 
+    // start clean: a service or an event source left by an earlier run or test must not decide this one
+    let (_, _) = run(engine(), &["service", "uninstall"]);
     let mut guard = Uninstall(false);
     let config_arg = config.to_str().expect("utf-8 path");
     run_ok(engine(), &["service", "install", "--config", config_arg]);

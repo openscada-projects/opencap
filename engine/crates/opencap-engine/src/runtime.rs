@@ -28,7 +28,6 @@ use opencap_north::mqtt::{LinkOptions, MqttLink};
 use opencap_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle};
 use opencap_north::publisher::{Publisher, PublisherOptions, Sink};
 use opencap_north::saf::StoreAndForward;
-use opencap_plugin::PluginRegistry;
 
 use crate::systags::{Source, SystemTags};
 
@@ -51,8 +50,6 @@ pub struct Poller {
     config_dir: PathBuf,
     only: Option<HashSet<String>>,
     factory: DriverFactory,
-    /// Hosts and plans of `plugin: python` devices; `factory` routes those devices to it.
-    plugins: Arc<PluginRegistry>,
     loaded: RwLock<LoadedConfig>,
     store: Arc<TagStore>,
     state: RwLock<RtState>,
@@ -93,7 +90,6 @@ impl Poller {
         loaded: LoadedConfig,
         only: Option<Vec<String>>,
         factory: DriverFactory,
-        plugins: Arc<PluginRegistry>,
     ) -> Arc<Self> {
         let store = Arc::new(TagStore::new());
         let config_dir_for_revision = config_dir.clone();
@@ -105,8 +101,7 @@ impl Poller {
                 workers: IndexMap::new(),
                 channel_cfg: HashMap::new(),
             }),
-            factory: plugins.factory(factory),
-            plugins,
+            factory,
             loaded: RwLock::new(loaded),
             systags: SystemTags::new(store.clone(), me.clone() as Weak<dyn Source>, None),
             systags_task: StdMutex::new(None),
@@ -155,7 +150,6 @@ impl Poller {
         *lock(&self.link_task) = Some(tokio::spawn(link.clone().run()));
         *lock(&self.link) = Some(link);
         let channels = rlock(&self.loaded).channels.clone();
-        self.plugins.prepare(&cfg.plugins.python, &self.selected(&channels)).await;
         self.apply_channels(&channels);
         self.systags.rebuild();
         *lock(&self.systags_task) = Some(tokio::spawn(self.systags.clone().run()));
@@ -193,7 +187,6 @@ impl Poller {
         for w in workers {
             w.stop().await;
         }
-        self.plugins.shutdown().await;
         if let Some(link) = self.link() {
             link.stop();
             let task = lock(&self.link_task).take();
@@ -416,7 +409,6 @@ impl Poller {
             warn!(detail = "restart opencap to apply mqtt connection/LWT settings", "mqtt_settings_changed");
         }
         let channels = loaded.channels.clone();
-        self.plugins.prepare(&loaded.poller.plugins.python, &self.selected(&channels)).await;
         *wlock(&self.loaded) = loaded;
         *lock(&self.revision) = revision;
         let changed = self.apply_channels(&channels);
@@ -945,7 +937,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let server = fake_modbus(port, stop.clone()).await;
         let loaded = load_config(&cfg).expect("config");
-        let poller = Poller::new(cfg.clone(), loaded, None, opencap_drivers::default_factory(), PluginRegistry::new());
+        let poller = Poller::new(cfg.clone(), loaded, None, opencap_drivers::default_factory());
         poller.start().await.expect("start");
 
         let tag = |folder: &str, name: &str| poller.store.get(folder, name).and_then(|t| t.value);
@@ -1019,7 +1011,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let server = fake_modbus(port, stop.clone()).await;
         let loaded = load_config(&cfg).expect("config");
-        let poller = Poller::new(cfg.clone(), loaded, None, opencap_drivers::default_factory(), PluginRegistry::new());
+        let poller = Poller::new(cfg.clone(), loaded, None, opencap_drivers::default_factory());
         let device = |port: u16| {
             json!({"id": "X/Y", "channel": "X", "name": "Y", "driver": "modbus_tcp", "host": "127.0.0.1",
                 "port": port, "timeout_ms": 300, "retries": 0,
@@ -1059,7 +1051,7 @@ mod tests {
         std::fs::write(dir.join("poller.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
         write(&["A"]);
         let loaded = load_config(&dir).expect("config");
-        let poller = Poller::new(dir.clone(), loaded, None, opencap_drivers::default_factory(), PluginRegistry::new());
+        let poller = Poller::new(dir.clone(), loaded, None, opencap_drivers::default_factory());
         let s = poller.config_status();
         assert_eq!((s["pending_reload"].clone(), s["disk_valid"].clone()), (json!(false), json!(true)), "{s}");
         std::fs::write(dir.join("poller.yaml"), "# a comment\ninstance: t\nlog_level: WARNING\n").unwrap();

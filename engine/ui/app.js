@@ -756,6 +756,8 @@
         events: [], eventsState: "loading", evMin: "info", hint: "",
         wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" },
         devDlg: { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" },
+        tagDlg: { open: false, mode: "", device: "", name: "", orig: null, f: {}, bulk: "", errors: {}, error: "", busy: false },
+        dtypeNames: DTYPES,
         driverNames: DRIVER_NAMES, theme: "", paneFilter: "",
         init: function () {
           var self = this;
@@ -1241,7 +1243,7 @@
         },
         // ---- channel changes (D-119 routes): New Channel, Delete, enable/disable. Admin token and a writable config.
         channelEnabled: function (name) { var c = this.cfgChannels[name]; return !c || c.enabled !== false; },
-        canDeleteHere: function () { return this.canEdit() && (this.sel.kind === "channel" || this.sel.kind === "device"); },
+        canDeleteHere: function () { return this.canEdit() && (this.sel.kind === "channel" || this.sel.kind === "device" || (this.sel.kind === "tag" && !!this.tagConf(this.sel.id, this.sel.tag))); },
         // the device the selection stands for (a tag belongs to its device), and the channel a new device would join
         selDeviceId: function () { return this.sel.kind === "device" || this.sel.kind === "tag" ? this.sel.id : ""; },
         newDeviceChannel: function () {
@@ -1252,16 +1254,22 @@
         // why an item is off: the reason the config cannot be changed, or that devices and tags come later
         writeBlocked: function (key) {
           if (!this.canEdit()) return this.editBlockedText();
-          if (key === "delete" && !this.canDeleteHere()) return tr("ws.needs_config_api");
+          if (key === "delete" && !this.canDeleteHere()) return tr("ws.pick_deletable");
           if (key === "new_device" && !this.newDeviceChannel()) return tr("ws.pick_channel");
           if (key === "edit_device" && !this.selDeviceId()) return tr("ws.pick_device");
+          if ((key === "new_tag" || key === "new_tags") && !this.selDeviceId()) return tr("ws.pick_device");
+          if (key === "edit_tag" && !(this.sel.kind === "tag" && this.tagConf(this.sel.id, this.sel.tag))) return tr("ws.pick_tag");
           return "";
         },
         openNewChannel: function () { this.wr = { open: true, mode: "new", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; this.focusWr(); },
         openDelete: function () {
           if (!this.canDeleteHere()) return;
           var id = this.sel.id, ch = this.channelList().filter(function (c) { return c.name === id; })[0];
-          if (this.sel.kind === "device") {
+          if (this.sel.kind === "tag") {
+            var tg = this.sel.tag;
+            this.wr = { open: true, mode: "delete", what: "tag", name: tg, device: id, enabled: true, busy: false, error: "", fieldError: "",
+                        info: tr("ws.delete_tag_info", { name: tg, device: id }) };
+          } else if (this.sel.kind === "device") {
             var cd = this.cfgDevices[id];
             this.wr = { open: true, mode: "delete", what: "device", name: id, enabled: true, busy: false, error: "", fieldError: "",
                         info: tr("ws.delete_device_info", { name: id, n: cd && cd.tags !== undefined ? cd.tags : "?" }) };
@@ -1273,7 +1281,7 @@
         },
         focusWr: function () { setTimeout(function () { var d = document.getElementById("ws-wdlg"); if (d) d.focus(); }, 0); },
         closeWr: function () { this.wr = { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; },
-        wrTitle: function () { return this.wr.mode === "delete" ? tr(this.wr.what === "device" ? "ws.delete_device" : "ws.delete_channel") : tr("ws.new_channel"); },
+        wrTitle: function () { return this.wr.mode === "delete" ? tr(this.wr.what === "tag" ? "ws.delete_tag" : this.wr.what === "device" ? "ws.delete_device" : "ws.delete_channel") : tr("ws.new_channel"); },
         wrOk: function () { return this.wr.mode === "delete" ? tr("ws.delete") : tr("ws.create"); },
         wrIsNew: function () { return this.wr.mode === "new"; },
         wrIsDelete: function () { return this.wr.mode === "delete"; },
@@ -1296,12 +1304,14 @@
           w.busy = true; w.error = ""; w.fieldError = "";
           var rev = this.cfgRevision;
           if (w.mode === "new") req = call("POST", "/api/v1/channels", { body: { name: w.name.trim(), enabled: !!w.enabled }, rev: rev });
+          else if (w.what === "tag") req = call("DELETE", "/api/v1/devices/" + encId(w.device) + "/tags/" + enc(w.name), { rev: rev });
           else if (w.what === "device") req = call("DELETE", "/api/v1/devices/" + encId(w.name), { rev: rev });
           else req = call("DELETE", "/api/v1/channels/" + enc(w.name), { rev: rev });
           req.then(function () {
             var mode = w.mode, name = w.name.trim(), what = w.what;
             self.closeWr(); changed(); self.refreshAll();
             if (mode === "new") { self.say(tr("ws.channel_created", { name: name })); location.hash = "#/tree/ch/" + enc(name); }
+            else if (what === "tag") { self.say(tr("ws.tag_deleted", { name: name })); self.cfg = {}; self.cfgTags = {}; self.refreshAll(); location.hash = "#/tree/dev/" + encId(w.device); }
             else if (what === "device") { self.say(tr("ws.device_deleted", { name: name })); location.hash = "#/tree/ch/" + enc(self.channelOf(name)); }
             else { self.say(tr("ws.channel_deleted", { name: name })); location.hash = "#/tree"; }
           }).catch(function (e) {
@@ -1415,10 +1425,21 @@
           if (Object.keys(errs).length) return;
           vals.name = d.mode === "edit" ? d.f.name : String(d.f.name || "").trim() || "test";
           vals.channel = d.channel;
+          // the engine reads the device as a whole (POST /devices/test): its id, and the tags it would poll
+          vals.id = d.channel + "/" + vals.name;
+          vals.tags = d.mode === "edit" && d.orig && Array.isArray(d.orig.tags) ? d.orig.tags : [];
           d.test = tr("ws.testing"); d.testClass = "muted";
           call("POST", "/api/v1/devices/test", { body: vals }).then(function (r) {
             var cur = self.devDlg;
-            if (r && r.ok === false) { cur.test = tr("ws.test_failed", { error: r.error || r.message || "" }); cur.testClass = "error"; }
+            if (r && r.ok === false) {
+              var why = r.error || r.message || "";
+              if (!why && r.values) {            // the device answered but not every tag read: say how many and why
+                var by = {}; Object.keys(r.values).forEach(function (k) { var q = String((r.values[k] || {}).quality || ""); by[q] = (by[q] || 0) + 1; });
+                why = tr("ws.test_tags_bad", { good: r.good || 0, tags: r.tags || 0, detail: Object.keys(by).filter(function (q) { return q && q !== "good"; }).map(function (q) { return q + " " + by[q]; }).join(", ") });
+              }
+              cur.test = tr("ws.test_failed", { error: why }); cur.testClass = "error";
+            }
+            else if (r && r.tags === 0) { cur.test = tr("ws.test_no_tags"); cur.testClass = "muted"; }
             else {
               var ms = r && (r.ms !== undefined ? r.ms : r.latency_ms);
               cur.test = ms !== undefined && ms !== null ? tr("ws.test_ok_ms", { ms: Math.round(ms) }) : tr("ws.test_ok"); cur.testClass = "ok";
@@ -1427,6 +1448,136 @@
             var cur = self.devDlg;
             cur.test = (e.status === 404 || e.status === 501) ? tr("ws.test_unavailable") : tr("ws.test_failed", { error: self.failText(e) });
             cur.testClass = "error";
+          });
+        },
+        // ---- tag changes (D-164 routes): New, Add in bulk, Edit, Delete. Edit sends a merge patch of the changed keys.
+        tagFieldKeys: function () { return ["name", "address", "dtype", "scan_ms", "description", "enabled", "scale"]; },
+        blankTag: function (prefix) {
+          return { name: prefix || "", address: "", dtype: "float32", scan_ms: "", description: "", enabled: true,
+                   scaled: false, stype: "linear", raw_lo: "0", raw_hi: "1000", eng_lo: "0", eng_hi: "1000", units: "", clamp_lo: false, clamp_hi: false, negate: false };
+        },
+        openNewTag: function (bulk) {
+          var dev = this.selDeviceId();
+          if (!this.canEdit() || !dev) return;
+          var prefix = "";
+          if (!bulk && this.sel.kind === "tag" && this.sel.tag.indexOf(".") > 0) prefix = this.sel.tag.slice(0, this.sel.tag.lastIndexOf(".") + 1);
+          this.tagDlg = { open: true, mode: bulk ? "bulk" : "new", device: dev, name: "", orig: null, f: this.blankTag(prefix), bulk: "", errors: {}, error: "", busy: false };
+          this.focusTg();
+        },
+        openEditTag: function () {
+          var dev = this.selDeviceId(), t = dev && this.sel.kind === "tag" ? this.tagConf(dev, this.sel.tag) : null;
+          if (!this.canEdit() || !t) return;
+          var f = this.blankTag(""), sc = t.scale;
+          f.name = t.name; f.address = t.address; f.dtype = t.dtype; f.enabled = t.enabled !== false; f.description = t.description || "";
+          f.scan_ms = t.scan_ms === undefined || t.scan_ms === null ? "" : String(t.scan_ms);
+          if (sc) {
+            f.scaled = true; f.stype = sc.type || "linear";
+            ["raw_lo", "raw_hi", "eng_lo", "eng_hi"].forEach(function (k) { if (sc[k] !== undefined && sc[k] !== null) f[k] = String(sc[k]); });
+            f.units = sc.units || ""; f.clamp_lo = !!sc.clamp_lo; f.clamp_hi = !!sc.clamp_hi; f.negate = !!sc.negate;
+          }
+          this.dlg = { open: false, tab: "general", kind: "" };
+          this.tagDlg = { open: true, mode: "edit", device: dev, name: t.name, orig: JSON.parse(JSON.stringify(t)), f: f, bulk: "", errors: {}, error: "", busy: false };
+          this.focusTg();
+        },
+        focusTg: function () { setTimeout(function () { var d = document.getElementById("ws-tdlg"); if (d) d.focus(); }, 0); },
+        closeTg: function () { this.tagDlg = { open: false, mode: "", device: "", name: "", orig: null, f: {}, bulk: "", errors: {}, error: "", busy: false }; },
+        tgTitle: function () {
+          var d = this.tagDlg;
+          return d.mode === "edit" ? tr("ws.edit_tag_title", { name: d.name }) : d.mode === "bulk" ? tr("ws.bulk_title", { device: d.device }) : tr("ws.new_tag_title", { device: d.device });
+        },
+        tgIsNew: function () { return this.tagDlg.mode === "new"; },
+        tgIsBulk: function () { return this.tagDlg.mode === "bulk"; },
+        tgIsEdit: function () { return this.tagDlg.mode === "edit"; },
+        tgOk: function () { return tr(this.tagDlg.mode === "edit" ? "ws.save" : "ws.create"); },
+        tgErr: function (k) { return this.tagDlg.errors[k] || ""; },
+        tgScaled: function () { return !!this.tagDlg.f.scaled; },
+        tgCanSubmit: function () {
+          var d = this.tagDlg;
+          if (d.busy) return false;
+          if (d.mode === "bulk") return !!(d.bulk || "").trim();
+          return !!(d.f.name || "").trim() && !!(d.f.address || "").trim();
+        },
+        // one line of the bulk box: "name, address[, data type]"; the data type falls back to the one picked above
+        tgBulkLines: function (errs) {
+          var d = this.tagDlg, out = [], seen = {};
+          String(d.bulk || "").split(/\r?\n/).forEach(function (line, i) {
+            if (!line.trim()) return;
+            var parts = line.split(/[,\t;]/).map(function (x) { return x.trim(); });
+            var bad = "";
+            if (parts.length < 2 || !parts[0] || !parts[1]) bad = tr("ws.bulk_line_short", { n: i + 1 });
+            else if (parts.length > 3) bad = tr("ws.bulk_line_long", { n: i + 1 });
+            else if (parts[2] && DTYPES.indexOf(parts[2]) < 0) bad = tr("ws.bulk_line_type", { n: i + 1, type: parts[2] });
+            else if (seen[parts[0]]) bad = tr("ws.bulk_line_dup", { n: i + 1, name: parts[0] });
+            if (bad) { errs.bulk = (errs.bulk ? errs.bulk + " " : "") + bad; return; }
+            seen[parts[0]] = true;
+            out.push({ name: parts[0], address: parts[1], dtype: parts[2] || d.f.dtype });
+          });
+          return out;
+        },
+        // the single-tag form as a body: numbers parsed, empty optional values left out; errors by field
+        tgValues: function (errs) {
+          var f = this.tagDlg.f, out = { name: String(f.name).trim(), address: String(f.address).trim(), dtype: f.dtype, enabled: !!f.enabled };
+          if (!out.name) errs.name = tr("ws.field_required");
+          if (!out.address) errs.address = tr("ws.field_required");
+          var sc = String(f.scan_ms === undefined ? "" : f.scan_ms).trim();
+          if (sc) { if (/^[0-9]+$/.test(sc)) out.scan_ms = parseInt(sc, 10); else errs.scan_ms = tr("ws.field_integer"); }
+          if (String(f.description || "").trim()) out.description = String(f.description).trim();
+          if (f.scaled) {
+            var scale = { type: f.stype }, ok = true;
+            ["raw_lo", "raw_hi", "eng_lo", "eng_hi"].forEach(function (k) {
+              var t = String(f[k] === undefined ? "" : f[k]).trim();
+              if (!t || isNaN(Number(t))) { errs["scale." + k] = tr("ws.field_number"); ok = false; } else scale[k] = Number(t);
+            });
+            if (f.units && String(f.units).trim()) scale.units = String(f.units).trim();
+            scale.clamp_lo = !!f.clamp_lo; scale.clamp_hi = !!f.clamp_hi; scale.negate = !!f.negate;
+            if (ok) out.scale = scale;
+          }
+          return out;
+        },
+        // a merge patch (RFC 7386) against the tag as loaded: changed keys only, null removes (description, scan_ms, scale)
+        tgPatch: function (vals) {
+          var o = this.tagDlg.orig, patch = {};
+          ["address", "dtype", "enabled"].forEach(function (k) { if (vals[k] !== o[k]) patch[k] = vals[k]; });
+          if ((vals.description || "") !== (o.description || "")) patch.description = vals.description || null;
+          if (vals.scan_ms !== (o.scan_ms === undefined ? undefined : o.scan_ms)) patch.scan_ms = vals.scan_ms === undefined ? null : vals.scan_ms;
+          if (JSON.stringify(vals.scale || null) !== JSON.stringify(o.scale || null)) patch.scale = vals.scale || null;
+          return patch;
+        },
+        submitTg: function () {
+          var self = this, d = this.tagDlg, errs = {}, req, rev = this.cfgRevision, base = "/api/v1/devices/" + encId(d.device) + "/tags", done;
+          if (!this.tgCanSubmit()) return;
+          d.errors = {}; d.error = "";
+          if (d.mode === "bulk") {
+            var lines = this.tgBulkLines(errs);
+            if (Object.keys(errs).length) { d.errors = errs; return; }
+            if (!lines.length) return;
+            req = call("POST", base, { body: lines, rev: rev });
+            done = function () { self.say(tr("ws.tags_created", { n: lines.length })); location.hash = "#/tree/dev/" + encId(d.device); };
+          } else {
+            var vals = this.tgValues(errs);
+            d.errors = errs;
+            if (Object.keys(errs).length) return;
+            if (d.mode === "new") {
+              req = call("POST", base, { body: vals, rev: rev });
+              done = function () { self.say(tr("ws.tag_created", { name: vals.name })); location.hash = self.tagHref(d.device, vals.name); };
+            } else {
+              var patch = this.tgPatch(vals);
+              if (!Object.keys(patch).length) { this.closeTg(); this.say(tr("ws.no_changes")); return; }
+              req = call("PATCH", base + "/" + enc(d.name), { body: patch, rev: rev });
+              done = function () { self.say(tr("ws.tag_saved", { name: d.name })); };
+            }
+          }
+          d.busy = true;
+          req.then(function () {
+            self.closeTg(); changed(); self.cfg = {}; self.cfgTags = {}; self.refreshAll(); done();
+          }).catch(function (e) {
+            var cur = self.tagDlg;
+            cur.busy = false;
+            if (e.status === 422 && e.data && Array.isArray(e.data.detail)) {
+              var sp = splitErrors(e, self.tagFieldKeys());
+              cur.errors = sp.fields; cur.error = self.clean(sp.general.join(" "));
+            } else cur.error = e.status === 409 && e.data && typeof e.data.detail === "string" ? e.data.detail : self.failText(e);
+            if (e.status === 412 || e.status === 428) self.refreshAll();
           });
         },
         canEditDlg: function () { return this.dlg.open && this.dlg.kind === "device" && this.canEdit(); },
@@ -1455,7 +1606,10 @@
           if (kind === "root" || kind === "channel" || kind === "device" || kind === "tag" || kind === "group") {
             if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") });
             if (kind === "channel") out.push(this.newDeviceItem());
-            if (kind === "device" || kind === "tag" || kind === "group") out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: true, title: wip });
+            if (kind === "device" || kind === "tag" || kind === "group") {
+              out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tag") });
+              out.push({ key: "new_tags", label: tr("ws.new_tags_bulk"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tags") });
+            }
           }
           return out;
         },
@@ -1466,6 +1620,7 @@
           if (out.length) out.push({ key: "sep1", label: "", sep: true });
           if (node) {
             if (kind === "device" || kind === "tag") out.push(this.editDeviceItem());
+            if (kind === "tag") out.push({ key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("edit_tag") });
             out.push({ key: "properties", label: tr("ws.properties"), shortcut: "F2" });
             out.push({ key: "delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete"), shortcut: "Del" });
             if (kind === "channel") out.push({ key: "toggle_channel", label: tr(this.channelEnabled(this.sel.id) ? "ws.disable_channel" : "ws.enable_channel"), disabled: !this.canEdit(), title: this.writeBlocked("toggle_channel") });
@@ -1479,7 +1634,8 @@
         },
         menus: function () {
           var self = this, wip = tr("ws.needs_config_api");
-          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem()]);
+          var all = this.newItems("root").concat(this.newItems("channel"), this.newItems("device"), [this.editDeviceItem(),
+            { key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !(this.sel.kind === "tag" && this.tagConf(this.sel.id, this.sel.tag)), title: this.writeBlocked("edit_tag") }]);
           return [
             { id: "file", label: tr("ws.menu_file"), items: [
               { key: "go", href: "#/config", label: tr("ws.project_settings") },
@@ -1525,7 +1681,7 @@
           return [
             { key: "new_channel", icon: "ico-new-channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") },
             { key: "new_device", icon: "ico-new-device", label: tr("ws.new_device"), disabled: !this.canEdit() || !this.newDeviceChannel(), title: this.writeBlocked("new_device") },
-            { key: "new_tag", icon: "ico-new-tag", label: tr("ws.new_tag"), disabled: true, title: wip },
+            { key: "new_tag", icon: "ico-new-tag", label: tr("ws.new_tag"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tag") },
             { key: "gap", icon: "", label: "", gap: true },
             { key: "properties", icon: "ico-props", label: tr("ws.properties"), disabled: dis, title: tr("ws.properties") },
             { key: "diagnostics", icon: "ico-diag", label: tr("ws.diagnostics"), disabled: dis, title: tr("ws.diagnostics") },
@@ -1564,6 +1720,9 @@
           else if (kind === "new_channel") this.openNewChannel();
           else if (kind === "new_device") this.openNewDevice();
           else if (kind === "edit_device") this.openEditDevice();
+          else if (kind === "new_tag") this.openNewTag(false);
+          else if (kind === "new_tags") this.openNewTag(true);
+          else if (kind === "edit_tag") this.openEditTag();
           else if (kind === "delete") this.openDelete();
           else if (kind === "toggle_channel") this.toggleChannel();
           else if (kind === "refresh") this.refreshAll();

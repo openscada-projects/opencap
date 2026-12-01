@@ -32,18 +32,8 @@ pub const NODE_FILE: &str = "node.yaml";
 const SERIAL_DRIVERS: [&str; 2] = ["ab_df1", "modbus_rtu"];
 const LIST_LIMIT: usize = 5;
 
-const DEVICE_SCALARS: [&str; 10] = [
-    "enabled",
-    "host",
-    "port",
-    "scan_ms",
-    "min_scan_ms",
-    "timeout_ms",
-    "retries",
-    "demote_after",
-    "demote_for_ms",
-    "plugin",
-];
+const DEVICE_SCALARS: [&str; 9] =
+    ["enabled", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"];
 const TAG_FIELDS: [&str; 5] = ["enabled", "address", "dtype", "scan_ms", "scale"];
 
 #[derive(Debug, Clone)]
@@ -175,7 +165,7 @@ fn explain_yaml11_bool(msg: String) -> String {
 pub fn load_devices(path: &Path) -> Result<DevicesFile, ConfigError> {
     if !path.exists() {
         return Err(ConfigError::NotFound(format!(
-            "{} not found: run `opencap import-kep project.json` first",
+            "{} not found: write it by hand, or start from `example-config/` in a release archive (see the user guide)",
             path.display()
         )));
     }
@@ -314,7 +304,6 @@ pub fn load_node(path: &Path) -> Result<PollerConfig, ConfigError> {
     poller.api.validate().map_err(|e| invalid(format!("{}: api: {e}", path.display())))?;
     poller.payload.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.opcua_server.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-    poller.plugins.python.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.sparkplug.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     Ok(poller)
 }

@@ -145,7 +145,10 @@ pub fn token_from_env(token_env: &str) -> Option<String> {
 pub enum Role {
     /// Safe methods only (GET/HEAD).
     Viewer,
-    /// Also reload and read-once.
+    /// Safe methods, plus the value-write routes on tags whose grant lists the role (RFC 0002; no such
+    /// route exists in a build without the `writes` feature, so today it reads like a viewer).
+    Operator,
+    /// Also reload, read-once and configuration changes.
     Admin,
 }
 
@@ -167,6 +170,15 @@ const OPEN_READ_ONLY: &str = "no API token is configured, so the API is read-onl
 pub struct Principal {
     pub name: String,
     pub role: Role,
+}
+
+/// The role as the API names it (`whoami`, the audit line's `role`, the refusal text).
+pub fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Viewer => "viewer",
+        Role::Operator => "operator",
+        Role::Admin => "admin",
+    }
 }
 
 /// The API's tokens (Python `Auth`): built once at start-up from the env.
@@ -192,6 +204,12 @@ impl Auth {
                 return Err(format!("api.tokens[{i}] {}: env var {} is not set", py_repr(&spec.name), spec.token_env));
             };
             tokens.push((secret.into_bytes(), spec.name.clone(), spec.role));
+        }
+        // a principal is its token name (the audit's "who", the two-person rule's identity): one name, one token
+        let mut names: Vec<&str> = tokens.iter().map(|t| t.1.as_str()).collect();
+        names.sort_unstable();
+        if let Some(w) = names.windows(2).find(|w| w[0] == w[1]) {
+            return Err(format!("api tokens: two tokens are named {}; each needs its own name", py_repr(w[0])));
         }
         let mut secrets: Vec<&[u8]> = tokens.iter().map(|t| t.0.as_slice()).collect();
         secrets.sort();
@@ -260,7 +278,10 @@ impl Auth {
         };
         if !safe && role != Role::Admin {
             return Err(Refused::new(
-                detail(StatusCode::FORBIDDEN, format!("token {} has role viewer: read-only", py_repr(&name))),
+                detail(
+                    StatusCode::FORBIDDEN,
+                    format!("token {} has role {}: read-only", py_repr(&name), role_name(role)),
+                ),
                 Some(&name),
             ));
         }
@@ -512,10 +533,12 @@ async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>)
         (Some(c), _) if opencap_core::config::is_v2(c.dir()) => {
             (false, Some("this is a project v2 (project.json); it cannot be changed through the API yet"))
         }
-        (Some(_), Role::Viewer) => (
+        (Some(_), Role::Viewer | Role::Operator) => (
             false,
             Some(if st.auth.is_open() {
                 "no API token is configured, so the API is read-only: set api.tokens (or api.token_env) in poller.yaml to make changes"
+            } else if role == Role::Operator {
+                "this token has the operator role: configuration changes need the admin role"
             } else {
                 "this token has the viewer role: configuration changes need the admin role"
             }),
@@ -524,7 +547,7 @@ async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>)
     };
     let mut body = json!({
         "name": name,
-        "role": if role == Role::Admin { "admin" } else { "viewer" },
+        "role": role_name(role),
         "open": st.auth.is_open(),
         "config_writable": writable,
     });
@@ -1861,6 +1884,37 @@ mod tests {
         let e = Auth::new(Some("same".into()), &[spec("ops", Role::Admin, "A")], env(&[("A", "same")])).unwrap_err();
         assert_eq!(e, "api tokens: two tokens have the same secret; give each its own");
         assert!(Auth::new(Some(String::new()), &[], env(&[])).unwrap().is_open());
+    }
+
+    /// RFC 0002 (D-167): a principal is its token name, so a name is never shared; the operator role reads
+    /// like a viewer and cannot change anything today.
+    #[tokio::test]
+    async fn token_names_are_unique_and_the_operator_role_is_read_only() {
+        let two = [spec("ops", Role::Admin, "A"), spec("ops", Role::Operator, "B")];
+        let e = Auth::new(None, &two, env(&[("A", "x"), ("B", "y")])).unwrap_err();
+        assert_eq!(e, "api tokens: two tokens are named 'ops'; each needs its own name");
+        let e =
+            Auth::new(Some("legacy".into()), &[spec("default", Role::Viewer, "A")], env(&[("A", "x")])).unwrap_err();
+        assert!(e.contains("named 'default'"), "the legacy token is called default: {e}");
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("op", Role::Operator, "OP")],
+            env(&[("OPS", "adm"), ("OP", "opr")]),
+        )
+        .unwrap();
+        let a = router(Arc::new(FakePoller::default()), auth);
+        let (st, who) = call(&a, "GET", "/api/v1/whoami", Some("opr")).await;
+        assert_eq!(
+            (st, who["role"].clone(), who["config_writable"].clone()),
+            (StatusCode::OK, json!("operator"), json!(false))
+        );
+        assert_eq!(call(&a, "GET", "/api/v1/status", Some("opr")).await.0, StatusCode::OK, "an operator reads");
+        let (st, v) = call(&a, "POST", "/api/v1/reload", Some("opr")).await;
+        assert_eq!(
+            (st, v["detail"].clone()),
+            (StatusCode::FORBIDDEN, json!("token 'op' has role operator: read-only"))
+        );
+        assert_eq!(call(&a, "POST", "/api/v1/reload", Some("adm")).await.0, StatusCode::OK);
     }
 
     #[test]
