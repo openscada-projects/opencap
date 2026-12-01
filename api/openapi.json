@@ -4052,7 +4052,7 @@
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.5.0"
+    "version": "1.6.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -5368,6 +5368,95 @@
           }
         },
         "summary": "List Devices"
+      }
+    },
+    "/api/v1/devices/test": {
+      "post": {
+        "description": "Admin. The body is a device configuration as in `devices.json`; nothing is stored. A 422 carries the reason the device could not be tested.",
+        "operationId": "test_device_api_v1_devices_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "Device",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "elapsed_ms": {
+                      "type": "integer"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "good": {
+                      "type": "integer"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "stage": {
+                      "description": "`plan` or `read`: where it stopped, or ended",
+                      "type": "string"
+                    },
+                    "tags": {
+                      "type": "integer"
+                    },
+                    "values": {
+                      "description": "Per tag: value, quality and source timestamp.",
+                      "type": "object"
+                    }
+                  },
+                  "title": "DeviceTestReport",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "role not allowed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device cannot be tested"
+          }
+        },
+        "summary": "Connect with a device configuration that is not in the project and read it once",
+        "tags": [
+          "config"
+        ]
       }
     },
     "/api/v1/devices/{device_id}": {
@@ -7408,6 +7497,126 @@
           }
         },
         "summary": "Get Driver"
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "description": "Viewer. Each item is a log line's fields plus `seq`, `severity` and `source`. `next_before` is null on the last page.",
+        "operationId": "events_api_v1_events_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "title": "Since",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "enum": [
+                "debug",
+                "info",
+                "warning",
+                "error"
+              ],
+              "title": "Severity",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An event prefix such as `device` or `mqtt`, or a device id.",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "title": "Source",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The `next_before` of the previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "title": "Before",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "next_before": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "title": "EventList",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "role not allowed"
+          }
+        },
+        "summary": "The engine's recent log lines, newest first",
+        "tags": [
+          "runtime"
+        ]
       }
     },
     "/api/v1/map": {
@@ -10400,6 +10609,75 @@
           }
         },
         "summary": "Support Summary"
+      }
+    },
+    "/api/v1/system/tags": {
+      "get": {
+        "description": "Viewer. `_System.*` of the node and `<Channel>._System.*`, `<Channel>._Statistics.*`, `<Channel>.<Device>._System.*` and `._Statistics.*`.",
+        "operationId": "system_tags_api_v1_system_tags_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "properties": {
+                          "dtype": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "quality": {
+                            "type": "string"
+                          },
+                          "source_ts": {
+                            "type": "string"
+                          },
+                          "value": {}
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "revision": {
+                      "type": "string"
+                    }
+                  },
+                  "title": "SystemTags",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "role not allowed"
+          }
+        },
+        "summary": "Every system and diagnostic tag",
+        "tags": [
+          "runtime"
+        ]
       }
     },
     "/api/v1/whoami": {
