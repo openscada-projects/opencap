@@ -356,7 +356,8 @@ table.grid code { background: none; padding: 0; }
 .ws-ddlg { width: min(640px, 94vw); }
 .ws-ddlg .grid-form { gap: 10px 14px; border: 0; }
 .ws-ddlg fieldset { border: 0; padding: 0; margin: 0; }
-.ws-ddlg input[type=text], .ws-ddlg textarea { width: 100%; }
+.ws-ddlg input[type=text], .ws-ddlg textarea, .ws-ddlg select { width: 100%; }
+.ws-ddlg .grid-form > .stack { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; }
 .ws-ddlg textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .ws-ddlg .field.check { flex-direction: row; align-items: center; gap: 8px; justify-content: flex-start; }
 .ws-ddlg .ok { color: var(--ok); }

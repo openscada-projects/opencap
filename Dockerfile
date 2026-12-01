@@ -34,7 +34,7 @@ RUN apt-get update \
     fi \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-# engine/ holds the sources and the web UI bundle (engine/ui); proto/ the gRPC and Sparkplug schemas
+# engine/ holds the sources and the web UI bundle (engine/ui); proto/ the Sparkplug schema
 COPY engine ./engine
 COPY proto ./proto
 COPY LICENSE NOTICE ./
