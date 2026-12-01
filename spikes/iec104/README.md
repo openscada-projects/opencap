@@ -18,3 +18,5 @@ python3.12 -m venv /tmp/iec104-spike && /tmp/iec104-spike/bin/pip install c104==
 cargo install --root /tmp/igs igs-iec104 --version 0.1.0 --no-default-features --features rustls   # optional
 IGS104_SERVER=/tmp/igs/bin/igs104-server /tmp/iec104-spike/bin/pytest spikes/iec104 -q
 ```
+
+> The Python prototype scripts that accompanied this spike were removed with the Python code (the repository is Rust-only apart from the docs toolchain). They are in the git history before the removal commit.
