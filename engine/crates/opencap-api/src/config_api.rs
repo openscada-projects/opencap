@@ -350,9 +350,8 @@ async fn run_write(
     let Some(writer) = w.0.clone() else {
         return detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory");
     };
-    let (who, role) = principal.map_or(("unknown".to_string(), "viewer"), |Extension(p)| {
-        (p.name, if p.role == crate::Role::Admin { "admin" } else { "viewer" })
-    });
+    let (who, role) =
+        principal.map_or(("unknown".to_string(), "viewer"), |Extension(p)| (p.name, crate::role_name(p.role)));
     let via = caller.map_or("api", |Extension(c)| c.via);
     let actor = Actor { who, role: role.into(), via: via.into() };
     let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
