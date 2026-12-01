@@ -18,13 +18,11 @@ docs/
 deploy/
 .git/
 .github/
-.venv/
 **/__pycache__/
 **/*.pyc
 **/*.egg-info/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
-.pytest_cache/
 build/
 dist/

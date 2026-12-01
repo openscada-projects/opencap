@@ -64,9 +64,6 @@ exclude_docs: |
   /spikes/
   /plan/
   /ui/
-  /contributing/
-  /getting-started/
-  /how-it-works/
   /protocols/
   /phase*_contracts.md
   /decisions.md

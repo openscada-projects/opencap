@@ -43,7 +43,7 @@ With an admin token you can create, change and delete channels, devices and tags
 
 1. Select **Connectivity** and choose **New Channel** (toolbar, File or right-click). Fill in the name and save.
 2. Select the channel and choose **New Device**: name, driver, host, port, scan and timeout settings and the driver's
-   `params`. **Test connection** connects with the unsaved device and reads its tags once; nothing is stored.
+   `params`. **Test connection** connects with the unsaved device and reads its tags once; nothing is stored. A new device has no tags yet, so for it the button only checks the configuration and says nothing was read: add a tag, then edit the device and test again. The result tells how many tags could be read and why the others could not (for example `bad_comm`).
 3. Select a device and choose **New Tag**: name, address (in the syntax of the device's driver), data type, scan rate,
    description and, if you want, scaling. A tag under a group (`Pump.Motor.Speed`) starts with its group in the name.
    **Add tags in bulk** takes one tag per line: `name, address[, data type]`.
