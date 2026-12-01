@@ -14,6 +14,7 @@ publish.workspace = true
 [dependencies]
 opencap-core.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 serde_json.workspace = true
 
 [lints]
