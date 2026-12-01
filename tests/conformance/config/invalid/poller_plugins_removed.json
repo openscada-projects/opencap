@@ -1,6 +1,6 @@
 {
   "document": "poller",
-  "expected_error": "plugins",
+  "expected_error": "Extra inputs are not permitted",
   "semantic": false,
   "data": {
     "plugins": {
