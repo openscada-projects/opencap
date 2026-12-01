@@ -1,6 +1,6 @@
 # RFC 0006: output streams
 
-- Status: **Draft for review** (2026-12-01). Nothing is built. Owner decisions already taken (lead, 2026-12-01):
+- Status: **Draft for review** (2026-12-01); §15 answered by the owner's instruction (2026-12-01). Nothing is built. Owner decisions already taken (lead, 2026-12-01):
   clients can create **many output streams**, each shaping data the way they need; the scripting language is
   **JavaScript**, with a rich embedded IDE (the UI worker builds the IDE); everything else is proposed here.
 - Date: 2026-12-01
@@ -285,8 +285,8 @@ Rules:
 
 ### 9.1 Engine
 
-JavaScript (ES2022 subset). The engine is chosen by the spike in §16: **Boa** (pure Rust) is the first choice by
-ADR-0018 (Rust crate before FFI), **`rquickjs`** (QuickJS through C FFI) the fallback. Either way the engine is hidden
+JavaScript (ES2022 subset). The engine is **`rquickjs`** (QuickJS through C FFI), chosen by the spike in §16 (Boa, pure Rust and the first
+choice by ADR-0018, has no wall-time interrupt and no memory cap). The engine is hidden
 behind a small trait (`ScriptEngine`: compile, call with a frame, interrupt, memory usage), so the choice can change
 without touching streams or derived tags.
 
@@ -540,20 +540,25 @@ Simulators and open-source servers only (ADR-0014, ADR-0018); nothing needs a re
 - **Live check (always):** each PR is run against a real engine with the simulator and a real Mosquitto before it is
   reported, with the checklist stored in `docs/plan/` as for the config writes.
 
-## 15. Decisions needed
+## 15. Decisions
 
-| # | Question | Recommendation |
+Answered 2026-12-01. The owner's instruction was JavaScript, and "do what's best and easier for users" for everything
+else; each answer below takes the option that asks least of the user (fewest files and settings to learn, safe by
+default) unless the security rules of RFC 0002 say otherwise.
+
+| # | Question | Decision |
 |---|---|---|
-| Q1 | **Number.** 0006 here because 0003–0005 are taken by reference. | accept 0006 |
-| Q2 | **Scripts as files** (`config/scripts/*.js`) or inline in `project.json`? Files change what "the project" is (export, import, revision, sync, the audit hash cover a directory). | files; extend the revision and export to the directory in P3 |
-| Q3 | **64-bit integers.** JavaScript numbers are doubles; `int64`/`uint64` above 2^53 lose precision. | `bigint` in JavaScript, exact in JSON output of presets, numbers (rounded, with a `precision_loss` warning) in templates and `jq` |
-| Q4 | **Template engine:** in-house restricted renderer or `minijinja`. | decide in P1 by a one-day comparison; the `{{ }}` syntax is the contract |
-| Q5 | **Test publish.** It sends real data to a real system. | allowed for admins, flagged, audited, off by a node switch |
-| Q6 | **Streams that name only connections**, never hosts (§6). It makes "send to any URL" impossible from a project file. | keep; the cost is that a new endpoint needs a node-file edit or a node-level API (admin) |
-| Q7 | **Connections edited through the API?** The node file is by hand today. | by file in P1 and P2; a node-settings API with audit later |
-| Q8 | **Kafka client:** `rskafka` (pure Rust, young) or `librdkafka` (FFI). | decide at the start of the Kafka work with a real test, per ADR-0018 |
-| Q9 | **Persisted `ctx.state`** or in-memory only. | in-memory by default, `persist: true` opt-in |
-| Q10 | **Out-of-process script host** (a separate process per node) for stronger isolation. | not in P3; revisit if the engine choice or a CVE warrants it |
+| Q1 | **Number.** 0006 here because 0003–0005 are taken by reference. | **0006.** |
+| Q2 | **Scripts as files** (`config/scripts/*.js`) or inline in `project.json`? | **Files** (an editor, a diff and a linter work on files); the IDE hides the difference. Revision, export and the audit hash extend to the directory in P3. |
+| Q3 | **64-bit integers.** | **`bigint` in JavaScript, exact in the JSON of presets; numbers (rounded, with a `precision_loss` warning) in templates and `jq`.** |
+| Q4 | **Template engine:** in-house restricted renderer or `minijinja`. | **Decided in P1 by a one-day comparison; the `{{ }}` syntax is the contract.** |
+| Q5 | **Test publish** sends real data to a real system. | **Allowed for admins, flagged in the answer and the audit log, switched off by a node setting.** The IDE's default preview does not send anything. |
+| Q6 | **Streams name only connections**, never hosts (§6). | **Kept.** A new endpoint is a node-level setting (admin); a project can never send data to an address of its own choosing. |
+| Q7 | **Connections edited through the API?** | **By file in P1 and P2; a node-settings API with audit later** (the IDE then edits connections with a form). |
+| Q8 | **Kafka client:** `rskafka` or `librdkafka`. | **Decided at the start of the Kafka work with a real broker test, per ADR-0018.** |
+| Q9 | **Persisted `ctx.state`** or in memory only. | **In memory by default; `persist: true` opts in** (a restart then keeps the moving average). |
+| Q10 | **Out-of-process script host.** | **Not in P3**; revisit if the engine or a CVE warrants it. |
+| Engine | **Boa or `rquickjs`.** | **`rquickjs` (QuickJS)**, from the spike of §16: [docs/spikes/js-engine.md](../spikes/js-engine.md), decision D-210. |
 
 ## 16. Spike: the JavaScript engine
 
@@ -577,6 +582,14 @@ Also W2: a stateful moving average over 1 000 tags; W3: 10 000 tiny derived-tag 
 | ES features | one test script with: JSON, Date, Math, `Array` methods (`map filter reduce flatMap find some every sort`), `Object.entries/fromEntries/assign`, `Map`/`Set`, template literals, destructuring, spread, optional chaining, `??`, arrow functions, `let/const`, classes, `BigInt`, typed arrays (`Uint8Array`, `TextEncoder`), `String` methods (`padStart`, `replaceAll`, `localeCompare` without `Intl`), regular expressions, generators. Modules are not needed (only the `export default` of one file, which the host rewrites) |
 | build | compiles on Linux x86-64/arm64 and Windows MSVC without a new toolchain beyond a C compiler (for `rquickjs`); binary size delta and build time recorded; `cargo-deny` passes |
 | security | unsafe code surface, past CVEs, fuzzing status, release cadence recorded |
+
+**Result (2026-12-01, CI on Linux x86-64, Linux arm64 and Windows MSVC):** Boa 0.22 has a loop budget and a recursion
+limit but no wall-time interrupt and no memory cap (a memory bomb, a big array and a catastrophic regex ran 20 s until
+killed; a 1 GB string aborted the process), and is 6–10 times slower than QuickJS (W2 over the CPU budget on arm64 and
+Windows; W1 p99 7.2 ms on Windows against the 5 ms line). `rquickjs` stopped every hostile script in the process in
+under 60 ms, passes W1 at 1.6–2.2 % of a core and W2 at 13–17 %. Both pass 25 of 28 ES probes and miss the same three
+(`TextEncoder`, `structuredClone`, `Intl`), so the script API supplies `encode`/`hex`/`base64` helpers. The decision
+rule below sends it to `rquickjs`: **`rquickjs` is the engine** (D-210).
 
 **Decision rule:** Boa if it passes W1 and the ES list; otherwise `rquickjs` (with the FFI constraints of ADR-0018
 item 4: no network/file functions are bound, the wrapper exposes the minimum). The result is recorded as a decision
