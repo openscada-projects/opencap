@@ -675,7 +675,20 @@ async fn device_identity(st: &AppState, id: &str, refresh: bool, admin: bool) ->
     }
 }
 
-async fn v1_device_post(State(st): St, Path(path): Path<String>) -> Response {
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
+async fn v1_device_post(
+    State(st): St,
+    axum::Extension(w): axum::Extension<config_api::Writes>,
+    axum::Extension(audit): axum::Extension<Arc<opencap_core::config::audit::AuditLog>>,
+    principal: Option<axum::Extension<Principal>>,
+    caller: Option<axum::Extension<Caller>>,
+    headers: HeaderMap,
+    Path(path): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(id) = path.strip_suffix("/tags") {
+        return config_api::tags_create(w, audit, principal, caller, headers, id.to_string(), body).await;
+    }
     let Some(id) = path.strip_suffix("/read-once") else {
         return config_api::not_yet();
     };
@@ -1068,8 +1081,27 @@ mod tests {
         assert_eq!(send_body("PUT", "/api/v1/devices/B/D%201", "adm", Some(rev5), put).await.0, StatusCode::OK);
         let current =
             call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
-        let tag = send_body("PATCH", "/api/v1/devices/B/D%201/tags/T", "adm", Some(current.clone()), "{}").await;
-        assert_eq!(tag.0, StatusCode::NOT_IMPLEMENTED);
+        let tag = r#"{"name":"T1","address":"1","dtype":"int16"}"#;
+        let (st, c, _) = send_body("POST", "/api/v1/devices/B/D%201/tags", "adm", Some(current), tag).await;
+        assert_eq!((st, c["target"].clone()), (StatusCode::CREATED, json!("B/D 1#T1")), "{c}");
+        let rev = c["revision"].as_str().unwrap().to_string();
+        let (st, _, _) =
+            send_body("PATCH", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev.clone()), r#"{"address":"2"}"#).await;
+        assert_eq!(st, StatusCode::OK);
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        let put = r#"{"address":"3","dtype":"uint16"}"#;
+        assert_eq!(send_body("PUT", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev), put).await.0, StatusCode::OK);
+        let (_, t1) = call(&a, "GET", "/api/v1/devices/B/D%201/tags/T1", Some("view")).await;
+        assert_eq!((t1["tag"]["address"].clone(), t1["tag"]["dtype"].clone()), (json!("3"), json!("uint16")));
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            send_body("DELETE", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev), "").await.0,
+            StatusCode::OK
+        );
+        let current =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
         assert_eq!(send_body("DELETE", "/api/v1/devices/B/D%201", "adm", Some(current), "").await.0, StatusCode::OK);
         let rev3 =
             call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
@@ -1090,6 +1122,10 @@ mod tests {
             [
                 ("channel.delete", "ops"),
                 ("device.delete", "ops"),
+                ("tag.delete", "ops"),
+                ("tag.update", "ops"),
+                ("tag.update", "ops"),
+                ("tag.create", "ops"),
                 ("device.update", "ops"),
                 ("device.update", "ops"),
                 ("device.create", "ops"),
@@ -1098,7 +1134,7 @@ mod tests {
             ]
         );
         let (_, revs) = (0, call(&a, "GET", "/api/v1/project/revisions", Some("view")).await.1);
-        assert_eq!(revs["revisions"].as_array().unwrap().len(), 7);
+        assert_eq!(revs["revisions"].as_array().unwrap().len(), 11);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1315,11 +1351,8 @@ mod tests {
             .unwrap()
             .starts_with("attachment; filename=\"opencap-config-"));
         assert_eq!(call(&a, "GET", "/api/v1/audit", t).await.1["entries"], json!([]));
-        // the device writes are not ported: said plainly, and the guard still refuses a viewer first
-        assert_eq!(
-            call(&a, "PATCH", "/api/v1/devices/Site 001/PUMP2/tags/B.C", t).await.0,
-            StatusCode::NOT_IMPLEMENTED
-        );
+        // the map and override writes are not ported: said plainly, and the guard still refuses a viewer first
+        assert_eq!(call(&a, "PUT", "/api/v1/map/devices/Site 001/PUMP2", t).await.0, StatusCode::NOT_IMPLEMENTED);
         assert_eq!(call(&a, "GET", "/api/v1/channels", None).await.0, StatusCode::UNAUTHORIZED);
         // without a config directory: 503, as Python's Unavailable
         let (bare, _) = app();
