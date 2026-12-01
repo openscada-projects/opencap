@@ -1,10 +1,69 @@
-<!-- This page includes README.md at build time (#9): edit that file, not this page. -->
-# Admin API, metrics and web UI
+# API reference
 
-## Admin API and metrics
+The engine serves an HTTP API on `api.bind:api.port` (default `127.0.0.1:8080`), the web UI under `/ui/`, and the routes below.
 
-{% include-markdown "../../README.md" start="## Admin API and metrics" end="## Web UI and configuration API" %}
+Bind the API to localhost or a VPN address only. `/health` and `/metrics` are open, for
+monitoring. Every other route needs `Authorization: Bearer <token>` ([tokens and roles](../web-ui.md#tokens-and-roles)). With no token set, the API
+starts only on a loopback address.
 
-## Web UI and configuration API
+| Method and path | Returns |
+|---|---|
+| `GET /health` | version, instance, MQTT connected, outbox size, device counts by state |
+| `GET /metrics` | Prometheus text format |
+| `GET /health/live` · `GET /health/ready` | process up · 200 once every polled device has finished a cycle, otherwise 503 with the waiting devices (open) |
+| `GET /channels` | channels and their devices with state |
+| `GET /devices/{id}` | config, block plan, `bad_config` tags, state, cycle time, last error |
+| `GET /devices/{id}/values` | cached value, quality and source timestamp per tag |
+| `POST /devices/{id}/read-once` | one full read now, serialized with polling |
+| `POST /reload` | re-read the config; returns started / restarted / stopped / unchanged channels |
 
-{% include-markdown "../../README.md" start="## Web UI and configuration API" end="## Deployment" %}
+Device ids contain `/` and spaces: `curl -H "Authorization: Bearer $T" 'http://127.0.0.1:8080/devices/Plant%20A/PLC1/values'`.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `poll_requests_total` | counter | `device`, `result` = `ok`, `timeout`, `conn_error`, `bad_config`, `error` |
+| `poll_cycle_seconds` | histogram | `device` |
+| `poll_overrun_total` | counter | `device` (cycles longer than their scan rate) |
+| `device_state` | gauge | `device` (0 ok, 1 offline, 2 demoted) |
+| `mqtt_published_total` | counter | messages acknowledged by the broker |
+| `saf_queue_messages` | gauge | messages waiting in the outbox |
+| `saf_dropped_total` | counter | messages dropped by the `saf.max_bytes` cap |
+
+
+## Configuration API (`/api/v1`)
+
+Reads return the config `revision` (also as `ETag`). **Every write needs `If-Match: <revision>`**: 428 without it, 412 when
+the config changed since you read it. Writes need an admin token. `PUT` replaces, `PATCH` is a JSON merge patch (`null`
+removes a key).
+
+| Method and path | What |
+|---|---|
+| `GET /api/v1/about`, `/auth-info`, `/whoami` | version and API versions (open) · whether a token is needed (open) · your token's name and role, and `config_writable` |
+| `GET /api/v1/status` | health, every polled device and the pending reload in one call |
+| `GET /api/v1/events` | the engine's recent log lines, newest first. Query: `since` (RFC 3339), `severity` (`debug`, `info`, `warning`, `error`), `source`, `limit` (default 100, max 1000), `before` (the previous page's `next_before`) |
+| `GET /api/v1/channels`, `/channels/{channel}`, `/devices` | read channels and devices |
+| `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | create, change (`enabled`) and delete channels |
+| `POST /api/v1/channels/{channel}/devices` · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}` | create, replace, merge-patch and delete devices |
+| `POST /api/v1/devices/{id}/tags` (one tag or a list) · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}/tags/{tag}` | create, replace, merge-patch and delete tags; admin, `If-Match`, audited. A tag name the device has is 409; renaming or deleting a tag that has an override answers 409 for now |
+| `GET /api/v1/devices/{id}/status`, `/values`, `/plan`, `/identity`, `/tags` · `POST …/read-once` | the running device; `/values?include_system=true` adds the system tags |
+| `GET /api/v1/system/tags` | all [system tags](../system-tags.md) |
+| `GET /api/v1/map`, `/overrides` | `devices_map.yaml` and `overrides.yaml` (read-only for now) |
+| `GET /api/v1/project[?download=true]`, `/project/status`, `/project/pending`, `/project/revisions` | the whole config; summary and warnings; pending-reload status; revisions |
+| `GET /api/v1/audit` | the audit log (who, when, what) |
+| `POST /api/v1/reload` | apply the config; only changed channels restart |
+| `GET /api/v1/support` | a support summary that hides addresses (open) |
+
+Tag, device-map, override and import writes answer `501` for now. A rename of a channel or device, and deleting one that has
+map or override entries, answer `409`.
+
+```bash
+H="Authorization: Bearer $OPENCAP_TOKEN_ALICE"; API=http://127.0.0.1:8080/api/v1
+REV=$(curl -s -H "$H" $API/project/status | grep -o '"revision":"\?[^,"}]*' | cut -d: -f2 | tr -d '"')
+curl -s -H "$H" -H "If-Match: $REV" -H 'Content-Type: application/json' -X PATCH \
+  -d '{"timeout_ms": 1500}' "$API/devices/Plant%20A/PLC1"
+curl -s -H "$H" -X POST $API/reload
+```
+
+Every change is checked by its model, the loader and the device's driver before anything is written; a `422` lists each error with
+its field. The previous version is kept as `<file>.bak`, bodies are limited to 1 MiB, and every accepted change and reload is in
+the audit log. If the config directory is read-only, writes answer `503` with the path.
