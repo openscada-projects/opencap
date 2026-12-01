@@ -2981,3 +2981,15 @@ refusal is shown with the engine's reason code.
 **How it was checked.** The three message texts match the Python functions run on the same devices. Unit tests for the line check (agreement, each setting, driver, error_check with spaces and case, host case, serial paths, unmapped, disabled), four loader tests in the engine crate (v1 mismatch, agreeing and separate lines, disabled device and channel, DF1 timing, project v2), and two serial-slave tests for the close rule (multi-drop keeps the line and the line is not reopened; alone it still closes; explicit values win). Live: two units on one mute gateway, 8 s: unset gave 2 connections and 18 requests (both units kept polling), `close_on_timeout: true` gave 11 connections (one reopen per timeout); `opencap-engine check` on two devices with different baud rates exits 1 with the message above.
 
 **Not done.** The Windows-only serial path check and the DF1 `stale_dropped` counter in the UI are not part of this change; the project v2 `serial_ports` mapping is not needed (a v2 project holds the transport itself).
+
+## D-200: the script editor for output streams: Monaco in an isolated editor document (recommendation from the IDE spike)
+
+**Proposed, pending the owner.** Spike in `engine/ui-spike/ide/`, result and numbers in `docs/plan/ide-spike.md`. Both Monaco and
+CodeMirror 6 were run under the engine's exact CSP with the same page. Monaco gives type-aware IntelliSense, signature help,
+type diagnostics and format-on-save from the script API's `.d.ts`; CodeMirror 6 is 20 times smaller (0.54 MB against 11.9 MB raw,
+0.18 MB against 2.85 MB gzipped) and needs only a style nonce, but all its intelligence is hand-written. Monaco needs
+`style-src 'unsafe-inline'` (and no `blob:` workers when started with `getWorker`), so it goes in its own document
+(`/ui/editor.html`, own CSP, same-origin iframe) and the main UI's policy stays as it is. Files are embedded gzipped. Licences
+to record before vendoring: TypeScript (Apache-2.0) inside Monaco's worker, codicon font (CC-BY-4.0). Reversible: the page
+runs on both editors through one adapter.
+
