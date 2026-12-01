@@ -11,12 +11,19 @@ name: Release
 # run on such a tag with dry_run off. Everything else is a dry run that builds and tests all of
 # it and publishes nothing: manual runs by default, and pull requests that touch this file, the
 # Dockerfile or engine/Cargo.toml. Only GITHUB_TOKEN is used.
+#
+# To keep pull requests cheap (docs/ci.md): a pull-request dry run builds the Linux binary and the
+# amd64 image only, and does not repeat the engine checks or the desktop installers (rust-engine.yml
+# and desktop.yml run on their own paths). The full dry run, every platform and both image
+# architectures, runs every night and on every tag.
 
 on:
   push:
     tags: ["v*"]
   pull_request:
     paths: [".github/workflows/release.yml", "Dockerfile", ".dockerignore", "engine/Cargo.toml"]
+  schedule:
+    - cron: "17 3 * * *"          # the nightly full dry run (UTC): every job, every platform
   workflow_dispatch:
     inputs:
       dry_run:
@@ -41,6 +48,9 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
       image: ${{ steps.plan.outputs.image }}
+      pr: ${{ steps.plan.outputs.pr }}
+      arches: ${{ steps.plan.outputs.arches }}
+      binaries: ${{ steps.plan.outputs.binaries }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: plan
@@ -67,27 +77,38 @@ jobs:
           # SemVer pre-releases (0.2.0-rc.1) are GitHub pre-releases and do not move :latest.
           if [[ "$version" == *-* ]]; then prerelease=true; else prerelease=false; fi
           image="ghcr.io/${OWNER,,}/opencap"
+          # a pull request builds the Linux binary and the amd64 image only; everything else, all of it
+          if [ "$EVENT" = pull_request ]; then
+            pr=true
+            arches='["amd64"]'
+            binaries='[{"os":"ubuntu-22.04","name":"linux-x86_64","exe":"","pack":"tar"}]'
+          else
+            pr=false
+            arches='["amd64","arm64"]'
+            binaries='[{"os":"ubuntu-22.04","name":"linux-x86_64","exe":"","pack":"tar"},{"os":"windows-latest","name":"windows-x86_64","exe":".exe","pack":"zip"}]'
+          fi
           {
             echo "version=$version"; echo "publish=$publish"; echo "prerelease=$prerelease"; echo "image=$image"
+            echo "pr=$pr"; echo "arches=$arches"; echo "binaries=$binaries"
           } >> "$GITHUB_OUTPUT"
           echo "::notice::opencap $version, ref $REF, publish=$publish, prerelease=$prerelease, image $image"
 
   ci:
     name: Rust engine checks
     needs: plan
+    if: github.event_name != 'pull_request'      # a PR runs rust-engine.yml itself
     uses: ./.github/workflows/rust-engine.yml
 
   binaries:
     name: engine binary (${{ matrix.name }})
     needs: [plan, ci]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-22.04, name: linux-x86_64, exe: "", pack: tar}
-          - {os: windows-latest, name: windows-x86_64, exe: ".exe", pack: zip}
+        include: ${{ fromJSON(needs.plan.outputs.binaries) }}
     defaults:
       run:
         shell: bash
@@ -133,12 +154,13 @@ jobs:
   image-test:
     name: image ${{ matrix.arch }} (build, smoke test, SBOM)
     needs: [plan, ci]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        arch: [amd64, arm64]
+        arch: ${{ fromJSON(needs.plan.outputs.arches) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -222,7 +244,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ needs.plan.outputs.pr == 'true' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: ${{ needs.plan.outputs.publish == 'true' }}
           tags: ${{ steps.tags.outputs.tags }}
           labels: org.opencontainers.image.version=${{ needs.plan.outputs.version }}
@@ -251,11 +273,13 @@ jobs:
   desktop:
     name: desktop installers (MSI, deb, AppImage; engine bundled)
     needs: [plan, ci]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.ci.result == 'success' }}
     uses: ./.github/workflows/desktop.yml
 
   release:
     name: GitHub Release
     needs: [plan, binaries, image-test, image-push, desktop]
+    if: github.event_name != 'pull_request'      # it checks the complete asset set; a PR dry run builds a part
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
