@@ -2982,14 +2982,16 @@ refusal is shown with the engine's reason code.
 
 **Not done.** The Windows-only serial path check and the DF1 `stale_dropped` counter in the UI are not part of this change; the project v2 `serial_ports` mapping is not needed (a v2 project holds the transport itself).
 
-## D-200: the script editor for output streams: Monaco in an isolated editor document (recommendation from the IDE spike)
+## D-200: the script editor for output streams: Monaco in an isolated editor document (IDE spike)
 
-**Proposed, pending the owner.** Spike in `engine/ui-spike/ide/`, result and numbers in `docs/plan/ide-spike.md`. Both Monaco and
+**Accepted** (lead, on the owner's delegation: "do what's best and easier for users", "rich embedded IDE"): Monaco, served as its own document `/ui/editor.html` with its own CSP, in a same-origin iframe; files embedded gzipped and served with `Content-Encoding: gzip`; lazy-loaded when the editor opens. CodeMirror 6 stays the documented fallback. No engine code until the core worker's script API exists. Spike in `engine/ui-spike/ide/`, result and numbers in `docs/plan/ide-spike.md`. Both Monaco and
 CodeMirror 6 were run under the engine's exact CSP with the same page. Monaco gives type-aware IntelliSense, signature help,
 type diagnostics and format-on-save from the script API's `.d.ts`; CodeMirror 6 is 20 times smaller (0.54 MB against 11.9 MB raw,
 0.18 MB against 2.85 MB gzipped) and needs only a style nonce, but all its intelligence is hand-written. Monaco needs
 `style-src 'unsafe-inline'` (and no `blob:` workers when started with `getWorker`), so it goes in its own document
 (`/ui/editor.html`, own CSP, same-origin iframe) and the main UI's policy stays as it is. Files are embedded gzipped. Licences
-to record before vendoring: TypeScript (Apache-2.0) inside Monaco's worker, codicon font (CC-BY-4.0). Reversible: the page
-runs on both editors through one adapter.
+to record when the bundle is vendored (and in `NOTICE`, which lists vendored files): Monaco editor (MIT), the TypeScript compiler
+inside `ts.worker.js` (Apache-2.0), the codicon font (CC-BY-4.0, attribution required), plus what `ThirdPartyNotices.txt` of the
+monaco-editor package lists. Not verified in the spike: Monaco's hover tooltip (my automated probe missed the word); signature
+help, type diagnostics, completion, format and the diff editor were. Reversible: the page runs on both editors through one adapter.
 

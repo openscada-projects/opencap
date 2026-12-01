@@ -1,6 +1,6 @@
 # Script editor spike: Monaco or CodeMirror 6 for output-stream JavaScript
 
-Status: **spike result, recommendation for the owner** (UI worker, 2026-12-01). Nothing here is wired into the UI.
+Status: **decided: Monaco in an isolated editor document** (D-200, accepted by the lead on the owner's delegation; CodeMirror 6 stays the fallback). Spike by the UI worker, 2026-12-01. Nothing here is wired into the UI.
 Prototype: `engine/ui-spike/ide/` (`./build.sh`, then `node serve.js`; build-time npm only, nothing enters the engine build).
 Written against Monaco 0.58.0 and CodeMirror 6 (all packages MIT), Chromium, localhost.
 
@@ -76,7 +76,7 @@ If the owner prefers a small binary and strict CSP over type intelligence, CodeM
 list and Prettier (about 1.2 MB raw) is a sound second choice; the page code (`ide.js`) already runs on both through one
 adapter, so the choice can be reversed cheaply.
 
-## Licences to record before vendoring (not covered by `cargo-deny`)
+## Licences to record when vendoring (not covered by `cargo-deny`; add to `NOTICE`, which lists vendored files)
 
 Monaco: MIT; its `ts.worker.js` contains the **TypeScript compiler (Apache-2.0)**; the codicon font is **CC-BY-4.0** (the icon
 font's licence requires attribution); `ThirdPartyNotices.txt` of the monaco-editor package lists the rest. CodeMirror 6, Lezer,
