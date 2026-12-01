@@ -808,12 +808,14 @@ fn d_audit_log() -> String {
 }
 
 /// What a token may do: `viewer` = safe methods only (GET/HEAD), `admin` = also changes
-/// (reload, read-once, config writes). Python `ApiToken.role`.
+/// (reload, read-once, config writes). Python `ApiToken.role`. `operator` (RFC 0002, D-167) reads like a
+/// viewer and is the role of the value-write routes on tags that grant it; it changes no configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     #[default]
     Viewer,
+    Operator,
     Admin,
 }
 
@@ -821,6 +823,7 @@ impl Role {
     pub fn as_str(&self) -> &'static str {
         match self {
             Role::Viewer => "viewer",
+            Role::Operator => "operator",
             Role::Admin => "admin",
         }
     }
@@ -1358,6 +1361,8 @@ mod tests {
         ], "cors_origins": ["tauri://localhost"]}));
         assert!(a.validate().is_ok());
         assert_eq!((a.tokens[0].role, a.tokens[1].role), (Role::Admin, Role::Viewer));
+        let op = api(serde_json::json!({"tokens": [{"name": "op", "role": "operator", "token_env": "OP_TOKEN"}]}));
+        assert_eq!((op.tokens[0].role, op.tokens[0].role.as_str()), (Role::Operator, "operator"));
         assert_eq!(a.audit_log, "data/audit.jsonl");
         let dup = api(serde_json::json!({"tokens": [
             {"name": "b", "token_env": "X"}, {"name": "a", "token_env": "Y"},
