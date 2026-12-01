@@ -130,6 +130,24 @@ pub enum DType {
 }
 
 impl DType {
+    /// The dtype named `name` (`float32`, ...), `None` when there is none.
+    pub fn parse(name: &str) -> Option<DType> {
+        [
+            DType::Bool,
+            DType::Int16,
+            DType::Uint16,
+            DType::Int32,
+            DType::Uint32,
+            DType::Int64,
+            DType::Uint64,
+            DType::Float32,
+            DType::Float64,
+            DType::String,
+        ]
+        .into_iter()
+        .find(|d| d.as_str() == name)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             DType::Bool => "bool",

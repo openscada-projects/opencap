@@ -2904,3 +2904,13 @@ Seen on a live engine: a Modbus tag `hello` and `999999`, a Modbus `string` with
 ## D-192: a browser client sends the request time in `X-Request-Date` (follows D-190)
 
 **Decision.** `POST /api/v1/writes/request` takes the request's own time (the replay window of ±60 s, RFC 0002 §9) from `Date`, or from `X-Request-Date` when `Date` is absent: `Date` is a forbidden header name for `fetch` and XHR, so a browser drops it, and every write from the web UI would have been refused. Same RFC 9110 format. If both are present they must be the same instant, otherwise the request is refused (`write.bad_request`); neither present or an unparsable value is refused too. The ±60 s check and the `Idempotency-Key` rule are unchanged.
+
+## D-178: `opencap-engine tags export` and `tags import`: the KEPServerEX tag CSV in Rust (Rust gap 3)
+
+**Decision.** `opencap_core::config::kep_csv` is the port of the Python `config/kep_csv.py` (parse, render, the same column names, type mapping, tolerances and messages) and `opencap-engine tags export <channel>/<device> out.csv` / `tags import in.csv --driver <name> --out tags.json [--default-type <dtype>]` expose it. The address of each row is checked with the driver's own planner (`registry::plan_device`, a warning when it rejects it), as the Python code did with the driver class. Nothing is written when a row fails; every failing row is listed with its physical line number (quoted line breaks count).
+
+**How it was checked.** The Python reader and the Rust one were run on `tests/fixtures/kep_tags_sample.csv` and about 1 000 mutated copies (junk in every column, duplicated and blanked rows, `\r`, `\n` and `\r\n` line ends, unterminated quotes, a BOM, column names with other case and spaces) for five drivers: the tag list, the warnings and the error lines were identical, except where the Python code crashed (`inf` as a scan rate). The written text and the round trip (40 random tag sets with quotes, line breaks, non-ASCII text and unusual floats) are tested, and a live run exported the quickstart device and read the file back to the same names and addresses.
+
+**Differences.** The `Read/Write` warning no longer cites ADR-0008 (it says an import never writes, RFC 0002). A float that is not a whole number is written in Rust's shortest form (`1e20`, not `1e+20`); it reads back as the same number. **A CSV import never creates a write grant**: `Read/Write` rows become read-only, and a test checks that no tag carries a grant. No new crate (the CSV reader is about 90 lines, with the rules of Python's `csv` module).
+
+**Not done.** A REST route for the CSV (the Python engine had none); the web UI's bulk add uses the tag routes.
