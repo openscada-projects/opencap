@@ -114,3 +114,51 @@ fn the_revision_of_a_project_covers_project_json_and_node_yaml() {
     write(&d, NODE_FILE, "instance: n\n");
     assert_ne!(config_revision(&d), a);
 }
+
+/// RFC 0002 step 3: grants are part of the schema, validated at load, and have no effect yet.
+#[test]
+fn a_project_with_grants_loads_with_one_warning_per_grant_and_nothing_else_changes() {
+    let d = std::env::temp_dir().join(format!("opencap-grants-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let fx: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../tests/conformance/config/valid/project_write_grants.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let with = fx["data"].to_string();
+    std::fs::write(d.join("project.json"), &with).unwrap();
+    std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+    let loaded = opencap_core::config::load_config(&d).expect("a project with grants loads");
+    let grant_warnings: Vec<_> = loaded.warnings.iter().filter(|w| w.contains("Plant A/PLC1#SPEED_SP")).collect();
+    // node.yaml says nothing about writes: the interface is not enabled here, and no build has a write path yet
+    assert_eq!(grant_warnings.len(), 2, "{:?}", loaded.warnings);
+    assert!(grant_warnings.iter().any(|w| w.contains("no write feature")));
+    // the same project without the grant: same devices, no such warning
+    let mut plain = fx["data"].clone();
+    plain["channels"][0]["devices"][0]["tags"][0].as_object_mut().unwrap().remove("write");
+    plain["channels"][0]["devices"][0].as_object_mut().unwrap().remove("writes");
+    std::fs::write(d.join("project.json"), plain.to_string()).unwrap();
+    let bare = opencap_core::config::load_config(&d).unwrap();
+    assert!(bare.warnings.iter().all(|w| !w.contains("SPEED_SP")));
+    assert_eq!(
+        loaded.channels[0].devices[0].tags.len(),
+        bare.channels[0].devices[0].tags.len(),
+        "a grant changes nothing that is read"
+    );
+    // a grant the schema refuses stops the load
+    let mut broken = fx["data"].clone();
+    broken["channels"][0]["devices"][0]["tags"][0]["write"]["min"] = serde_json::Value::Null;
+    std::fs::write(d.join("project.json"), broken.to_string()).unwrap();
+    let e = opencap_core::config::load_config(&d).unwrap_err().to_string();
+    assert!(e.contains("needs min and max"), "{e}");
+    // the node's switch is validated from node.yaml
+    std::fs::write(d.join("project.json"), &with).unwrap();
+    std::fs::write(d.join("node.yaml"), "writes:\n  enabled: true\n  interfaces: [opcua_server]\n").unwrap();
+    let e = opencap_core::config::load_config(&d).unwrap_err().to_string();
+    assert!(e.contains("not in this node's writes.interfaces"), "{e}");
+    let _ = std::fs::remove_dir_all(&d);
+}

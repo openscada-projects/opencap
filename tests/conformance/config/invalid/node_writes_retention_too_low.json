@@ -1,0 +1,10 @@
+{
+  "document": "node",
+  "expected_error": "at least 365",
+  "semantic": true,
+  "data": {
+    "writes": {
+      "audit_retention_days": 30
+    }
+  }
+}

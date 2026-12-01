@@ -1,0 +1,15 @@
+{
+  "document": "node",
+  "data": {
+    "writes": {
+      "enabled": true,
+      "interfaces": [
+        "rest"
+      ],
+      "maintenance_max_hours": 4,
+      "limits": {
+        "per_device_per_min": 30
+      }
+    }
+  }
+}
