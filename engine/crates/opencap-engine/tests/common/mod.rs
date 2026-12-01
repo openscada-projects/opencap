@@ -18,6 +18,7 @@ pub struct Node {
     pub dir: PathBuf,
     pub port: u16,
     pub child: Option<Child>,
+    name: String,
 }
 
 impl Node {
@@ -29,16 +30,17 @@ impl Node {
         std::fs::write(dir.join("cfg/project.json"), project.to_string()).unwrap();
         let port = free_port();
         let audit = dir.join("audit.jsonl");
+        let instance = format!("e2e-{}-{name}", std::process::id());
         std::fs::write(
             dir.join("cfg/node.yaml"),
             format!(
-                "instance: e2e\nmqtt: {{host: 127.0.0.1, port: 1, client_id: e2e}}\nsaf: {{path: {saf}}}\napi:\n  bind: 127.0.0.1\n  port: {port}\n  audit_log: {audit}\n  tokens:\n    - {{name: ada, role: admin, token_env: E2E_ADA}}\n    - {{name: olga, role: operator, token_env: E2E_OLGA}}\n    - {{name: omar, role: operator, token_env: E2E_OMAR}}\n    - {{name: vera, role: viewer, token_env: E2E_VERA}}\nwrites:\n  enabled: {writes_enabled}\n  interfaces: [rest]\n",
+                "instance: {instance}\nmqtt: {{host: 127.0.0.1, port: 1, client_id: e2e}}\nsaf: {{path: {saf}}}\napi:\n  bind: 127.0.0.1\n  port: {port}\n  audit_log: {audit}\n  tokens:\n    - {{name: ada, role: admin, token_env: E2E_ADA}}\n    - {{name: olga, role: operator, token_env: E2E_OLGA}}\n    - {{name: omar, role: operator, token_env: E2E_OMAR}}\n    - {{name: vera, role: viewer, token_env: E2E_VERA}}\nwrites:\n  enabled: {writes_enabled}\n  interfaces: [rest]\n",
                 saf = dir.join("saf.sqlite").display(),
                 audit = audit.display()
             ),
         )
         .unwrap();
-        Node { dir, port, child: None }
+        Node { dir, port, child: None, name: name.to_string() }
     }
 
     /// [`Node::prepare`] and start it.
@@ -48,28 +50,53 @@ impl Node {
         n
     }
 
+    /// Start the engine and wait until it answers `/health/ready`. The API port was free a moment ago, but another test process
+    /// on the machine may have taken it since: an engine that exits at once (the port is in use, D-079) is started again on
+    /// a new port, so a busy machine cannot make a test talk to somebody else's engine or fail on a lost race.
     pub fn start(&mut self) {
-        let child = Command::new(env!("CARGO_BIN_EXE_opencap-engine"))
-            .args(["run", "--config"])
-            .arg(self.dir.join("cfg"))
-            .current_dir(&self.dir)
-            .env("E2E_ADA", "t-ada")
-            .env("E2E_OLGA", "t-olga")
-            .env("E2E_OMAR", "t-omar")
-            .env("E2E_VERA", "t-vera")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start opencap-engine");
-        self.child = Some(child);
-        let t0 = Instant::now();
-        loop {
-            if let Ok((200, _)) = self.try_http("GET", "/health/ready", None, &[], None) {
-                break;
+        for attempt in 0..6 {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_opencap-engine"))
+                .args(["run", "--config"])
+                .arg(self.dir.join("cfg"))
+                .current_dir(&self.dir)
+                .env("E2E_ADA", "t-ada")
+                .env("E2E_OLGA", "t-olga")
+                .env("E2E_OMAR", "t-omar")
+                .env("E2E_VERA", "t-vera")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("start opencap-engine");
+            let t0 = Instant::now();
+            loop {
+                if child.try_wait().ok().flatten().is_some() {
+                    break; // it exited: the port was taken
+                }
+                // ready, and ours: the `instance` of /health is unique to this node (another engine that has the port is not)
+                if let Ok((200, _)) = self.try_http("GET", "/health/ready", None, &[], None) {
+                    let health =
+                        self.try_http("GET", "/health", None, &[], None).map(|(_, v)| v).unwrap_or(Value::Null);
+                    if health["instance"] == format!("e2e-{}-{}", std::process::id(), self.name) {
+                        self.child = Some(child);
+                        return;
+                    }
+                }
+                assert!(t0.elapsed() < Duration::from_secs(90), "the engine did not become ready");
+                std::thread::sleep(Duration::from_millis(100));
             }
-            assert!(t0.elapsed() < Duration::from_secs(30), "the engine did not become ready");
-            std::thread::sleep(Duration::from_millis(100));
+            assert!(attempt < 5, "the engine keeps exiting at start-up");
+            self.new_port();
         }
+    }
+
+    /// Give the API another free port (written into `node.yaml`).
+    fn new_port(&mut self) {
+        let old = format!("  port: {}\n", self.port);
+        self.port = free_port();
+        let path = self.dir.join("cfg/node.yaml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&old), "the API port is in node.yaml");
+        std::fs::write(&path, text.replace(&old, &format!("  port: {}\n", self.port))).unwrap();
     }
 
     pub fn stop(&mut self) {

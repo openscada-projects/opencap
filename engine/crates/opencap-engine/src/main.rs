@@ -296,10 +296,16 @@ async fn cmd_run(
     let only = if sites.is_empty() { None } else { Some(sites) };
     // `audit_log` (relative to the working directory, as in the Python engine); empty keeps none
     let audit_path = Some(loaded.poller.api.audit_log.clone()).filter(|p| !p.is_empty()).map(PathBuf::from);
+    // `writes.audit_retention_days` (at least 365, RFC 0002 §11) is how long a rotated audit file is kept
+    let retention_days = audit_retention_days(loaded.poller.writes.audit_retention_days);
     let poller = runtime::Poller::new(config_dir.to_path_buf(), loaded, only, opencap_drivers::default_factory());
     poller.start().await?;
     // one audit log instance for the config audit and the write audit: the hash chain has one head
-    let audit_log = Arc::new(opencap_core::config::audit::AuditLog::new(audit_path.clone()));
+    let audit_log = Arc::new(opencap_core::config::audit::AuditLog::with_limits(
+        audit_path.clone(),
+        opencap_core::config::audit::MAX_BYTES,
+        retention_days,
+    ));
     #[cfg(feature = "writes")]
     let write_service = {
         let svc = opencap_core::writes::service::WriteService::new(
@@ -311,6 +317,7 @@ async fn cmd_run(
         );
         poller.set_write_service(svc.clone());
         warn_writes_state(&svc, audit_path.is_some());
+        svc.audit_node_state("start");
         svc
     };
     let view: Arc<dyn opencap_api::EngineView> = poller.clone();
@@ -470,6 +477,11 @@ fn main() {
     std::process::exit(code);
 }
 
+/// The retention of rotated audit files: the node's setting, never below the year RFC 0002 §11 asks for.
+fn audit_retention_days(configured: i64) -> u64 {
+    u64::try_from(configured).unwrap_or(0).max(opencap_core::config::audit::DEFAULT_RETENTION_DAYS)
+}
+
 /// What a node with the `writes` feature says at start-up about the write path (RFC 0002).
 #[cfg(feature = "writes")]
 fn warn_writes_state(svc: &opencap_core::writes::service::WriteService, has_audit: bool) {
@@ -496,6 +508,14 @@ fn warn_writes_state(svc: &opencap_core::writes::service::WriteService, has_audi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_configured_audit_retention_is_honoured_and_never_below_a_year() {
+        assert_eq!(audit_retention_days(730), 730);
+        assert_eq!(audit_retention_days(365), 365);
+        assert_eq!(audit_retention_days(30), 365);
+        assert_eq!(audit_retention_days(-1), 365);
+    }
 
     /// The process does not run without its API (D-079): a taken port, and open mode on a
     /// non-loopback bind, end `run` with status 1 before anything is started.

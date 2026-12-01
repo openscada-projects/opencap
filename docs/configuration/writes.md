@@ -129,6 +129,8 @@ interlock results, the idempotency key, the config revision, the outcome with th
 write is refused (fail closed); a `write.done` line that cannot be written is carried in the next line as
 `unlogged_outcome` and raises an error event.
 
+The ways a write could arrive unintentionally, and the test that closes each, are in [the threat model](../plan/writes-threat-model.md); read its open gaps before enabling writes on a node.
+
 ## 6. For a client: `GET /api/v1/whoami`
 
 `whoami` has a `writes` object in every build, so a UI shows or hides write controls without guessing:

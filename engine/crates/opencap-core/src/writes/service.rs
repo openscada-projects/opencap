@@ -157,6 +157,8 @@ pub struct WriteService {
     device_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// An outcome line that could not be written, carried into the next line (`unlogged_outcome`).
     unlogged: Mutex<Vec<String>>,
+    /// The kill switch was thrown and its file could not be created: writes stay off until this process restarts.
+    killed: std::sync::atomic::AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -211,6 +213,7 @@ impl WriteService {
             }),
             device_locks: Mutex::new(HashMap::new()),
             unlogged: Mutex::new(Vec::new()),
+            killed: std::sync::atomic::AtomicBool::new(false),
         });
         svc.rebuild_idempotency();
         svc
@@ -227,10 +230,25 @@ impl WriteService {
     /// A reload gave the node new settings. Turning writes off cancels what is pending.
     pub fn reconfigure(&self, cfg: WritesCfg) {
         let enabled = cfg.enabled;
-        *self.cfg.write().unwrap_or_else(|e| e.into_inner()) = cfg;
+        let was = std::mem::replace(&mut *self.cfg.write().unwrap_or_else(|e| e.into_inner()), cfg).enabled;
         if !enabled {
             self.cancel_all("writes.enabled turned off");
         }
+        if was != enabled {
+            self.audit_node_state("reload");
+        }
+    }
+
+    /// An audit line for the node's write switches as they are now (start-up, and a reload that changes `writes.enabled`),
+    /// so the log shows when writes were possible.
+    pub fn audit_node_state(&self, when: &str) {
+        let cfg = self.cfg();
+        let mut d = Map::new();
+        d.insert("when".into(), json!(when));
+        d.insert("enabled".into(), json!(cfg.enabled));
+        d.insert("interfaces".into(), json!(cfg.interfaces));
+        d.insert("kill_switch".into(), json!(self.kill_file_exists()));
+        self.audit_best_effort(&Self::system_principal(), "write.node_state", "node", d);
     }
 
     /// The same keys a restart must not forget: the idempotency keys of the last `idempotency_hours` of the audit
@@ -308,7 +326,7 @@ impl WriteService {
 
     fn kill_file_exists(&self) -> bool {
         // a `stat` on every request, never cached (RFC 0002 §13)
-        self.kill_file.exists()
+        self.killed.load(std::sync::atomic::Ordering::SeqCst) || self.kill_file.exists()
     }
 
     /// Everything before confirmation. `roles` are the roles that must all be listed by the tag (the requester's,
@@ -591,9 +609,11 @@ impl WriteService {
             let mut inner = lock(&self.inner);
             let keep = now - Duration::hours(cfg.idempotency_hours);
             inner.idem.retain(|_, t| *t >= keep);
+            // check and reserve in one step: two requests with one key at the same moment cannot both pass
             if inner.idem.contains_key(&req.idempotency_key) {
                 return refuse(Code::Replay, "this Idempotency-Key was used before");
             }
+            inner.idem.insert(req.idempotency_key.clone(), now);
         }
         let confirm = c.grant.confirm;
         let id = format!("w_{}", random_hex(8));
@@ -613,8 +633,11 @@ impl WriteService {
             }),
         );
         detail.insert("request_id".into(), json!(id));
-        self.audit_line(who, "write.request", &format!("{}#{}", c.device.id, c.tag.name), detail)
-            .map_err(|e| Refusal::new(Code::AuditUnavailable, format!("the audit line could not be written: {e}")))?;
+        self.audit_line(who, "write.request", &format!("{}#{}", c.device.id, c.tag.name), detail).map_err(|e| {
+            // nothing was accepted: the key is free again
+            lock(&self.inner).idem.remove(&req.idempotency_key);
+            Refusal::new(Code::AuditUnavailable, format!("the audit line could not be written: {e}"))
+        })?;
         let token = (confirm == Confirm::Single).then(|| random_hex(32));
         let mut rec = Record {
             id: id.clone(),
@@ -640,7 +663,6 @@ impl WriteService {
         };
         {
             let mut inner = lock(&self.inner);
-            inner.idem.insert(req.idempotency_key.clone(), now);
             if confirm == Confirm::None {
                 rec.state = State::Sending;
             }
@@ -773,7 +795,7 @@ impl WriteService {
             return refuse(Code::Expired, "the request expired");
         }
         let taken = self.with_record(id, |r, _| {
-            if r.principal.name == who.name {
+            if r.principal.name.eq_ignore_ascii_case(&who.name) {
                 return Err(Refusal::new(
                     Code::SamePrincipal,
                     "the approver must be a different principal than the requester",
@@ -1014,6 +1036,8 @@ impl WriteService {
             "kill_switch": self.kill_file_exists(),
             "interfaces": cfg.interfaces,
             "audit_available": self.audit.path().is_some(),
+            // the newest audit line's seq and hash: keep it off the node to detect a removed last line
+            "audit_head": self.audit.head().map(|(seq, hash)| json!({"seq": seq, "hash": hash})),
             "waiting": inner.records.iter().filter(|r| r.state.waiting()).count(),
             "maintenance_windows": windows,
             "counters": {"requests": inner.counters.requests, "written": inner.counters.written,
@@ -1052,17 +1076,30 @@ impl WriteService {
     /// A write that is already on the wire finishes and is audited. There is no call that turns writes back on.
     pub fn kill(&self, who: &Principal, reason: &str) -> Result<Json, Refusal> {
         let text = format!("{} at {} : {}\n", who.name, iso(self.now()), reason);
-        if let Err(e) = std::fs::write(&self.kill_file, text) {
-            tracing::error!(event = "write.killswitch_failed", error = %e, "the kill switch file could not be created");
-            return refuse(Code::AuditUnavailable, format!("could not create {}: {e}", self.kill_file.display()));
-        }
+        let persistent = match std::fs::write(&self.kill_file, text) {
+            Ok(()) => true,
+            Err(e) => {
+                // a file that cannot be created must not leave writes running: hold the switch in memory
+                self.killed.store(true, std::sync::atomic::Ordering::SeqCst);
+                tracing::error!(event = "write.killswitch_failed", error = %e, "the kill switch file could not be created: writes are off until this process restarts");
+                false
+            }
+        };
         let cancelled = self.cancel_all("killswitch");
         let mut d = Map::new();
         d.insert("reason".into(), json!(reason));
         d.insert("cancelled".into(), json!(cancelled));
+        d.insert("persistent".into(), json!(persistent));
         self.audit_best_effort(who, "write.killswitch", "node", d);
         tracing::error!(event = "write.killswitch", who = %who.name, reason, cancelled, "the write kill switch was turned on");
-        Ok(json!({"kill_switch": true, "cancelled": cancelled}))
+        let mut out = json!({"kill_switch": true, "cancelled": cancelled, "persistent": persistent});
+        if !persistent {
+            out["warning"] = json!(format!(
+                "writes are off, but {} could not be created, so a restart would turn them on: create it on the node",
+                self.kill_file.display()
+            ));
+        }
+        Ok(out)
     }
 
     /// Open a maintenance window on a device (admin): at most `maintenance_max_hours`.
