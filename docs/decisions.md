@@ -2784,6 +2784,18 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 
 **Not done here.** Step 3b removes the `opencap-plugin` crate, `proto/opencap/plugin` and the `plugins`/`plugin` config; the remaining Python mentions in the dev docs (`docs/adr`, `docs/architecture`, `docs/decisions.md` history, `ROADMAP.md`) are history and are not rewritten.
 
+
+
+## D-170: the plugin host is removed: the `opencap-plugin` crate, `proto/opencap/plugin`, `plugins` and `plugin:` config (python-removal step 3b)
+
+**Context.** The Python driver host (#49) was the only user of the out-of-process plugin protocol, and the Python engine it hosted drivers from is deleted (D-159).
+
+**Decision.** Removed: the `opencap-plugin` crate (client, supervisor, `PluginDriver`, `PluginRegistry`), `proto/opencap/plugin/v1/driver.proto`, the plugin hooks in `Poller` (`Poller::new` no longer takes a registry) and in the `check`, `read` and `identity` commands, the `plugins` section of `poller.yaml` and the `plugin` field of a device and of a device override (Rust models, `schema/*.json`), the `plugins` key of `opencap-engine drivers`, and the plugin host section of `docs/deployment.md`. `Cargo.lock` drops about 160 lines of dependencies only the plugin crate used.
+
+**Effect on configs.** Both keys are now unknown, and unknown keys are errors (`deny_unknown_fields`): a config that still says `plugins:` or `plugin: python` is refused at load with "unknown field". Fixtures: `valid/devices_plugin_python.json` and `valid/poller_plugins.json` are deleted, `invalid/devices_unknown_plugin.json` and `invalid/poller_plugins_empty_command.json` become `invalid/devices_plugin_field_removed.json` and `invalid/poller_plugins_removed.json` (expecting the unknown-field error), and `plugin: python` is dropped from the valid overrides fixture. The `drivers` output no longer lists plugin hosts.
+
+**Kept.** `proto/third_party/sparkplug_b.proto`, which the Rust Sparkplug crate compiles. If out-of-process drivers are wanted again, the protocol comes back with a design, not from this history.
+
 ## D-171: New Tag, Add tags in bulk, Edit tag and Delete tag in the Configuration window (real-engine check of D-164)
 
 **Decision.** With an admin token and a writable config the window enables **New Tag** (on a device, a tag or a group; the name starts with the group of the selected tag), **Add tags in bulk…** (a line per tag, `name, address[, data type]`, comma, semicolon or tab; one POST with a list, so it is all or nothing), **Edit tag…** and **Delete** (button, menu, Del key, confirmation). They call the D-164 routes with the revision of the last read as `If-Match`: `POST /devices/{id}/tags` (an object, or a list for the bulk box), `PATCH` and `DELETE /devices/{id}/tags/{tag}`. The form has name (fixed when editing), address, data type (a list), scan rate, description, enabled and a scaling block (type, raw and scaled low and high, units, clamp, negate) that is sent only when ticked. Edit sends a merge patch of the changed keys; clearing the description, the scan rate or the scaling sends `null`, so they leave the file. Errors follow D-151: a 422 goes under the field it names, a 409 (a name the device has, a tag with an override) and a 412/428 show the engine's text or the stale message, with a refresh. The dialog closes on Escape even after a failed save (the handler is on the window, because the Save button loses focus while busy).
