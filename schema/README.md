@@ -1,11 +1,9 @@
 # Configuration JSON Schema
 
-Generated from the Pydantic models in `src/opencap/config/models.py` (the single source until
-cut-over, [ADR-0003](../docs/adr/0003-shared-config-schema.md)). **Do not edit by hand.** Regenerate with
-
-    python -m opencap.config.schema --out schema/
-
-`tests/unit/test_config_schema.py` fails if the committed files differ from the models.
+Committed, **frozen** schemas of the configuration files (ADR-0003). They were generated from the Python models; since
+D-157 they are edited by hand together with the Rust models in `engine/crates/opencap-core/src/config/models.rs`.
+`engine/crates/opencap-core/tests/schema_drift.rs` loads every valid conformance fixture with the Rust models, writes it
+out again and fails when the result has a key the schema does not list, or lacks a required one.
 
 | File | Model | Document |
 |---|---|---|
