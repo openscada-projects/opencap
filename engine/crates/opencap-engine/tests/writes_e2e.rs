@@ -182,6 +182,42 @@ fn writes_are_off_by_default_even_with_grants_in_the_project() {
     assert_eq!(n2.value(TANK, "Setpoint_pct"), json!(70.0));
 }
 
+/// A browser cannot set `Date`: it sends `X-Request-Date`. Same ±60 s rule, and both headers must agree.
+#[test]
+fn the_request_time_may_come_in_x_request_date() {
+    let n = node("xdate", true, true);
+    let body = json!({"device": TANK, "tag": "Setpoint_pct", "value": 60});
+    let fmt = |secs: i64| {
+        (chrono::Utc::now() + chrono::Duration::seconds(secs)).format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+    };
+    let ask = |key: &str, headers: Vec<(&str, String)>| {
+        let mut h = vec![("Idempotency-Key", key.to_string())];
+        h.extend(headers);
+        n.try_http("POST", "/api/v1/writes/request", Some("olga"), &h, Some(&body)).expect("http")
+    };
+    // only X-Request-Date: accepted
+    let (code, p) = ask("x1", vec![("X-Request-Date", fmt(0))]);
+    assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "{p}");
+    // neither: refused, and the text names both
+    let (code, r) = ask("x2", vec![]);
+    assert_eq!((code, r["reason"].clone()), (422, json!("write.bad_request")), "{r}");
+    assert!(r["detail"].as_str().unwrap().contains("X-Request-Date"), "{r}");
+    // stale and future times are refused whichever header carries them
+    for (key, header, secs) in [("x3", "X-Request-Date", -120), ("x4", "X-Request-Date", 120), ("x5", "Date", -120)] {
+        let (code, r) = ask(key, vec![(header, fmt(secs))]);
+        assert_eq!((code, r["reason"].clone()), (409, json!("write.replay")), "{header} {secs}: {r}");
+    }
+    // both present and different: refused; both present and equal: accepted
+    let (code, r) = ask("x6", vec![("Date", fmt(0)), ("X-Request-Date", fmt(-30))]);
+    assert_eq!((code, r["reason"].clone()), (422, json!("write.bad_request")), "{r}");
+    let same = fmt(0);
+    let (code, r) = ask("x7", vec![("Date", same.clone()), ("X-Request-Date", same)]);
+    assert_eq!(code, 200, "{r}");
+    // an unparsable value is refused
+    assert_eq!(ask("x8", vec![("X-Request-Date", "yesterday".to_string())]).0, 422);
+    assert_eq!(n.value(TANK, "Setpoint_pct"), json!(70.0), "nothing was written");
+}
+
 /// The quickstart project with (or without) grants, on a node whose writes switch is `writes_enabled`.
 fn node(name: &str, grants: bool, writes_enabled: bool) -> Node {
     Node::with_project(name, project(grants), writes_enabled)

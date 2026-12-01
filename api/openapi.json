@@ -11431,7 +11431,7 @@
         "tags": [
           "writes"
         ],
-        "summary": "Ask for a write (operator or admin, on a tag whose grant lists the role). `single`: the preview and a 60 s confirmation token (200). `two_person`: held as pending until another principal approves (202). `none`: written at once (200). Needs the headers `Idempotency-Key` and `Date` (within 60 s of the node).",
+        "summary": "Ask for a write (operator or admin, on a tag whose grant lists the role). `single`: the preview and a 60 s confirmation token (200). `two_person`: held as pending until another principal approves (202). `none`: written at once (200). Needs an `Idempotency-Key` header and the request time in `Date` or, for a browser (which cannot set `Date`), `X-Request-Date`, within 60 s of the node; if both are sent they must be the same time.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -11444,11 +11444,20 @@
           {
             "name": "Date",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             },
-            "description": "RFC 9110 date, for example `Tue, 01 Dec 2026 10:00:00 GMT`"
+            "description": "RFC 9110 date, for example `Tue, 01 Dec 2026 10:00:00 GMT`; or send X-Request-Date"
+          },
+          {
+            "name": "X-Request-Date",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the same date, for clients that cannot set Date (browsers)"
           }
         ],
         "requestBody": {

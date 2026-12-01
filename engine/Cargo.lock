@@ -1850,6 +1850,7 @@ dependencies = [
  "opencap-driver-opcua-client",
  "opencap-driver-s7",
  "opencap-driver-simulator",
+ "serde_json",
 ]
 
 [[package]]

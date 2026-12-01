@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
@@ -139,19 +139,41 @@ async fn request(
         return detail(StatusCode::UNPROCESSABLE_ENTITY, "`value` is required");
     };
     let header = |name: &str| headers.get(name).and_then(|h| h.to_str().ok()).map(str::trim).unwrap_or("");
-    let client_time = match DateTime::parse_from_rfc2822(header(header::DATE.as_str())) {
-        Ok(t) => t.with_timezone(&Utc),
-        Err(_) => {
-            return refusal(Refusal::new(
-                Code::BadRequest,
-                "the Date header is required (RFC 9110, for example `Date: Tue, 01 Dec 2026 10:00:00 GMT`)",
-            ))
-        }
+    let client_time = match client_time(&headers) {
+        Ok(t) => t,
+        Err(r) => return refusal(r),
     };
     let req = NewRequest { device, tag, value, idempotency_key: header("idempotency-key").to_string(), client_time };
     match svc.request(&who, req).await {
         Ok(v) => ok(v),
         Err(r) => refusal(r),
+    }
+}
+
+/// The request's own time, for the replay window: the `Date` header, or `X-Request-Date` when a client cannot set `Date`
+/// (a browser drops it: `Date` is a forbidden header name for `fetch`). Same format (RFC 9110). If both are present they
+/// must be the same instant; the node still refuses a time more than 60 s from its own.
+fn client_time(headers: &HeaderMap) -> Result<DateTime<Utc>, Refusal> {
+    let parse = |name: &str| -> Result<Option<DateTime<Utc>>, Refusal> {
+        let Some(v) = headers.get(name).and_then(|h| h.to_str().ok()).map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+        DateTime::parse_from_rfc2822(v).map(|t| Some(t.with_timezone(&Utc))).map_err(|_| {
+            Refusal::new(
+                Code::BadRequest,
+                format!("the {name} header is not an RFC 9110 date, for example `Tue, 01 Dec 2026 10:00:00 GMT`"),
+            )
+        })
+    };
+    match (parse("date")?, parse("x-request-date")?) {
+        (Some(a), Some(b)) if a != b => {
+            Err(Refusal::new(Code::BadRequest, "the Date and X-Request-Date headers are different times; send one of them"))
+        }
+        (Some(t), _) | (None, Some(t)) => Ok(t),
+        (None, None) => Err(Refusal::new(
+            Code::BadRequest,
+            "the Date header (or X-Request-Date, for a browser) is required (RFC 9110, for example `Date: Tue, 01 Dec 2026 10:00:00 GMT`)",
+        )),
     }
 }
 
@@ -285,5 +307,40 @@ async fn maintenance_close(
     match svc.close_window(&who, &device) {
         Ok(v) => Json(v).into_response(),
         Err(r) => refusal(r),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap());
+        }
+        m
+    }
+
+    #[test]
+    fn the_request_time_comes_from_date_or_x_request_date() {
+        let a = "Tue, 01 Dec 2026 10:00:00 GMT";
+        let want = DateTime::parse_from_rfc2822(a).unwrap().with_timezone(&Utc);
+        assert_eq!(client_time(&h(&[("date", a)])).unwrap(), want);
+        assert_eq!(client_time(&h(&[("x-request-date", a)])).unwrap(), want, "a browser cannot set Date");
+        assert_eq!(client_time(&h(&[("date", a), ("x-request-date", a)])).unwrap(), want);
+        // another spelling of the same instant agrees
+        assert!(client_time(&h(&[("date", a), ("x-request-date", "Tue, 01 Dec 2026 11:00:00 +0100")])).is_ok());
+        assert_eq!(
+            client_time(&h(&[("date", a), ("x-request-date", "Tue, 01 Dec 2026 10:00:01 GMT")])).unwrap_err().code,
+            Code::BadRequest
+        );
+        for none in [h(&[]), h(&[("date", "")]), h(&[("x-request-date", "  ")])] {
+            let e = client_time(&none).unwrap_err();
+            assert_eq!(e.code, Code::BadRequest);
+            assert!(e.message.contains("X-Request-Date"), "{}", e.message);
+        }
+        assert_eq!(client_time(&h(&[("x-request-date", "yesterday")])).unwrap_err().code, Code::BadRequest);
+        assert_eq!(client_time(&h(&[("date", a), ("x-request-date", "nonsense")])).unwrap_err().code, Code::BadRequest);
     }
 }
