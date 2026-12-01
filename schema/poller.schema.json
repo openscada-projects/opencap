@@ -54,6 +54,7 @@
           "default": "viewer",
           "enum": [
             "viewer",
+            "operator",
             "admin"
           ],
           "title": "Role",
