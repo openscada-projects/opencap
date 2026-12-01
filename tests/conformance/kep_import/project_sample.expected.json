@@ -1,0 +1,931 @@
+{
+ "project": "tests/fixtures/project_sample.json",
+ "note": "Output of the Python importer (src/opencap/config/kep_import.py, deleted in D-159) for the project, nulls and generated_at removed. The Rust importer must reproduce it.",
+ "devices": {
+  "version": 1,
+  "generated_from": "project_sample.json",
+  "channels": [
+   {
+    "name": "SITE MODBUS",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "SITE MODBUS/Device1",
+      "channel": "SITE MODBUS",
+      "name": "Device1",
+      "driver": "modbus_tcp",
+      "host": "192.0.2.10",
+      "port": 502,
+      "params": {
+       "unit_id": 1,
+       "zero_based": true,
+       "zero_based_bit": true,
+       "modicon_bit_order": false,
+       "byte_order_big": true,
+       "first_word_low": true,
+       "first_dword_low": true,
+       "max_coils": 32,
+       "max_discrete": 32,
+       "max_input": 32,
+       "max_holding": 32,
+       "max_gap": 4,
+       "nonnormal_float": "zero",
+       "close_on_timeout": true
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 1000,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "FLOW_1",
+        "address": "400045",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_CURRENT_Y",
+        "address": "400133",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_CURRENT_B",
+        "address": "400133",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "SEWAGE_LAST_DAY",
+        "address": "400201",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "SEWAGE_LAST_DAY_1",
+        "address": "400201",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_RFB",
+        "address": "000139",
+        "dtype": "bool",
+        "scan_ms": 10,
+        "enabled": true
+       },
+       {
+        "name": "LEVEL_1",
+        "address": "400063",
+        "dtype": "uint16",
+        "scan_ms": 100,
+        "scale": {
+         "type": "linear",
+         "raw_lo": 0.0,
+         "raw_hi": 4095.0,
+         "eng_lo": 0.0,
+         "eng_hi": 10.0,
+         "clamp_lo": true,
+         "clamp_hi": true,
+         "negate": false,
+         "units": "m"
+        },
+        "enabled": true
+       },
+       {
+        "name": "FLOW_SQRT",
+        "address": "400070",
+        "dtype": "uint16",
+        "scan_ms": 100,
+        "scale": {
+         "type": "sqrt",
+         "raw_lo": 0.0,
+         "raw_hi": 1000.0,
+         "eng_lo": 0.0,
+         "eng_hi": 50.0,
+         "clamp_lo": false,
+         "clamp_hi": false,
+         "negate": false
+        },
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_HOURS",
+        "address": "400080",
+        "dtype": "uint32",
+        "scan_ms": 10000,
+        "enabled": true,
+        "description": "run hours"
+       }
+      ],
+      "source": {
+       "kep_driver": "Modbus TCP/IP Ethernet",
+       "kep_model": 0,
+       "device_id_string": "<192.0.2.10>.1",
+       "kep_retry_attempts": 3,
+       "kep_scan_mode": 0
+      }
+     }
+    ]
+   },
+   {
+    "name": "SITE M800",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "SITE M800/8 PUMP",
+      "channel": "SITE M800",
+      "name": "8 PUMP",
+      "driver": "ab_logix",
+      "host": "192.0.2.20",
+      "port": 44818,
+      "params": {
+       "micro800": true,
+       "max_batch": 40
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 2000,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "FLOW_1",
+        "address": "FT_01",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "EU_MAX",
+        "address": "EU_MAX",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "LEVEL_1_MAX",
+        "address": "EU_MAX",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_RUN",
+        "address": "P1_RUN",
+        "dtype": "bool",
+        "scan_ms": 10,
+        "enabled": true
+       },
+       {
+        "name": "TOTAL_DEFAULT",
+        "address": "TOT_01",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "STATUS_TEXT",
+        "address": "STS_TXT",
+        "dtype": "string",
+        "scan_ms": 100,
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "Allen-Bradley Micro800 Ethernet",
+       "kep_model": 0,
+       "device_id_string": "192.0.2.20 ",
+       "kep_retry_attempts": 3,
+       "kep_scan_mode": 0
+      }
+     }
+    ]
+   },
+   {
+    "name": "SITE LOGIX",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "SITE LOGIX/STP",
+      "channel": "SITE LOGIX",
+      "name": "STP",
+      "driver": "ab_logix",
+      "host": "192.0.2.30",
+      "port": 44818,
+      "params": {
+       "micro800": false,
+       "path": "1,0",
+       "slot": 0,
+       "max_batch": 40,
+       "connection_size": 500
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 1000,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "INF_DAY_TOT",
+        "address": "INF_DAY_TOT.TOTAL",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "RUN_SECONDS",
+        "address": "RUN_SEC",
+        "dtype": "int32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "ENERGY",
+        "address": "KWH_TOTAL",
+        "dtype": "float64",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "TEMP_RAW",
+        "address": "TEMP_RAW",
+        "dtype": "int16",
+        "scan_ms": 100,
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "Allen-Bradley ControlLogix Ethernet",
+       "kep_model": 0,
+       "device_id_string": "<192.0.2.30>,1,0",
+       "kep_retry_attempts": 3,
+       "kep_scan_mode": 0
+      }
+     }
+    ]
+   },
+   {
+    "name": "SITE PCCC",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "SITE PCCC/7 PUMP",
+      "channel": "SITE PCCC",
+      "name": "7 PUMP",
+      "driver": "ab_pccc",
+      "host": "192.0.2.40",
+      "port": 44818,
+      "params": {
+       "max_elements": 100,
+       "max_gap": 4,
+       "request_size": 232
+      },
+      "scan_ms": 5000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 1000,
+      "retries": 3,
+      "demote_after": 5,
+      "demote_for_ms": 60000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "FLOW_1",
+        "address": "F34:3",
+        "dtype": "float32",
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_HOURS",
+        "address": "N54:17",
+        "dtype": "uint16",
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_RUN",
+        "address": "B3:17/14",
+        "dtype": "bool",
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_RFB",
+        "address": "B3:17/15",
+        "dtype": "bool",
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_CURRENT_R",
+        "address": "B3:17/15",
+        "dtype": "float32",
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "Allen-Bradley ControlLogix Ethernet",
+       "kep_model": 23,
+       "device_id_string": "<192.0.2.40>",
+       "kep_retry_attempts": 4,
+       "kep_scan_mode": 2
+      }
+     }
+    ]
+   },
+   {
+    "name": "SITE S7",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "SITE S7/PLC",
+      "channel": "SITE S7",
+      "name": "PLC",
+      "driver": "s7",
+      "host": "192.0.2.50",
+      "port": 102,
+      "params": {
+       "rack": 0,
+       "slot": 1,
+       "max_pdu": 960,
+       "link_type": 3,
+       "byte_order_big": true
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 2000,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "FLOW_1",
+        "address": "MD232",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "COUNT_0",
+        "address": "C0",
+        "dtype": "uint16",
+        "scan_ms": 100,
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "Siemens TCP/IP Ethernet",
+       "kep_model": 3,
+       "device_id_string": "192.0.2.50",
+       "kep_retry_attempts": 3,
+       "kep_scan_mode": 0
+      }
+     }
+    ]
+   },
+   {
+    "name": "S7 MULTI",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "S7 MULTI/OUT 1",
+      "channel": "S7 MULTI",
+      "name": "OUT 1",
+      "driver": "s7",
+      "host": "192.0.2.51",
+      "port": 102,
+      "params": {
+       "rack": 0,
+       "slot": 1,
+       "max_pdu": 960,
+       "link_type": 3,
+       "byte_order_big": true
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 2000,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "FLOW_1",
+        "address": "MD100",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "Siemens TCP/IP Ethernet",
+       "kep_model": 3,
+       "device_id_string": "192.0.2.51",
+       "kep_retry_attempts": 3,
+       "kep_scan_mode": 0
+      }
+     },
+     {
+      "id": "S7 MULTI/OUT-2",
+      "channel": "S7 MULTI",
+      "name": "OUT-2",
+      "driver": "s7",
+      "host": "192.0.2.52",
+      "port": 102,
+      "params": {
+       "rack": 0,
+       "slot": 1,
+       "max_pdu": 960,
+       "link_type": 3,
+       "byte_order_big": true
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 2000,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "FLOW_1",
+        "address": "MD100",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "Siemens TCP/IP Ethernet",
+       "kep_model": 4,
+       "device_id_string": "192.0.2.52",
+       "kep_retry_attempts": 3,
+       "kep_scan_mode": 0
+      }
+     }
+    ]
+   },
+   {
+    "name": "SITE MELSEC",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "SITE MELSEC/STP",
+      "channel": "SITE MELSEC",
+      "name": "STP",
+      "driver": "melsec_mc",
+      "host": "192.0.2.60",
+      "port": 5001,
+      "params": {
+       "plc_type": "Q",
+       "protocol": "tcp",
+       "first_word_low": true,
+       "frame": "3E"
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 250,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "FLOW_1",
+        "address": "D0000002",
+        "dtype": "uint16",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "PUMP_1_RUN",
+        "address": "B0000",
+        "dtype": "bool",
+        "scan_ms": 100,
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "Mitsubishi Ethernet",
+       "kep_model": 5,
+       "device_id_string": "192.0.2.60",
+       "kep_retry_attempts": 3,
+       "kep_scan_mode": 0
+      }
+     }
+    ]
+   },
+   {
+    "name": "Test OPC",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "Test OPC/E+H",
+      "channel": "Test OPC",
+      "name": "E+H",
+      "driver": "opcua_client",
+      "host": "192.0.2.70",
+      "port": 4841,
+      "params": {
+       "endpoint": "opc.tcp://192.0.2.70:4841/Server",
+       "security_policy": "None",
+       "message_mode": "None",
+       "username_env": "OPENCAP_OPCUA_TEST_OPC_USER",
+       "password_env": "OPENCAP_OPCUA_TEST_OPC_PASSWORD",
+       "publishing_interval_ms": 1000,
+       "sampling_interval_ms": 500
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 3000,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "LTI002.Pv",
+        "address": "ns=7;s=LTI002_PV",
+        "dtype": "float64",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "LTI002.Qv",
+        "address": "ns=7;s=LTI002_QV",
+        "dtype": "float64",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "Tags.Dev 1.Values.Angle",
+        "address": "ns=7;s=DEV1_ANGLE",
+        "dtype": "float64",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "Tags.Dev 1.Values.Battery",
+        "address": "ns=7;s=DEV1_BATT",
+        "dtype": "float64",
+        "scan_ms": 100,
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "OPC UA Client",
+       "kep_model": 0,
+       "kep_scan_mode": 0,
+       "kep_security_policy": 0,
+       "kep_message_mode": 1
+      }
+     }
+    ]
+   },
+   {
+    "name": "LC_DF1",
+    "enabled": true,
+    "devices": [
+     {
+      "id": "LC_DF1/Device1",
+      "channel": "LC_DF1",
+      "name": "Device1",
+      "driver": "ab_df1",
+      "host": "COM112",
+      "port": 0,
+      "params": {
+       "station": 1,
+       "src_station": 0,
+       "error_check": "crc",
+       "transport": "unmapped",
+       "com_port": "COM112",
+       "baudrate": 19200,
+       "bytesize": 8,
+       "parity": "N",
+       "stopbits": 1,
+       "max_elements": 100,
+       "max_gap": 4,
+       "request_size": 232
+      },
+      "scan_ms": 1000,
+      "min_scan_ms": 1000,
+      "timeout_ms": 10000,
+      "retries": 2,
+      "demote_after": 3,
+      "demote_for_ms": 30000,
+      "enabled": true,
+      "publish": {
+       "env": "prod",
+       "mode": "interval",
+       "interval_ms": 10000,
+       "heartbeat_ms": 300000,
+       "deadband": 0.0,
+       "format": "subdevice_json"
+      },
+      "tags": [
+       {
+        "name": "FLOW_1",
+        "address": "F19:0",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "FT1_FLOW",
+        "address": "F19:0",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       },
+       {
+        "name": "LEVEL_1",
+        "address": "F19:2",
+        "dtype": "float32",
+        "scan_ms": 100,
+        "enabled": true
+       }
+      ],
+      "source": {
+       "kep_driver": "Allen-Bradley DF1",
+       "kep_model": 0,
+       "device_id_string": "1",
+       "kep_retry_attempts": 3,
+       "kep_scan_mode": 0,
+       "kep_serial": {
+        "COM_ID": 112
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "excluded": [
+   {
+    "channel": "SITE CLX OTHER",
+    "device": "PLC",
+    "kep_driver": "Allen-Bradley ControlLogix Ethernet",
+    "tags": 2,
+    "reason": "unmapped ControlLogix model 5"
+   },
+   {
+    "channel": "SIMULATOR",
+    "device": "Device1",
+    "kep_driver": "Simulator",
+    "tags": 1,
+    "reason": "Simulator driver: no real device"
+   },
+   {
+    "channel": "SIMULATOR",
+    "device": "ph",
+    "kep_driver": "Simulator",
+    "tags": 2,
+    "reason": "Simulator driver: no real device"
+   },
+   {
+    "channel": "MQTT1",
+    "device": "Device1",
+    "kep_driver": "MQTT Client",
+    "tags": 1,
+    "reason": "MQTT Client driver: not a PLC"
+   },
+   {
+    "channel": "SITE DISABLED",
+    "device": "Device1",
+    "kep_driver": "Modbus TCP/IP Ethernet",
+    "tags": 2,
+    "reason": "data collection disabled in KEPServer"
+   }
+  ]
+ },
+ "summary_and_problems": {
+  "source": {
+   "file": "project_sample.json",
+   "channels": 14,
+   "devices": 15,
+   "tags": 46,
+   "by_kep_driver": {
+    "Allen-Bradley ControlLogix Ethernet": {
+     "channels": 3,
+     "devices": 3,
+     "tags": 12
+    },
+    "Allen-Bradley DF1": {
+     "channels": 1,
+     "devices": 1,
+     "tags": 3
+    },
+    "Allen-Bradley Micro800 Ethernet": {
+     "channels": 1,
+     "devices": 1,
+     "tags": 6
+    },
+    "MQTT Client": {
+     "channels": 1,
+     "devices": 1,
+     "tags": 1
+    },
+    "Mitsubishi Ethernet": {
+     "channels": 1,
+     "devices": 1,
+     "tags": 2
+    },
+    "Modbus TCP/IP Ethernet": {
+     "channels": 2,
+     "devices": 2,
+     "tags": 11
+    },
+    "OPC UA Client": {
+     "channels": 1,
+     "devices": 1,
+     "tags": 4
+    },
+    "Siemens TCP/IP Ethernet": {
+     "channels": 2,
+     "devices": 3,
+     "tags": 4
+    },
+    "Simulator": {
+     "channels": 1,
+     "devices": 2,
+     "tags": 3
+    },
+    "U-CON (user-configurable)": {
+     "channels": 1,
+     "devices": 0,
+     "tags": 0
+    }
+   }
+  },
+  "included": {
+   "channels": 9,
+   "devices": 10,
+   "tags": 37,
+   "by_driver": {
+    "ab_df1": {
+     "devices": 1,
+     "tags": 3
+    },
+    "ab_logix": {
+     "devices": 2,
+     "tags": 10
+    },
+    "ab_pccc": {
+     "devices": 1,
+     "tags": 5
+    },
+    "melsec_mc": {
+     "devices": 1,
+     "tags": 2
+    },
+    "modbus_tcp": {
+     "devices": 1,
+     "tags": 9
+    },
+    "opcua_client": {
+     "devices": 1,
+     "tags": 4
+    },
+    "s7": {
+     "devices": 3,
+     "tags": 4
+    }
+   },
+   "micro800": {
+    "devices": 1,
+    "tags": 6
+   }
+  },
+  "excluded": {
+   "devices": 5,
+   "tags": 8,
+   "by_reason": {
+    "MQTT Client driver: not a PLC": {
+     "devices": 1,
+     "tags": 1
+    },
+    "Simulator driver: no real device": {
+     "devices": 2,
+     "tags": 3
+    },
+    "data collection disabled in KEPServer": {
+     "devices": 1,
+     "tags": 2
+    },
+    "unmapped ControlLogix model 5": {
+     "devices": 1,
+     "tags": 2
+    }
+   },
+   "channels_without_devices": [
+    "Test API"
+   ]
+  },
+  "same_address": {
+   "groups": 5,
+   "pairs": 5,
+   "pairs_included": 5,
+   "alias_groups": 3,
+   "suspect_groups": 2,
+   "pair_counting": "n_tags - 1 per (device, address), as kep2poller.py"
+  },
+  "min_scan_ms": 1000,
+  "tags_below_min_scan": 31,
+  "problems": [
+   "SITE M800/8 PUMP: DEVICE_ID_STRING '192.0.2.20 ' has surrounding whitespace; using host '192.0.2.20'",
+   "SITE LOGIX/STP: tag 'TEMP_RAW': KEPServer Char imported as int16 (no 8-bit dtype); verify",
+   "SITE PCCC/7 PUMP: KEPServer scans every tag at 5000 ms; device scan_ms=5000, tag rates dropped",
+   "SITE PCCC/7 PUMP: duplicate tag name 'PUMP_1_HOURS' (address 'N54:18'); kept the first",
+   "SITE MELSEC/STP: Mitsubishi plc_type set to 'Q' (KEPServer model 5, CPU 1023); confirm before go-live",
+   "Test OPC/E+H: OPC UA credentials were not copied; set OPENCAP_OPCUA_TEST_OPC_USER and OPENCAP_OPCUA_TEST_OPC_PASSWORD in the environment",
+   "Test OPC/E+H: KEPServer sends this channel's password over security policy None; opencap refuses to until you pick a secure policy or set params.allow_insecure_password: true",
+   "Test OPC/E+H: kept although the channel looks like a test channel (needed to develop the opcua_client driver)",
+   "channel 'Test API' (U-CON (user-configurable)) has no devices; skipped",
+   "LC_DF1/Device1: no serial baud rate in the export; using 19200 8N1 (only used for a local serial port)",
+   "LC_DF1/Device1: DF1 error checking not found in the export; using CRC (SLC/MicroLogix default); confirm against the PLC channel setting",
+   "LC_DF1/Device1: DF1 on COM112 is not mapped to a transport yet; the device is skipped until overrides.yaml serial_ports maps COM112 (docs/driver_params.md)"
+  ]
+ },
+ "same_address_csv": "channel,device,address,tags,dtypes,n_tags,n_pairs,classification,reason,status\nSITE MODBUS,Device1,400133,PUMP_1_CURRENT_Y | PUMP_1_CURRENT_B,float32 | float32,2,1,suspect,PUMP_1_CURRENT_Y / PUMP_1_CURRENT_B: different signal (Y vs B),included\nSITE PCCC,7 PUMP,B3:17/15,PUMP_1_RFB | PUMP_1_CURRENT_R,bool | float32,2,1,suspect,PUMP_1_RFB / PUMP_1_CURRENT_R: dtype differs (bool vs float32),included\nLC_DF1,Device1,F19:0,FLOW_1 | FT1_FLOW,float32 | float32,2,1,alias,same signal (FLOW),included\nSITE M800,8 PUMP,EU_MAX,EU_MAX | LEVEL_1_MAX,float32 | float32,2,1,alias,same signal (MAX),included\nSITE MODBUS,Device1,400201,SEWAGE_LAST_DAY | SEWAGE_LAST_DAY_1,float32 | float32,2,1,alias,numbered copy,included\n"
+}
