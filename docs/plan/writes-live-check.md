@@ -25,3 +25,27 @@ as `engine/crates/opencap-engine/tests/writes_e2e.rs`. Simulators only: nothing 
 
 Not covered here (later steps): Modbus TCP and Logix on the wire through the counting proxy, the web UI, `opencap writes`
 on the command line, a failover. **Nothing is validated on a real PLC**: commissioning there is on site, by the owner.
+
+## Step 5: Modbus TCP on the wire
+
+Run on 2026-12-01 against a real `opencap-engine run` (`--features writes`) polling a Modbus slave **through a counting TCP
+proxy** (`cargo run -p opencap-testkit --example modbus_slave` starts both and prints the function codes it saw; a
+`modbus_tcp` device points at the proxy). The same checks run on every PR in
+`engine/crates/opencap-engine/tests/writes_modbus_e2e.rs` and `engine/drivers/modbus_tcp/tests/modbus_write.rs`.
+
+| Check | Seen |
+|---|---|
+| polling alone | only FC03 (and FC43 for the identity); `non-read []` |
+| `single` write of an int16 (`SP_INT`, interlock `STATUS == 1`), confirm | preview sends nothing; confirm: `FC06 ok`, slave holds 640, read-back `matches: true`, the poll shows 640; proxy saw one FC06 |
+| `two_person` write of a float32 | pending; the requester's own approval refused (`write.same_principal`); the admin approves: `FC16 ok`; the slave holds 12.25 as two registers, low word first |
+| a bit in a register (`400030.3`) with no `write_mask_register` | 422 `write.bit_in_word`, no frame |
+| a discrete input, 64-bit, string and array tags with a grant | refused by the driver before the socket |
+| value out of range | 422 `write.range`, no frame |
+| kill switch, then another request | 403 `write.killswitch`; at the end the proxy had seen exactly `[6, 16]` as non-read frames |
+| with each of node switch, kill switch, device switch, tag grant, role off alone (and in all 32 combinations) | no write frame at the proxy; only the all-on combination puts exactly one FC06 on the wire |
+| a slave that answers a write with an exception | 502 `write.device_rejected`, the slave keeps its value, one frame |
+| a slave that stores a write and never answers | one frame, no retry; the read-back shows the value, so the outcome is `written` ("unknown, confirmed by the read-back") |
+| a slave that neither stores nor answers | one frame, no retry; outcome `unknown`, not `failed` |
+| `opencap-engine audit-verify` | 11 lines, 11 chained |
+
+Not covered: a real PLC (nothing is validated on one; on-site commissioning is the owner's), Logix (step 6), the web UI.

@@ -10,6 +10,7 @@ members = [
     "crates/opencap-plctag-sys",      # vendored libplctag, read-only FFI (ADR-0018)
     "crates/opencap-ab-server",       # libplctag ab_server simulator, test tool only
     "crates/opencap-conformance",     # shared conformance-vector harness (#40, ADR-0014)
+    "crates/opencap-testkit",         # test tools: a Modbus slave and a counting TCP proxy (RFC 0002, dev-dependency only)
     "drivers/*",                      # one crate per driver (#67): see README "How to add a driver crate"
     "north/*",                        # one crate per north protocol (Sparkplug B: #51)
 ]

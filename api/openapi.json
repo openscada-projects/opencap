@@ -3705,6 +3705,34 @@
           "role": {
             "title": "Role",
             "type": "string"
+          },
+          "writes": {
+            "title": "Writes",
+            "description": "What the caller can do with PLC writes (RFC 0002): built (the build has the writes feature), enabled (the node's writes.enabled), kill_switch, interfaces, can_write (operator or admin, and writes built, enabled and not killed), can_maintain (admin). A tag still needs its own grant.",
+            "type": "object",
+            "properties": {
+              "built": {
+                "type": "boolean"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "kill_switch": {
+                "type": "boolean"
+              },
+              "interfaces": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "can_write": {
+                "type": "boolean"
+              },
+              "can_maintain": {
+                "type": "boolean"
+              }
+            }
           }
         },
         "required": [
