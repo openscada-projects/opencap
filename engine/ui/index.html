@@ -921,6 +921,26 @@
 </section>
 </template>
 
+<!-- ============================================================ script editor (D-200; step 1: a scratch editor, no streams yet) -->
+<template x-if="view('script')">
+<section x-data="scriptView" id="view-script">
+  <div class="toolbar">
+    <h1 x-text="t('script.title')"></h1>
+    <div class="inline-form">
+      <button type="button" id="script-format" :disabled="!ready" @click="format()" x-text="t('script.format')"></button>
+      <button type="button" id="script-reset" :disabled="!ready" @click="reset()" x-text="t('script.reset')"></button>
+    </div>
+  </div>
+  <p class="muted" x-rich="rich('script.intro')"></p>
+  <div id="script-host" class="script-host"></div>
+  <p class="muted small" id="script-status" x-text="status"></p>
+  <h2 class="small" x-text="problemsTitle()"></h2>
+  <ul class="script-problems" id="script-problems">
+    <template x-for="(p, i) in problems" :key="i"><li :class="p.severity === 'error' ? 'error' : 'warn'" x-text="problemText(p)"></li></template>
+  </ul>
+</section>
+</template>
+
 <!-- ============================================================ import -->
 <template x-if="view('import')">
 <section x-data="importView" id="view-import">

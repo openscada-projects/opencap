@@ -3025,3 +3025,21 @@ help, type diagnostics, completion, format and the diff editor were. Reversible:
 **Rules at load.** Project-only (`ProjectV2::validate`): slug ids, unique, `_` reserved for presets; select patterns (no empty level, `**` a whole level, known events); trigger floor 50 ms, deadband, batch needs a window or a count, `any_of` of 2 to 8 and not nested; shapes non-empty, script file only `scripts/<name>.js` with no `..`, `preset` refused; MQTT topic without `+`, `#`, `$` first, empty level; delivery ranges. With the node (`finalize_project`): the sink's connection exists and is an `mqtt` one (the message names the known connections), stream count within `max_streams`. One warning per enabled stream says this build does not run streams. Template and `jq` **syntax** is not checked yet (the shapers come with their engines in the next PRs); the file stays valid either way.
 
 **Not done.** The select matcher, trigger logic, template shaper, outbox, MQTT sink, REST CRUD and metrics (next P1 PRs); HTTP, file and other connection and sink types (P2); `derived` (its own spec, #55); the `scripts/` directory in the revision and export (P3).
+## D-212: the script editor, step 1: Monaco vendored, its own document and CSP, typed by schema/opencap-script.d.ts (follows D-200)
+
+**Decision.** `engine/ui/editor.html` (+ `editor.js`, `editor.css`) is the editor document, served with its own CSP
+(`style-src 'self' 'unsafe-inline'`, `worker-src 'self'`, `frame-ancestors 'self'`, `X-Frame-Options: SAMEORIGIN`); every
+other file keeps the strict policy and `DENY`. The pages that edit scripts embed it in a same-origin iframe (made by script,
+because the CSP build of Alpine does not evaluate expressions on an `<iframe>` element) and talk to it over `postMessage` with
+an origin and source check on both sides. Monaco 0.58.0 (editor core and the JavaScript/TypeScript service only) is built by
+`engine/ui-vendor/monaco/build.sh` and committed gzipped under `engine/ui/vendor/monaco-0.58.0/`; the engine serves each file
+under its name without `.gz` with `Content-Encoding: gzip`, and `Cache-Control: immutable` (the version is in the path). The
+typing is `schema/opencap-script.d.ts` itself, compiled into the binary (`include_bytes!`, served at `editor/opencap-script.d.ts`)
+and registered as the module `opencap-script`; a script types its entry point with
+`/** @type {typeof import("opencap-script").default} */ export default function shape(frame, ctx) {...}`. The TypeScript lib is
+`es2020` only, so `fetch`, `setTimeout`, `document` are errors, as they are in the engine. Workers are same-origin files
+(`getWorker`), so no `blob:` source is allowed. Step 1 has highlighting, diagnostics, format on Ctrl+S and a scratch page
+`#/script` (not in the navigation, nothing stored); streams, the engine's compile check and its preview come with the stream model.
+**Cost:** the five gzipped files add 2.85 MB of embedded data to the binary (`include_bytes!` stores them as they are; computed from the file sizes, not from a release build), plus 0.07 MB of licence text; the first load of the editor document pulls
+2.85 MB over the wire once, then caches (`immutable`). Monaco's own interface text (menus, quick pick) is English only. Licences: `NOTICE`.
+
