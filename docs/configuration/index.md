@@ -39,7 +39,7 @@ Every key is optional; a missing file means all defaults. `example-config/poller
 | `api.bind` / `port` | `127.0.0.1` / `8080` | admin API; bind to localhost or a VPN address only |
 | `api.token_env` | `OPENCAP_API_TOKEN` | **name** of the env var holding the bearer token |
 | `api.tokens` | `[]` | named tokens `{name, role: viewer\|admin, token_env}` ([tokens and roles](../web-ui.md#tokens-and-roles)) |
-| `api.audit_log` | `data/audit.jsonl` | audit log of config changes (JSON lines) |
+| `api.audit_log` | `data/audit.jsonl` | audit log of config changes (JSON lines, hash-chained: each line has `seq` and `prev`; it rotates to `<file>.<UTC time>` at 16 MiB and rotated files are kept; `opencap-engine audit-verify` checks the chain) |
 | `api.cors_origins` | `[]` | other web origins allowed to call the API (desktop app) |
 | `payload.float_decimals` | `4` | floats rounded to this many decimal places |
 | `payload.bad_tags_field` | `true` | add `BadTags` for tags without good quality |

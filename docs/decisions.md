@@ -2699,6 +2699,16 @@ Status: accepted.
 
 **Also.** A `dv` method of the tree view (diagnostic values) was shadowed by the first name of this dialog's state; the state is `devDlg`.
 
+## D-166: the audit log is hash-chained and rotates without loss (RFC 0002 §11, step 1 of the writes build order)
+
+**Decision.** Every audit line carries `seq` (1, 2, ...) and `prev`, the SHA-256 (hex) of the previous line's bytes without the newline; the first line has the all-zero `prev`. A log that started before this change continues the chain: the first chained line's `prev` is the hash of the last old line, and old lines stay valid. `opencap-engine audit-verify [--config DIR | --file PATH]` and `AuditLog::verify` walk every file from the oldest line and report the first break (a changed, removed or inserted line, a `seq` gap, an unchained line after chained ones); exit code 0 or 1. `AuditLog::head` gives `(seq, hash)` of the last line to keep elsewhere, because the chain cannot show that the **last** line was removed or edited.
+
+Rotation at 16 MiB renames the file to `<name>.<UTC time>` (never over an existing file; a suffix is added on a clash) instead of over `<name>.1`, which dropped the older data. A rotated file is deleted only by `AuditLog::prune`, and only when its newest line is older than `retention_days` (default 365, `AuditLog::with_limits`); the current file and a file whose time cannot be read are never deleted. Reads (`GET /api/v1/audit`, `project/revisions`) cover the current file, the rotated ones and a pre-chain `<name>.1`, newest first. The extra `seq` and `prev` fields appear in the API's audit entries; nothing else in the answers changes.
+
+**Not done.** Compressing the rotated files (RFC 0002 §11) needs a compression crate and its licence review; at 16 MiB a file, a year of config audit is small, and the write audit is not built. The `writes.audit_retention_days` key (minimum 365) and calling `prune` at start-up come with the `writes` config in step 3. Syslog forwarding.
+
+**Rejected.** A separate file for the write audit (two logs to rotate, verify and retain; D-118 chose one).
+
 ## D-168: the OPC UA client/server tests reserve their port; a server that cannot bind ends the plugin (Windows CI flake)
 
 **Symptom.** `users_come_from_environment_variables_and_a_wrong_password_is_refused` failed on Windows with `ConnectionRefused` (10061) on the good connect, after a "bad password" connect that had passed.
