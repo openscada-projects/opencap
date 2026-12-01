@@ -587,6 +587,10 @@ impl EngineView for Poller {
         out
     }
 
+    fn drivers(&self) -> Vec<Value> {
+        opencap_drivers::catalogue_entries()
+    }
+
     fn check_device_tags(&self, device: &Value) -> Vec<(String, String)> {
         let Ok(device) = opencap_core::config::loader::from_json::<opencap_core::config::Device>(device.clone()) else {
             return Vec::new(); // the model check of the write reports what is wrong with the document
