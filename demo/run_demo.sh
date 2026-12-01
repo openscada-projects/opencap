@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # One-command opencap demo: two simulated devices -> the real poller -> a local MQTT broker.
 #
-#   demo/run_demo.sh            # needs: opencap installed (pip install -e '.[north]') and mosquitto
+#   demo/run_demo.sh            # needs: opencap-engine on PATH (a release archive, or cargo build) and mosquitto
 #
-# Starts a throwaway Mosquitto on 127.0.0.1:1883 if nothing listens there, runs `opencap run` on
+# Starts a throwaway Mosquitto on 127.0.0.1:1883 if nothing listens there, runs `opencap-engine run` on
 # demo/config (no PLC needed: the `simulator` driver computes values), and prints what to watch.
 # Ctrl+C stops everything it started. Read-only by design: nothing here writes to any device.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-command -v opencap >/dev/null || { echo "opencap not on PATH: pip install -e '.[north]' from the repo root first" >&2; exit 1; }
+command -v opencap-engine >/dev/null || { echo "opencap-engine not on PATH: unpack a release archive, or run 'cargo build --release --manifest-path engine/Cargo.toml -p opencap-engine' and add engine/target/release to PATH" >&2; exit 1; }
 started=()
 cleanup() { for pid in "${started[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null || true; done; }
 trap cleanup EXIT INT TERM
@@ -35,4 +35,4 @@ Try it: stop the broker for a minute (pkill mosquitto), watch saf_queue climb in
 and see the whole backlog arrive in order. Ctrl+C here to stop.
 
 MSG
-opencap run --config config
+opencap-engine run --config config

@@ -4,11 +4,11 @@ Two simulated devices (a water tank and a pump, 12 tags, no PLC needed) polled b
 opencap poller and published to an MQTT broker, with the admin API and web UI running.
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[north]'
-PATH="$PWD/.venv/bin:$PATH" demo/run_demo.sh        # also needs mosquitto: apt install mosquitto
+# opencap-engine from a release archive, or: cargo build --release --manifest-path engine/Cargo.toml -p opencap-engine
+PATH="$PWD/engine/target/release:$PATH" demo/run_demo.sh        # also needs mosquitto: apt install mosquitto
 ```
 
-The script starts a throwaway broker on `127.0.0.1:1883` if none is running, then `opencap run`.
+The script starts a throwaway broker on `127.0.0.1:1883` if none is running, then `opencap-engine run`.
 Each device publishes one SubDevice JSON every 2 s to `opencap/water_plant/<device>/data`:
 
 ```json
@@ -26,8 +26,8 @@ Each device publishes one SubDevice JSON every 2 s to `opencap/water_plant/<devi
 | Health | `curl -s localhost:8080/health` (status, MQTT link, queue depth, device states) |
 | Devices (needs the token) | `curl -s -H "Authorization: Bearer demo-token" localhost:8080/api/v1/devices` |
 | Web UI | `http://127.0.0.1:8080/ui/` (paste the token `demo-token`) |
-| Config check, no network | `opencap check --config demo/config` |
-| One read, no MQTT | `opencap read "Water Plant/Tank1" --config demo/config` |
+| Config check, no network | `opencap-engine check --config demo/config` |
+| One read, no MQTT | `opencap-engine read "Water Plant/Tank1" --config demo/config` |
 
 Without the token the API answers `401`; `/health` and `/metrics` stay open by design.
 
