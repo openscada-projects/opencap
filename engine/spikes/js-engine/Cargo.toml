@@ -1,0 +1,23 @@
+# Throw-away spike for RFC 0006 section 16: which JavaScript engine for output-stream scripts and derived tags.
+# A workspace of its own: not built by CI, not part of the engine workspace, no licence gate to pass for it.
+# Run: cargo run --release --features boa -- all     (or --features quickjs)
+[workspace]
+
+[package]
+name = "opencap-js-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+boa = ["dep:boa_engine"]
+quickjs = ["dep:rquickjs"]
+
+[dependencies]
+boa_engine = { version = "0.22", optional = true }
+rquickjs = { version = "0.15", optional = true }
+serde_json = "1"
+
+[profile.release]
+debug = false
