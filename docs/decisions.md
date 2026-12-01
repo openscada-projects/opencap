@@ -3099,3 +3099,12 @@ show it twice. An error whose text says the shape is "not available in this buil
 notice. An engine without the route (404 or 405) turns the preview off for the page with one line saying so. Not built: a
 supplied frame (the request has room for one).
 
+## D-217: the stream preview: a dry run that uses the real select, frame and shape code (RFC 0006 §11, P1)
+
+**Decision.** `opencap-streams::preview` and `POST /api/v1/streams/_preview` (admin, a POST like every write route; `_preview` cannot clash with a stream id because ids never start with `_`). Body `{"stream": StreamSpec, "frame"?: Frame}`; the answer is always 200 JSON for a readable body: `ok`, `select` (matched count and paths), `frame` and `frame_source` (`live` from the engine's current values, `synthetic` with null values and bad quality when the node does not poll the tags, or `supplied`), `messages` (topic, content type, bytes, payload text), `skipped`, `warnings` and `errors` located by stage (`spec`, `sink`, `select`, `frame`, `shape`) with `line` and `col` for template errors. A faulty draft is a 200 with `ok: false`, not an HTTP error, so the editor shows every problem inline. Nothing is stored, sent or audited; the files on disk are used (what the node runs after a reload), the values are read from the running engine through `EngineView::device_values`.
+
+**Why a 200.** A preview of a stream under edit is expected to be wrong most of the time; each stage still reports what it could (a template error does not hide the selection or the frame). Only a body that is not JSON or has no `stream` object is a 422.
+
+**Limits of this step.** `jq` and script shapers answer "not available in this build yet" (they arrive with their engines), the event trigger previews a synthetic `device_status_changed` event, system tags have null values in a live preview (their values are not in `device_values`), a frame is cut at 200 samples and a payload at 64 KiB in the answer. `api/openapi.json` goes to 1.8.0 (additions only).
+
+**Not done.** Test-publish (RFC 0006 §11: sends to a real broker, admin, audited, off by a node switch: with the MQTT sink), per-stream pause and metrics.
