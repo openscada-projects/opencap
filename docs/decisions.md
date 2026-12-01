@@ -3087,6 +3087,19 @@ kept, enable, stale 412, delete, the `used_by` of connections, viewer read-only,
 
 **Not done.** The compile check at project load (the loader lives in `opencap-core`, which cannot depend on this crate; the engine task and the preview/validate API call `TemplateShaper::new` and report), the `jq` and script shapers, the preset byte-identical goldens, the engine task, outbox and MQTT sink.
 
+## D-221: the live preview on the stream form (RFC 0006 P1, UI step 3)
+
+**Decision.** The form calls `POST /api/v1/streams/_preview` (admin) with `{stream: <the form as a StreamSpec>}` about 0.7 s after
+the last change (one call at a time, a late answer is dropped) and shows the always-200 answer: matched tags and paths, the
+frame with `frame_source` (live, synthetic, supplied), the messages (topic, content type, bytes, payload, `utf8` or `lossy`, cut-short
+flag), whether the shape gave nothing to send (`skipped`, a boolean), warnings and errors by stage (spec, sink, select, frame, shape). No call is made while the form fails its
+own checks (the page says to complete it). An error of stage `shape` with `line` and `col` is sent to the editor document as
+`markers` and drawn as squiggles under its own owner, which the editor leaves out of its problems list so the page does not
+show it twice. An error whose text says the shape is "not available in this build" (jq and script until their engines land) is a
+notice. An engine without the route (404 or 405) turns the preview off for the page with one line saying so. A textarea takes a frame of
+your own (a JSON object with a `samples` array) and sends it as `frame`; empty means the live values. Tested against the real route
+(live, a faulty template with its line and column, no match, a supplied frame, a malformed frame, the jq and script notices).
+
 ## D-217: the stream preview: a dry run that uses the real select, frame and shape code (RFC 0006 §11, P1)
 
 **Decision.** `opencap-streams::preview` and `POST /api/v1/streams/_preview` (admin, a POST like every write route; `_preview` cannot clash with a stream id because ids never start with `_`). Body `{"stream": StreamSpec, "frame"?: Frame}`; the answer is always 200 JSON for a readable body: `ok`, `select` (matched count and paths), `frame` and `frame_source` (`live` from the engine's current values, `synthetic` with null values and bad quality when the node does not poll the tags, or `supplied`), `messages` (topic, content type, bytes, payload text), `skipped`, `warnings` and `errors` located by stage (`spec`, `sink`, `select`, `frame`, `shape`) with `line` and `col` for template errors. A faulty draft is a 200 with `ok: false`, not an HTTP error, so the editor shows every problem inline. Nothing is stored, sent or audited; the files on disk are used (what the node runs after a reload), the values are read from the running engine through `EngineView::device_values`.

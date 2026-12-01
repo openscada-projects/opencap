@@ -371,3 +371,8 @@ table.grid code { background: none; padding: 0; }
 
 #stream-script-host .script-frame { height: 380px; min-height: 380px; width: 100%; }
 .ws-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); }
+
+.preview-paths { margin: 0; padding-left: 1.2rem; max-height: 9rem; overflow: auto; }
+.preview-box { margin: 0 0 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; max-height: 14rem; overflow: auto; white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; }
+.preview-msg { border-left: 3px solid var(--line); padding-left: 8px; }
+
