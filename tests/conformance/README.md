@@ -5,6 +5,13 @@ Language-neutral test vectors for the pure functions both engines must agree on
 from the Python reference, checked by a Python test, and consumed by the Rust engine's tests.
 A vector is one input and the exact output the Python reference produces for it.
 
+> **Status: frozen data.** The Python reference (`vectors.py`, `reference.py`), the generators (`scripts/gen_conformance*.py`)
+> and the Python checks were removed with the Python engine (D-159). The vectors are now ordinary committed files, edited by
+> hand, and the Rust tests read them. Where this page says "generated", "Python reference" or names a script, read it as how
+> the files were produced; they are the definition now. The directories without a Rust reader are listed in
+> `docs/plan/python-removal.md`.
+
+
 ```
 tests/conformance/
   README.md            this file: layout, format, regeneration, how an engine consumes them

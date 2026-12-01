@@ -49,6 +49,7 @@ removes a key).
 | `GET /api/v1/devices/{id}/status`, `/values`, `/plan`, `/identity`, `/tags` · `POST …/read-once` | the running device; `/values?include_system=true` adds the system tags |
 | `GET /api/v1/system/tags` | all [system tags](../system-tags.md) |
 | `GET /api/v1/map`, `/overrides` | `devices_map.yaml` and `overrides.yaml` (read-only for now) |
+| `PUT /api/v1/map/defaults` · `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}` · `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}` and `/overrides/channels/{channel}` | change the map and overrides (admin, `If-Match`, audited). The YAML is rewritten without its comments; the answer says `comments_lost` and the audit line records it |
 | `GET /api/v1/project[?download=true]`, `/project/status`, `/project/pending`, `/project/revisions` | the whole config; summary and warnings; pending-reload status; revisions |
 | `GET /api/v1/audit` | the audit log (who, when, what) |
 | `POST /api/v1/reload` | apply the config; only changed channels restart |

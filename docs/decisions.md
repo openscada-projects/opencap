@@ -2761,6 +2761,29 @@ Rotation at 16 MiB renames the file to `<name>.<UTC time>` (never over an existi
 
 **Not done.** The map and override writes (`PUT/PATCH/DELETE /map/...`, `/overrides/...`), which need the YAML edit with comments kept; `?apply=true`; `pending_reload` in the answer.
 
+## D-165: map and override writes, and the YAML rewrite (G7, #140, fifth slice)
+
+**Decision.** `PUT /api/v1/map/defaults`, `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}`, `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}` and `PUT`, `DELETE /api/v1/overrides/channels/{c}` work through the writer of D-119 (admin, `If-Match`, `.bak`, audit actions `map.defaults`, `map.put`, `map.update`, `map.delete`, `override.put`, `override.update`, `override.delete`, `override.channel`, `override.channel_delete`). A map entry or override must name a device that is in `devices.json` (404 otherwise); `PATCH` is an RFC 7386 merge patch and needs an existing entry (404); a channel override takes only `enabled`, a boolean. The result is checked as a model (`DeviceMap`, `Overrides`) and by loading the whole directory with it.
+
+The files are written by serialising the document (`serde_yaml_ng`), so **comments and layout are not kept**. When the old text had a comment, the answer carries `comments_lost: ["<file>"]` and a warning, the audit line has `detail.comments_lost`, and the old text stays in `<file>.bak`. A change that leaves the document equal writes nothing.
+
+**Not done.** A comment-preserving edit (the Python engine's `yamledit`); the renames that move entries in these files (a channel, device or tag rename), still 409; deleting a channel, device or tag that these files name, still 409.
+
+**Rejected.** Hand-editing the YAML text to keep comments (a second YAML writer to maintain, for a file the API's own writes now own).
+
+
+## D-159: the Python engine, drivers and Python-only tests are deleted (python-removal step 3a)
+
+**Context.** The owner decided to delete the Python engine and drivers ("i allow", relayed by the lead, 2026-11-30); CI no longer needs the package (D-156) and the contract files are frozen with Rust drift tests (D-157).
+
+**Decision.** Deleted: `src/opencap/` (engine, API, drivers, north, plugin host stubs), `pyproject.toml`, `licenses/` (the Python licence allow-list), `bench/` (Python load generator), `tests/helpers`, `tests/integration`, `tests/unit`, `tests/conftest.py`, the pytest harness and asyncua client of `tests/scada`, the Python reference, loader and generators of `tests/conformance` (`vectors.py`, `reference.py`, `compare.py`, `test_system_tag_vectors.py`, `scripts/gen_conformance*.py`, `scripts/conformance_system_tags/`), `scripts/gen_openapi.py`, `scripts/check_licenses.py`, `plan/build_checklist.py` (the checklist is edited by hand), the Python spike prototypes under `spikes/`, and the Python service files `deploy/opencap.service`, `deploy/windows/service_smoke.py` (WinSW), `engine_service_smoke.py` and `opencap-service.xml`.
+
+Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust tests), `tests/fixtures/` (the KEPServerEX sample project and tag CSV, for the Rust importer), the Milo and open62541 client sources in `tests/scada/`, `tests/ui/browser_smoke.js`, `scripts/mkdocs_hooks.py` and `docs/requirements.txt` (the docs toolchain, build time only), `proto/third_party/sparkplug_b.proto` (used by the Rust Sparkplug crate), and `proto/opencap/plugin` with the `opencap-plugin` crate until step 3b removes them.
+
+`CONTRIBUTING.md` is rewritten for the Rust engine (setup, CI table, how to add a driver against the `Driver` trait); the pull-request template and `plan/README.md` lose their Python steps; READMEs of `tests/conformance` and `tests/scada` say their Python parts are gone.
+
+**Not done here.** Step 3b removes the `opencap-plugin` crate, `proto/opencap/plugin` and the `plugins`/`plugin` config; the remaining Python mentions in the dev docs (`docs/adr`, `docs/architecture`, `docs/decisions.md` history, `ROADMAP.md`) are history and are not rewritten.
+
 ## D-171: New Tag, Add tags in bulk, Edit tag and Delete tag in the Configuration window (real-engine check of D-164)
 
 **Decision.** With an admin token and a writable config the window enables **New Tag** (on a device, a tag or a group; the name starts with the group of the selected tag), **Add tags in bulk…** (a line per tag, `name, address[, data type]`, comma, semicolon or tab; one POST with a list, so it is all or nothing), **Edit tag…** and **Delete** (button, menu, Del key, confirmation). They call the D-164 routes with the revision of the last read as `If-Match`: `POST /devices/{id}/tags` (an object, or a list for the bulk box), `PATCH` and `DELETE /devices/{id}/tags/{tag}`. The form has name (fixed when editing), address, data type (a list), scan rate, description, enabled and a scaling block (type, raw and scaled low and high, units, clamp, negate) that is sent only when ticked. Edit sends a merge patch of the changed keys; clearing the description, the scan rate or the scaling sends `null`, so they leave the file. Errors follow D-151: a 422 goes under the field it names, a 409 (a name the device has, a tag with an override) and a 412/428 show the engine's text or the stale message, with a refresh. The dialog closes on Escape even after a failed save (the handler is on the window, because the Save button loses focus while busy).
