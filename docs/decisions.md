@@ -2754,3 +2754,9 @@ Rotation at 16 MiB renames the file to `<name>.<UTC time>` (never over an existi
 - The three routes the Rust engine serves and the contract lacked (`GET /api/v1/events`, `GET /api/v1/system/tags`, `POST /api/v1/devices/test`) are added to `api/openapi.json` (version 1.6.0, additive); their response bodies are described loosely.
 
 **Not done.** The contract still documents the routes in `NOT_YET` (drivers, project import and schema, tag by name, the live WebSocket, `map/defaults`); they are the v0.1 blockers listed in `docs/plan/python-removal.md`. The Python drift tests (`test_openapi_contract`, `test_config_schema`) are no longer run by CI and are deleted in step 3; `test_openapi_contract` would fail locally now that the file has the three new routes.
+
+## D-164: tag writes (G7, #140, fourth slice)
+
+**Decision.** `POST /api/v1/devices/{id}/tags` (201; an object or a list), `PUT`, `PATCH` and `DELETE /api/v1/devices/{id}/tags/{tag}` work through the same `ConfigWriter` run (D-119, D-160): admin, `If-Match`, validation by loading the result, `.bak`, audit lines `tag.create`, `tag.update`, `tag.delete` (target `<device>#<tag>`, or `<device> (N tags)` for a list). `name` and `address` must not be empty; duplicate names in one request are 422, a name the device already has is 409. `PUT` keeps the name unless the body gives another, `PATCH` is a merge patch whose `null` removes a key. A rename of a tag that has an override in `overrides.yaml`, and deleting such a tag, answer 409 because the override would have to move or go with it (the YAML edit is not written yet); a change that keeps the name is allowed.
+
+**Not done.** The map and override writes (`PUT/PATCH/DELETE /map/...`, `/overrides/...`), which need the YAML edit with comments kept; `?apply=true`; `pending_reload` in the answer.
