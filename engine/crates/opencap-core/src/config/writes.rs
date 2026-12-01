@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value as Json};
 
 use super::audit::{Actor, AuditLog, Change};
 use super::loader::{from_json, is_v2, load_v1, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE, POLLER_FILE};
-use super::models::DevicesFile;
+use super::models::{DeviceMap, DeviceMapEntry, DeviceOverride, DevicesFile, Overrides};
 use super::writer::{check_if_match, write_files, WriteError};
 use super::{config_revision, reader::without_nulls};
 
@@ -54,6 +54,8 @@ pub struct Outcome {
     pub changes: Vec<Json>,
     pub warnings: Vec<String>,
     pub data: Json,
+    /// YAML files whose comments could not be kept (the old text is in `<name>.bak`).
+    pub comments_lost: Vec<String>,
 }
 
 impl Outcome {
@@ -62,6 +64,9 @@ impl Outcome {
             "files": self.files, "changes": self.changes, "truncated": 0, "warnings": self.warnings});
         if !self.data.is_null() {
             o["data"] = self.data.clone();
+        }
+        if !self.comments_lost.is_empty() {
+            o["comments_lost"] = json!(self.comments_lost);
         }
         o
     }
@@ -97,6 +102,23 @@ pub fn devices_json_text(doc: &Json) -> String {
     text
 }
 
+/// Does this YAML text have a comment (a `#` that starts a line or follows a space, outside quotes)?
+fn yaml_has_comments(text: &str) -> bool {
+    text.lines().any(|line| {
+        let (mut quote, mut prev) = (None::<char>, ' ');
+        for c in line.chars() {
+            match (quote, c) {
+                (None, '\'' | '"') => quote = Some(c),
+                (Some(q), c) if c == q => quote = None,
+                (None, '#') if prev == ' ' || prev == '\t' => return true,
+                _ => {}
+            }
+            prev = c;
+        }
+        false
+    })
+}
+
 impl ConfigWriter {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into(), lock: Mutex::new(()) }
@@ -128,6 +150,12 @@ impl ConfigWriter {
     fn validate(&self, doc: Json) -> Result<(Json, Vec<String>), WriteFailure> {
         let model: DevicesFile = from_json(doc).map_err(|e| WriteFailure::invalid(e, &[DEVICES_FILE]))?;
         let dumped = without_nulls(serde_json::to_value(&model).map_err(|e| WriteFailure::new(500, e.to_string()))?);
+        let warnings = self.probe(&[(DEVICES_FILE, &devices_json_text(&dumped))])?;
+        Ok((dumped, warnings))
+    }
+
+    /// Load the directory as the engine would, with `texts` in place of those files; returns the load's warnings.
+    fn probe(&self, texts: &[(&str, &str)]) -> Result<Vec<String>, WriteFailure> {
         let probe = std::env::temp_dir().join(format!(
             "opencap-probe-{}-{}",
             std::process::id(),
@@ -135,19 +163,19 @@ impl ConfigWriter {
         ));
         let result = (|| {
             fs::create_dir_all(&probe).map_err(|e| WriteFailure::new(500, e.to_string()))?;
-            for name in [POLLER_FILE, MAP_FILE, OVERRIDES_FILE] {
+            for name in [POLLER_FILE, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE] {
                 let from = self.dir.join(name);
-                if from.exists() {
+                if from.exists() && !texts.iter().any(|(n, _)| *n == name) {
                     fs::copy(&from, probe.join(name)).map_err(|e| WriteFailure::new(500, e.to_string()))?;
                 }
             }
-            fs::write(probe.join(DEVICES_FILE), devices_json_text(&dumped))
-                .map_err(|e| WriteFailure::new(500, e.to_string()))?;
+            for (name, text) in texts {
+                fs::write(probe.join(name), text).map_err(|e| WriteFailure::new(500, e.to_string()))?;
+            }
             load_v1(&probe).map_err(|e| WriteFailure::invalid(e.to_string(), &[]))
         })();
         let _ = fs::remove_dir_all(&probe);
-        let loaded = result?;
-        Ok((dumped, loaded.warnings))
+        Ok(result?.warnings)
     }
 
     fn run(
@@ -177,6 +205,7 @@ impl ConfigWriter {
                 changes: Vec::new(),
                 warnings,
                 data,
+                comments_lost: Vec::new(),
             });
         }
         write_files(&self.dir, &[(DEVICES_FILE, &new_text)])?;
@@ -200,7 +229,285 @@ impl ConfigWriter {
                 format!("the audit log cannot be written, so the change was not made: {e}"),
             ));
         }
-        Ok(Outcome { action: action.into(), target: target.into(), revision, files, changes, warnings, data })
+        Ok(Outcome {
+            action: action.into(),
+            target: target.into(),
+            revision,
+            files,
+            changes,
+            warnings,
+            data,
+            comments_lost: Vec::new(),
+        })
+    }
+
+    /// One change to `devices_map.yaml` or `overrides.yaml`. `apply` sees the devices document (to check
+    /// that a device exists) and the YAML document as a JSON object. The file is written with
+    /// `serde_yaml_ng`: comments and layout are not kept, so when the old text had comments the answer and
+    /// the audit line carry `comments_lost`, and the old text stays in `<file>.bak`.
+    #[allow(clippy::too_many_arguments)] // the audit pair, the file, the target, the precondition and the change
+    fn run_yaml(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        file: &'static str,
+        action: &str,
+        target: &str,
+        if_match: Option<&str>,
+        apply: impl FnOnce(&mut Json, &mut Map<String, Json>) -> Result<(Json, Json, Json), WriteFailure>,
+    ) -> Result<Outcome, WriteFailure> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let current = config_revision(&self.dir);
+        check_if_match(if_match, &current)?;
+        let mut devices = self.read_devices()?;
+        let path = self.dir.join(file);
+        let old_doc = super::loader::read_yaml(&path)
+            .map_err(|e| WriteFailure::new(409, format!("{file} is invalid; fix it by hand first: {e}")))?;
+        let old_text = fs::read_to_string(&path).ok();
+        let mut doc = old_doc.clone();
+        let (before, after, data) = apply(&mut devices, &mut doc)?;
+        let value = Json::Object(doc.clone());
+        let model_check = if file == MAP_FILE {
+            from_json::<DeviceMap>(value.clone()).map(|_| ())
+        } else {
+            from_json::<Overrides>(value.clone()).and_then(|o| o.validate())
+        };
+        model_check.map_err(|e| WriteFailure::invalid(e, &[file]))?;
+        let new_text = serde_yaml_ng::to_string(&doc).map_err(|e| WriteFailure::new(500, e.to_string()))?;
+        let new_text = if doc.is_empty() { String::new() } else { new_text };
+        let warnings = self.probe(&[(file, &new_text)])?;
+        if doc == old_doc {
+            return Ok(Outcome {
+                action: action.into(),
+                target: target.into(),
+                revision: current,
+                files: Vec::new(),
+                changes: Vec::new(),
+                warnings,
+                data,
+                comments_lost: Vec::new(),
+            });
+        }
+        let has_comments = old_text.as_deref().is_some_and(yaml_has_comments);
+        let mut warnings = warnings;
+        let comments_lost = if has_comments { vec![file.to_string()] } else { Vec::new() };
+        if has_comments {
+            warnings.push(format!("{file}: comments could not be kept; the old text is in {file}.bak"));
+        }
+        write_files(&self.dir, &[(file, &new_text)])?;
+        let revision = config_revision(&self.dir);
+        let changes = vec![json!({"path": "", "old": before, "new": after})];
+        let files = vec![file.to_string()];
+        let entry = Change {
+            action: action.into(),
+            target: target.into(),
+            revision: Some(revision.clone()),
+            files: Some(files.clone()),
+            changes: Some(changes.clone()),
+            detail: (!comments_lost.is_empty()).then(|| json!({"comments_lost": comments_lost})),
+        };
+        if let Err(e) = audit.record(actor, &entry) {
+            let restore = old_text.unwrap_or_default();
+            let _ = write_files(&self.dir, &[(file, &restore)]);
+            return Err(WriteFailure::new(
+                503,
+                format!("the audit log cannot be written, so the change was not made: {e}"),
+            ));
+        }
+        Ok(Outcome {
+            action: action.into(),
+            target: target.into(),
+            revision,
+            files,
+            changes,
+            warnings,
+            data,
+            comments_lost,
+        })
+    }
+
+    fn device_exists(devices: &Json, id: &str) -> bool {
+        devices["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|c| c["devices"].as_array().into_iter().flatten())
+            .any(|d| d["id"] == json!(id))
+    }
+
+    fn section<'a>(doc: &'a mut Map<String, Json>, key: &str) -> &'a mut Map<String, Json> {
+        if !doc.get(key).is_some_and(Json::is_object) {
+            doc.insert(key.into(), json!({}));
+        }
+        doc.get_mut(key).and_then(Json::as_object_mut).expect("a section is an object")
+    }
+
+    fn strip_nulls(v: Json) -> Json {
+        without_nulls(v)
+    }
+
+    /// `PUT /map/defaults`: the body replaces `defaults` of `devices_map.yaml`.
+    pub fn put_map_defaults(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        body: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let defaults = Self::strip_nulls(body.clone());
+        if !defaults.is_object() {
+            return Err(WriteFailure::invalid("defaults must be a JSON object", &[]));
+        }
+        self.run_yaml(audit, actor, MAP_FILE, "map.defaults", "defaults", if_match, |_, doc| {
+            let before = doc.get("defaults").cloned().unwrap_or_else(|| json!({}));
+            doc.insert("defaults".into(), defaults.clone());
+            Ok((before, defaults.clone(), defaults.clone()))
+        })
+    }
+
+    /// `PUT` (replace) or `PATCH` (merge patch, 404 when there is no entry) of one device's map entry.
+    pub fn put_map_entry(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        body: &Json,
+        partial: bool,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if !body.is_object() {
+            return Err(WriteFailure::invalid("map entry must be a JSON object", &[]));
+        }
+        let action = if partial { "map.update" } else { "map.put" };
+        self.run_yaml(audit, actor, MAP_FILE, action, id, if_match, |devices, doc| {
+            if !Self::device_exists(devices, id) {
+                return Err(WriteFailure::new(404, format!("unknown device {id:?}")));
+            }
+            let section = Self::section(doc, "devices");
+            let old = section.get(id).cloned();
+            if partial && old.is_none() {
+                return Err(WriteFailure::new(
+                    404,
+                    format!("{MAP_FILE} has no entry for {id:?} (use PUT to create it)"),
+                ));
+            }
+            let merged =
+                if partial { Self::merge_patch(old.as_ref().unwrap_or(&Json::Null), body) } else { body.clone() };
+            let entry = Self::strip_nulls(merged);
+            from_json::<DeviceMapEntry>(entry.clone()).map_err(|e| WriteFailure::invalid(e, &[]))?;
+            section.insert(id.into(), entry.clone());
+            Ok((old.unwrap_or(Json::Null), entry.clone(), entry))
+        })
+    }
+
+    pub fn delete_map_entry(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.run_yaml(audit, actor, MAP_FILE, "map.delete", id, if_match, |_, doc| {
+            let removed = Self::section(doc, "devices")
+                .remove(id)
+                .ok_or_else(|| WriteFailure::new(404, format!("{MAP_FILE} has no entry for {id:?}")))?;
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+
+    /// `PUT` (replace) or `PATCH` (merge patch, 404 when there is none) of a device's override.
+    pub fn put_device_override(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        body: &Json,
+        partial: bool,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if !body.is_object() {
+            return Err(WriteFailure::invalid("override must be a JSON object", &[]));
+        }
+        let action = if partial { "override.update" } else { "override.put" };
+        self.run_yaml(audit, actor, OVERRIDES_FILE, action, id, if_match, |devices, doc| {
+            if !Self::device_exists(devices, id) {
+                return Err(WriteFailure::new(404, format!("unknown device {id:?}")));
+            }
+            let section = Self::section(doc, "devices");
+            let old = section.get(id).cloned();
+            if partial && old.is_none() {
+                return Err(WriteFailure::new(
+                    404,
+                    format!("{OVERRIDES_FILE} has no override for {id:?} (use PUT to create it)"),
+                ));
+            }
+            let merged =
+                if partial { Self::merge_patch(old.as_ref().unwrap_or(&Json::Null), body) } else { body.clone() };
+            let ov = Self::strip_nulls(merged);
+            from_json::<DeviceOverride>(ov.clone()).map_err(|e| WriteFailure::invalid(e, &[]))?;
+            section.insert(id.into(), ov.clone());
+            Ok((old.unwrap_or(Json::Null), ov.clone(), ov))
+        })
+    }
+
+    pub fn delete_device_override(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.run_yaml(audit, actor, OVERRIDES_FILE, "override.delete", id, if_match, |_, doc| {
+            let removed = Self::section(doc, "devices")
+                .remove(id)
+                .ok_or_else(|| WriteFailure::new(404, format!("{OVERRIDES_FILE} has no override for {id:?}")))?;
+            Ok((removed, Json::Null, Json::Null))
+        })
+    }
+
+    /// `PUT /overrides/channels/{c}`: only `enabled` (a boolean) can be overridden per channel.
+    pub fn put_channel_override(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        name: &str,
+        body: &Json,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        let obj =
+            body.as_object().ok_or_else(|| WriteFailure::invalid("channel override must be a JSON object", &[]))?;
+        if let Some(k) = obj.keys().find(|k| k.as_str() != "enabled") {
+            return Err(WriteFailure::invalid("only 'enabled' can be overridden per channel", &[k.as_str()]));
+        }
+        let Some(enabled) = obj.get("enabled").and_then(Json::as_bool) else {
+            return Err(WriteFailure::invalid("enabled must be true or false", &["enabled"]));
+        };
+        self.run_yaml(audit, actor, OVERRIDES_FILE, "override.channel", name, if_match, |devices, doc| {
+            let known = devices["channels"].as_array().into_iter().flatten().any(|c| c["name"] == json!(name));
+            if !known {
+                return Err(WriteFailure::new(404, format!("unknown channel {name:?}")));
+            }
+            let section = Self::section(doc, "channels");
+            let old = section.get(name).cloned();
+            let new = json!({"enabled": enabled});
+            section.insert(name.into(), new.clone());
+            Ok((old.unwrap_or(Json::Null), new.clone(), new))
+        })
+    }
+
+    pub fn delete_channel_override(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        name: &str,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        self.run_yaml(audit, actor, OVERRIDES_FILE, "override.channel_delete", name, if_match, |_, doc| {
+            let removed = Self::section(doc, "channels").remove(name).ok_or_else(|| {
+                WriteFailure::new(404, format!("{OVERRIDES_FILE} has no override for channel {name:?}"))
+            })?;
+            Ok((removed, Json::Null, Json::Null))
+        })
     }
 
     fn channels(doc: &mut Json) -> &mut Vec<Json> {
@@ -927,6 +1234,115 @@ mod tests {
         let acts: Vec<_> =
             audit.tail(20, 0, &Default::default()).iter().map(|e| e["action"].as_str().unwrap().to_string()).collect();
         assert_eq!(acts.iter().filter(|a| a.starts_with("tag.")).count(), 6);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn map_and_override_writes_keep_the_files_valid_and_say_when_comments_are_lost() {
+        let (d, w, audit) = setup("yaml");
+        let id = "Site 001/PUMP";
+        let rev = config_revision(&d);
+        assert_eq!(
+            w.put_map_entry(&audit, &actor(), "Site 001/Q", &json!({"sub_device_id": "S"}), false, Some(&rev))
+                .unwrap_err()
+                .status,
+            404
+        );
+        assert_eq!(
+            w.put_map_entry(&audit, &actor(), id, &json!({"sub_device_id": "S", "nope": 1}), false, Some(&rev))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.put_map_entry(&audit, &actor(), id, &json!({"topic": "t"}), true, Some(&rev)).unwrap_err().status,
+            404,
+            "PATCH needs an entry"
+        );
+        let put = w.put_map_entry(&audit, &actor(), id, &json!({"sub_device_id": "SUB_1"}), false, Some(&rev)).unwrap();
+        assert_eq!((put.files.clone(), put.comments_lost.is_empty()), (vec!["devices_map.yaml".to_string()], true));
+        assert!(fs::read_to_string(d.join("devices_map.yaml")).unwrap().contains("SUB_1"));
+        let patch = w
+            .put_map_entry(&audit, &actor(), id, &json!({"topic": "plant/a", "stub": null}), true, Some(&put.revision))
+            .unwrap();
+        assert_eq!(patch.data["topic"], "plant/a");
+        // a file with comments: they are lost, and the answer, the warning, the .bak and the audit line say so
+        fs::write(d.join("devices_map.yaml"), "# the map\ndevices:\n  Site 001/PUMP: {sub_device_id: SUB_1}  # pump\n")
+            .unwrap();
+        let rev = config_revision(&d);
+        let del = w.delete_map_entry(&audit, &actor(), id, Some(&rev)).unwrap();
+        assert_eq!(del.comments_lost, ["devices_map.yaml"]);
+        assert!(del.warnings.iter().any(|m| m.contains("comments could not be kept")), "{:?}", del.warnings);
+        assert!(fs::read_to_string(d.join("devices_map.yaml.bak")).unwrap().contains("# the map"));
+        assert_eq!(audit.tail(1, 0, &Default::default())[0]["detail"]["comments_lost"][0], "devices_map.yaml");
+        assert_eq!(w.delete_map_entry(&audit, &actor(), id, Some(&del.revision)).unwrap_err().status, 404);
+        let defaults = w.put_map_defaults(&audit, &actor(), &json!({"env": "test"}), Some(&del.revision)).unwrap();
+        assert_eq!(defaults.data["env"], "test");
+        assert_eq!(
+            w.put_map_defaults(&audit, &actor(), &json!([1]), Some(&defaults.revision)).unwrap_err().status,
+            422
+        );
+        // overrides
+        let rev = defaults.revision;
+        let ov = w
+            .put_device_override(
+                &audit,
+                &actor(),
+                id,
+                &json!({"host": "192.0.2.9", "tags": {"T1": {"scan_ms": 500}}}),
+                false,
+                Some(&rev),
+            )
+            .unwrap();
+        assert_eq!(ov.data["host"], "192.0.2.9");
+        assert_eq!(
+            w.put_device_override(&audit, &actor(), id, &json!({"scan_ms": "fast"}), false, Some(&ov.revision))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.put_device_override(&audit, &actor(), "Site 001/Q", &json!({}), false, Some(&ov.revision))
+                .unwrap_err()
+                .status,
+            404
+        );
+        let pv = w
+            .put_device_override(&audit, &actor(), id, &json!({"host": null, "port": 503}), true, Some(&ov.revision))
+            .unwrap();
+        assert_eq!((pv.data["port"].clone(), pv.data.get("host").cloned()), (json!(503), None));
+        let ch = w
+            .put_channel_override(&audit, &actor(), "Site 001", &json!({"enabled": false}), Some(&pv.revision))
+            .unwrap();
+        assert_eq!(ch.data["enabled"], false);
+        assert_eq!(
+            w.put_channel_override(&audit, &actor(), "Site 001", &json!({"enabled": 1}), Some(&ch.revision))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.put_channel_override(&audit, &actor(), "Site 001", &json!({"enabled": true, "x": 1}), Some(&ch.revision))
+                .unwrap_err()
+                .status,
+            422
+        );
+        assert_eq!(
+            w.put_channel_override(&audit, &actor(), "Nope", &json!({"enabled": true}), Some(&ch.revision))
+                .unwrap_err()
+                .status,
+            404
+        );
+        let dc = w.delete_channel_override(&audit, &actor(), "Site 001", Some(&ch.revision)).unwrap();
+        assert_eq!(
+            w.delete_channel_override(&audit, &actor(), "Site 001", Some(&dc.revision)).unwrap_err().status,
+            404
+        );
+        let dd = w.delete_device_override(&audit, &actor(), id, Some(&dc.revision)).unwrap();
+        assert_eq!(w.delete_device_override(&audit, &actor(), id, Some(&dd.revision)).unwrap_err().status, 404);
+        // the directory still loads, and nothing the refused calls did was kept
+        super::super::load_config(&d).expect("the directory loads");
+        assert!(fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
         fs::remove_dir_all(&d).unwrap();
     }
 
