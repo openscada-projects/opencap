@@ -1,4 +1,4 @@
-//! A merge that was committed with its conflict markers left in (README.md reached `main` that way, D-171)
+//! A merge that was committed with its conflict markers left in (README.md reached `main` that way, D-172)
 //! must fail CI. Every text file in the repository is checked for a line that starts with the marker of
 //! "ours" or "theirs" followed by a space.
 
