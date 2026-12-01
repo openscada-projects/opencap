@@ -37,29 +37,34 @@ is read-only. Bind the API to localhost or a VPN address only.
 
 ![Device properties](assets/ui/props-device.png)
 
-## Add, edit and delete channels and devices
+## Add, edit and delete channels, devices and tags
 
-With an admin token you can create, change and delete channels and devices.
+With an admin token you can create, change and delete channels, devices and tags.
 
 1. Select **Connectivity** and choose **New Channel** (toolbar, File or right-click). Fill in the name and save.
 2. Select the channel and choose **New Device**: name, driver, host, port, scan and timeout settings and the driver's
-   `params`. Save.
-3. Edit with **Properties**; delete with **Delete**.
+   `params`. **Test connection** connects with the unsaved device and reads its tags once; nothing is stored.
+3. Select a device and choose **New Tag**: name, address (in the syntax of the device's driver), data type, scan rate,
+   description and, if you want, scaling. A tag under a group (`Pump.Motor.Speed`) starts with its group in the name.
+   **Add tags in bulk** takes one tag per line: `name, address[, data type]`.
+4. Edit with **Edit device** or **Edit tag**; delete with **Delete** or the Del key. A tag's name cannot be changed.
 
 ![New channel](assets/ui/real-new-channel.png)
 
-Every change is validated the way the engine will load it (a tag address the driver cannot read is refused, and
-each error is shown next to its field), written atomically, and recorded in the audit log. The previous file is
-kept as `devices.json.bak`.
+![Edit tag](assets/ui/tag-edit.png)
+
+Every change is validated the way the engine will load it (each error is shown next to its field), written atomically,
+and recorded in the audit log. The previous file is kept as `devices.json.bak`. The engine does not parse a tag's address
+when saving: a wrong address shows as `bad_config` and `opencap-engine check` lists it.
 
 !!! note
     A change is written to the files but not applied until you **reload** (Runtime menu, `POST /api/v1/reload`, or SIGHUP);
     only the channels that changed restart. The UI shows a banner while a reload is pending. If someone else changed the
-    configuration since you opened it, the save is refused (`412`): reload the page and apply your change again. If the
-    config directory is read-only, the UI turns editing off.
+    configuration since you opened it, the save is refused (`412`): the window refreshes, then apply your change again. If
+    the config directory is read-only, the UI turns editing off.
 
-Tags, the device map and `overrides.yaml` are edited in the files for now (see [Configuration](configuration/index.md)).
-The UI shows tags, their live values and their properties.
+The device map and `overrides.yaml` are edited in the files for now (see [Configuration](configuration/index.md)). A tag that
+has an entry in `overrides.yaml` cannot be renamed or deleted in the window (the engine answers `409`).
 
 ## Quick Client
 

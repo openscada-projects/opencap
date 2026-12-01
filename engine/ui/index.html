@@ -303,6 +303,51 @@
     </div>
   </div>
 
+  <div class="ws-modal" x-show="tagDlg.open" x-cloak @keydown.escape.window="tagDlg.open && closeTg()">
+    <div id="ws-tdlg" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="tgTitle()" tabindex="-1" @keydown.escape="closeTg()">
+      <div class="ws-dlg-head"><h2 x-text="tgTitle()"></h2><button type="button" class="link close" @click="closeTg()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body grid-form" @submit.prevent="submitTg()">
+        <template x-if="tgIsBulk()">
+          <div class="stack">
+            <p class="muted small" x-text="t('ws.bulk_help')"></p>
+            <label class="field"><span x-text="t('ws.bulk_default_type')"></span> <select name="tag-bulk-type" x-model="tagDlg.f.dtype"><template x-for="n in dtypeNames" :key="n"><option :value="n" x-text="n"></option></template></select></label>
+            <label class="field wide"><span x-text="t('ws.bulk_tags')"></span> <textarea name="tag-bulk" rows="9" spellcheck="false" x-model="tagDlg.bulk"></textarea><span class="error small" x-show="tgErr('bulk')" x-text="tgErr('bulk')"></span></label>
+          </div>
+        </template>
+        <template x-if="!tgIsBulk()">
+          <div class="stack">
+            <fieldset>
+              <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="tag-name" autocomplete="off" x-model="tagDlg.f.name" :disabled="tgIsEdit()"><span class="error small" x-show="tgErr('name')" x-text="tgErr('name')"></span></label>
+              <label class="field"><span x-text="t('common.address')"></span> <input type="text" name="tag-address" autocomplete="off" spellcheck="false" x-model="tagDlg.f.address"><span class="error small" x-show="tgErr('address')" x-text="tgErr('address')"></span></label>
+              <label class="field"><span x-text="t('tree.dtype')"></span> <select name="tag-dtype" x-model="tagDlg.f.dtype"><template x-for="n in dtypeNames" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="tgErr('dtype')" x-text="tgErr('dtype')"></span></label>
+              <label class="field"><span x-text="t('tree.scan')"></span> <input type="text" inputmode="numeric" name="tag-scan" x-model="tagDlg.f.scan_ms"><span class="error small" x-show="tgErr('scan_ms')" x-text="tgErr('scan_ms')"></span></label>
+              <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="tag-enabled" x-model="tagDlg.f.enabled"></label>
+            </fieldset>
+            <p class="muted small" x-text="t('ws.tag_address_hint')"></p>
+            <label class="field wide"><span x-text="t('tree.description')"></span> <input type="text" name="tag-description" autocomplete="off" x-model="tagDlg.f.description"><span class="error small" x-show="tgErr('description')" x-text="tgErr('description')"></span></label>
+            <label class="field check"><span x-text="t('ws.tag_scaling')"></span> <input type="checkbox" name="tag-scaled" x-model="tagDlg.f.scaled"></label>
+            <fieldset x-show="tgScaled()">
+              <label class="field"><span x-text="t('ws.scale_type')"></span> <select name="tag-scale-type" x-model="tagDlg.f.stype"><option value="linear" x-text="t('ws.scale_linear')"></option><option value="sqrt" x-text="t('ws.scale_sqrt')"></option></select></label>
+              <label class="field"><span x-text="t('ws.raw_lo')"></span> <input type="text" name="tag-raw-lo" x-model="tagDlg.f.raw_lo"><span class="error small" x-show="tgErr('scale.raw_lo')" x-text="tgErr('scale.raw_lo')"></span></label>
+              <label class="field"><span x-text="t('ws.raw_hi')"></span> <input type="text" name="tag-raw-hi" x-model="tagDlg.f.raw_hi"><span class="error small" x-show="tgErr('scale.raw_hi')" x-text="tgErr('scale.raw_hi')"></span></label>
+              <label class="field"><span x-text="t('ws.eng_lo')"></span> <input type="text" name="tag-eng-lo" x-model="tagDlg.f.eng_lo"><span class="error small" x-show="tgErr('scale.eng_lo')" x-text="tgErr('scale.eng_lo')"></span></label>
+              <label class="field"><span x-text="t('ws.eng_hi')"></span> <input type="text" name="tag-eng-hi" x-model="tagDlg.f.eng_hi"><span class="error small" x-show="tgErr('scale.eng_hi')" x-text="tgErr('scale.eng_hi')"></span></label>
+              <label class="field"><span x-text="t('ws.scale_units')"></span> <input type="text" name="tag-units" autocomplete="off" x-model="tagDlg.f.units"></label>
+              <label class="field check"><span x-text="t('ws.clamp_lo')"></span> <input type="checkbox" name="tag-clamp-lo" x-model="tagDlg.f.clamp_lo"></label>
+              <label class="field check"><span x-text="t('ws.clamp_hi')"></span> <input type="checkbox" name="tag-clamp-hi" x-model="tagDlg.f.clamp_hi"></label>
+              <label class="field check"><span x-text="t('ws.negate')"></span> <input type="checkbox" name="tag-negate" x-model="tagDlg.f.negate"></label>
+            </fieldset>
+          </div>
+        </template>
+        <p class="error" role="alert" x-show="tagDlg.error" x-text="tagDlg.error"></p>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="closeTg()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" :disabled="!tgCanSubmit()" @click="submitTg()" x-text="tgOk()"></button>
+      </div>
+    </div>
+  </div>
+
   <div class="ws-modal" x-show="dlg.open" x-cloak>
     <div id="ws-dlg" class="ws-dlg" role="dialog" aria-modal="true" :aria-label="dlgTitle()" tabindex="-1" @keydown.escape="closeDlg()">
       <div class="ws-dlg-head"><h2 x-text="dlgTitle()"></h2><button type="button" class="link close" @click="closeDlg()" :aria-label="t('shell.close')">×</button></div>
