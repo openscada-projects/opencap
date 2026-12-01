@@ -1954,6 +1954,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencap-streams"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "opencap-core",
+ "serde_json",
+]
+
+[[package]]
 name = "opencap-testkit"
 version = "0.1.0"
 dependencies = [
