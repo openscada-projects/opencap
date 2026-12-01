@@ -19,7 +19,8 @@ fn driver_sources_never_name_a_write_api() {
         }
         if path.extension().is_some_and(|e| e == "rs") {
             files += 1;
-            let text = std::fs::read_to_string(&path).unwrap();
+            // (a Windows checkout has CRLF line ends)
+            let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
             // the one accessor the feature adds to the driver (`Driver::as_writer`), behind its cfg
             let text = text.replace("    #[cfg(feature = \"writes\")]\n    fn as_writer(&mut self) -> Option<&mut dyn opencap_core::writes::Writer> {\n        Some(self)\n    }\n\n", "");
             for needle in ["Writer", "write_", "masked_write", "Client::call", "Request::Write", "ReadWrite"] {
