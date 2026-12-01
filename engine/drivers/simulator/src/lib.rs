@@ -227,6 +227,11 @@ pub struct SimParams {
     pub fail_every_n_reads: u64,
     pub latency_ms: u64,
     pub bad_decode_tags: HashSet<String>,
+    /// Test switches of the write path: a write is refused by the device, or is sent and never answered.
+    #[cfg(feature = "writes")]
+    pub fail_writes: bool,
+    #[cfg(feature = "writes")]
+    pub no_answer_writes: bool,
 }
 
 fn flag(p: &Map<String, Json>, key: &str) -> Result<bool, String> {
@@ -330,6 +335,10 @@ impl SimParams {
             fail_every_n_reads: count(p, "fail_every_n_reads")?,
             latency_ms: count(p, "latency_ms")?,
             bad_decode_tags: names,
+            #[cfg(feature = "writes")]
+            fail_writes: flag(p, "fail_writes")?,
+            #[cfg(feature = "writes")]
+            no_answer_writes: flag(p, "no_answer_writes")?,
         })
     }
 }
@@ -654,6 +663,9 @@ pub struct SimulatorDriver {
     reads: u64,
     /// Tag name -> good reads (COUNTER).
     served: HashMap<String, u64>,
+    /// Tag name -> the value an approved write set (RFC 0002, `writes` feature): a read gives it back.
+    #[cfg(feature = "writes")]
+    written: HashMap<String, Value>,
 }
 
 impl SimulatorDriver {
@@ -669,6 +681,8 @@ impl SimulatorDriver {
             connected: false,
             reads: 0,
             served: HashMap::new(),
+            #[cfg(feature = "writes")]
+            written: HashMap::new(),
         })
     }
 
@@ -705,6 +719,11 @@ impl Driver for SimulatorDriver {
 
     async fn close(&mut self) {
         self.connected = false;
+    }
+
+    #[cfg(feature = "writes")]
+    fn as_writer(&mut self) -> Option<&mut dyn opencap_core::writes::Writer> {
+        Some(self)
     }
 
     async fn identity(&mut self) -> Map<String, Json> {
@@ -757,8 +776,40 @@ impl Driver for SimulatorDriver {
             if addr.func == Func::Counter {
                 self.served.insert(name.clone(), served);
             }
+            #[cfg(feature = "writes")]
+            if let Some(v) = self.written.get(name) {
+                out.insert(name.clone(), TagValue::good(v.clone(), now));
+                continue;
+            }
             out.insert(name.clone(), TagValue::good(compute(addr, *dtype, now, self.params.epoch_ms, served), now));
         }
         Ok(out)
+    }
+}
+
+/// The simulator is the test double of the write path (RFC 0002): a write sets the tag's value in memory, and the
+/// next read gives it back. It sends nothing anywhere.
+#[cfg(feature = "writes")]
+#[async_trait]
+impl opencap_core::writes::Writer for SimulatorDriver {
+    async fn write(&mut self, frame: &opencap_core::writes::WriteFrame) -> opencap_core::writes::WriteOutcome {
+        use opencap_core::writes::WriteOutcome;
+        if !self.connected {
+            return WriteOutcome::NotSent { reason: "not connected".into() };
+        }
+        if self.params.fail_writes {
+            return WriteOutcome::Rejected { wire: "simulated write failure (params.fail_writes)".into() };
+        }
+        if self.params.no_answer_writes {
+            return WriteOutcome::Unknown {
+                reason: "simulated: the write was sent and not answered (params.no_answer_writes)".into(),
+            };
+        }
+        let value = match (frame.dtype(), frame.raw()) {
+            (DType::Float32 | DType::Float64, v) if v.is_number() => Value::Float(v.as_f64().unwrap_or(0.0)),
+            (_, v) => v.clone(),
+        };
+        self.written.insert(frame.tag().to_string(), value);
+        WriteOutcome::Written { wire: "ok".into() }
     }
 }

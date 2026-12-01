@@ -903,6 +903,37 @@ impl Runner {
         }
     }
 
+    /// One approved frame through the device's driver `Writer` (RFC 0002): under the device's state lock and the
+    /// channel's wire lock, once, never retried. A timeout after the frame went out is `Unknown`, and the
+    /// connection is closed so the next cycle starts from a clean one.
+    #[cfg(feature = "writes")]
+    async fn write_frame(&self, w: &Shared, frame: &crate::writes::WriteFrame) -> crate::writes::WriteOutcome {
+        use crate::writes::WriteOutcome;
+        let mut st = self.state.lock().await;
+        if !st.connected {
+            return WriteOutcome::NotSent { reason: "the device is not connected".into() };
+        }
+        let outcome = {
+            let Some(drv) = st.driver.as_mut() else {
+                return WriteOutcome::NotSent { reason: "the device has no driver".into() };
+            };
+            let Some(writer) = drv.as_writer() else {
+                return WriteOutcome::NotSent { reason: "the driver cannot write".into() };
+            };
+            let _wire = w.wire().await;
+            tokio::time::timeout(Duration::from_secs_f64(self.safety_s), writer.write(frame)).await
+        };
+        match outcome {
+            Ok(o) => o,
+            Err(_) => {
+                st.connected = false;
+                self.close_driver(&mut st, w).await;
+                self.refresh_status(&st, w);
+                WriteOutcome::Unknown { reason: format!("no answer within {:.1} s", self.safety_s) }
+            }
+        }
+    }
+
     async fn close_for_stop(&self, w: &Shared) {
         let mut st = self.state.lock().await;
         st.connected = false;
@@ -1067,6 +1098,22 @@ impl ChannelWorker {
             .cloned()
             .ok_or_else(|| ReadOnceError::UnknownDevice(device_id.into(), self.shared.channel.clone()))?;
         runner.identity(&self.shared).await
+    }
+
+    /// Send one approved frame (RFC 0002): see `Runner::write_frame`. Nothing on the wire comes back as
+    /// `NotSent`.
+    #[cfg(feature = "writes")]
+    pub async fn write(&self, device_id: &str, frame: &crate::writes::WriteFrame) -> crate::writes::WriteOutcome {
+        use crate::writes::WriteOutcome;
+        if self.stopped.load(Ordering::SeqCst) {
+            return WriteOutcome::NotSent { reason: "channel worker stopped".into() };
+        }
+        let Some(runner) = self.runners.get(device_id).cloned() else {
+            return WriteOutcome::NotSent {
+                reason: format!("device {device_id} is not in channel {}", self.shared.channel),
+            };
+        };
+        runner.write_frame(&self.shared, frame).await
     }
 
     /// True while the device is polled but has not finished a poll cycle and is not demoted:

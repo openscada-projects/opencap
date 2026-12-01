@@ -135,8 +135,10 @@ fn a_project_with_grants_loads_with_one_warning_per_grant_and_nothing_else_chang
     let loaded = opencap_core::config::load_config(&d).expect("a project with grants loads");
     let grant_warnings: Vec<_> = loaded.warnings.iter().filter(|w| w.contains("Plant A/PLC1#SPEED_SP")).collect();
     // node.yaml says nothing about writes: the interface is not enabled here, and no build has a write path yet
-    assert_eq!(grant_warnings.len(), 2, "{:?}", loaded.warnings);
-    assert!(grant_warnings.iter().any(|w| w.contains("no write feature")));
+    // (a build with the `writes` feature has a write path, so only the interface warning is left)
+    let expected = if cfg!(feature = "writes") { 1 } else { 2 };
+    assert_eq!(grant_warnings.len(), expected, "{:?}", loaded.warnings);
+    assert_eq!(grant_warnings.iter().any(|w| w.contains("no write feature")), !cfg!(feature = "writes"));
     // the same project without the grant: same devices, no such warning
     let mut plain = fx["data"].clone();
     plain["channels"][0]["devices"][0]["tags"][0].as_object_mut().unwrap().remove("write");

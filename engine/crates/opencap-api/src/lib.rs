@@ -36,6 +36,8 @@ pub mod config_api;
 pub mod events;
 pub mod live;
 pub mod ui;
+#[cfg(feature = "writes")]
+pub mod writes_api;
 pub use events::{Refusal, RefusalLog};
 
 #[derive(Debug)]
@@ -254,6 +256,13 @@ impl Auth {
     /// log names for it.
     #[allow(clippy::result_large_err)] // the Err is the response itself, built once per request
     pub fn principal(&self, method: &Method, headers: &HeaderMap) -> Result<Principal, Refused> {
+        self.principal_for(method, "", headers)
+    }
+
+    /// [`Auth::principal`] for a request to `path`: in a build with the `writes` feature an `operator` may also POST to
+    /// the write routes (the pipeline decides what it may write). Every other POST is admin only.
+    #[allow(clippy::result_large_err)]
+    pub fn principal_for(&self, method: &Method, path: &str, headers: &HeaderMap) -> Result<Principal, Refused> {
         let safe = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
         if self.is_open() {
             let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -281,7 +290,14 @@ impl Auth {
             resp.headers_mut().insert(header::WWW_AUTHENTICATE, header::HeaderValue::from_static("Bearer"));
             return Err(Refused::new(resp, None));
         };
-        if !safe && role != Role::Admin {
+        #[cfg(feature = "writes")]
+        let writes_route = role == Role::Operator && writes_api::is_write_path(path);
+        #[cfg(not(feature = "writes"))]
+        let writes_route = {
+            let _ = path;
+            false
+        };
+        if !safe && role != Role::Admin && !writes_route {
             return Err(Refused::new(
                 detail(
                     StatusCode::FORBIDDEN,
@@ -402,7 +418,7 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
         }
         return next.run(Request::from_parts(parts, Body::empty())).await;
     }
-    let principal = match st.auth.principal(&parts.method, &parts.headers) {
+    let principal = match st.auth.principal_for(&parts.method, parts.uri.path(), &parts.headers) {
         Ok(p) => p,
         Err(refused) => {
             refuse(refused.response.status(), refused.who.as_deref());
@@ -433,6 +449,8 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
     }
     let mut parts = parts;
     parts.extensions.insert(Caller { who: principal.name.clone(), via });
+    #[cfg(feature = "writes")]
+    parts.extensions.insert(writes_api::ClientAddr(client.clone()));
     parts.extensions.insert(principal);
     next.run(Request::from_parts(parts, Body::from(bytes))).await
 }
@@ -861,6 +879,12 @@ pub struct ApiOptions {
     /// `api.cors_origins`: browser origins besides the API's own that may open the live feed.
     pub cors_origins: Vec<String>,
     pub live: live::LiveCfg,
+    /// The audit log shared with the engine (the hash chain has one head, so every writer of the file uses the same
+    /// instance). `None`: one is made from `audit_path`.
+    pub audit_log: Option<Arc<opencap_core::config::audit::AuditLog>>,
+    /// The write pipeline (RFC 0002, `writes` feature). `None`: the write routes are not mounted.
+    #[cfg(feature = "writes")]
+    pub writes: Option<Arc<opencap_core::writes::service::WriteService>>,
 }
 
 /// [`router_with_config`] with every option and the refusal log.
@@ -870,7 +894,9 @@ pub fn router_with_options(view: Arc<dyn EngineView>, auth: Auth, opts: ApiOptio
 
 fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiOptions) -> Router {
     let view_for_writes = view.clone();
-    let audit = Arc::new(opencap_core::config::audit::AuditLog::new(opts.audit_path));
+    let audit = opts.audit_log.unwrap_or_else(|| Arc::new(opencap_core::config::audit::AuditLog::new(opts.audit_path)));
+    #[cfg(feature = "writes")]
+    let write_service = opts.writes;
     let config = opts.config_dir.map(|d| Arc::new(opencap_core::config::reader::ConfigReader::new(d)));
     let live = live::LiveHub::new(view.clone(), opts.live);
     let state = Arc::new(AppState {
@@ -882,7 +908,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         cors_origins: opts.cors_origins,
         identity_cache: Default::default(),
     });
-    Router::new()
+    let router = Router::new()
         .route("/health", get(health))
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
@@ -916,7 +942,13 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/ui/{*path}", get(|Path(path): Path<String>| async move { ui::serve(&path) }))
         .fallback(not_found)
         .with_state(state.clone())
-        .merge(config_api::routes(config.clone()))
+        .merge(config_api::routes(config.clone()));
+    #[cfg(feature = "writes")]
+    let router = match write_service {
+        Some(svc) => router.merge(writes_api::routes(svc)),
+        None => router,
+    };
+    router
         .layer(axum::Extension(audit))
         .layer(axum::Extension(config_api::Writes::new(&config, view_for_writes)))
         .layer(middleware::from_fn_with_state(state, guard))

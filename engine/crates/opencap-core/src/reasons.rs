@@ -24,12 +24,54 @@ pub const DEVICE: [&str; 12] = [
 ];
 /// Config writes.
 pub const CONFIG: [&str; 5] = ["invalid", "read_only", "disk_full", "partial", "io"];
+/// Write refusals and outcomes (RFC 0002, `writes` feature). The list is closed: the pipeline cannot refuse
+/// with a code that is not here (`writes::tests::every_code_is_a_reason`).
+pub const WRITE: [&str; 38] = [
+    "write.node_disabled",
+    "write.killswitch",
+    "write.interface",
+    "write.device_disabled",
+    "write.no_grant",
+    "write.role",
+    "write.standby",
+    "write.unknown_device",
+    "write.unknown_tag",
+    "write.type",
+    "write.range",
+    "write.scale",
+    "write.not_allowed",
+    "write.bit_in_word",
+    "write.step",
+    "write.stale",
+    "write.interlock",
+    "write.interlock_unknown",
+    "write.maintenance_closed",
+    "write.rate_tag",
+    "write.rate_device",
+    "write.rate_principal",
+    "write.rate_node",
+    "write.suspended",
+    "write.replay",
+    "write.bad_request",
+    "write.identity",
+    "write.token",
+    "write.state",
+    "write.expired",
+    "write.same_principal",
+    "write.not_requester",
+    "write.audit_unavailable",
+    "write.no_writer",
+    "write.not_sent",
+    "write.device_rejected",
+    "write.unknown_outcome",
+    "write.cancelled",
+];
 /// The outbox.
 pub const OUTBOX: [&str; 3] = ["disk_full", "io", "corrupt"];
 
 /// True for any code of any list.
 pub fn is_reason(code: &str) -> bool {
-    DEVICE.contains(&code) || CONFIG.contains(&code) || OUTBOX.contains(&code)
+    DEVICE.contains(&code) || CONFIG.contains(&code) || OUTBOX.contains(&code) || WRITE.contains(&code)
 }
 
 /// The device-communication code for a failure's text (`CommError`, `ConnectionLost`, ...).

@@ -298,6 +298,21 @@ async fn cmd_run(
     let audit_path = Some(loaded.poller.api.audit_log.clone()).filter(|p| !p.is_empty()).map(PathBuf::from);
     let poller = runtime::Poller::new(config_dir.to_path_buf(), loaded, only, opencap_drivers::default_factory());
     poller.start().await?;
+    // one audit log instance for the config audit and the write audit: the hash chain has one head
+    let audit_log = Arc::new(opencap_core::config::audit::AuditLog::new(audit_path.clone()));
+    #[cfg(feature = "writes")]
+    let write_service = {
+        let svc = opencap_core::writes::service::WriteService::new(
+            poller.clone(),
+            audit_log.clone(),
+            poller.writes_cfg(),
+            config_dir.join("writes.disabled"),
+            None,
+        );
+        poller.set_write_service(svc.clone());
+        warn_writes_state(&svc, audit_path.is_some());
+        svc
+    };
     let view: Arc<dyn opencap_api::EngineView> = poller.clone();
     let (api_stop_tx, api_stop_rx) = tokio::sync::oneshot::channel::<()>();
     let api = tokio::spawn(opencap_api::serve(
@@ -308,6 +323,9 @@ async fn cmd_run(
             opencap_api::ApiOptions {
                 config_dir: Some(config_dir.to_path_buf()),
                 audit_path,
+                audit_log: Some(audit_log),
+                #[cfg(feature = "writes")]
+                writes: Some(write_service),
                 cors_origins: api_cfg.cors_origins.clone(),
                 ..Default::default()
             },
@@ -450,6 +468,29 @@ fn main() {
     };
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
     std::process::exit(code);
+}
+
+/// What a node with the `writes` feature says at start-up about the write path (RFC 0002).
+#[cfg(feature = "writes")]
+fn warn_writes_state(svc: &opencap_core::writes::service::WriteService, has_audit: bool) {
+    let s = svc.status();
+    if s["enabled"] == true {
+        info!(
+            interfaces = %s["interfaces"],
+            kill_switch = %s["kill_switch"],
+            audit = has_audit,
+            detail = "this node can write to PLCs where a tag grants it (RFC 0002)",
+            "writes.enabled"
+        );
+        if !has_audit {
+            tracing::error!(
+                reason = "invalid",
+                "writes.enabled but api.audit_log is empty: every write is refused until the node keeps an audit log"
+            );
+        }
+    } else {
+        info!(detail = "this build has the write path and writes.enabled is false: nothing can write", "writes.built");
+    }
 }
 
 #[cfg(test)]

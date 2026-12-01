@@ -19,6 +19,8 @@ pub mod store;
 pub mod system_tags;
 pub mod value;
 pub mod worker;
+#[cfg(feature = "writes")]
+pub mod writes;
 
 /// Payload `FirmVersion`: `opencap-<version>`, identical to the Python engine's for the
 /// same release.

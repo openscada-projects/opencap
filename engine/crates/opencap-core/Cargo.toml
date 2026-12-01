@@ -28,6 +28,10 @@ tokio.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
 
+# RFC 0002: the write path. Not in `default` and not in the release build (D-115, D-176).
+[features]
+writes = []
+
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false }
 tokio = { workspace = true, features = ["test-util"] }

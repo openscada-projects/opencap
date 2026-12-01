@@ -1,8 +1,12 @@
 # RFC 0002 phase 1: implementation design (REST writes, Modbus TCP and Logix)
 
-Status: **design note, nothing is built, no write path is enabled**. It answers the lead's request
-(2026-11-30): module layout, config keys, the confirm and two-person state machine, tests. It waits for the
-lead's OK before any code that can put a frame on the wire. [RFC 0002](../rfc/0002-write-safety.md) (accepted,
+Status (2026-12-01): **steps 1 to 3 are merged (audit chain D-166, `operator` role D-167, grants schema D-175); step 4 (the
+`writes` feature, the pipeline, the state machine, the REST routes, the simulator as the test double) is D-190.** The
+Modbus TCP and Logix writers (steps 5 and 6) are next. No release build has the write path: the cargo feature `writes`
+is in no `default` and in no workflow that ships a binary (a test checks). Where this note and the code differ, the
+code and [D-190](../decisions.md) win; the main differences: the routes are `/api/v1/writes/request|{id}/confirm|{id}/approve|{id}/cancel`
+instead of the per-tag routes of §7, and the audit actions are `write.request`, `write.sending`, `write.done`, `write.refused`,
+`write.cancelled`, `write.killswitch`, `write.maintenance_open|close`. [RFC 0002](../rfc/0002-write-safety.md) (accepted,
 D-115) is the authority: every §14 prohibition stays, and where this note and the RFC differ, the RFC wins.
 Phase 1 = REST (and the UI through REST), `single` and `two_person` confirmation, Modbus TCP and Logix, the
 audit log, the kill switch. Everything is off by default.

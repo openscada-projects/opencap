@@ -46,7 +46,7 @@ Every key is optional; a missing file means all defaults. `example-config/poller
 | `payload.timezone` | `Asia/Kolkata` | zone of the payload's `DateTime`; set your own (any IANA name, e.g. `UTC`) |
 | `defaults.*` | see template | defaults for device fields a device does not set (`scan_ms`, `min_scan_ms`, `timeout_ms`, `retries`, `demote_after`, `demote_for_ms`) |
 | `check.est_rtt_ms` | `60` | assumed round trip per request in `opencap-engine check` estimates |
-| `writes.*` | off | the node's write switches ([write grants](#write-grants-project-v2)). Nothing can write yet: this release only validates them. `enabled` (default `false`), `interfaces` (`rest`, …), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
+| `writes.*` | off | the node's write switches ([write grants](#write-grants-project-v2)). A build without the `writes` feature (every release so far) only validates them; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
 
 Changes to `mqtt` connection settings and the LWT topic take effect at restart. A changed
 `mqtt.topic_prefix` moves the data and status topics at the next reload.
@@ -87,10 +87,12 @@ good read for 3 × that rate becomes `stale`.
 
 ## Write grants (project v2)
 
-PLC writes are designed in [RFC 0002](../rfc/0002-write-safety.md). **This release has no write path**: no
-route, driver or interface can write, and the grants below are only read and checked, so that a project can
-be prepared and reviewed ahead of the feature. A project that has grants loads with one warning per grant
-("this build has no write feature; the write grant is ignored") and behaves exactly as without them.
+PLC writes are designed in [RFC 0002](../rfc/0002-write-safety.md) and described in [PLC writes](writes.md). **A build
+without the cargo feature `writes` (every release so far) has no write path**: no route, driver or interface can
+write, and the grants below are only read and checked, so that a project can be prepared and reviewed ahead of the
+feature. In such a build a project that has grants loads with one warning per grant ("this build has no write
+feature; the write grant is ignored") and behaves exactly as without them. Even in a build with the feature,
+nothing writes until the node, the device and the tag all say so.
 
 Grants live in `project.json` only (a v1 `devices.json` refuses them), never in an import, and there is no
 wildcard form: a tag is writable only through its own `write` block, on a device whose `writes.enabled` is

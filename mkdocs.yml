@@ -80,6 +80,7 @@ nav:
   - User guide: user-guide.md
   - Install and run: install.md
   - Configuration: configuration/index.md
+  - PLC writes (off by default): configuration/writes.md
   - Drivers:
       - Overview: drivers/index.md
       - Modbus TCP: drivers/modbus-tcp/index.md
