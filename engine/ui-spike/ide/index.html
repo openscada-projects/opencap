@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csp-nonce" content="spikenonce123">
+<title>opencap stream editor (IDE spike)</title>
+<link rel="stylesheet" href="ide.css">
+</head>
+<body>
+<header class="bar">
+  <strong>Stream editor: spike</strong>
+  <label>Editor <select id="engine"><option value="cm">CodeMirror 6</option><option value="monaco">Monaco</option></select></label>
+  <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
+  <span class="grow"></span>
+  <span id="load" class="muted"></span>
+</header>
+<main class="layout">
+  <aside class="side">
+    <section><h3>1. Select</h3><p class="muted">Tags: <code>Water Plant/Tank1/*</code>, <code>Water Plant/Pump1/Running</code></p></section>
+    <section><h3>2. Trigger</h3><p class="muted">On change, at most every 1 s</p></section>
+    <section class="sink"><h3>4. Sink</h3><p class="muted">MQTT <code>plant/events</code></p><h3>5. Delivery</h3><p class="muted">At least once, outbox 10 000</p></section>
+  </aside>
+  <section class="shape">
+    <h3>3. Shape</h3>
+    <div class="tabs" role="tablist" id="shape-tabs">
+      <button role="tab" data-tab="template" aria-selected="false">Template</button>
+      <button role="tab" data-tab="jq" aria-selected="false">jq</button>
+      <button role="tab" data-tab="js" aria-selected="true">JavaScript</button>
+    </div>
+    <div class="tools" id="tools">
+      <button id="save" title="Ctrl+S">Save (format)</button>
+      <button id="run" title="Ctrl+Enter">Test run</button>
+      <button id="diff">Diff with saved</button>
+      <select id="snip"><option value="">Insert snippet…</option></select>
+      <span id="status" class="muted"></span>
+    </div>
+    <div class="editor" id="ed"></div>
+    <div class="editor hidden" id="diffed"></div>
+  </section>
+  <aside class="preview">
+    <h3>Live preview</h3>
+    <pre id="payload" class="out">(waiting)</pre>
+    <h3>Compile check</h3>
+    <pre id="check" class="out"></pre>
+    <h3>Test run log</h3>
+    <pre id="log" class="out"></pre>
+  </aside>
+</main>
+<script src="ide.js"></script>
+</body>
+</html>

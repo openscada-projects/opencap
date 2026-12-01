@@ -2939,6 +2939,9 @@ refusal is shown with the engine's reason code.
 
 **Decision.** `POST /api/v1/writes/request` takes the request's own time (the replay window of ±60 s, RFC 0002 §9) from `Date`, or from `X-Request-Date` when `Date` is absent: `Date` is a forbidden header name for `fetch` and XHR, so a browser drops it, and every write from the web UI would have been refused. Same RFC 9110 format. If both are present they must be the same instant, otherwise the request is refused (`write.bad_request`); neither present or an unparsable value is refused too. The ±60 s check and the `Idempotency-Key` rule are unchanged.
 
+## D-182: RFC 0006 (output streams) is drafted, docs only
+
+**Decision.** `docs/rfc/0006-output-streams.md` proposes output streams (select, trigger, shape, sink, delivery), the three shaping levels (templates, `jaq`, JavaScript), per-stream outboxes and metrics, the existing MQTT, IoT Gateway JSON and Sparkplug outputs as byte-identical presets, derived tags on the same script engine, the config schema, the REST API (including preview and test publish), the phases P1–P4, risks and a test plan, and a spike to choose the JavaScript engine (Boa first by ADR-0018, `rquickjs` otherwise). It is a draft for the lead and the owner; no code, schema or API changes with it. The number is 0006 because RFC 0003, 0004 and 0005 are already referenced as the redundancy, OPC DA bridge and users-and-roles RFCs. The questions that need an answer are in §15 of the RFC.
 ## D-179: `overrides.yaml` `serial_ports` is applied by the Rust loader (Rust gap 4, #256 part)
 
 **Decision.** The v1 loader maps a serial device (`ab_df1`, `modbus_rtu`) that is still at `transport: unmapped` through `overrides.yaml` `serial_ports[<params.com_port>]` (case-insensitive key): the transport, host and port are set from the value (`host:port` and `tcp://` are raw TCP, `rfc2217://host:port`, `/dev/ttyUSB0`, `COM3` and `serial://…` are serial; `opencap_core::config::serial_ports::parse_port_mapping`). A device with no entry is **disabled with a warning** (it is skipped, as the Python loader did, instead of trying to connect to nothing); an entry no unmapped device uses is a warning; a value that does not parse is a config error naming the key. A device's own override (`host`, `port`, `params.transport`) still wins, because the override is applied first and the device is then no longer `unmapped`.
@@ -2991,3 +2994,16 @@ refusal is shown with the engine's reason code.
 **ADR-0018.** The order "Rust crate before FFI" gives way here because the pure-Rust crate cannot meet RFC 0006 section 12 (CPU, wall, memory limits), a security requirement. Licences: rquickjs MIT, QuickJS MIT; 12 crates; needs a C compiler at build time (bundled SQLite already does). The crate goes through the engine's `cargo deny` gate when it is first added (ADR-0007).
 
 **Not done.** No stream code yet (only the first step of RFC 0006 was authorised); the RFC 0006 section 15 answers are recorded in the RFC itself.
+## D-200: the script editor for output streams: Monaco in an isolated editor document (IDE spike)
+
+**Accepted** (lead, on the owner's delegation: "do what's best and easier for users", "rich embedded IDE"): Monaco, served as its own document `/ui/editor.html` with its own CSP, in a same-origin iframe; files embedded gzipped and served with `Content-Encoding: gzip`; lazy-loaded when the editor opens. CodeMirror 6 stays the documented fallback. No engine code until the core worker's script API exists. Spike in `engine/ui-spike/ide/`, result and numbers in `docs/plan/ide-spike.md`. Both Monaco and
+CodeMirror 6 were run under the engine's exact CSP with the same page. Monaco gives type-aware IntelliSense, signature help,
+type diagnostics and format-on-save from the script API's `.d.ts`; CodeMirror 6 is 20 times smaller (0.54 MB against 11.9 MB raw,
+0.18 MB against 2.85 MB gzipped) and needs only a style nonce, but all its intelligence is hand-written. Monaco needs
+`style-src 'unsafe-inline'` (and no `blob:` workers when started with `getWorker`), so it goes in its own document
+(`/ui/editor.html`, own CSP, same-origin iframe) and the main UI's policy stays as it is. Files are embedded gzipped. Licences
+to record when the bundle is vendored (and in `NOTICE`, which lists vendored files): Monaco editor (MIT), the TypeScript compiler
+inside `ts.worker.js` (Apache-2.0), the codicon font (CC-BY-4.0, attribution required), plus what `ThirdPartyNotices.txt` of the
+monaco-editor package lists. Not verified in the spike: Monaco's hover tooltip (my automated probe missed the word); signature
+help, type diagnostics, completion, format and the diff editor were. Reversible: the page runs on both editors through one adapter.
+
