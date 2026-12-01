@@ -37,6 +37,7 @@ WORKDIR /src
 # engine/ holds the sources and the web UI bundle (engine/ui); proto/ the Sparkplug schema
 COPY engine ./engine
 COPY proto ./proto
+COPY schema ./schema
 COPY LICENSE NOTICE ./
 ENV CARGO_PROFILE_RELEASE_STRIP=true \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
