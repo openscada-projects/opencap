@@ -3,6 +3,7 @@
 //! `src/opencap/api/config_api.py` and `ConfigStore`; every answer with a `revision` also sends it
 //! as the `ETag`. Writes, imports and the audit log are not here yet: they answer 501.
 
+#![allow(clippy::too_many_arguments)] // an axum handler takes one extractor for each thing it reads
 #![allow(clippy::result_large_err)] // the Err is the response itself, built once per request
 
 use std::collections::HashMap;
@@ -497,16 +498,19 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/channels/{channel}/devices", get(list_channel_devices).post(create_device))
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/map", get(get_map))
-        .route("/api/v1/map/defaults", any(writes_not_yet))
+        .route("/api/v1/map/defaults", axum::routing::put(map_defaults_put).fallback(writes_not_yet))
         .route(
             "/api/v1/map/devices/{*id}",
-            get(map_entry).put(writes_not_yet).patch(writes_not_yet).delete(writes_not_yet),
+            get(map_entry).put(map_entry_write).patch(map_entry_write).delete(map_entry_write),
         )
         .route("/api/v1/overrides", get(get_overrides))
-        .route("/api/v1/overrides/channels/{channel}", get(channel_override).put(writes_not_yet).delete(writes_not_yet))
+        .route(
+            "/api/v1/overrides/channels/{channel}",
+            get(channel_override).put(override_channel_write).delete(override_channel_write),
+        )
         .route(
             "/api/v1/overrides/devices/{*id}",
-            get(device_override).put(writes_not_yet).patch(writes_not_yet).delete(writes_not_yet),
+            get(device_override).put(override_device_write).patch(override_device_write).delete(override_device_write),
         )
         .route("/api/v1/project", get(project))
         .route("/api/v1/project/status", get(project_status))
@@ -533,6 +537,108 @@ pub async fn tags_create(
     };
     run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
         w.create_tags(a, who, &id, &body, im)
+    })
+    .await
+}
+
+/// `PUT /api/v1/map/defaults`.
+pub async fn map_defaults_put(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_map_defaults(a, who, &body, im)
+    })
+    .await
+}
+
+/// `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}`.
+pub async fn map_entry_write(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if method == axum::http::Method::DELETE {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_map_entry(a, who, &id, im)
+        })
+        .await;
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let partial = method == axum::http::Method::PATCH;
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_map_entry(a, who, &id, &body, partial, im)
+    })
+    .await
+}
+
+/// `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}`.
+pub async fn override_device_write(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if method == axum::http::Method::DELETE {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_device_override(a, who, &id, im)
+        })
+        .await;
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let partial = method == axum::http::Method::PATCH;
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_device_override(a, who, &id, &body, partial, im)
+    })
+    .await
+}
+
+/// `PUT`, `DELETE /api/v1/overrides/channels/{channel}`.
+pub async fn override_channel_write(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if method == axum::http::Method::DELETE {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_channel_override(a, who, &name, im)
+        })
+        .await;
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_channel_override(a, who, &name, &body, im)
     })
     .await
 }
