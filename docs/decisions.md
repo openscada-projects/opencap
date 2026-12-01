@@ -2783,3 +2783,13 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 `CONTRIBUTING.md` is rewritten for the Rust engine (setup, CI table, how to add a driver against the `Driver` trait); the pull-request template and `plan/README.md` lose their Python steps; READMEs of `tests/conformance` and `tests/scada` say their Python parts are gone.
 
 **Not done here.** Step 3b removes the `opencap-plugin` crate, `proto/opencap/plugin` and the `plugins`/`plugin` config; the remaining Python mentions in the dev docs (`docs/adr`, `docs/architecture`, `docs/decisions.md` history, `ROADMAP.md`) are history and are not rewritten.
+
+## D-170: the plugin host is removed: the `opencap-plugin` crate, `proto/opencap/plugin`, `plugins` and `plugin:` config (python-removal step 3b)
+
+**Context.** The Python driver host (#49) was the only user of the out-of-process plugin protocol, and the Python engine it hosted drivers from is deleted (D-159).
+
+**Decision.** Removed: the `opencap-plugin` crate (client, supervisor, `PluginDriver`, `PluginRegistry`), `proto/opencap/plugin/v1/driver.proto`, the plugin hooks in `Poller` (`Poller::new` no longer takes a registry) and in the `check`, `read` and `identity` commands, the `plugins` section of `poller.yaml` and the `plugin` field of a device and of a device override (Rust models, `schema/*.json`), the `plugins` key of `opencap-engine drivers`, and the plugin host section of `docs/deployment.md`. `Cargo.lock` drops about 160 lines of dependencies only the plugin crate used.
+
+**Effect on configs.** Both keys are now unknown, and unknown keys are errors (`deny_unknown_fields`): a config that still says `plugins:` or `plugin: python` is refused at load with "unknown field". Fixtures: `valid/devices_plugin_python.json` and `valid/poller_plugins.json` are deleted, `invalid/devices_unknown_plugin.json` and `invalid/poller_plugins_empty_command.json` become `invalid/devices_plugin_field_removed.json` and `invalid/poller_plugins_removed.json` (expecting the unknown-field error), and `plugin: python` is dropped from the valid overrides fixture. The `drivers` output no longer lists plugin hosts.
+
+**Kept.** `proto/third_party/sparkplug_b.proto`, which the Rust Sparkplug crate compiles. If out-of-process drivers are wanted again, the protocol comes back with a design, not from this history.
