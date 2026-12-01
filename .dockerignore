@@ -1,9 +1,8 @@
-# The image needs engine/, proto/, LICENSE and NOTICE only.
+# The image needs engine/, proto/, schema/ (compiled in with include_str!), LICENSE and NOTICE only.
 engine/target/
 desktop/
 demo/
 src/
-schema/
 api/
 bench/
 spikes/

@@ -66,6 +66,24 @@ when saving: a wrong address shows as `bad_config` and `opencap-engine check` li
 The device map and `overrides.yaml` are edited in the files for now (see [Configuration](configuration/index.md)). A tag that
 has an entry in `overrides.yaml` cannot be renamed or deleted in the window (the engine answers `409`).
 
+## Changing a value in a PLC
+
+Only when the engine was built with the `writes` feature **and** `writes.enabled` is on in `node.yaml`. Otherwise the UI
+says so (Tools, Writes…: "this build of the engine has no write support") and nothing here can change a value.
+
+- **Where:** right-click a tag, **Change value…**. It is offered only for tags with a write grant that allows your role and
+  the `rest` interface, on a device with writes enabled; otherwise it is greyed out with the reason as tooltip.
+- **Steps:** type the value (range and largest step come from the grant) and **Review**. The engine returns a preview: the
+  device identity it checked, the current value and its age, the value that will be sent, the confirmation mode and the
+  time left. Type the value again and **Confirm**. The result shows the PLC's answer and the read-back, and links to the
+  audit log. A preview nobody confirmed is cancelled when you close the window.
+- **Two-person tags:** the request waits as *Waiting for approval*. A second operator or admin approves it in **Tools,
+  Writes…**; you cannot approve your own request, but you can cancel it.
+- **Writes panel:** state of the write path, counters, open maintenance windows, requests waiting and recent results, and
+  **Stop all writes** (kill switch). The UI cannot turn writes on again: the node's operator does that on the node.
+- **Roles:** operators and admins request, confirm, approve and cancel; viewers see the state only.
+- The browser cannot set the `Date` header the write API checks, so the UI sends the same value as `X-Request-Date`.
+
 ## Quick Client
 
 **Tools > Quick Client** (or the Quick Client tab) shows live values of the tags you pick, with quality and timestamp,
