@@ -1,5 +1,7 @@
 {
   "document": "devices",
+  "expected_error": "Extra inputs are not permitted",
+  "semantic": false,
   "data": {
     "version": 1,
     "channels": [
@@ -10,17 +12,17 @@
             "id": "SITE_A/PLC1",
             "channel": "SITE_A",
             "name": "PLC1",
-            "driver": "ab_pccc",
+            "driver": "modbus_tcp",
             "host": "192.0.2.10",
-            "port": 44818,
+            "port": 502,
             "tags": [
               {
                 "name": "T1",
-                "address": "N7:0",
-                "dtype": "int16"
+                "address": "400001",
+                "dtype": "uint16"
               }
             ],
-            "plugin": "python"
+            "plugin": "java"
           }
         ]
       }

@@ -40,7 +40,6 @@ fn model(document: &str, data: Value) -> Result<Value, String> {
             p.api.validate().map_err(|e| format!("api: {e}"))?;
             p.payload.validate()?;
             p.opcua_server.validate()?;
-            p.plugins.python.validate()?;
             p.sparkplug.validate()?;
             dump(serde_json::to_value(p))
         }
