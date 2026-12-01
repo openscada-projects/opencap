@@ -531,6 +531,93 @@
       },
       "title": "SparkplugCfg",
       "type": "object"
+    },
+    "WriteLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "per_device_per_min": {
+          "default": 60,
+          "title": "Per Device Per Min",
+          "type": "integer"
+        },
+        "per_node_per_min": {
+          "default": 300,
+          "title": "Per Node Per Min",
+          "type": "integer"
+        },
+        "per_principal_per_min": {
+          "default": 30,
+          "title": "Per Principal Per Min",
+          "type": "integer"
+        },
+        "refusals_before_suspension": {
+          "default": 20,
+          "title": "Refusals Before Suspension",
+          "type": "integer"
+        },
+        "suspension_minutes": {
+          "default": 10,
+          "title": "Suspension Minutes",
+          "type": "integer"
+        }
+      },
+      "title": "WriteLimits",
+      "type": "object"
+    },
+    "WritesCfg": {
+      "additionalProperties": false,
+      "properties": {
+        "audit_retention_days": {
+          "default": 365,
+          "title": "Audit Retention Days",
+          "type": "integer"
+        },
+        "confirm_ttl_s": {
+          "default": 60,
+          "title": "Confirm Ttl S",
+          "type": "integer"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "idempotency_hours": {
+          "default": 24,
+          "title": "Idempotency Hours",
+          "type": "integer"
+        },
+        "interfaces": {
+          "items": {
+            "enum": [
+              "rest",
+              "opcua_server",
+              "modbus_server",
+              "dnp3",
+              "iec104",
+              "sparkplug"
+            ],
+            "type": "string"
+          },
+          "title": "Interfaces",
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/$defs/WriteLimits"
+        },
+        "maintenance_max_hours": {
+          "default": 8,
+          "title": "Maintenance Max Hours",
+          "type": "integer"
+        },
+        "two_person_ttl_s": {
+          "default": 300,
+          "title": "Two Person Ttl S",
+          "type": "integer"
+        }
+      },
+      "title": "WritesCfg",
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/poller.schema.json",
@@ -575,6 +662,9 @@
       "default": 300.0,
       "title": "Stats Interval S",
       "type": "number"
+    },
+    "writes": {
+      "$ref": "#/$defs/WritesCfg"
     }
   },
   "title": "PollerConfig",

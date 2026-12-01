@@ -1,0 +1,60 @@
+{
+  "document": "devices",
+  "expected_error": "project v2 setting",
+  "semantic": true,
+  "data": {
+    "version": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "SPEED_SP",
+                "address": "400120",
+                "dtype": "float32",
+                "write": {
+                  "roles": [
+                    "operator"
+                  ],
+                  "interfaces": [
+                    "rest"
+                  ],
+                  "min": 0,
+                  "max": 85,
+                  "max_step": 10,
+                  "max_per_minute": 6,
+                  "confirm": "single",
+                  "interlocks": [
+                    "REMOTE == true"
+                  ],
+                  "maintenance_only": false,
+                  "read_back": true
+                }
+              },
+              {
+                "name": "REMOTE",
+                "address": "000001",
+                "dtype": "bool"
+              }
+            ],
+            "writes": {
+              "enabled": true,
+              "identity": {
+                "vendor": "ACME",
+                "serial": "1234"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

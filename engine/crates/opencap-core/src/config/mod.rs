@@ -1,6 +1,7 @@
 //! Configuration: models, loader, topic naming.
 
 pub mod audit;
+pub mod grants;
 pub mod loader;
 pub mod models;
 pub mod reader;
