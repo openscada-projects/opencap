@@ -2770,14 +2770,6 @@ The files are written by serialising the document (`serde_yaml_ng`), so **commen
 **Not done.** A comment-preserving edit (the Python engine's `yamledit`); the renames that move entries in these files (a channel, device or tag rename), still 409; deleting a channel, device or tag that these files name, still 409.
 
 **Rejected.** Hand-editing the YAML text to keep comments (a second YAML writer to maintain, for a file the API's own writes now own).
-<<<<<<< HEAD
-
-## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
-
-**Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
-
-**Not done.** `schema/poller.schema.json` still lists `viewer` and `admin`: it is generated from the Python models and its drift test would fail on a hand edit; it gains `operator` when the Python models are removed. No route yet checks the operator role (no write route exists); a role per tag is part of the grants schema (step 3).
-=======
 
 
 ## D-159: the Python engine, drivers and Python-only tests are deleted (python-removal step 3a)
@@ -2791,4 +2783,9 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 `CONTRIBUTING.md` is rewritten for the Rust engine (setup, CI table, how to add a driver against the `Driver` trait); the pull-request template and `plan/README.md` lose their Python steps; READMEs of `tests/conformance` and `tests/scada` say their Python parts are gone.
 
 **Not done here.** Step 3b removes the `opencap-plugin` crate, `proto/opencap/plugin` and the `plugins`/`plugin` config; the remaining Python mentions in the dev docs (`docs/adr`, `docs/architecture`, `docs/decisions.md` history, `ROADMAP.md`) are history and are not rewritten.
->>>>>>> origin/main
+
+## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
+
+**Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
+
+**Not done.** `schema/poller.schema.json` still lists `viewer` and `admin`: it is generated from the Python models and its drift test would fail on a hand edit; it gains `operator` when the Python models are removed. No route yet checks the operator role (no write route exists); a role per tag is part of the grants schema (step 3).
