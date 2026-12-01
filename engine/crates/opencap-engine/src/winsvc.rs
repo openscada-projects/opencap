@@ -13,8 +13,8 @@
 //!   poller stops, the outbox is kept and the `offline` status is published.
 //! - **Recovery:** restart after 5 s, 5 s, then 30 s; the failure count resets after a day, and a
 //!   non-zero exit counts as a failure too.
-//! - **Event log:** source `opencap-engine` under Application, created by `eventcreate.exe` (its
-//!   message file shows the text as written). The service writes "started", "stopped" and the
+//! - **Event log:** source `opencap-engine` under Application, registered with `reg add` (`EventCreate.exe` as its
+//!   message file, which shows the text as written; events go through `Write-EventLog`). It writes "started", "stopped" and the
 //!   error that ended a failed run.
 
 use std::ffi::OsString;
@@ -323,23 +323,22 @@ mod eventlog {
         let _ = write(level, text);
     }
 
+    /// `eventcreate` refuses a source it did not register itself ("used to identify custom
+    /// applications only", seen in CI on the key made by `reg add`), so the event is written by Windows
+    /// PowerShell's `Write-EventLog`, which takes any registered source. The text goes through the
+    /// environment, not the command line, so no quoting can change it.
     fn write(level: Level, text: &str) -> io::Result<()> {
         let (kind, id) = match level {
-            Level::Info => ("INFORMATION", "1"),
-            Level::Error => ("ERROR", "2"),
+            Level::Info => ("Information", "1"),
+            Level::Error => ("Error", "2"),
         };
-        run(Command::new("eventcreate").args([
-            "/L",
-            "APPLICATION",
-            "/T",
-            kind,
-            "/SO",
-            SERVICE_NAME,
-            "/ID",
-            id,
-            "/D",
-            text,
-        ]))
+        let script = format!(
+            "Write-EventLog -LogName Application -Source '{SERVICE_NAME}' -EntryType {kind} -EventId {id} \
+             -Message $env:OPENCAP_EVENT_TEXT -ErrorAction Stop"
+        );
+        run(Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .env("OPENCAP_EVENT_TEXT", text))
     }
 
     /// Run a command; a failure carries the command line, its exit code and both outputs.
