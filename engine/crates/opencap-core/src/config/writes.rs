@@ -75,7 +75,12 @@ impl Outcome {
 pub struct ConfigWriter {
     dir: PathBuf,
     lock: Mutex<()>,
+    tag_check: Option<TagCheck>,
 }
+
+/// Asks the engine's driver to plan one device (given as JSON): `(tag name, reason)` for each tag it
+/// cannot read (an address the driver does not parse, a dtype it cannot serve).
+pub type TagCheck = std::sync::Arc<dyn Fn(&Json) -> Vec<(String, String)> + Send + Sync>;
 
 /// `devices.json` text as the Python engine writes it: indent 2, one tag per line.
 pub fn devices_json_text(doc: &Json) -> String {
@@ -121,7 +126,28 @@ fn yaml_has_comments(text: &str) -> bool {
 
 impl ConfigWriter {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), lock: Mutex::new(()) }
+        Self { dir: dir.into(), lock: Mutex::new(()), tag_check: None }
+    }
+
+    /// Tag writes then run the device's driver planner on the tags they touch (422 with its reason).
+    pub fn with_tag_check(mut self, check: TagCheck) -> Self {
+        self.tag_check = Some(check);
+        self
+    }
+
+    /// `names` of `dev` (a device object of the new document) must plan without `bad_config`.
+    fn check_tags(&self, dev: &Json, channel: &str, names: &[String]) -> Result<(), WriteFailure> {
+        let Some(check) = &self.tag_check else { return Ok(()) };
+        let mut dev = dev.clone();
+        if let Some(o) = dev.as_object_mut() {
+            o.entry("channel").or_insert_with(|| json!(channel));
+        }
+        for (name, reason) in check(&dev) {
+            if names.contains(&name) {
+                return Err(WriteFailure::invalid(format!("tag {name:?}: {reason}"), &["tags", &name]));
+            }
+        }
+        Ok(())
     }
 
     pub fn dir(&self) -> &Path {
@@ -510,6 +536,10 @@ impl ConfigWriter {
         })
     }
 
+    fn channel_name(doc: &Json, ci: usize) -> String {
+        doc["channels"][ci]["name"].as_str().unwrap_or_default().to_string()
+    }
+
     fn channels(doc: &mut Json) -> &mut Vec<Json> {
         if !doc["channels"].is_array() {
             doc["channels"] = json!([]);
@@ -753,6 +783,8 @@ impl ConfigWriter {
                 return Err(WriteFailure::new(409, format!("device {id:?} already has tag(s) {clash:?}")));
             }
             dev["tags"].as_array_mut().expect("tags is an array").extend(tags.iter().cloned());
+            let dev = dev.clone();
+            self.check_tags(&dev, &Self::channel_name(doc, ci), &names)?;
             let shown = if many { Json::Array(tags.clone()) } else { tags[0].clone() };
             Ok((Json::Null, shown.clone(), shown))
         })
@@ -808,6 +840,8 @@ impl ConfigWriter {
                 o.retain(|_, v| !v.is_null());
             }
             Self::channels(doc)[ci]["devices"][di]["tags"][pos] = new.clone();
+            let dev = Self::channels(doc)[ci]["devices"][di].clone();
+            self.check_tags(&dev, &Self::channel_name(doc, ci), &[new_name])?;
             Ok((old, new.clone(), new))
         })
     }
@@ -1008,6 +1042,41 @@ mod tests {
         .unwrap();
         let audit = AuditLog::new(Some(d.join("audit.jsonl")));
         (d.clone(), ConfigWriter::new(d), audit)
+    }
+
+    #[test]
+    fn a_tag_the_driver_cannot_plan_is_refused_and_nothing_is_stored() {
+        let (d, w, audit) = setup("tagcheck");
+        let w = w.with_tag_check(std::sync::Arc::new(|dev: &Json| {
+            assert_eq!(dev["channel"], "Site 001", "the checker sees the channel");
+            dev["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|t| t["address"] == json!("BAD"))
+                .map(|t| (t["name"].as_str().unwrap().to_string(), "cannot parse address".to_string()))
+                .collect()
+        }));
+        let id = "Site 001/PUMP";
+        let before = fs::read_to_string(d.join("devices.json")).unwrap();
+        let rev = config_revision(&d);
+        let bad = json!({"name": "B1", "address": "BAD", "dtype": "int16"});
+        let e = w.create_tags(&audit, &actor(), id, &bad, Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 422);
+        assert!(e.message.contains("B1") && e.message.contains("cannot parse address"), "{}", e.message);
+        let e = w.create_tags(&audit, &actor(), id, &json!([bad.clone()]), Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 422);
+        let good = w
+            .create_tags(&audit, &actor(), id, &json!({"name": "G1", "address": "2", "dtype": "int16"}), Some(&rev))
+            .unwrap();
+        let e = w.update_tag(&audit, &actor(), id, "G1", &json!({"address": "BAD"}), true, Some(&good.revision));
+        assert_eq!(e.unwrap_err().status, 422);
+        assert!(fs::read_to_string(d.join("devices.json")).unwrap().contains("G1"));
+        assert!(!fs::read_to_string(d.join("devices.json")).unwrap().contains("BAD"));
+        assert_ne!(before, fs::read_to_string(d.join("devices.json")).unwrap(), "only the good tag was stored");
+        let lines = audit.tail(20, 0, &Default::default()).len();
+        assert_eq!(lines, 1, "refused writes leave no audit line");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
