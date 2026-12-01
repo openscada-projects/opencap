@@ -117,7 +117,8 @@
         <span class="tb-sep" x-show="it.gap"></span>
       </div>
     </template>
-    <span class="tb-note muted small" x-text="t('tree.read_only')"></span>
+    <span class="tb-note muted small" x-text="readOnlyNote()"></span>
+    <button type="button" class="link small" x-show="writesBadge()" @click="openWrites()" x-text="writesBadge()"></button>
   </div>
   <p class="error ws-error" x-show="error" x-text="error"></p>
   <div class="ws-main">
@@ -236,7 +237,7 @@
     <span x-text="statusDevices()"></span>
     <span x-text="statusCounts()"></span>
     <span :class="connClass()" x-text="connText()"></span>
-    <span x-text="t('ws.read_only')"></span>
+    <span x-text="t(writesLive() ? 'writes.status_on' : 'ws.read_only')"></span>
     <span class="hint" x-show="hint" x-text="hint"></span>
   </div>
 
@@ -344,6 +345,86 @@
       <div class="ws-dlg-foot">
         <button type="button" @click="closeTg()" x-text="t('ws.cancel')"></button>
         <button type="button" class="primary" :disabled="!tgCanSubmit()" @click="submitTg()" x-text="tgOk()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="wd.open" x-cloak>
+    <div id="ws-wrdlg" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="wdTitle()" tabindex="-1" @keydown.escape="closeWrite()">
+      <div class="ws-dlg-head"><h2 x-text="wdTitle()"></h2><button type="button" class="link close" @click="closeWrite()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body" @submit.prevent="wdIs('form') ? submitWriteRequest() : confirmWrite()">
+        <div class="stack" x-show="wdIs('form')">
+          <p class="warn small" x-text="t('writes.form_warning')"></p>
+          <label x-show="!wdHasOptions()"><span x-text="t('writes.value')"></span> <input type="text" id="ws-wr-value" name="write-value" autocomplete="off" x-model="wd.text"></label>
+          <label x-show="wdHasOptions()"><span x-text="t('writes.value')"></span>
+            <select id="ws-wr-pick" x-model="wd.pick"><option value="" x-text="t('writes.choose')"></option><template x-for="o in wdOptions()" :key="o.v"><option :value="o.v" x-text="o.text"></option></template></select></label>
+          <p class="muted small" x-text="wdRange()"></p>
+          <p class="muted small" x-text="wdConfirmMode()"></p>
+          <p class="error small" x-show="wd.errors.value" x-text="wd.errors.value"></p>
+        </div>
+        <div class="stack" x-show="wdIs('confirm')">
+          <p class="small" x-text="t('writes.confirm_intro')"></p>
+          <table class="grid" id="ws-wr-preview"><tbody><template x-for="r in wdPreviewRows()" :key="r[0]"><tr><th x-text="r[0]"></th><td x-text="r[1]"></td></tr></template></tbody></table>
+          <p class="muted small" x-text="wdExpired() ? t('writes.expired') : t('writes.expires_in', { s: wd.left })"></p>
+          <label x-show="!wdHasOptions()"><span x-text="t('writes.type_again')"></span> <input type="text" id="ws-wr-again" name="write-again" autocomplete="off" x-model="wd.again"></label>
+          <label x-show="wdHasOptions()"><span x-text="t('writes.type_again')"></span>
+            <select id="ws-wr-pick-again" x-model="wd.pickAgain"><option value="" x-text="t('writes.choose')"></option><template x-for="o in wdOptions()" :key="o.v"><option :value="o.v" x-text="o.text"></option></template></select></label>
+          <p class="error small" x-show="wd.errors.again" x-text="wd.errors.again"></p>
+        </div>
+        <div class="stack" x-show="wdIs('result')">
+          <p :class="wdResultClass()" id="ws-wr-state" x-text="wd.req ? t('writes.state_' + wd.req.state) : ''"></p>
+          <p class="small" x-text="wdResultNote()"></p>
+          <table class="grid" id="ws-wr-result"><tbody><template x-for="r in wdResultRows()" :key="r[0]"><tr><th x-text="r[0]"></th><td x-text="r[1]"></td></tr></template></tbody></table>
+          <a href="#/audit" x-text="t('writes.see_audit')"></a>
+        </div>
+        <p class="error" role="alert" id="ws-wr-error" x-show="wd.error" x-text="wd.error"></p>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" x-show="!wdIs('result')" @click="closeWrite()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" id="ws-wr-send" x-show="wdIs('form')" :disabled="!wdCanSubmit()" @click="submitWriteRequest()" x-text="t('writes.review')"></button>
+        <button type="button" class="primary" id="ws-wr-confirm" x-show="wdIs('confirm')" :disabled="!wdCanConfirm()" @click="confirmWrite()" x-text="t('writes.confirm_button')"></button>
+        <button type="button" class="primary" x-show="wdIs('result')" @click="closeWrite()" x-text="t('shell.close')"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="wp.open" x-cloak>
+    <div id="ws-wpdlg" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="t('writes.panel_title')" tabindex="-1" @keydown.escape="closeWrites()">
+      <div class="ws-dlg-head"><h2 x-text="t('writes.panel_title')"></h2><button type="button" class="link close" @click="closeWrites()" :aria-label="t('shell.close')">×</button></div>
+      <div class="ws-dlg-body">
+        <div class="stack">
+          <ul id="ws-wp-status" class="small"><template x-for="l in wpStatusLines()" :key="l"><li x-text="l"></li></template></ul>
+          <template x-if="wpBuilt() && wpAllowed()">
+            <div class="stack">
+              <h3 x-text="t('writes.waiting_title')"></h3>
+              <p class="muted small" x-show="!wpWaiting().length" x-text="t('writes.waiting_none')"></p>
+              <table class="grid" id="ws-wp-waiting" x-show="wpWaiting().length"><thead><tr><th x-text="t('writes.row_device')"></th><th x-text="t('writes.row_tag')"></th><th x-text="t('writes.row_requested')"></th><th x-text="t('writes.row_by')"></th></tr></thead>
+                <tbody><template x-for="r in wpWaiting()" :key="r.request_id"><tr tabindex="0" :class="wp.sel === r.request_id ? 'sel' : ''" @click="wpPick(r)" @keydown.enter="wpPick(r)"><td x-text="r.device"></td><td x-text="r.tag"></td><td x-text="wpValue(r)"></td><td x-text="r.requested_by"></td></tr></template></tbody></table>
+              <div class="stack" x-show="wpSelected()">
+                <table class="grid" id="ws-wp-review"><tbody><template x-for="r in wpSelRows()" :key="r[0]"><tr><th x-text="r[0]"></th><td x-text="r[1]"></td></tr></template></tbody></table>
+                <p class="muted small" x-show="wpSelected() && wpMine(wpSelected())" x-text="t('writes.own_request')"></p>
+                <div class="row">
+                  <button type="button" class="primary" id="ws-wp-approve" :disabled="!wpCanApprove(wpSelected())" @click="wpApprove()" x-text="t('writes.approve')"></button>
+                  <button type="button" id="ws-wp-cancel" :disabled="!wpCanCancel(wpSelected())" @click="wpCancel()" x-text="t('writes.cancel_request')"></button>
+                </div>
+              </div>
+              <h3 x-text="t('writes.recent_title')"></h3>
+              <p class="muted small" x-show="!wpRecent().length" x-text="t('writes.recent_none')"></p>
+              <table class="grid" id="ws-wp-recent" x-show="wpRecent().length"><tbody><template x-for="r in wpRecent()" :key="r.request_id"><tr><td x-text="r.device + ' / ' + r.tag"></td><td x-text="wpValue(r)"></td><td x-text="t('writes.state_' + r.state)"></td><td x-text="r.requested_by"></td></tr></template></tbody></table>
+            </div>
+          </template>
+          <div class="stack" x-show="wp.kill">
+            <label><span x-text="t('writes.stop_reason')"></span> <input type="text" id="ws-wp-reason" autocomplete="off" x-model="wp.reason"></label>
+            <p class="muted small" x-text="t('writes.stop_warning')"></p>
+            <div class="row"><button type="button" @click="wp.kill = false" x-text="t('ws.cancel')"></button><button type="button" class="primary" id="ws-wp-stop-confirm" :disabled="wp.busy" @click="wpStop()" x-text="t('writes.stop_confirm')"></button></div>
+          </div>
+          <p class="ok small" id="ws-wp-note" x-show="wp.note" x-text="wp.note"></p>
+          <p class="error" role="alert" id="ws-wp-error" x-show="wp.error" x-text="wp.error"></p>
+        </div>
+      </div>
+      <div class="ws-dlg-foot">
+        <button type="button" class="left" id="ws-wp-stop" x-show="wpCanStop() && !wp.kill" @click="wpAskStop()" x-text="t('writes.stop_button')"></button>
+        <button type="button" class="primary" @click="closeWrites()" x-text="t('shell.close')"></button>
       </div>
     </div>
   </div>
@@ -495,7 +576,7 @@
     <h1 x-text="t('common.quick_client')"></h1>
     <span id="quick-mode" :class="modeClass()" :title="modeTitle()" x-text="modeText()"></span>
   </div>
-  <p class="muted small" x-rich="rich('quick.intro')"></p>
+  <p class="muted small" x-rich="rich(writesLive() ? 'writes.quick_intro' : 'quick.intro')"></p>
   <div class="quick">
     <nav class="quick-tree" :aria-label="t('common.devices')">
       <input type="search" :placeholder="t('common.filter_devices_placeholder')" :aria-label="t('common.filter_devices')" x-model="q">
@@ -1003,6 +1084,6 @@
 </section>
 </template>
 </main>
-<footer class="foot" x-rich="rich('shell.footer')"></footer>
+<footer class="foot" x-rich="rich(writesLive() ? 'writes.footer' : 'shell.footer')"></footer>
 </body>
 </html>

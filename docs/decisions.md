@@ -2895,3 +2895,15 @@ Seen on a live engine: a Modbus tag `hello` and `999999`, a Modbus `string` with
 **Tests.** `opencap-core/tests/writes_pipeline.rs` (22 tests: every layer alone gives its reason and **zero frames**, all 2^6 combinations of six layers give a frame iff all are on, token binding and single use, expiry with an injected clock, two-person incl. same-principal refusal, kill switch in flight, replay surviving a restart, outcomes `unknown`/`failed`/`not_sent` with exactly one frame, read-back mismatch, fail-closed audit, maintenance cap, rate limits and suspension); unit tests of `validate`, `interlock`, `limits`; `opencap-engine/tests/writes_e2e.rs` runs a real `opencap-engine run` on a copy of `quickstart/config-sim` as a project v2 with an admin, two operators and a viewer and drives single and two-person writes, the kill switch across a restart and the off-by-default layers; `no_write_in_driver_trait.rs` now says the `Writer` capability exists only under `src/writes/`; `opencap-api/tests/writes_gate.rs` pins the default build. CI runs clippy and the tests of the changed crates once more with `--features opencap-engine/writes`.
 
 **Not done.** Modbus TCP and Logix writers, the counting-proxy layer matrix on the wire (steps 5 and 6), the UI, `opencap writes` CLI, SIGUSR2, `confirm: two_person` cancel on failover (the pipeline refuses at approval when the node is standby; the engine has no failover hook to call `cancel_all` from yet).
+
+## D-191: the web UI write dialog, writes panel and kill-switch control (RFC 0002 phase 1, UI step)
+
+**Decision.** The UI offers writes only when `GET /api/v1/writes/status` says the engine is built with them and has them
+on (404 or `built: false` gives an honest "no write support" state and the old read-only wording). All write wording lives
+under the `writes.` key prefix of `en.json`; the `ui_strings` "never offers a PLC write" test skips exactly those keys and
+still scans the rest of the bundle. A write is two steps (preview, then the value typed again with the token), two-person
+requests wait in a panel where another principal approves, and the kill switch can be pulled from the UI but never undone.
+**Browsers cannot set `Date`**, so the write request route accepts `X-Request-Date` (same format, same ±60 s) when `Date`
+is absent; the UI sends only that. The UI hides nothing the engine would allow and allows nothing it would refuse: every
+refusal is shown with the engine's reason code.
+
