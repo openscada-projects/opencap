@@ -446,6 +446,7 @@
       e.data.detail.forEach(function (x) {
         var loc = (x.loc || []).map(String);
         if (loc[0] === "body") loc.shift();
+        else if (loc[0] === "streams") loc = loc.slice(2);    // ["streams", "<id>", field...]: the id is the stream being saved
         var key = loc.length === 0 ? "" : (["id", "name", "enabled"].indexOf(loc[0]) !== -1 ? loc[0] : loc.slice(0, 2).join("."));
         var rest = loc.slice(key.split(".").length);
         var msg = (rest.length ? rest.join(".") + ": " : "") + (x.msg || "");
@@ -481,7 +482,7 @@
       var get = utils.evaluateLater(dir.expression);
       utils.effect(function () { get(function (r) { renderRich(el, (r && r.text) || "", r && r.vars); }); });
     });
-    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", ready: false, route: parseHash(), pending: null, flash: null, writes: null });
+    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", streamsWritable: false, ready: false, route: parseHash(), pending: null, flash: null, writes: null });
 
     // ------------------------------------------------------------ shell
     Alpine.data("shell", function () {
@@ -495,6 +496,7 @@
           this.stopPending = poll(function () { self.loadPending(); }, 30000);
         },
         app: function () { return Alpine.store("app"); },
+        streamsPage: function () { var s = Alpine.store("app"); return s.streamsWritable && ["streams", "stream", "streamnew"].indexOf(s.route.name) !== -1; },
         view: function (name) { return Alpine.store("app").ready && Alpine.store("app").route.name === name; },
         active: function (names) { return names.split(" ").indexOf(Alpine.store("app").route.name) !== -1; },
         whoami: function () {        // the caller, or null when a login is needed
@@ -507,7 +509,7 @@
           var s = Alpine.store("app");
           if (me) {
             s.name = me.name; s.role = me.role; s.open = me.open;
-            s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || "";
+            s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable;
           } else {
             s.name = ""; s.role = "";
           }
@@ -605,7 +607,7 @@
             writeToken(self.token.trim());
             var s = Alpine.store("app");
             s.name = me.name; s.role = me.role; s.open = me.open;
-            s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || "";
+            s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable;
             self.token = "";
             go("tree");
           }).catch(function (e) {
@@ -2877,16 +2879,17 @@
     // stream routes have their own rule (they are not the v1 file writers that `config_writable` describes).
     Alpine.data("streamsView", function () {
       return Object.assign({}, helpers, {
-        list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false,
+        list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false, supported: true,
         init: function () { this.load(); },
-        mayEdit: function () { return Alpine.store("app").role === "admin"; },
+        mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
         load: function (keepError) {
           var self = this;
-          call("GET", "/api/v1/streams").then(function (r) { self.list = r.streams || []; self.revision = r.revision || ""; self.loaded = true; if (!keepError) self.error = ""; })
+          call("GET", "/api/v1/streams").then(function (r) { self.list = r.streams || []; self.revision = r.revision || ""; self.supported = r.supported !== false; self.loaded = true; if (!keepError) self.error = ""; })
             .catch(function (e) { self.loaded = true; self.error = e.status === 404 ? tr("streams.not_available") : e.message; });
         },
         rows: function () { return this.list.slice().sort(function (x, y) { return x.id < y.id ? -1 : 1; }); },
-        none: function () { return this.loaded && !this.error && !this.list.length; },
+        none: function () { return this.loaded && !this.error && this.supported && !this.list.length; },
+        unsupported: function () { return this.loaded && !this.error && !this.supported; },
         title: function (s) { return s.name || s.id; },
         stateText: function (s) { return tr(s.enabled === false ? "streams.state_disabled" : "streams.state_enabled"); },
         triggerText: function (s) { return triggerSummary(s.trigger); },
@@ -2951,7 +2954,7 @@
           }).catch(function (e) { self.loaded = true; self.loadError = e.status === 404 ? tr("streams.not_available") : e.message; });
         },
         destroy: function () { if (this._onMessage) window.removeEventListener("message", this._onMessage); },
-        mayEdit: function () { return Alpine.store("app").role === "admin"; },
+        mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
         err: function (k) { return this.errors[k] || ""; },
         has: function (l) { return l.length > 0; },
         heading: function () { return this.isNew ? tr("streams.new_title") : tr("streams.edit_title", { id: this.id }); },

@@ -30,7 +30,7 @@
   </select>
 </header>
 <div class="banner info" x-show="app().open" x-cloak x-rich="rich('shell.open_mode_banner')"></div>
-<div class="banner warn" id="readonly-config" x-show="app().name && isAdmin() && !app().writable" x-cloak x-text="t('shell.readonly_config', {reason: app().writableReason})"></div>
+<div class="banner warn" id="readonly-config" x-show="app().name && isAdmin() && !app().writable && !streamsPage()" x-cloak x-text="t('shell.readonly_config', {reason: app().writableReason})"></div>
 <div class="banner warn" id="pending" x-show="pendingShown()" x-cloak>
   <span x-text="pendingText()"></span>
   <button class="primary small" x-show="canReload()" @click="reload()" x-text="t('shell.reload_now')"></button>
@@ -931,6 +931,7 @@
   </div>
   <p class="muted" x-rich="rich('streams.intro')"></p>
   <p class="error" role="alert" id="streams-error" x-show="error" x-text="error"></p>
+  <p class="banner warn" id="streams-unsupported" x-show="unsupported()" x-text="t('streams.needs_v2')"></p>
   <p class="muted" id="streams-empty" x-show="none()" x-text="t('streams.empty')"></p>
   <div class="error-box" id="streams-confirm" x-show="askDelete">
     <p x-text="askText()"></p>

@@ -3046,13 +3046,14 @@ and registered as the module `opencap-script`; a script types its entry point wi
 ## D-214: the Streams page (RFC 0006 P1, UI step 2), built against a contract the engine does not serve yet
 
 **Decision.** `#/streams` lists streams and `#/stream/<id>`, `#/streamnew` edit one; the shape tab *JavaScript* is the Monaco
-editor of D-212 in the same iframe. The page assumes these routes (agreed with the lead; the core worker builds them, this note
-changes to match the real ones): `GET /api/v1/streams` gives `{streams: [StreamSpec], total, revision}` with the revision as
-`ETag`; `POST /api/v1/streams` (a `StreamSpec`), `PUT` and `DELETE /api/v1/streams/{id}` with `If-Match: "<revision>"`,
-admin only; `412`/`428` mean stale; `422` carries `{detail: [{loc, msg}]}` like the other config writes, with `loc` below
-`body` naming the stream's field (`sink.topic`, `trigger.every_ms`, `shape.source`, ...); `GET /api/v1/connections` gives
-`{connections: [{name, type}]}` (no secrets), and without it the connection is a text field. Write permission in the UI is the
-admin role, not `config_writable` (that flag describes the v1 file writers). The form shows what it can edit and keeps what it
+editor of D-212 in the same iframe. The page uses the core worker's contract: `GET /api/v1/streams` gives `{revision, streams: [StreamSpec], total, supported}` with
+the revision as `ETag` (`supported: false` on a v1 project: the page says it needs a project v2); `POST /api/v1/streams` (a
+`StreamSpec`), `PUT` and `DELETE /api/v1/streams/{id}` with `If-Match: "<revision>"`, admin only; `412`/`428` mean stale;
+`422` carries `{detail: [{loc: ["streams", "<id>", field...], msg}]}`, shown next to the field (`sink.topic`, `trigger.every_ms`,
+`shape.source`, ...); `GET /api/v1/connections` gives `{revision, connections: [{name, type, used_by}]}` (no secrets; without it
+the connection is a text field). Write permission in the UI is `whoami.streams_writable` (admin, config directory, v2), not
+`config_writable` (that flag describes the v1 file writers and stays false for v2); on the Streams pages the amber "configuration
+editing is off" banner is hidden when `streams_writable` is true. The form shows what it can edit and keeps what it
 cannot (an `any_of` trigger, a preset shape, a script in a file) and saves it unchanged. The page is tested against an
 in-memory mock of this contract in Chromium and must be re-run against the real routes before it is merged.
 
