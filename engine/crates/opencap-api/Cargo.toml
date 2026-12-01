@@ -19,6 +19,9 @@ chrono.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[features]
+writes = ["opencap-core/writes"]
+
 [dev-dependencies]
 futures-util.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }

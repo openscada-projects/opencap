@@ -74,6 +74,9 @@ pub struct Poller {
     t0: std::time::Instant,
     started_at: OnceLock<std::time::Instant>,
     ready_ms: OnceLock<u64>,
+    /// The write pipeline (RFC 0002, `writes` feature), set once by `main` after the audit log is open.
+    #[cfg(feature = "writes")]
+    write_service: OnceLock<Arc<opencap_core::writes::service::WriteService>>,
 }
 
 fn rlock<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
@@ -118,8 +121,22 @@ impl Poller {
             t0: std::time::Instant::now(),
             started_at: OnceLock::new(),
             ready_ms: OnceLock::new(),
+            #[cfg(feature = "writes")]
+            write_service: OnceLock::new(),
             me: me.clone(),
         })
+    }
+
+    /// The node's `writes` section of the running config (RFC 0002).
+    #[cfg(feature = "writes")]
+    pub fn writes_cfg(&self) -> opencap_core::config::grants::WritesCfg {
+        rlock(&self.loaded).poller.writes.clone()
+    }
+
+    /// Give the poller its write pipeline (once): a reload then hands it the new node settings.
+    #[cfg(feature = "writes")]
+    pub fn set_write_service(&self, svc: Arc<opencap_core::writes::service::WriteService>) {
+        let _ = self.write_service.set(svc);
     }
 
     /// The revision of the config files when the running config was loaded.
@@ -411,6 +428,10 @@ impl Poller {
         let channels = loaded.channels.clone();
         *wlock(&self.loaded) = loaded;
         *lock(&self.revision) = revision;
+        #[cfg(feature = "writes")]
+        if let Some(svc) = self.write_service.get() {
+            svc.reconfigure(rlock(&self.loaded).poller.writes.clone());
+        }
         let changed = self.apply_channels(&channels);
         self.systags.rebuild();
         self.restart_publisher().await;
@@ -858,6 +879,41 @@ impl Source for Poller {
                 forward_mode: None,
             });
         }
+    }
+}
+
+/// The poller is the write pipeline's host (RFC 0002): the running config, the store, the channel's wire.
+#[cfg(feature = "writes")]
+#[async_trait]
+impl opencap_core::writes::WriteHost for Poller {
+    fn device(&self, id: &str) -> Option<opencap_core::config::Device> {
+        rlock(&self.state).registry.device(id).cloned()
+    }
+
+    fn tag_value(&self, device: &str, tag: &str) -> Option<opencap_core::value::TagValue> {
+        self.store.get(device, tag)
+    }
+
+    fn config_revision(&self) -> String {
+        self.loaded_revision()
+    }
+
+    async fn identity(&self, device: &str) -> Option<serde_json::Map<String, Value>> {
+        let worker = self.worker_for(device)?;
+        worker.identity(device).await.ok().flatten()
+    }
+
+    async fn send(&self, device: &str, frame: &opencap_core::writes::WriteFrame) -> opencap_core::writes::WriteOutcome {
+        match self.worker_for(device) {
+            Some(w) => w.write(device, frame).await,
+            None => opencap_core::writes::WriteOutcome::NotSent { reason: format!("device {device} is not polled") },
+        }
+    }
+
+    async fn read_back(&self, device: &str, tag: &str) -> Option<opencap_core::value::TagValue> {
+        let worker = self.worker_for(device)?;
+        worker.read_once(device).await.ok()?;
+        self.store.get(device, tag)
     }
 }
 

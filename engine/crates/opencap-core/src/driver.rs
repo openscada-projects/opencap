@@ -153,6 +153,14 @@ pub trait Driver: Send {
         out
     }
 
+    /// The write capability of this driver (RFC 0002 §10), only in a build with the `writes` feature. `None` = the
+    /// driver cannot write. Nothing here can send a frame: a write needs a `Writer` and a `WriteFrame`, and a frame
+    /// is built only by the pipeline.
+    #[cfg(feature = "writes")]
+    fn as_writer(&mut self) -> Option<&mut dyn crate::writes::Writer> {
+        None
+    }
+
     /// Vendor/model/firmware if the device reports it; empty otherwise. Never fails.
     async fn identity(&mut self) -> Map<String, Json> {
         Map::new()

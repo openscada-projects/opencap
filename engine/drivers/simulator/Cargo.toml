@@ -9,6 +9,9 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+writes = ["opencap-core/writes"]
+
 [dependencies]
 opencap-core.workspace = true
 async-trait.workspace = true

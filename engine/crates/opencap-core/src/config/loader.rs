@@ -546,9 +546,9 @@ pub fn finalize_project(
             "{PROJECT_FILE}: {shown}. In a project v2 the naming rules are errors and names starting with '_' are reserved for system tags"
         )));
     }
-    // RFC 0002: grants are validated with the project; no build has a write path yet, so each one is reported
+    // RFC 0002: grants are validated with the project; a build without the `writes` feature reports each one
     warnings.extend(
-        super::grants::grant_warnings(&project.channels, &node.writes, false)
+        super::grants::grant_warnings(&project.channels, &node.writes, cfg!(feature = "writes"))
             .map_err(|e| invalid(format!("{PROJECT_FILE}: {e}")))?,
     );
     let mut channels: Vec<Channel> = Vec::new();

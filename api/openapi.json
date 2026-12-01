@@ -11311,6 +11311,972 @@
           "legacy"
         ]
       }
+    },
+    "/api/v1/writes/status": {
+      "get": {
+        "operationId": "writes_status_api_v1_writes_status_get",
+        "tags": [
+          "writes"
+        ],
+        "summary": "Whether this build has the write path, whether the node enables it, the kill switch and the counters (any role). Only in a build with the `writes` feature; the route does not exist otherwise.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{built, enabled, kill_switch, interfaces, audit_available, waiting, maintenance_windows, counters}`"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          }
+        }
+      }
+    },
+    "/api/v1/writes": {
+      "get": {
+        "operationId": "writes_list_api_v1_writes_get",
+        "tags": [
+          "writes"
+        ],
+        "summary": "Write requests of this run, newest first (operator or admin). `?state=pending` lists what waits for a confirmation or an approval.",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "`pending`, `all` or one state (`written`, `refused`, `cancelled`, `expired`, ...)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{items: [request]}`"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/request": {
+      "post": {
+        "operationId": "writes_request_api_v1_writes_request_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "Ask for a write (operator or admin, on a tag whose grant lists the role). `single`: the preview and a 60 s confirmation token (200). `two_person`: held as pending until another principal approves (202). `none`: written at once (200). Needs the headers `Idempotency-Key` and `Date` (within 60 s of the node).",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Date",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "RFC 9110 date, for example `Tue, 01 Dec 2026 10:00:00 GMT`"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "device",
+                  "tag",
+                  "value"
+                ],
+                "properties": {
+                  "device": {
+                    "type": "string"
+                  },
+                  "tag": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "the value in the tag's engineering units, of exactly the tag's type"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{request_id, state, preview, token?, result?}`"
+                }
+              }
+            },
+            "description": "the preview and token (`single`), or the outcome (`none`)"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{request_id, state: pending, preview}`"
+                }
+              }
+            },
+            "description": "pending a second principal's approval"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the request is in another state (token used or void, expired, cancelled, replayed `Idempotency-Key`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the value is refused (`write.type`, `write.range`, `write.scale`, `write.not_allowed`, `write.bit_in_word`, `write.step`, `write.stale`, `write.interlock`, `write.interlock_unknown`, `write.maintenance_closed`) or the request is malformed (`write.bad_request`)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a rate limit is used up (`write.rate_tag`, `write.rate_device`, `write.rate_principal`, `write.rate_node`)"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device did not take the write (`write.device_rejected`) or nothing could be sent (`write.not_sent`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the audit log cannot be written (`write.audit_unavailable`): writes fail closed"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/{id}": {
+      "get": {
+        "operationId": "writes_get_api_v1_writes__id__get",
+        "tags": [
+          "writes"
+        ],
+        "summary": "One write request (operator or admin).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "the request, its state, preview and result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/{id}/confirm": {
+      "post": {
+        "operationId": "writes_confirm_api_v1_writes__id__confirm_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "`single`: confirm a preview with its token and the value typed again. Only the requester, once, within the token's lifetime.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token",
+                  "value"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  },
+                  "value": {}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "the request with its `result`"
+                }
+              }
+            },
+            "description": "the outcome (`written`, `read_back_mismatch`, `unknown`); a failure on the wire is 502"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the request is in another state (token used or void, expired, cancelled, replayed `Idempotency-Key`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the value is refused (`write.type`, `write.range`, `write.scale`, `write.not_allowed`, `write.bit_in_word`, `write.step`, `write.stale`, `write.interlock`, `write.interlock_unknown`, `write.maintenance_closed`) or the request is malformed (`write.bad_request`)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a rate limit is used up (`write.rate_tag`, `write.rate_device`, `write.rate_principal`, `write.rate_node`)"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device did not take the write (`write.device_rejected`) or nothing could be sent (`write.not_sent`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the audit log cannot be written (`write.audit_unavailable`): writes fail closed"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/{id}/approve": {
+      "post": {
+        "operationId": "writes_approve_api_v1_writes__id__approve_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "`two_person`: a principal other than the requester approves within 5 minutes; the checks run again with fresh values and the write goes out.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "the request with its `result`"
+                }
+              }
+            },
+            "description": "the outcome"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the request is in another state (token used or void, expired, cancelled, replayed `Idempotency-Key`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the value is refused (`write.type`, `write.range`, `write.scale`, `write.not_allowed`, `write.bit_in_word`, `write.step`, `write.stale`, `write.interlock`, `write.interlock_unknown`, `write.maintenance_closed`) or the request is malformed (`write.bad_request`)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a rate limit is used up (`write.rate_tag`, `write.rate_device`, `write.rate_principal`, `write.rate_node`)"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device did not take the write (`write.device_rejected`) or nothing could be sent (`write.not_sent`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the audit log cannot be written (`write.audit_unavailable`): writes fail closed"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/{id}/cancel": {
+      "post": {
+        "operationId": "writes_cancel_api_v1_writes__id__cancel_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "The requester (or an admin) cancels a waiting request.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "the request"
+                }
+              }
+            },
+            "description": "the cancelled request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the request is in another state (token used or void, expired, cancelled, replayed `Idempotency-Key`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the value is refused (`write.type`, `write.range`, `write.scale`, `write.not_allowed`, `write.bit_in_word`, `write.step`, `write.stale`, `write.interlock`, `write.interlock_unknown`, `write.maintenance_closed`) or the request is malformed (`write.bad_request`)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a rate limit is used up (`write.rate_tag`, `write.rate_device`, `write.rate_principal`, `write.rate_node`)"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device did not take the write (`write.device_rejected`) or nothing could be sent (`write.not_sent`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the audit log cannot be written (`write.audit_unavailable`): writes fail closed"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/off": {
+      "post": {
+        "operationId": "writes_off_api_v1_writes_off_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "The kill switch (operator or admin): creates `writes.disabled` next to the node's config, cancels everything waiting and refuses new requests. There is no route that turns writes back on: only the node can (delete the file).",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{kill_switch: true, cancelled}`"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/maintenance": {
+      "post": {
+        "operationId": "writes_maintenance_open_api_v1_writes_maintenance_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "Open a maintenance window on a device (admin): `hours` above 0 and at most the node's `writes.maintenance_max_hours` (8). Tags with `maintenance_only` are writable only inside it.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "device",
+                  "hours",
+                  "reason"
+                ],
+                "properties": {
+                  "device": {
+                    "type": "string"
+                  },
+                  "hours": {
+                    "type": "number"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{device, until, reason}`"
+                }
+              }
+            },
+            "description": "the window"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the request is in another state (token used or void, expired, cancelled, replayed `Idempotency-Key`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the value is refused (`write.type`, `write.range`, `write.scale`, `write.not_allowed`, `write.bit_in_word`, `write.step`, `write.stale`, `write.interlock`, `write.interlock_unknown`, `write.maintenance_closed`) or the request is malformed (`write.bad_request`)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a rate limit is used up (`write.rate_tag`, `write.rate_device`, `write.rate_principal`, `write.rate_node`)"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device did not take the write (`write.device_rejected`) or nothing could be sent (`write.not_sent`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the audit log cannot be written (`write.audit_unavailable`): writes fail closed"
+          }
+        }
+      }
+    },
+    "/api/v1/writes/maintenance/close": {
+      "post": {
+        "operationId": "writes_maintenance_close_api_v1_writes_maintenance_close_post",
+        "tags": [
+          "writes"
+        ],
+        "summary": "Close a device's maintenance window at once (admin).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "device"
+                ],
+                "properties": {
+                  "device": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "`{device, closed, was_open}`"
+                }
+              }
+            },
+            "description": "closed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the role may not do this, or a layer of the write pipeline is off (`reason` says which: `write.node_disabled`, `write.killswitch`, `write.interface`, `write.device_disabled`, `write.no_grant`, `write.role`, `write.standby`, `write.same_principal`, `write.not_requester`, `write.identity`, `write.suspended`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device, tag or write request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the request is in another state (token used or void, expired, cancelled, replayed `Idempotency-Key`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the value is refused (`write.type`, `write.range`, `write.scale`, `write.not_allowed`, `write.bit_in_word`, `write.step`, `write.stale`, `write.interlock`, `write.interlock_unknown`, `write.maintenance_closed`) or the request is malformed (`write.bad_request`)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a rate limit is used up (`write.rate_tag`, `write.rate_device`, `write.rate_principal`, `write.rate_node`)"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device did not take the write (`write.device_rejected`) or nothing could be sent (`write.not_sent`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the audit log cannot be written (`write.audit_unavailable`): writes fail closed"
+          }
+        }
+      }
     }
   }
 }

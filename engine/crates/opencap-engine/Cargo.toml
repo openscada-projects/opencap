@@ -28,6 +28,8 @@ driver-simulator = ["opencap-drivers/driver-simulator"]
 driver-opcua-client = ["opencap-drivers/driver-opcua-client"]
 driver-ab-df1 = ["opencap-drivers/driver-ab-df1"]
 driver-ab-pccc = ["opencap-drivers/driver-ab-pccc"]
+# RFC 0002 phase 1: the write path (REST, Modbus TCP, Logix). Off by default and not in the release build.
+writes = ["opencap-core/writes", "opencap-api/writes", "opencap-drivers/writes"]
 
 [dependencies]
 opencap-core.workspace = true
