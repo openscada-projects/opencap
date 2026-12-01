@@ -2795,3 +2795,13 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 **Effect on configs.** Both keys are now unknown, and unknown keys are errors (`deny_unknown_fields`): a config that still says `plugins:` or `plugin: python` is refused at load with "unknown field". Fixtures: `valid/devices_plugin_python.json` and `valid/poller_plugins.json` are deleted, `invalid/devices_unknown_plugin.json` and `invalid/poller_plugins_empty_command.json` become `invalid/devices_plugin_field_removed.json` and `invalid/poller_plugins_removed.json` (expecting the unknown-field error), and `plugin: python` is dropped from the valid overrides fixture. The `drivers` output no longer lists plugin hosts.
 
 **Kept.** `proto/third_party/sparkplug_b.proto`, which the Rust Sparkplug crate compiles. If out-of-process drivers are wanted again, the protocol comes back with a design, not from this history.
+
+## D-172: tag writes run the device's driver planner before they store anything (UI tag-dialog live test)
+
+**Context.** The UI's tag dialog showed that `POST /devices/{id}/tags` stored `not an address` on a simulator device; the tag was `bad_config` only after a reload.
+
+**Decision.** `POST`, `PUT` and `PATCH` on a tag now plan the changed device with its real driver (`registry::plan_device`, the same code the poller runs) and answer 422, with the driver's own message and `loc: ["tags", "<name>"]`, when a tag they touch is invalid: an address the driver cannot parse, an area it does not know, a dtype the address cannot serve (`string` without a length on Modbus). Nothing is stored and no audit line is written. Tags the request does not touch are not checked, so a device that already has a bad tag can still be edited. The engine offers the check to the API through `EngineView::check_device_tags` (default: no check, as in tests without drivers) and the writer takes it as a closure (`ConfigWriter::with_tag_check`). An unknown `dtype` is refused by the model check, as before.
+
+Seen on a live engine: a Modbus tag `hello` and `999999`, a Modbus `string` with no length, a Logix symbol `4x bad[` and a simulator `not an address` were all 422 and left `devices.json` unchanged; `400001`, `Program:Main.Pump_RPM` and `SINE(...)` were stored.
+
+**Not done.** Reachability is not checked (that is `POST /devices/test`), nor is a tag name against the driver's own rules beyond what `plan` does.

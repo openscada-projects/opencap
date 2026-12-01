@@ -308,8 +308,11 @@ async fn writes_not_yet() -> Response {
 pub struct Writes(pub Option<Arc<ConfigWriter>>);
 
 impl Writes {
-    pub fn new(reader: &Reader) -> Self {
-        Self(reader.as_ref().map(|r| Arc::new(ConfigWriter::new(r.dir().to_path_buf()))))
+    pub fn new(reader: &Reader, view: Arc<dyn crate::EngineView>) -> Self {
+        Self(reader.as_ref().map(|r| {
+            let check: opencap_core::config::writes::TagCheck = Arc::new(move |dev| view.check_device_tags(dev));
+            Arc::new(ConfigWriter::new(r.dir().to_path_buf()).with_tag_check(check))
+        }))
     }
 }
 
