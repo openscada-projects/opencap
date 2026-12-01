@@ -3018,7 +3018,7 @@ help, type diagnostics, completion, format and the diff editor were. Reversible:
 
 **Not done.** The script host, `GET /api/v1/scripts/api.d.ts`, the global-object allow-list test (P3); the stream model, config schema and shapers follow as separate PRs.
 
-## D-212: the stream model in the config: `streams` in project v2, `connections` and `streams` in the node file (RFC 0006, P1 step 2)
+## D-213: the stream model in the config: `streams` in project v2, `connections` and `streams` in the node file (RFC 0006, P1 step 2)
 
 **Decision.** `config/streams.rs` adds the types and the validation; nothing runs. `project.json` v2 gets `streams[]` (id, name, enabled, `select`, `trigger`, `shape`, `sink`, `delivery`); `node.yaml` / `poller.yaml` get `connections{}` (type `mqtt` only in P1) and `streams` (master switch, `max_streams`, `max_selected_tags`, `outbox_dir`, `script` limits). All structs refuse unknown keys, so a stream cannot carry a password, token or host: it names a connection, the connection names an environment variable (RFC 0006 §6, §10.1). Frozen schemas `project`, `node`, `poller` are extended; conformance fixtures `project_streams`, `node_connections` and 15 invalid ones are added; the drift test covers them.
 
