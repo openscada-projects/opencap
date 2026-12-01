@@ -2719,6 +2719,21 @@ Status: accepted.
 
 **Not done.** A change of cause once the diagnostics have shown it (for instance creating the source with `reg add` instead of `eventcreate`, which would need a message file); a real Windows run of this branch happens in CI.
 
+## D-156: CI no longer needs the Python package (python-removal step 2)
+
+**Context.** The owner decided to delete the Python engine and drivers and to stop porting the Python tests (relayed by the lead, 2026-11-30). Main must stay green, so the workflows stop depending on `src/opencap` before anything is deleted.
+
+**Decision.**
+- `rust-engine.yml`: the `conformance` job (pytest against the Python reference: golden payloads, CLI parity, outbox, API, Sparkplug, per-driver `test_rust_engine_*`, and the config model compare) and the `acceptance-rust` job (`pytest -m acceptance` with `OPENCAP_ENGINE=rust`, and the Python driver host tests) are removed. What stays: fmt, clippy, `cargo test --locked` (which includes the conformance vectors the Rust crates read), systemd verification, cargo-deny, and the Windows job. The `outage_s` input goes with them. Path filters no longer list `src/**`, `pyproject.toml`.
+- The Windows service smoke test (`deploy/windows/engine_service_smoke.py`, which used the Python simulator and broker) becomes `engine/crates/opencap-engine/tests/windows_service.rs`: the same install, SCM-registration, start, `/health`, stop (exit code 0, `poller_stopped`, event log entries), uninstall flow, against a simulator device and no broker. It runs only on Windows with `OPENCAP_SERVICE_SMOKE=1`, which the CI job sets, so a developer's `cargo test` never touches the service manager.
+- `ci.yml` keeps only what no other workflow covers: the check that every action is pinned by commit SHA (job `action pins`, was part of `changed paths, action pins`). The Python test, wheel/image, Windows and acceptance jobs are removed.
+- `licenses.yml`: the Python licence gate is removed; the Rust and desktop `cargo-deny` jobs stay.
+- `bench.yml` (Python load generator and Python engine) and `scada-l1.yml` (a pytest harness built on the Python package and its simulators, plus the asyncua client, which is dropped) are deleted. The Milo and open62541 clients stay in `tests/scada/` for a Rust harness later; the Rust OPC UA server has its own tests and a bench in `engine/north/opcua/tests`.
+
+**Coverage given up on purpose.** The engine-level pytest suites that drove the Rust binary with Python simulators and a Python broker: the broker-outage and store-and-forward acceptance flow, the Mosquitto restart, the serial/S7/MELSEC/FINS/Modbus/AB suites at engine level, the browser smoke test of the UI, the live-load test, and the SCADA L1 matrix. The driver crates keep their own simulator tests, and the conformance vectors are read by Rust tests. The gaps are listed in `docs/plan/python-removal.md`.
+
+**Branch protection.** The required checks that disappear are `tests (Python 3.12/3.13)`, `Windows (Python 3.12)`, `wheel and container image`, `acceptance (PR, Python 3.12)`, `conformance vs the Python reference`, `acceptance suites against the Rust engine (release build)` and `Python licence gate`; `changed paths, action pins` is now `action pins`.
+
 ## D-158: Test connection sends a whole device and says what the engine found (real-engine check of `POST /api/v1/devices/test`)
 
 **Context.** The device dialog's Test connection was written before core's route (#306, D-161) existed. Run against the real engine it always failed with "device: missing field `id`": the route reads the body as a whole device (`id`, `tags` have no defaults), and the dialog sent only the form's fields. The route also answers `ok: false` with no `error` for a device that answered but whose tags did not read, which the dialog showed as an empty message.
