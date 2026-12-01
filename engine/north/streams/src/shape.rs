@@ -1,0 +1,220 @@
+//! What shaping returns (RFC 0006 §5.6) and the level 1 shaper: a frame in, zero or one message out.
+//!
+//! A message is the payload plus the sink fields (`topic`, `key`, `headers`, `content_type`, `file`, `table`), which
+//! are templated like the payload. The levels 2 (`jq`) and 3 (script) return the same type, so a stream can move up a
+//! level without touching its trigger, sink or delivery.
+
+use opencap_core::config::streams::ContentType;
+use serde_json::Value as Json;
+
+use crate::template::{RenderError, Rendered, Template, TemplateError, DEFAULT_OUTPUT_MAX};
+
+/// One output of a stream, before the outbox.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Message {
+    pub payload: Vec<u8>,
+    pub topic: Option<String>,
+    pub key: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub content_type: Option<String>,
+    pub file: Option<String>,
+    pub table: Option<String>,
+}
+
+/// The result of shaping one frame.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Shaped {
+    /// Empty: nothing to send (counted as `skipped`).
+    pub messages: Vec<Message>,
+    /// `precision_loss` and the like.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapeError {
+    Compile(String),
+    Render(String),
+}
+
+impl std::fmt::Display for ShapeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ShapeError::Compile(m) | ShapeError::Render(m) => f.write_str(m),
+        }
+    }
+}
+
+fn compile(what: &str, src: &str, ct: ContentType) -> Result<Template, ShapeError> {
+    Template::compile(src, ct).map_err(|TemplateError { line, col, message }| {
+        ShapeError::Compile(format!("{what}: line {line}, column {col}: {message}"))
+    })
+}
+
+fn render(what: &str, t: &Template, frame: &Json, max: usize) -> Result<Rendered, ShapeError> {
+    t.render(frame, max).map_err(|RenderError { line, col, message }| {
+        ShapeError::Render(format!("{what}: line {line}, column {col}: {message}"))
+    })
+}
+
+/// A level 1 shaper: the payload template, and the sink's topic template (`mqtt.topic`), compiled once at load.
+#[derive(Debug, Clone)]
+pub struct TemplateShaper {
+    payload: Template,
+    topic: Option<Template>,
+    content_type: ContentType,
+    output_max: usize,
+}
+
+impl TemplateShaper {
+    pub fn new(content_type: ContentType, template: &str, topic: Option<&str>) -> Result<TemplateShaper, ShapeError> {
+        Ok(TemplateShaper {
+            payload: compile("template", template, content_type)?,
+            // a topic is text whatever the payload is, and a hole in it must be a plain name: no escaping
+            topic: topic.map(|t| compile("sink.topic", t, ContentType::Text)).transpose()?,
+            content_type,
+            output_max: DEFAULT_OUTPUT_MAX,
+        })
+    }
+
+    pub fn with_output_max(mut self, bytes: usize) -> Self {
+        self.output_max = bytes;
+        self
+    }
+
+    /// Shape one frame (its JSON, see `Frame::to_json`). A payload that renders to nothing but white space is
+    /// "nothing to send". A topic with a character a publish topic cannot have (`+`, `#`, NUL, an empty level) is an
+    /// error: the frame is dropped and counted, never sent to a topic nobody chose.
+    pub fn shape(&self, frame: &Json) -> Result<Shaped, ShapeError> {
+        let body = render("template", &self.payload, frame, self.output_max)?;
+        let mut warnings = body.warnings;
+        if body.text.trim().is_empty() {
+            return Ok(Shaped { messages: Vec::new(), warnings });
+        }
+        let topic = match &self.topic {
+            None => None,
+            Some(t) => {
+                let r = render("sink.topic", t, frame, 4096)?;
+                warnings.extend(r.warnings);
+                check_topic(&r.text).map_err(|m| ShapeError::Render(format!("sink.topic: {m} (got {:?})", r.text)))?;
+                Some(r.text)
+            }
+        };
+        warnings.sort();
+        warnings.dedup();
+        let content_type = Some(
+            match self.content_type {
+                ContentType::Json => "application/json",
+                ContentType::Csv => "text/csv",
+                ContentType::Text => "text/plain",
+            }
+            .to_string(),
+        );
+        Ok(Shaped {
+            messages: vec![Message { payload: body.text.into_bytes(), topic, content_type, ..Default::default() }],
+            warnings,
+        })
+    }
+}
+
+/// A rendered MQTT publish topic: no wildcard, no NUL, no `$` first, no empty level.
+fn check_topic(t: &str) -> Result<(), &'static str> {
+    if t.is_empty() || t.contains(['+', '#', '\0']) {
+        Err("the topic is empty or has '+', '#' or NUL")
+    } else if t.starts_with('$') || t.starts_with('/') || t.ends_with('/') || t.contains("//") {
+        Err("the topic starts with '$' or '/', ends with '/' or has an empty level")
+    } else if t.len() > 1024 {
+        Err("the topic is longer than 1024 bytes")
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn frame(tag: &str) -> Json {
+        json!({"trigger": "on_change", "at": "2026-12-01T10:00:00.250Z", "resync": false, "stream": "s1",
+               "samples": [{"channel": "Plant A", "device": "PLC 1", "tag": tag, "path": "p", "dtype": "float32",
+                            "value": 12.5, "quality": "good", "ts": "2026-12-01T10:00:00.200Z"}], "changed": ["p"]})
+    }
+
+    #[test]
+    fn one_message_with_a_templated_topic() {
+        let s = TemplateShaper::new(
+            ContentType::Json,
+            "{\"v\":{{value}}}",
+            Some("plant-a/{{device | slug}}/{{tag | slug}}"),
+        )
+        .unwrap();
+        let out = s.shape(&frame("FLOW_1")).unwrap();
+        assert_eq!(out.messages.len(), 1);
+        let m = &out.messages[0];
+        assert_eq!(
+            (m.topic.as_deref(), m.content_type.as_deref()),
+            (Some("plant-a/plc-1/flow_1"), Some("application/json"))
+        );
+        assert_eq!(String::from_utf8(m.payload.clone()).unwrap(), "{\"v\":12.5}");
+    }
+
+    #[test]
+    fn nothing_to_send_is_zero_messages() {
+        let s = TemplateShaper::new(ContentType::Text, "{{#if quality == \"bad\"}}x{{/if}}  \n", None).unwrap();
+        assert!(s.shape(&frame("t")).unwrap().messages.is_empty());
+    }
+
+    #[test]
+    fn a_topic_a_tag_name_could_poison_is_an_error_not_a_publish() {
+        // no slug: the tag name goes in as it is
+        let s = TemplateShaper::new(ContentType::Text, "x", Some("plant/{{tag}}")).unwrap();
+        for bad in ["a/+", "#", "a//b"] {
+            let e = s.shape(&frame(bad)).unwrap_err();
+            assert!(matches!(&e, ShapeError::Render(m) if m.contains("sink.topic")), "{bad}: {e}");
+        }
+        assert!(s.shape(&frame("ok")).is_ok());
+        let s = TemplateShaper::new(ContentType::Text, "x", Some("{{tag}}")).unwrap();
+        assert!(s.shape(&frame("$SYS/x")).is_err(), "no $ first");
+        assert!(s.shape(&frame("")).is_err(), "no empty topic");
+    }
+
+    #[test]
+    fn compile_errors_say_where() {
+        let e = TemplateShaper::new(ContentType::Json, "ok\n{{value | nosuch}}", None).unwrap_err();
+        assert!(matches!(&e, ShapeError::Compile(m) if m.starts_with("template: line 2")), "{e}");
+        let e = TemplateShaper::new(ContentType::Json, "ok", Some("a/{{")).unwrap_err();
+        assert!(matches!(&e, ShapeError::Compile(m) if m.starts_with("sink.topic: line 1")), "{e}");
+    }
+
+    #[test]
+    fn the_output_limit_drops_the_frame() {
+        let s = TemplateShaper::new(ContentType::Text, "{{#each samples}}0123456789{{/each}}", None)
+            .unwrap()
+            .with_output_max(5);
+        assert!(matches!(s.shape(&frame("t")), Err(ShapeError::Render(m)) if m.contains("larger than the limit")));
+    }
+
+    /// Speed, recorded in D-216: `cargo test -p opencap-streams --release -- --ignored --nocapture template_speed`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn template_speed() {
+        let samples: Vec<Json> = (0..100)
+            .map(|i| json!({"channel": "Plant A", "device": "PLC1", "tag": format!("TAG_{i}"), "path": format!("Plant A/PLC1/TAG_{i}"),
+                            "dtype": "float32", "value": 12.3456 + i as f64, "quality": "good", "ts": "2026-12-01T10:00:00.200Z"}))
+            .collect();
+        let frame = json!({"trigger": "interval", "at": "2026-12-01T10:00:00.250Z", "resync": false, "stream": "s1", "samples": samples, "changed": []});
+        let s = TemplateShaper::new(
+            ContentType::Json,
+            "{\"site\":\"{{channel}}\",\"ts\":\"{{at | iso}}\",\"data\":{ {{#each samples}}\"{{tag | slug}}\":{{value | round 2 | json}}{{#unless @last}},{{/unless}}{{/each}} }}",
+            Some("plant-a/{{device | slug}}/data"),
+        )
+        .unwrap();
+        let n = 2000;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(s.shape(&frame).unwrap());
+        }
+        let per = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        println!("template: 100 samples -> {per:.1} us per frame ({:.0} frames/s on one core)", 1e6 / per);
+    }
+}
