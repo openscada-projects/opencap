@@ -13,6 +13,7 @@
 pub mod catalog;
 pub mod frame;
 pub mod pattern;
+pub mod preview;
 pub mod shape;
 pub mod template;
 pub mod trigger;
