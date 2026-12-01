@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")"
 mkdir -p .build out/monaco out/cm
 cd .build
-[ -f package.json ] || npm init -y >/dev/null
+[ -f package.json ] || echo "{\"name\":\"ide-spike\",\"private\":true}" > package.json
 npm i --no-audit --no-fund monaco-editor@0.58.0 esbuild codemirror @codemirror/lang-javascript @codemirror/autocomplete @codemirror/lint @codemirror/merge @codemirror/theme-one-dark @codemirror/commands >/dev/null
 cp ../cm-entry.js .
 E=node_modules/.bin/esbuild
