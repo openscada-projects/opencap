@@ -84,6 +84,14 @@ says so (Tools, Writes…: "this build of the engine has no write support") and 
 - **Roles:** operators and admins request, confirm, approve and cancel; viewers see the state only.
 - The browser cannot set the `Date` header the write API checks, so the UI sends the same value as `X-Request-Date`.
 
+## Script editor (preview)
+
+`#/script` (not in the navigation yet) opens the script editor that output streams will use: Monaco, with the script API's
+typing (`schema/opencap-script.d.ts`) checked as you type, so a wrong `ctx` method, an unknown `frame` field or a call to
+`fetch` is underlined and listed under the editor. **Ctrl+S** or **Format** formats the script. It is a scratch editor: nothing
+is stored until streams exist. The editor is its own document with its own, slightly wider, content security policy (inline
+styles only); the rest of the UI keeps the strict policy. Monaco's own menus are English only.
+
 ## Quick Client
 
 **Tools > Quick Client** (or the Quick Client tab) shows live values of the tags you pick, with quality and timestamp,

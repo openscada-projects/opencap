@@ -2680,6 +2680,47 @@
     });
 
     // ------------------------------------------------------------ check
+    // ---- the script editor (D-200): the page around the editor document. Step 1 is a scratch editor: nothing is stored yet.
+    Alpine.data("scriptView", function () {
+      var TEMPLATE = "/** @type {typeof import(\"opencap-script\").default} */\nexport default function shape(frame, ctx) {\n  const out = {};\n  for (const s of frame.samples) out[s.path] = s.value;\n  return { payload: out, key: frame.stream };\n}\n";
+      return Object.assign({}, helpers, {
+        frameSrc: "editor.html", ready: false, problems: [], source: TEMPLATE, status: "", _onMessage: null,
+        init: function () {
+          var self = this;
+          this._onMessage = function (ev) {
+            var f = document.getElementById("script-frame");
+            // only the editor document of this origin, in this page's frame
+            if (ev.origin !== location.origin || !f || ev.source !== f.contentWindow || !ev.data || typeof ev.data.type !== "string") return;
+            var d = ev.data;
+            if (d.type === "ready") { self.ready = true; self.post({ type: "open", source: self.source, dark: self.dark() }); }
+            else if (d.type === "change") self.source = d.source;
+            else if (d.type === "save") { self.source = d.source; self.status = tr("script.saved_note"); }
+            else if (d.type === "problems") self.problems = d.list || [];
+          };
+          window.addEventListener("message", this._onMessage);
+          // the frame is made here, not bound in the page: the CSP build of Alpine does not evaluate expressions on an iframe
+          setTimeout(function () {
+            var host = document.getElementById("script-host");
+            if (!host || document.getElementById("script-frame")) return;
+            var f = document.createElement("iframe");
+            f.id = "script-frame"; f.className = "script-frame"; f.src = self.frameSrc; f.title = tr("script.frame_title");
+            f.setAttribute("referrerpolicy", "same-origin");
+            host.appendChild(f);
+          }, 0);
+        },
+        destroy: function () { if (this._onMessage) window.removeEventListener("message", this._onMessage); },
+        dark: function () {
+          var t = document.documentElement.getAttribute("data-theme");
+          return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        },
+        post: function (msg) { var f = document.getElementById("script-frame"); if (f && f.contentWindow) f.contentWindow.postMessage(msg, location.origin); },
+        format: function () { this.status = ""; this.post({ type: "format" }); },
+        reset: function () { this.status = ""; this.source = TEMPLATE; this.post({ type: "open", source: TEMPLATE, dark: this.dark() }); },
+        problemsTitle: function () { return this.problems.length ? tr("script.problems_n", { n: this.problems.length }) : tr("script.problems_none"); },
+        problemText: function (p) { return tr("script.problem_line", { line: p.line, column: p.column, message: p.message }); }
+      });
+    });
+
     Alpine.data("checkView", function () {
       return Object.assign({}, helpers, {
         site: "", report: null, error: "",

@@ -363,3 +363,8 @@ table.grid code { background: none; padding: 0; }
 .ws-ddlg .ok { color: var(--ok); }
 .ws-dlg-foot { display: flex; gap: 6px; justify-content: flex-end; }
 .ws-dlg-foot .left { margin-right: auto; }
+
+/* the script editor page: the editor itself is an iframe document of its own (editor.html) */
+.script-frame { width: 100%; height: calc(100vh - 440px); min-height: 300px; border: 1px solid var(--line, #d0d7de); background: transparent; }
+.script-problems { margin: 0 0 1rem; padding-left: 1.2rem; font-size: 13px; }
+

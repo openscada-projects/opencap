@@ -1,0 +1,6 @@
+codicon icon font (codicon.ttf, inside Monaco's stylesheet bundle)
+Copyright (c) Microsoft Corporation
+Licensed under the Creative Commons Attribution 4.0 International licence (CC-BY-4.0):
+https://creativecommons.org/licenses/by/4.0/
+Source: https://github.com/microsoft/vscode-codicons (the font; its code is MIT).
+Included unmodified (converted to gzip for transport only).

@@ -18,7 +18,13 @@ This product includes vendored third-party files, kept unmodified with their lic
   The Rust engine contains code that prost generates from this file at build time
   (engine/north/sparkplug); the file's source is the one above.
 
-Planned, not yet vendored (D-200, stream script editor): Monaco editor (MIT, Microsoft), the TypeScript compiler inside its
-language worker (Apache-2.0, Microsoft), and the codicon icon font (CC-BY-4.0, Microsoft; attribution required). Each entry,
-with its licence file, is added above in the PR that vendors the files.
+- Monaco editor 0.58.0 (monaco-editor, built and gzipped: the editor core and the JavaScript/TypeScript language service)
+  engine/ui/vendor/monaco-0.58.0/*.gz, rebuilt by engine/ui-vendor/monaco/build.sh
+  Copyright (c) 2016 - present Microsoft Corporation
+  MIT License: engine/ui/vendor/monaco-0.58.0/monaco-LICENSE.txt; the package's own notices:
+  engine/ui/vendor/monaco-0.58.0/monaco-ThirdPartyNotices.txt
+  Contains the TypeScript compiler (ts.worker.js), Copyright (c) Microsoft Corporation, Apache License 2.0
+  (text in monaco-ThirdPartyNotices.txt).
+  Contains the codicon icon font (codicon.ttf), Copyright (c) Microsoft Corporation, CC-BY-4.0:
+  engine/ui/vendor/monaco-0.58.0/codicon-NOTICE.txt
 
