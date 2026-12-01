@@ -90,7 +90,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
-      - name: Clippy and test with the write path (RFC 0002, cargo feature writes: not in the release build)
+      - name: Clippy and test with the write path (RFC 0002, the cargo feature writes; not in the release build)
         run: |
           cargo clippy --locked --all-targets --features opencap-engine/writes -- -D warnings
           cargo test --locked --features opencap-engine/writes -p opencap-core -p opencap-api -p opencap-engine -p opencap-driver-simulator
