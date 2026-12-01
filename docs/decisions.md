@@ -2804,10 +2804,20 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 
 **Finding.** The engine does not parse a tag's address when saving (the simulator accepted `not an address`): the tag shows `bad_config` after the reload and `opencap-engine check` names it. The dialog says so, and the user docs no longer claim that addresses are checked per driver on write. Per-driver address validation at write time is core's to add.
 
+## D-158: Test connection sends a whole device and says what the engine found (real-engine check of `POST /api/v1/devices/test`)
+
+**Context.** The device dialog's Test connection was written before core's route (#306, D-161) existed. Run against the real engine it always failed with "device: missing field `id`": the route reads the body as a whole device (`id`, `tags` have no defaults), and the dialog sent only the form's fields. The route also answers `ok: false` with no `error` for a device that answered but whose tags did not read, which the dialog showed as an empty message.
+
+**Decision.** The dialog sends the form plus `id` (`<channel>/<name>`) and `tags` (the device's own tags when editing, none for a new device). A report with `tags: 0` says the configuration is valid and nothing was read (a new device has no tags to read, so the dialog does not claim the connection works). A report without an `error` is summarised from its tag qualities: "0 of 7 tags could be read (bad_config 7)". Checked with Playwright against a running engine on a copy of the quickstart config: simulator device with its tags works; the same device pointed at a closed Modbus port reports `bad_config 7`; an unknown driver shows the engine's own 422 text; a new device with no tags gets the no-tags message; nothing is stored (the device list is unchanged).
+
+**Open.** Testing a new device needs a tag to be meaningful; the tag dialogs (after core's #311) can offer one.
+
 ## D-172: a test fails the build when a conflict marker is committed
 
 **Context.** Merging `main` into long-lived branches left the markers of an unresolved README conflict in the file, and the merge reached `main` (fixed in #336) because no check looked at documentation.
 
 **Decision.** `opencap-core/tests/no_conflict_markers.rs` walks the repository (not `.git`, `target`, `node_modules`) and fails on any text file with a line that starts with seven `<` or seven `>` and a space. It runs in the normal Rust test job, so every PR is checked, documentation included. The detector is itself tested, and the file builds the markers at run time so it does not contain one.
+
+`.gitattributes` also sets `docs/decisions.md merge=union`: the log is append-only, so when two branches both append, git keeps both sides instead of stopping on a conflict (the numbers still have to be distinct; check them after a merge).
 
 **Rejected.** A separate CI step with `git grep`: it would need a second place to maintain, and a Rust test also runs on a developer's machine.
