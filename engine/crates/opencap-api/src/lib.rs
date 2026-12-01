@@ -347,6 +347,9 @@ struct AppState {
     config: Option<Arc<opencap_core::config::reader::ConfigReader>>,
     live: Arc<live::LiveHub>,
     cors_origins: Vec<String>,
+    /// The write pipeline (RFC 0002, `writes` feature); `None` when the engine gave none.
+    #[cfg(feature = "writes")]
+    writes: Option<Arc<opencap_core::writes::service::WriteService>>,
     /// `device id -> (when, answer)` of connected identity answers: asking can cost a request
     /// on the wire, so it is asked at most once per [`IDENTITY_TTL`] (Python `IDENTITY_TTL_S`).
     identity_cache: std::sync::Mutex<HashMap<String, (std::time::Instant, Value)>>,
@@ -582,7 +585,26 @@ async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>)
     if let Some(r) = reason {
         body["config_writable_reason"] = json!(r);
     }
+    body["writes"] = writes_capability(&st, role);
     Json(body).into_response()
+}
+
+/// What the caller can do with PLC writes (RFC 0002), so a client shows or hides write controls without guessing:
+/// `built` (the build has the `writes` feature), `enabled` (the node's `writes.enabled`), `kill_switch`, the node's
+/// `interfaces`, `can_write` (the token's role may request and confirm writes: operator or admin, and writes are built,
+/// enabled and not killed) and `can_maintain` (admin: may open a maintenance window). A tag still needs its own grant:
+/// ask the pipeline, not this object, whether one value may be written.
+fn writes_capability(st: &AppState, role: Role) -> Value {
+    #[cfg(feature = "writes")]
+    if let Some(svc) = &st.writes {
+        let s = svc.status();
+        let on = s["enabled"] == true && s["kill_switch"] == false;
+        return json!({"built": true, "enabled": s["enabled"], "kill_switch": s["kill_switch"], "interfaces": s["interfaces"],
+                      "can_write": on && matches!(role, Role::Operator | Role::Admin),
+                      "can_maintain": on && role == Role::Admin});
+    }
+    let _ = (st, role);
+    json!({"built": cfg!(feature = "writes"), "enabled": false, "kill_switch": false, "interfaces": [], "can_write": false, "can_maintain": false})
 }
 
 async fn v1_status(State(st): St) -> Response {
@@ -956,6 +978,8 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
     let audit = opts.audit_log.unwrap_or_else(|| Arc::new(opencap_core::config::audit::AuditLog::new(opts.audit_path)));
     #[cfg(feature = "writes")]
     let write_service = opts.writes;
+    #[cfg(feature = "writes")]
+    let writes_for_state = write_service.clone();
     let config = opts.config_dir.map(|d| Arc::new(opencap_core::config::reader::ConfigReader::new(d)));
     let live = live::LiveHub::new(view.clone(), opts.live);
     let state = Arc::new(AppState {
@@ -965,6 +989,8 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         config: config.clone(),
         live,
         cors_origins: opts.cors_origins,
+        #[cfg(feature = "writes")]
+        writes: writes_for_state,
         identity_cache: Default::default(),
     });
     let router = Router::new()
