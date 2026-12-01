@@ -42,3 +42,9 @@ The running server does not serve this document.
   schema is a 422 with `loc` under `params` (D-081). The list routes `/channels`, `/devices` and `/devices/{id}/tags`
   take `q`, `sort`, `order`, `limit` and `offset`, and answer with `total`, `limit` (null when not given) and `offset`
   next to the list.
+- **Output streams** (since 1.7.0, RFC 0006, D-215): `GET /api/v1/streams` (list with `revision`, `supported`),
+  `POST /api/v1/streams`, `GET`/`PUT`/`DELETE /api/v1/streams/{id}` and `GET /api/v1/connections` (names, types and
+  users of the node's connections; no host, no secret). Reads: any token; writes: admin, `If-Match` required, a 422 `loc`
+  is `["streams", id, ...field path]`. These are the **only** routes that change a project v2 (channels, devices and tags
+  still answer 409 for it); `whoami.streams_writable` says whether the caller may use them. A stream is the
+  `StreamSpec` of `schema/project.schema.json`.

@@ -491,10 +491,105 @@ async fn delete_channel(
     .await
 }
 
+// ------------------------------------------------------------------------------------------------- streams
+
+async fn list_streams(State(r): State<Reader>) -> Response {
+    match reader(&r) {
+        Ok(rd) => opencap_core::config::stream_edit::read_streams(rd.dir()).map_or_else(write_failure, with_rev),
+        Err(e) => e,
+    }
+}
+
+async fn get_stream(State(r): State<Reader>, Path(id): Path<String>) -> Response {
+    let rd = match reader(&r) {
+        Ok(rd) => rd,
+        Err(e) => return e,
+    };
+    match opencap_core::config::stream_edit::read_stream(rd.dir(), &id) {
+        Ok(Some((revision, stream))) => {
+            let mut resp = Json(stream).into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("\"{revision}\"")) {
+                resp.headers_mut().insert(header::ETAG, v);
+            }
+            resp
+        }
+        Ok(None) => detail(StatusCode::NOT_FOUND, format!("no stream {id:?}")),
+        Err(f) => write_failure(f),
+    }
+}
+
+async fn list_connections(State(r): State<Reader>) -> Response {
+    match reader(&r) {
+        Ok(rd) => opencap_core::config::stream_edit::read_connections(rd.dir()).map_or_else(write_failure, with_rev),
+        Err(e) => e,
+    }
+}
+
+async fn create_stream(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let id = body.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut resp = run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_stream(a, who, &body, im)
+    })
+    .await;
+    if resp.status() == StatusCode::CREATED {
+        if let Ok(v) = HeaderValue::from_str(&format!("/api/v1/streams/{id}")) {
+            resp.headers_mut().insert(header::LOCATION, v);
+        }
+    }
+    resp
+}
+
+async fn put_stream(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_stream(a, who, &id, &body, im)
+    })
+    .await
+}
+
+async fn delete_stream(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.delete_stream(a, who, &id, im)
+    })
+    .await
+}
+
 /// The routes, with the reader as their state. Writes answer 501 on the same paths.
 pub fn routes(reader: Reader) -> Router {
     use axum::routing::any;
     Router::new()
+        .route("/api/v1/streams", get(list_streams).post(create_stream))
+        .route("/api/v1/streams/{id}", get(get_stream).put(put_stream).delete(delete_stream))
+        .route("/api/v1/connections", get(list_connections))
         .route("/api/v1/channels", get(list_channels).post(create_channel))
         .route("/api/v1/channels/{channel}", get(get_channel).patch(patch_channel).delete(delete_channel))
         .route("/api/v1/channels/{channel}/devices", get(list_channel_devices).post(create_device))

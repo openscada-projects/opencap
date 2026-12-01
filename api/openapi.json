@@ -3733,6 +3733,11 @@
                 "type": "boolean"
               }
             }
+          },
+          "streams_writable": {
+            "type": "boolean",
+            "title": "Streams Writable",
+            "description": "The caller may create, replace and delete streams (admin, with a config directory). True for a project v2 too, where config_writable is false: streams are the one part of a v2 project the API changes."
           }
         },
         "required": [
@@ -4074,13 +4079,651 @@
         ],
         "title": "WsValues",
         "type": "object"
+      },
+      "StreamSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "delivery": {
+            "$ref": "#/components/schemas/DeliverySpec"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "id": {
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "select": {
+            "$ref": "#/components/schemas/SelectSpec"
+          },
+          "shape": {
+            "$ref": "#/components/schemas/ShapeSpec"
+          },
+          "sink": {
+            "$ref": "#/components/schemas/SinkSpec"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/TriggerSpec"
+          }
+        },
+        "required": [
+          "id",
+          "select",
+          "trigger",
+          "shape",
+          "sink"
+        ],
+        "title": "StreamSpec",
+        "type": "object",
+        "description": "One output stream of a project v2 (RFC 0006): select + trigger + shape + sink + delivery. A stream names a node connection, never a host. The same definition is `$defs/StreamSpec` of `schema/project.schema.json`."
+      },
+      "SelectSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "exclude": {
+            "default": [],
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          },
+          "include": {
+            "default": [],
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          },
+          "quality": {
+            "default": "any",
+            "enum": [
+              "any",
+              "good",
+              "not_bad"
+            ],
+            "type": "string"
+          },
+          "system": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "title": "SelectSpec",
+        "type": "object"
+      },
+      "Deadband": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "absolute": {
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "absolute"
+            ],
+            "title": "DeadbandAbsolute",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "percent": {
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "percent"
+            ],
+            "title": "DeadbandPercent",
+            "type": "object"
+          }
+        ],
+        "title": "Deadband"
+      },
+      "TriggerPeriod": {
+        "maximum": 604800000,
+        "minimum": 50,
+        "type": "integer"
+      },
+      "TriggerSpec": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "deadband": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Deadband"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "heartbeat_ms": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TriggerPeriod"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "kind": {
+                "const": "on_change",
+                "type": "string"
+              },
+              "per": {
+                "default": "tag",
+                "enum": [
+                  "tag",
+                  "stream"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "OnChange",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "align": {
+                "default": "none",
+                "enum": [
+                  "none",
+                  "wall_clock"
+                ],
+                "type": "string"
+              },
+              "every_ms": {
+                "$ref": "#/components/schemas/TriggerPeriod"
+              },
+              "kind": {
+                "const": "interval",
+                "type": "string"
+              },
+              "offset_ms": {
+                "default": 0,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "every_ms"
+            ],
+            "title": "Interval",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "quality_change",
+                "type": "string"
+              },
+              "to": {
+                "default": "any",
+                "enum": [
+                  "any",
+                  "bad",
+                  "good"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "QualityChange",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "events": {
+                "items": {
+                  "enum": [
+                    "device_status_changed"
+                  ],
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "include_values": {
+                "default": false,
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "event",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "events"
+            ],
+            "title": "Event",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "flush": {
+                "default": "window",
+                "enum": [
+                  "window",
+                  "count",
+                  "first"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "const": "batch",
+                "type": "string"
+              },
+              "max_samples": {
+                "anyOf": [
+                  {
+                    "maximum": 100000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "window_ms": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TriggerPeriod"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "Batch",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "any_of",
+                "type": "string"
+              },
+              "triggers": {
+                "items": {
+                  "$ref": "#/components/schemas/TriggerSpec"
+                },
+                "maxItems": 8,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "triggers"
+            ],
+            "title": "AnyOf",
+            "type": "object"
+          }
+        ],
+        "title": "TriggerSpec"
+      },
+      "ShapeSpec": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "content_type": {
+                "default": "json",
+                "enum": [
+                  "json",
+                  "csv",
+                  "text"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "const": "template",
+                "type": "string"
+              },
+              "template": {
+                "maxLength": 65536,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "template"
+            ],
+            "title": "Template",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "jq",
+                "type": "string"
+              },
+              "program": {
+                "maxLength": 65536,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "program"
+            ],
+            "title": "Jq",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "file": {
+                "anyOf": [
+                  {
+                    "pattern": "^scripts/[^/\\\\:]+\\.js$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "kind": {
+                "const": "script",
+                "type": "string"
+              },
+              "persist": {
+                "default": false,
+                "type": "boolean"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "maxLength": 65536,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "Script",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "preset",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "title": "Preset",
+            "type": "object"
+          }
+        ],
+        "title": "ShapeSpec"
+      },
+      "SinkSpec": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maxLength": 40,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9-]*$",
+                "type": "string"
+              },
+              "qos": {
+                "default": 1,
+                "maximum": 2,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "retain": {
+                "default": false,
+                "type": "boolean"
+              },
+              "topic": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "const": "mqtt",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "connection",
+              "topic"
+            ],
+            "title": "Mqtt",
+            "type": "object"
+          }
+        ],
+        "title": "SinkSpec"
+      },
+      "RateLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "messages_per_s": {
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "type": "number"
+          }
+        },
+        "required": [
+          "messages_per_s"
+        ],
+        "title": "RateLimit",
+        "type": "object"
+      },
+      "RetrySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "initial_ms": {
+            "default": 500,
+            "maximum": 3600000,
+            "minimum": 10,
+            "type": "integer"
+          },
+          "max_ms": {
+            "default": 30000,
+            "maximum": 86400000,
+            "minimum": 10,
+            "type": "integer"
+          }
+        },
+        "title": "RetrySpec",
+        "type": "object"
+      },
+      "DeliverySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "drop": {
+            "default": "oldest",
+            "enum": [
+              "oldest",
+              "newest"
+            ],
+            "type": "string"
+          },
+          "durable": {
+            "default": true,
+            "type": "boolean"
+          },
+          "max_bytes": {
+            "default": 268435456,
+            "maximum": 1099511627776,
+            "minimum": 1048576,
+            "type": "integer"
+          },
+          "rate_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetrySpec",
+            "default": {
+              "initial_ms": 500,
+              "max_ms": 30000
+            }
+          }
+        },
+        "title": "DeliverySpec",
+        "type": "object"
+      },
+      "StreamList": {
+        "title": "StreamList",
+        "type": "object",
+        "required": [
+          "revision",
+          "supported",
+          "total",
+          "streams"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "supported": {
+            "type": "boolean",
+            "description": "false for a v1 config (no project.json): there are no streams and writes answer 409"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamSpec"
+            }
+          }
+        }
+      },
+      "ConnectionList": {
+        "title": "ConnectionList",
+        "type": "object",
+        "required": [
+          "revision",
+          "connections"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "type",
+                "used_by"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "mqtt"
+                  ]
+                },
+                "used_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "ids of the streams that send to it"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.6.0"
+    "version": "1.7.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -5223,6 +5866,615 @@
           }
         },
         "summary": "Create Device"
+      }
+    },
+    "/api/v1/streams": {
+      "get": {
+        "operationId": "list_streams_api_v1_streams_get",
+        "summary": "List Streams",
+        "description": "The output streams of the project (RFC 0006) with the revision as ETag. Any token. A v1 config answers `supported: false` and an empty list.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamList"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "create_stream_api_v1_streams_post",
+        "summary": "Create Stream",
+        "description": "Add a stream. Admin only; atomic write of `project.json` (the old file is kept as `.bak`), audited as `stream.create`, validated with the loader's rules including the node's connections and limits. The change takes effect at the next reload (`/api/v1/project/status` shows it pending).",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "the revision of your last read (a missing one is 428, a stale one 412)",
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StreamSpec"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "the stream was created; `Location` names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the stream id exists (POST), or the config is a v1 config (streams need project.json v2)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not match: the config changed since your read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the stream is invalid; `detail` lists each problem with its `loc` (`[\"streams\", id, ...field path]`) and the message says why; nothing was written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/streams/{stream_id}": {
+      "get": {
+        "operationId": "get_stream_api_v1_streams__stream_id__get",
+        "summary": "Get Stream",
+        "description": "One stream, with the revision as ETag.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "stream_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stream Id"
+            },
+            "description": "the stream id, a slug [a-z0-9-]"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamSpec"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "put_stream_api_v1_streams__stream_id__put",
+        "summary": "Replace Stream",
+        "description": "Replace a stream (the whole object; `id` in the body is optional but must equal the path). Never creates: an unknown id is 404. Audited as `stream.update`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "stream_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stream Id"
+            },
+            "description": "the stream id, a slug [a-z0-9-]"
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "the revision of your last read (a missing one is 428, a stale one 412)",
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StreamSpec"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the stream id exists (POST), or the config is a v1 config (streams need project.json v2)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not match: the config changed since your read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the stream is invalid; `detail` lists each problem with its `loc` (`[\"streams\", id, ...field path]`) and the message says why; nothing was written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_stream_api_v1_streams__stream_id__delete",
+        "summary": "Delete Stream",
+        "description": "Delete a stream. Audited as `stream.delete`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "stream_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stream Id"
+            },
+            "description": "the stream id, a slug [a-z0-9-]"
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "the revision of your last read (a missing one is 428, a stale one 412)",
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the stream id exists (POST), or the config is a v1 config (streams need project.json v2)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not match: the config changed since your read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the stream is invalid; `detail` lists each problem with its `loc` (`[\"streams\", id, ...field path]`) and the message says why; nothing was written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections": {
+      "get": {
+        "operationId": "list_connections_api_v1_connections_get",
+        "summary": "List Connections",
+        "description": "The named connections of the node (`node.yaml`) that streams send to: name, type and the streams that use each. No host, user or secret. Connections are per node and are not part of the project.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionList"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the API runs without a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/devices": {

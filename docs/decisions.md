@@ -3043,3 +3043,11 @@ and registered as the module `opencap-script`; a script types its entry point wi
 **Cost:** the five gzipped files add 2.85 MB of embedded data to the binary (`include_bytes!` stores them as they are; computed from the file sizes, not from a release build), plus 0.07 MB of licence text; the first load of the editor document pulls
 2.85 MB over the wire once, then caches (`immutable`). Monaco's own interface text (menus, quick pick) is English only. Licences: `NOTICE`.
 
+
+## D-215: the streams API: the one part of a project v2 the API may change (RFC 0006, P1)
+
+**Decision.** `GET`/`POST /api/v1/streams`, `GET`/`PUT`/`DELETE /api/v1/streams/{id}` and `GET /api/v1/connections`, the contract proposed by the UI worker, served by `config/stream_edit.rs` and `config_api.rs`. Writes are admin only and need `If-Match` (428, 412); the new `project.json` is validated by loading the whole directory with it in place, so the node's connections and `max_streams` are checked too (422 with `loc ["streams", id, ...]`, nothing written); the write is atomic with `project.json.bak`; each change is audited (`stream.create|update|delete`, with the old and the new stream) and an unaudited change is put back; the pending-reload banner follows from the revision as for every other write. Reads are open to any token, like other config reads. `PUT` never creates (404). A v1 config answers `supported: false` and a write is 409. `whoami` gets `streams_writable`; `config_writable` stays false for a v2 project.
+
+**The v2 refusal stays for everything else.** Channels, devices and tags of a v2 project still answer 409 (`read_devices`), so no route can add a write grant or an address (RFC 0002 §14.2); a stream carries no host, user or secret (unknown keys are refused), only the name of a node connection. The contract `api/openapi.json` goes to 1.7.0 (additions only: three paths, `StreamSpec` and its parts, `StreamList`, `ConnectionList`, `Whoami.streams_writable`).
+
+**Not done.** `apply=true` (reload right after the write: no write route does it in this engine yet), `ETag`/`If-None-Match` on reads beyond the ETag header, the preview and test-publish routes (RFC 0006 §11), pause/resume, per-stream metrics, `scripts/*.js` in the revision (P3), the `project.json` `revision` counter (not bumped by these writes, as v1 writes do not bump theirs).

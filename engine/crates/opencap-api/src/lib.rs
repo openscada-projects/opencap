@@ -576,11 +576,14 @@ async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>)
         ),
         (Some(_), Role::Admin) => (true, None),
     };
+    // streams (RFC 0006) are the one part of a project v2 the API may change: admin, with a config directory
+    let streams_writable = st.config.is_some() && role == Role::Admin;
     let mut body = json!({
         "name": name,
         "role": role_name(role),
         "open": st.auth.is_open(),
         "config_writable": writable,
+        "streams_writable": streams_writable,
     });
     if let Some(r) = reason {
         body["config_writable_reason"] = json!(r);
@@ -2097,5 +2100,247 @@ mod tests {
         assert_eq!(call(&a, "GET", "/api/v1/support", Some("s3cret")).await.1["config_revision"], "0123456789abcdef");
         fake.reloads.fetch_add(1, Ordering::SeqCst);
         assert_eq!(call(&a, "GET", "/health/ready", None).await.0, StatusCode::OK);
+    }
+
+    /// RFC 0006: the streams routes are the one part of a project v2 the API changes.
+    #[tokio::test]
+    async fn streams_routes_read_write_audit_and_leave_the_rest_of_a_v2_project_alone() {
+        let d = std::env::temp_dir().join(format!("opencap-api-streams-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let project = json!({"version": 2, "revision": 1, "name": "p", "channels": [{"name": "Plant A", "devices": [
+            {"id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1", "driver": "simulator", "host": "192.0.2.1",
+             "port": 502, "tags": [{"name": "FLOW_1", "address": "1", "dtype": "int16"}]}]}]});
+        std::fs::write(d.join("project.json"), serde_json::to_string_pretty(&project).unwrap()).unwrap();
+        std::fs::write(
+            d.join("node.yaml"),
+            "instance: t\nconnections:\n  historian: {type: mqtt, host: 192.0.2.30, port: 8883, tls: true, password_env: HISTORIAN_PASSWORD}\nstreams:\n  max_streams: 2\n",
+        )
+        .unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let send_body = |method: &'static str, path: String, token: &'static str, im: Option<String>, body: String| {
+            let a = a.clone();
+            async move {
+                let mut req = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json");
+                if let Some(im) = im {
+                    req = req.header("If-Match", im);
+                }
+                let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                let st = resp.status();
+                let h = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+                let (etag, location) = (h("etag"), h("location"));
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), etag, location)
+            }
+        };
+        let stream = |id: &str, conn: &str| {
+            json!({"id": id, "select": {"include": ["Plant A/**"]}, "trigger": {"kind": "on_change"},
+                   "shape": {"kind": "template", "template": "{\"v\": {{value}}}"},
+                   "sink": {"type": "mqtt", "connection": conn, "topic": "plant/{{device.name}}"}})
+        };
+        let rev_now = || async {
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string()
+        };
+
+        // reads: any token; empty list with the revision as ETag
+        let (st, list, etag, _) = send_body("GET", "/api/v1/streams".into(), "view", None, String::new()).await;
+        assert_eq!((st, list["streams"].clone(), list["supported"].clone()), (StatusCode::OK, json!([]), json!(true)));
+        let rev = rev_now().await;
+        assert_eq!(etag, Some(format!("\"{rev}\"")));
+        // connections: names, types, nothing else
+        let (st, c, _, _) = send_body("GET", "/api/v1/connections".into(), "view", None, String::new()).await;
+        assert_eq!(
+            (st, c["connections"].clone()),
+            (StatusCode::OK, json!([{"name": "historian", "type": "mqtt", "used_by": []}]))
+        );
+        assert!(!c.to_string().contains("192.0.2.30") && !c.to_string().contains("HISTORIAN_PASSWORD"), "{c}");
+
+        // who may write, and the preconditions
+        let body = stream("plant-a", "historian").to_string();
+        let post =
+            |im: Option<String>, tok: &'static str, b: String| send_body("POST", "/api/v1/streams".into(), tok, im, b);
+        assert_eq!(post(Some(rev.clone()), "view", body.clone()).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(post(None, "adm", body.clone()).await.0, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(post(Some("old".into()), "adm", body.clone()).await.0, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(post(Some(rev.clone()), "adm", "{".into()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 422 names the field; nothing is written
+        let mut low = stream("fast", "historian");
+        low["trigger"] = json!({"kind": "interval", "every_ms": 10});
+        let (st, e, _, _) = post(Some(rev.clone()), "adm", low.to_string()).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+        assert_eq!(e["detail"][0]["loc"], json!(["streams", "fast", "trigger", "every_ms"]), "{e}");
+        let (st, e, _, _) = post(Some(rev.clone()), "adm", stream("lost", "nowhere").to_string()).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+        assert_eq!(e["detail"][0]["loc"], json!(["streams", "lost", "sink", "connection"]), "{e}");
+        assert!(e["message"].as_str().unwrap().contains("known: historian"), "{e}");
+        let (st, e, _, _) = post(Some(rev.clone()), "adm", json!({"id": "x", "bogus": 1}).to_string()).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+        assert_eq!(rev_now().await, rev, "a refused change writes nothing");
+
+        // create, read back, the duplicate
+        let (st, made, etag, loc) = post(Some(rev.clone()), "adm", body.clone()).await;
+        assert_eq!(st, StatusCode::CREATED, "{made}");
+        let rev2 = made["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            (made["action"].clone(), made["target"].clone(), made["files"].clone()),
+            (json!("stream.create"), json!("plant-a"), json!(["project.json"]))
+        );
+        assert_eq!((etag, loc.as_deref()), (Some(format!("\"{rev2}\"")), Some("/api/v1/streams/plant-a")));
+        assert_eq!(made["data"]["delivery"]["durable"], json!(true), "defaults are filled in");
+        assert!(made["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("does not run streams yet")));
+        assert_eq!(post(Some(rev2.clone()), "adm", body.clone()).await.0, StatusCode::CONFLICT);
+        let (st, got, etag, _) = send_body("GET", "/api/v1/streams/plant-a".into(), "view", None, String::new()).await;
+        assert_eq!((st, got["id"].clone(), etag), (StatusCode::OK, json!("plant-a"), Some(format!("\"{rev2}\""))));
+        assert_eq!(
+            send_body("GET", "/api/v1/streams/nope".into(), "view", None, String::new()).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (_, c, _, _) = send_body("GET", "/api/v1/connections".into(), "view", None, String::new()).await;
+        assert_eq!(c["connections"][0]["used_by"], json!(["plant-a"]));
+        // the rest of the project is untouched, the old file is kept
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(d.join("project.json")).unwrap()).unwrap();
+        assert_eq!(
+            (file["channels"].clone(), file["streams"][0]["id"].clone()),
+            (project["channels"].clone(), json!("plant-a"))
+        );
+        assert!(d.join("project.json.bak").exists());
+
+        // replace: the body id is optional, a different one is refused, an unknown id is a 404 and never a create
+        let mut changed = stream("plant-a", "historian");
+        changed["enabled"] = json!(false);
+        changed.as_object_mut().unwrap().remove("id");
+        let (st, up, _, _) =
+            send_body("PUT", "/api/v1/streams/plant-a".into(), "adm", Some(rev2.clone()), changed.to_string()).await;
+        assert_eq!(
+            (st, up["data"]["enabled"].clone(), up["action"].clone()),
+            (StatusCode::OK, json!(false), json!("stream.update")),
+            "{up}"
+        );
+        let rev3 = up["revision"].as_str().unwrap().to_string();
+        let (st, e, _, _) = send_body(
+            "PUT",
+            "/api/v1/streams/plant-a".into(),
+            "adm",
+            Some(rev3.clone()),
+            stream("other", "historian").to_string(),
+        )
+        .await;
+        assert_eq!(
+            (st, e["detail"][0]["loc"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(["body", "id"])),
+            "{e}"
+        );
+        assert_eq!(
+            send_body(
+                "PUT",
+                "/api/v1/streams/ghost".into(),
+                "adm",
+                Some(rev3.clone()),
+                stream("ghost", "historian").to_string()
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send_body("PUT", "/api/v1/streams/plant-a".into(), "view", Some(rev3.clone()), body.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send_body("PUT", "/api/v1/streams/plant-a".into(), "adm", Some(rev2), body.clone()).await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+
+        // the node's limit (max_streams: 2) is a 422 on the second extra stream
+        let (st, _, _, _) = post(Some(rev3.clone()), "adm", stream("b", "historian").to_string()).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let rev4 = rev_now().await;
+        let (st, e, _, _) = post(Some(rev4.clone()), "adm", stream("c", "historian").to_string()).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+        assert!(e["message"].as_str().unwrap().contains("max_streams"), "{e}");
+
+        // delete
+        assert_eq!(
+            send_body("DELETE", "/api/v1/streams/b".into(), "adm", None, String::new()).await.0,
+            StatusCode::PRECONDITION_REQUIRED
+        );
+        assert_eq!(
+            send_body("DELETE", "/api/v1/streams/b".into(), "view", Some(rev4.clone()), String::new()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (st, del, _, _) =
+            send_body("DELETE", "/api/v1/streams/b".into(), "adm", Some(rev4.clone()), String::new()).await;
+        assert_eq!((st, del["action"].clone()), (StatusCode::OK, json!("stream.delete")), "{del}");
+        let rev5 = del["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            send_body("DELETE", "/api/v1/streams/b".into(), "adm", Some(rev5.clone()), String::new()).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // channels, devices and tags of a v2 project keep refusing; whoami says what is writable
+        let (st, _, _, _) =
+            send_body("POST", "/api/v1/channels".into(), "adm", Some(rev5.clone()), r#"{"name":"B"}"#.into()).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        let (_, me) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
+        assert_eq!((me["config_writable"].clone(), me["streams_writable"].clone()), (json!(false), json!(true)));
+        let (_, me) = call(&a, "GET", "/api/v1/whoami", Some("view")).await;
+        assert_eq!(me["streams_writable"], json!(false));
+
+        // the audit log has each change, with who and the old and new stream
+        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        let actions: Vec<String> = audit
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|e| e["action"].as_str().map(String::from))
+            .collect();
+        assert_eq!(actions, ["stream.create", "stream.update", "stream.create", "stream.delete"]);
+        assert!(audit.contains("\"who\":\"ops\""));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A v1 config has no streams: the list says so, a write is a 409.
+    #[tokio::test]
+    async fn streams_on_a_v1_config() {
+        let d = std::env::temp_dir().join(format!("opencap-api-streams-v1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        let auth = Auth::new(None, &[spec("ops", Role::Admin, "OPS")], env(&[("OPS", "adm")])).unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let (st, list) = call(&a, "GET", "/api/v1/streams", Some("adm")).await;
+        assert_eq!((st, list["supported"].clone(), list["streams"].clone()), (StatusCode::OK, json!(false), json!([])));
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("adm")).await.1["revision"].as_str().unwrap().to_string();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/streams")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer adm")
+            .header("If-Match", rev)
+            .body(Body::from(
+                r#"{"id":"x","select":{"include":["a/**"]},"trigger":{"kind":"on_change"},"shape":{"kind":"jq","program":"."},
+                    "sink":{"type":"mqtt","connection":"h","topic":"t"}}"#,
+            ))
+            .unwrap();
+        assert_eq!(a.clone().oneshot(req).await.unwrap().status(), StatusCode::CONFLICT);
+        assert!(!d.join("project.json").exists(), "a v1 config is not turned into a v2 project");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
