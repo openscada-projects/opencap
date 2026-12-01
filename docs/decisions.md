@@ -2804,6 +2804,14 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 
 **Finding.** The engine does not parse a tag's address when saving (the simulator accepted `not an address`): the tag shows `bad_config` after the reload and `opencap-engine check` names it. The dialog says so, and the user docs no longer claim that addresses are checked per driver on write. Per-driver address validation at write time is core's to add.
 
+## D-158: Test connection sends a whole device and says what the engine found (real-engine check of `POST /api/v1/devices/test`)
+
+**Context.** The device dialog's Test connection was written before core's route (#306, D-161) existed. Run against the real engine it always failed with "device: missing field `id`": the route reads the body as a whole device (`id`, `tags` have no defaults), and the dialog sent only the form's fields. The route also answers `ok: false` with no `error` for a device that answered but whose tags did not read, which the dialog showed as an empty message.
+
+**Decision.** The dialog sends the form plus `id` (`<channel>/<name>`) and `tags` (the device's own tags when editing, none for a new device). A report with `tags: 0` says the configuration is valid and nothing was read (a new device has no tags to read, so the dialog does not claim the connection works). A report without an `error` is summarised from its tag qualities: "0 of 7 tags could be read (bad_config 7)". Checked with Playwright against a running engine on a copy of the quickstart config: simulator device with its tags works; the same device pointed at a closed Modbus port reports `bad_config 7`; an unknown driver shows the engine's own 422 text; a new device with no tags gets the no-tags message; nothing is stored (the device list is unchanged).
+
+**Open.** Testing a new device needs a tag to be meaningful; the tag dialogs (after core's #311) can offer one.
+
 ## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
 
 **Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
