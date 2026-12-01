@@ -69,9 +69,19 @@ by the pipeline.
 
 ## 4. Flakes
 
-`cargo test --features opencap-engine/writes` was run **10 times at once** on one machine (94 test binaries each, including the
-real-engine end-to-end tests, ports and temp directories per process): **10 of 10 runs passed, no test failed in any.** Re-run
-after the fixes above, see the PR description for the result. Command:
+`cargo test --features opencap-engine/writes` was run **10 times at once** on one machine (96 test binaries each, including the
+real-engine end-to-end tests; ports and temp directories are per process), three times:
+
+1. On `main` before this pass: 10 of 10 passed.
+2. After the fixes of section 2: **9 of 10 passed.** One run failed in `writes_logix_e2e` with "the engine did not become ready". The
+   test helper picked a free port, released it, and started the engine; under ten suites at once another process can take the
+   port in between (the engine then exits at start-up, D-079), or a loaded machine needs longer than 30 s. It is a test
+   fragility, not a product fault. Fixed in `tests/common/mod.rs`: an engine that exits at start-up is started again on a new port,
+   readiness also requires that `/health` names this node's own unique `instance` (so a test can never talk to another test's
+   engine), and the wait is 90 s.
+3. After that fix: **10 of 10 passed**, no test failed in any run.
+
+Command:
 
 ```bash
 for i in $(seq 1 10); do (cargo test --locked --features opencap-engine/writes --no-fail-fast > run$i.log 2>&1) & done; wait
