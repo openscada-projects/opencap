@@ -12,6 +12,7 @@
 
 pub mod echo;
 pub mod endpoint;
+pub mod line_check;
 pub mod link;
 pub mod settings;
 pub mod transport;

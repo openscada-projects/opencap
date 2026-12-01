@@ -369,3 +369,50 @@ fn bad_params_are_refused_with_pythons_messages() {
     let ok = ModbusRtuDriver::new(&device("A", 1, json!({"baudrate": 9600, "local_echo": true}))).unwrap();
     assert!(ok.local_echo && (ok.gap_s - 3.5 * 10.0 / 9600.0).abs() < 1e-12);
 }
+
+/// `device()` sets `close_on_timeout: true` explicitly; these tests leave it unset.
+fn device_unset(name: &str, port: u16, params: Json) -> Device {
+    let mut d = device(name, port, params);
+    d.params.remove("close_on_timeout");
+    d
+}
+
+#[tokio::test]
+async fn on_a_multi_drop_line_an_unset_close_on_timeout_keeps_the_line() {
+    let slave = Slave::start(&[1, 2]).await;
+    let mut a = ModbusRtuDriver::new(&device_unset("A", slave.port, json!({"unit_id": 1}))).unwrap();
+    let mut b = ModbusRtuDriver::new(&device_unset("B", slave.port, json!({"unit_id": 2}))).unwrap();
+    a.connect().await.unwrap();
+    b.connect().await.unwrap();
+    assert!(a.shares_line_with(&b));
+    slave.set(|s| s.mute = true);
+    let err = a.read(first_block(&a).as_ref()).await.unwrap_err();
+    assert!(
+        matches!(&err, DriverError::Comm(m) if m.contains("no reply within 300 ms") && !m.contains("socket closed")),
+        "one silent unit does not close the line under the other: {err:?}"
+    );
+    assert!(a.connected() && b.connected());
+    slave.set(|s| s.mute = false);
+    assert_eq!(read_all(&mut b).await.unwrap()["HR_11"].1, Some(Value::Int(2010)));
+    assert_eq!(slave.get(|s| s.connections), 1, "the line was never reopened");
+}
+
+#[tokio::test]
+async fn alone_on_its_line_an_unset_close_on_timeout_still_closes_and_an_explicit_value_wins() {
+    let slave = Slave::start(&[1, 2]).await;
+    let mut alone = ModbusRtuDriver::new(&device_unset("A", slave.port, json!({"unit_id": 1}))).unwrap();
+    alone.connect().await.unwrap();
+    slave.set(|s| s.mute = true);
+    let err = alone.read(first_block(&alone).as_ref()).await.unwrap_err();
+    assert!(matches!(&err, DriverError::Comm(m) if m.contains("socket closed (close_on_timeout)")), "{err:?}");
+    assert!(!alone.connected());
+    slave.set(|s| s.mute = false);
+    // explicit false on a multi-drop line stays false, explicit true closes it (the existing test); unset = false
+    let mut a =
+        ModbusRtuDriver::new(&device("A", slave.port, json!({"unit_id": 1, "close_on_timeout": false}))).unwrap();
+    a.connect().await.unwrap();
+    slave.set(|s| s.mute = true);
+    let err = a.read(first_block(&a).as_ref()).await.unwrap_err();
+    assert!(matches!(&err, DriverError::Comm(m) if !m.contains("socket closed")), "{err:?}");
+    assert!(a.connected());
+}
