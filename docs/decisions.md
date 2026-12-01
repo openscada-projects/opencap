@@ -2812,11 +2812,32 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 
 **Open.** Testing a new device needs a tag to be meaningful; the tag dialogs (after core's #311) can offer one.
 
+## D-172: a test fails the build when a conflict marker is committed
+
+**Context.** Merging `main` into long-lived branches left the markers of an unresolved README conflict in the file, and the merge reached `main` (fixed in #336) because no check looked at documentation.
+
+**Decision.** `opencap-core/tests/no_conflict_markers.rs` walks the repository (not `.git`, `target`, `node_modules`) and fails on any text file with a line that starts with seven `<` or seven `>` and a space. It runs in the normal Rust test job, so every PR is checked, documentation included. The detector is itself tested, and the file builds the markers at run time so it does not contain one.
+
+`.gitattributes` also sets `docs/decisions.md merge=union`: the log is append-only, so when two branches both append, git keeps both sides instead of stopping on a conflict (the numbers still have to be distinct; check them after a merge).
+
+**Rejected.** A separate CI step with `git grep`: it would need a second place to maintain, and a Rust test also runs on a developer's machine.
 ## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
 
 **Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
 
 **Not done.** `schema/poller.schema.json` still lists `viewer` and `admin`: it is generated from the Python models and its drift test would fail on a hand edit; it gains `operator` when the Python models are removed. No route yet checks the operator role (no write route exists); a role per tag is part of the grants schema (step 3).
+
+## D-174: the event log source is registered with `reg add`, not by the first `eventcreate` (Windows CI, follows D-169)
+
+**Context.** `windows_service_installs_runs_stops_cleanly_and_uninstalls` failed on Windows with `eventcreate /SO opencap-engine /ID 1 ...: ERROR: Access is denied.` The D-169 diagnostics showed the process elevated (High mandatory label) and the source key present after the failure. So it was not a rights problem: `eventcreate` on an unknown source creates the key and then writes the event in one command, and the failure left the key behind. The old code treated "the key does not exist yet" as the signal to call `eventcreate`, so any failure of the combined step failed `service install`.
+
+**Decision.** `service install` creates the source itself with `reg add` (`EventMessageFile` = `%SystemRoot%\System32\EventCreate.exe`, `TypesSupported` = 7: the values `eventcreate` writes), only when the key is missing, and a failure there is the install error with the full output, the integrity level and the key state. Events are written with Windows PowerShell's `Write-EventLog` (the text through an environment variable): the first CI run showed that `eventcreate` refuses a source it did not register itself ("Source parameter is used to identify custom applications/scripts only"). The "installed" event is best effort: a failure is printed and does not fail the install. `service uninstall` deletes the key (unchanged; a missing key is fine). The smoke test runs `service uninstall` before `service install`, so a key left by an earlier run cannot decide the result, and the existing guard cleans up afterwards. No retry.
+
+**Not shown.** The original failure was never reproduced here (Linux); this removes the step that failed. The Windows smoke test checks that the install, the started and stopped events and the uninstall work with the new registration, and its result on this PR is the evidence.
+
+## D-172: stale Python references removed after the Python deletion (cleanup)
+
+Fixed where a user or a build would trip over them: `config/poller.yaml` loses the `plugins:` block (D-170 makes the key an error); `demo/run_demo.sh` and `demo/README.md` run `opencap-engine` instead of the Python package; `NOTICE` names the vendored Alpine files at `engine/ui/vendor/`; the env-file example makes a token with `openssl`; the loader's "devices.json not found" message no longer tells the user to run an importer the Rust engine does not have; the stale `docs/getting-started`, `docs/how-it-works` and `docs/contributing` pages (README includes, excluded from the site) are deleted, and with them `mkdocs-include-markdown-plugin` goes from `docs/requirements.txt` (the strict build was checked in a clean venv without it); `plan/architecture.md` states the Rust-only rules. History (ADRs, RFCs, decision log entries, the architecture write-up) keeps its Python wording on purpose.
 
 ## D-173: tag writes run the device's driver planner before they store anything (UI tag-dialog live test)
 
