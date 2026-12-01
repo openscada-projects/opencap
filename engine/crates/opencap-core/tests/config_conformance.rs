@@ -37,7 +37,8 @@ fn check(document: &str, data: Value) -> Result<(), String> {
             p.api.validate().map_err(|e| format!("api: {e}"))?;
             p.payload.validate()?;
             p.opcua_server.validate()?;
-            p.sparkplug.validate()
+            p.sparkplug.validate()?;
+            p.writes.validate()
         }
         other => panic!("fixture document {other:?} has no Rust model: add it here"),
     }

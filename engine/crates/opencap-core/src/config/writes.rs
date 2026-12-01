@@ -1045,6 +1045,19 @@ mod tests {
     }
 
     #[test]
+    fn the_v1_api_cannot_create_a_write_grant() {
+        let (d, w, audit) = setup("nogrant");
+        let rev = config_revision(&d);
+        let tag = json!({"name": "G", "address": "2", "dtype": "int16",
+            "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10}});
+        let e = w.create_tags(&audit, &actor(), "Site 001/PUMP", &tag, Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 422);
+        assert!(format!("{e:?}").contains("project v2 setting"), "{e:?}");
+        assert!(!fs::read_to_string(d.join("devices.json")).unwrap().contains("\"G\""));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_tag_the_driver_cannot_plan_is_refused_and_nothing_is_stored() {
         let (d, w, audit) = setup("tagcheck");
         let w = w.with_tag_check(std::sync::Arc::new(|dev: &Json| {

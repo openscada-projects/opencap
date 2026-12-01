@@ -2547,6 +2547,21 @@ Status: accepted.
 
 **Rejected.** Hiding to the tray by default (changes today's behaviour, and the tray may be absent); a system-service install from the launcher (waits for #57); macOS autostart (no macOS bundle yet).
 
+### D-112 Quick Client live feed over WebSocket (#164)
+
+- **Where.** `GET /api/v1/ws`, protocol `opencap.v1`, in `opencap-api/src/live.rs`: the Rust port of `src/opencap/api/live.py`. axum's
+  `ws` feature only (tungstenite, sha1 and friends come with it; `tokio-tungstenite` is a dev-dependency for the tests).
+- **Auth.** The REST API's tokens and roles, checked before the upgrade. A browser cannot set `Authorization` on a WebSocket, so the
+  token may also come as the subprotocol `opencap.bearer.<base64url>` next to `opencap.v1`. The guard lets this one path through and
+  the handler authenticates; open mode answers loopback `Host`s only, as for REST. A browser `Origin` must be the API's own host or in
+  `api.cors_origins` (403 otherwise); no `Origin` (a script) passes.
+- **Messages.** `subscribe` replaces the previous subscription; the server answers `subscribed`, then a `snapshot` per device, then
+  `changes` carrying only the tags that moved. A device the engine does not poll gets `unavailable` and stays subscribed: it gets a
+  snapshot when it appears. Unusable input gets `error` and the connection stays.
+- **Cost.** One hub, one 50 ms tick, one change counter per subscribed device (`EngineView::live_version`, the tag store's version):
+  a device is diffed once per 250 ms slot however many clients watch it. A client has a bounded queue; one that falls behind loses it
+  and gets fresh snapshots, never a backlog. At most 256 connections (503 beyond). Nothing waits on PLC I/O.
+
 ### D-114 The system-tag tick cannot be starved, and one failing part no longer skips the rest (#56)
 
 - **Cause of the flaky `system_tags_follow_a_killed_device` ("timed out waiting for _DevicesOk").** The task's `run` loop re-armed
@@ -2859,3 +2874,10 @@ Seen on a live engine: a Modbus tag `hello` and `999999`, a Modbus `string` with
 **Decision.** The three routes of the contract are served (viewer). The driver catalogue is the file `engine/crates/opencap-drivers/catalogue.json`, embedded in the crate: per driver the transport, `supports_identity`, `supports_browse`, the JSON Schema of `Device.params`, the dtypes and address examples. It was generated once from the Python driver classes (`catalogue.py`, now deleted), with an `omron_fins` entry written from `docs/drivers/omron-fins/index.md`, and is edited by hand with a driver's params from now on. Tests check that every `KNOWN_DRIVERS` name has exactly one entry and nothing else does. The list and the entry show only drivers compiled into the build (`compiled_in`); the API reaches them through `EngineView::drivers`, so the API crate does not depend on the drivers. `/project/schema` is built from the frozen `schema/project`, `devices_map` and `overrides` files (each schema carries the document's `$defs`, so its `$ref`s resolve), so it cannot drift from what the loader accepts (`schema_drift`).
 
 **Not done.** Python also checked a device's `params` against the driver's schema on a device write (422 under `params`); the Rust device writes still only load the result. That check can use this catalogue and is a separate change.
+## D-175: write grants are schema and validation only (RFC 0002 §4, step 3 of the writes build order)
+
+**Decision.** The tag `write` block and the device `writes` block of a project v2, and the node's `writes` section (`node.yaml` / `poller.yaml`), are part of the configuration models, the frozen schemas (`schema/project.schema.json`, `node`, `poller`) and the conformance fixtures (`tests/conformance/config/`). They are validated at load (`opencap-core::config::grants`): roles, interfaces, `min`/`max` for numbers, `max_length` or `allowed` for strings, `allowed` matching the dtype, `max_step` positive, `max_per_minute` 1–600, `two_person` only for interfaces that can confirm, interlocks as `TAG == value` / `!=` joined with `&&` on other tags of the same device, an enabled tag, a driver in `WRITE_DRIVERS` (`modbus_tcp`, `ab_logix`, `simulator`: the steps that add the `Writer` implementations keep this list in step), a scale that can be inverted, and `writes.identity` (an object or `"none"`) when a device enables writes. The node section refuses `audit_retention_days` under 365 and a maintenance window over 8 hours. A **v1 project refuses every grant** (`DevicesFile::validate`), so neither an import nor the v1 config API can create one (§14.2); grants are edited in `project.json` by file, as the design note says.
+
+**No effect on the engine.** There is no write path in this build. Each grant adds one load warning ("this build has no write feature; the write grant is ignored"), plus one when the node does not list its interface. A node with `writes.enabled` and a grant whose interface the node does not list does not load. The `writes` key of a node file is left out when serialized while it is the default, so files and API answers of nodes that never use it do not change.
+
+**Not done.** `WRITE_DRIVERS` is a list of names, not a check against a `Writer` implementation (steps 4–6). The interlock text is parsed only for its shape and tag names; evaluating it is the pipeline's job (step 4). The pinned identity is not compared with anything yet.

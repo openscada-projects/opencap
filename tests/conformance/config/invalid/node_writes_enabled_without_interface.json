@@ -1,0 +1,10 @@
+{
+  "document": "node",
+  "expected_error": "at least one interface",
+  "semantic": true,
+  "data": {
+    "writes": {
+      "enabled": true
+    }
+  }
+}

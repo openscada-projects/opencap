@@ -120,6 +120,17 @@
           "default": 3000,
           "title": "Timeout Ms",
           "type": "integer"
+        },
+        "writes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceWrites"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -132,6 +143,34 @@
         "tags"
       ],
       "title": "Device",
+      "type": "object"
+    },
+    "DeviceWrites": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "const": "none",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Identity"
+        }
+      },
+      "title": "DeviceWrites",
       "type": "object"
     },
     "ExcludedDevice": {
@@ -367,6 +406,17 @@
           ],
           "default": null,
           "title": "Scan Ms"
+        },
+        "write": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TagWrite"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -375,6 +425,136 @@
         "dtype"
       ],
       "title": "Tag",
+      "type": "object"
+    },
+    "TagWrite": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allowed"
+        },
+        "confirm": {
+          "default": "single",
+          "enum": [
+            "none",
+            "single",
+            "two_person"
+          ],
+          "title": "Confirm",
+          "type": "string"
+        },
+        "interfaces": {
+          "items": {
+            "enum": [
+              "rest",
+              "opcua_server",
+              "modbus_server",
+              "dnp3",
+              "iec104",
+              "sparkplug"
+            ],
+            "type": "string"
+          },
+          "title": "Interfaces",
+          "type": "array"
+        },
+        "interlocks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Interlocks",
+          "type": "array"
+        },
+        "maintenance_only": {
+          "default": false,
+          "title": "Maintenance Only",
+          "type": "boolean"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "max_length": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Length"
+        },
+        "max_per_minute": {
+          "default": 6,
+          "title": "Max Per Minute",
+          "type": "integer"
+        },
+        "max_step": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Step"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "read_back": {
+          "default": true,
+          "title": "Read Back",
+          "type": "boolean"
+        },
+        "roles": {
+          "items": {
+            "enum": [
+              "operator",
+              "admin"
+            ],
+            "type": "string"
+          },
+          "title": "Roles",
+          "type": "array"
+        }
+      },
+      "required": [
+        "roles",
+        "interfaces"
+      ],
+      "title": "TagWrite",
       "type": "object"
     }
   },

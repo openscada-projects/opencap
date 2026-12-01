@@ -238,6 +238,9 @@ pub struct Tag {
     pub enabled: bool,
     #[serde(default)]
     pub description: Option<String>,
+    /// The write grant (project v2 only, RFC 0002 §4): absent = read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<super::grants::TagWrite>,
 }
 
 impl Tag {
@@ -250,6 +253,7 @@ impl Tag {
             scale: None,
             enabled: true,
             description: None,
+            write: None,
         }
     }
 }
@@ -407,6 +411,9 @@ pub struct Device {
     pub tags: Vec<Tag>,
     #[serde(default)]
     pub source: Map<String, Json>,
+    /// The device's write switch and pinned identity (project v2 only, RFC 0002 §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writes: Option<super::grants::DeviceWrites>,
 }
 
 impl Device {
@@ -430,6 +437,7 @@ impl Device {
             publish: PublishCfg::default(),
             tags,
             source: Map::new(),
+            writes: None,
         }
     }
 
@@ -541,7 +549,8 @@ pub struct DevicesFile {
 
 impl DevicesFile {
     pub fn validate(&self) -> Result<(), String> {
-        validate_channels(&self.channels)
+        validate_channels(&self.channels)?;
+        super::grants::reject_grants(&self.channels)
     }
 }
 
@@ -581,7 +590,8 @@ impl ProjectV2 {
         if self.revision < 0 {
             return Err(format!("revision: Input should be greater than or equal to 0 (got {})", self.revision));
         }
-        validate_channels(&self.channels)
+        validate_channels(&self.channels)?;
+        super::grants::validate_grants(&self.channels)
     }
 }
 
@@ -1309,6 +1319,9 @@ pub struct PollerConfig {
     /// #51: served by `engine/north/sparkplug`.
     #[serde(default = "d_obj")]
     pub sparkplug: SparkplugCfg,
+    /// RFC 0002: the node's write switches. Off by default; left out of the serialized file while default.
+    #[serde(default, skip_serializing_if = "super::grants::WritesCfg::is_default")]
+    pub writes: super::grants::WritesCfg,
 }
 
 impl Default for PollerConfig {

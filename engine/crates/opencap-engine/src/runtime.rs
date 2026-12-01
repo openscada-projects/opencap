@@ -713,6 +713,11 @@ impl EngineView for Poller {
                "revision": opencap_core::config::config_revision(&self.config_dir)})
     }
 
+    fn live_version(&self, device_id: &str) -> Option<u64> {
+        self.worker_for(device_id)?;
+        Some(self.store.version(device_id))
+    }
+
     fn device_plan(&self, device_id: &str) -> Option<Value> {
         self.worker_for(device_id)?;
         let dp = rlock(&self.state).registry.plans.get(device_id)?.clone();
