@@ -26,11 +26,13 @@ pub fn running_serial_devices(channels: &[Channel]) -> Vec<&Device> {
         .collect()
 }
 
+type LineKey = (Kind, String, u16);
+
 /// Devices on one line must use the same driver, line settings and (`ab_df1`) frame check. The error names
 /// both devices and the setting. Unmapped or invalid endpoints are skipped: they are reported elsewhere.
 pub fn check_shared_lines(devices: &[&Device]) -> Result<(), String> {
-    let mut order: Vec<(Kind, String, u16)> = Vec::new();
-    let mut lines: HashMap<(Kind, String, u16), Vec<(&Device, Endpoint)>> = HashMap::new();
+    let mut order: Vec<LineKey> = Vec::new();
+    let mut lines: HashMap<LineKey, Vec<(&Device, Endpoint)>> = HashMap::new();
     for device in devices {
         let Some(allowed) = transports_of(&device.driver) else { continue };
         let Ok(endpoint) = endpoint_for(device, allowed) else { continue };
