@@ -39,3 +39,12 @@ Both engines must enforce these; each has an invalid fixture marked `"semantic":
 substring of the error message from the Python engine; other engines match on the failing field) and
 `semantic` (true = the JSON Schema accepts it, only the semantic rules above reject it). All data is synthetic
 (RFC 5737 addresses, `192.0.2.x`).
+
+## Script API
+
+| File | What | Served at |
+|---|---|---|
+| `opencap-script.d.ts` | the TypeScript definition of the stream and derived-tag script API (RFC 0006 section 9.3, D-211): the source of truth for the IDE's IntelliSense and for the script host's allow-list | `GET /api/v1/scripts/api.d.ts` (with the script host, P3) |
+
+`engine/crates/opencap-core/tests/script_api_dts.rs` keeps the file honest: it declares the entry point, lists the
+trigger kinds of RFC 0006 section 4, and has no member that could change a tag.

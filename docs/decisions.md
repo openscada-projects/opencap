@@ -2998,3 +2998,13 @@ inside `ts.worker.js` (Apache-2.0), the codicon font (CC-BY-4.0, attribution req
 monaco-editor package lists. Not verified in the spike: Monaco's hover tooltip (my automated probe missed the word); signature
 help, type diagnostics, completion, format and the diff editor were. Reversible: the page runs on both editors through one adapter.
 
+
+## D-211: the script API definition `schema/opencap-script.d.ts` is the source of truth (RFC 0006, P1 step 1)
+
+**Decision.** The TypeScript definition of the stream and derived-tag script API is published first, as `schema/opencap-script.d.ts` (RFC 0006 section 9.3 made exact), so the UI worker can build the editor (IntelliSense, diagnostics) against it before any engine code exists. It declares `Sample`, `Frame`, `Message`, `Ctx` (`now`, `stream`, `tags`, `state`, `log`, `units`, `text`, `emit`), the entry point `export default function shape(frame, ctx)` and `export function derive(inputs, ctx)` for derived tags. The script host later serves the file at `GET /api/v1/scripts/api.d.ts` and enumerates the global object of a context against it (RFC 0006 section 9.5). The UI worker's draft under `engine/ui-spike/ide/` (globals `tags`, `trigger`, `emit`, `skip`) is superseded by this file: the entry point is a function with `(frame, ctx)`, as in the RFC, not ambient globals.
+
+**Additions to the RFC text.** `ctx.text` (`utf8Encode`, `utf8Decode`, `hex`, `base64`, `fromBase64`), because the engine has no `TextEncoder` (spike, D-210); `Sample.value` is an object for an `event` sample; `Message.payload` may be a `Uint8Array`; `derive` for a multi-line derived tag. 64-bit integers are `bigint`.
+
+**Checks.** `tests/script_api_dts.rs` (entry points present, trigger kinds equal to RFC section 4, no member that writes, sets, fetches or times, `state` the only mutable context member, no imports); the file also passes `tsc --strict`.
+
+**Not done.** The script host, `GET /api/v1/scripts/api.d.ts`, the global-object allow-list test (P3); the stream model, config schema and shapers follow as separate PRs.
