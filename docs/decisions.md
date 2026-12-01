@@ -2812,6 +2812,15 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 
 **Open.** Testing a new device needs a tag to be meaningful; the tag dialogs (after core's #311) can offer one.
 
+## D-172: a test fails the build when a conflict marker is committed
+
+**Context.** Merging `main` into long-lived branches left the markers of an unresolved README conflict in the file, and the merge reached `main` (fixed in #336) because no check looked at documentation.
+
+**Decision.** `opencap-core/tests/no_conflict_markers.rs` walks the repository (not `.git`, `target`, `node_modules`) and fails on any text file with a line that starts with seven `<` or seven `>` and a space. It runs in the normal Rust test job, so every PR is checked, documentation included. The detector is itself tested, and the file builds the markers at run time so it does not contain one.
+
+`.gitattributes` also sets `docs/decisions.md merge=union`: the log is append-only, so when two branches both append, git keeps both sides instead of stopping on a conflict (the numbers still have to be distinct; check them after a merge).
+
+**Rejected.** A separate CI step with `git grep`: it would need a second place to maintain, and a Rust test also runs on a developer's machine.
 ## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
 
 **Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
