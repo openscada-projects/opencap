@@ -30,13 +30,13 @@ impl Node {
         std::fs::write(dir.join("cfg/project.json"), project.to_string()).unwrap();
         let port = free_port();
         let audit = dir.join("audit.jsonl");
+        let instance = format!("e2e-{}-{name}", std::process::id());
         std::fs::write(
             dir.join("cfg/node.yaml"),
             format!(
                 "instance: {instance}\nmqtt: {{host: 127.0.0.1, port: 1, client_id: e2e}}\nsaf: {{path: {saf}}}\napi:\n  bind: 127.0.0.1\n  port: {port}\n  audit_log: {audit}\n  tokens:\n    - {{name: ada, role: admin, token_env: E2E_ADA}}\n    - {{name: olga, role: operator, token_env: E2E_OLGA}}\n    - {{name: omar, role: operator, token_env: E2E_OMAR}}\n    - {{name: vera, role: viewer, token_env: E2E_VERA}}\nwrites:\n  enabled: {writes_enabled}\n  interfaces: [rest]\n",
                 saf = dir.join("saf.sqlite").display(),
-                audit = audit.display(),
-                instance = format!("e2e-{}-{name}", std::process::id())
+                audit = audit.display()
             ),
         )
         .unwrap();
@@ -68,11 +68,9 @@ impl Node {
                 .spawn()
                 .expect("start opencap-engine");
             let t0 = Instant::now();
-            let mut exited = false;
             loop {
                 if child.try_wait().ok().flatten().is_some() {
-                    exited = true;
-                    break;
+                    break; // it exited: the port was taken
                 }
                 // ready, and ours: the `instance` of /health is unique to this node (another engine that has the port is not)
                 if let Ok((200, _)) = self.try_http("GET", "/health/ready", None, &[], None) {
@@ -86,7 +84,7 @@ impl Node {
                 assert!(t0.elapsed() < Duration::from_secs(90), "the engine did not become ready");
                 std::thread::sleep(Duration::from_millis(100));
             }
-            assert!(exited && attempt < 5, "the engine keeps exiting at start-up");
+            assert!(attempt < 5, "the engine keeps exiting at start-up");
             self.new_port();
         }
     }
