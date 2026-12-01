@@ -19,3 +19,5 @@ in `src/` or `engine/` imports it, and CI does not collect it (`testpaths = ["te
 python3.12 -m venv /tmp/bacnet-spike && /tmp/bacnet-spike/bin/pip install bacpypes3==0.1.0 pytest pytest-asyncio
 /tmp/bacnet-spike/bin/pytest spikes/bacnet -q
 ```
+
+> The Python prototype scripts that accompanied this spike were removed with the Python code (the repository is Rust-only apart from the docs toolchain). They are in the git history before the removal commit.
