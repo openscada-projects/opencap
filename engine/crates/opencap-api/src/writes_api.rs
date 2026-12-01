@@ -6,7 +6,7 @@
 //! Roles: an `operator` or an `admin` token may request, confirm, cancel and list; the second person of a
 //! two-person write is any other principal with a write role for the tag; maintenance windows are admin only. A
 //! `viewer` may read `GET /api/v1/writes/status`, nothing else. Request bodies are JSON; a request carries an
-//! `Idempotency-Key` and a `Date` header (`X-Request-Date` for browsers; RFC 9110 date, within 60 s of the node).
+//! `Idempotency-Key` and a `Date` header (RFC 9110 date, within 60 s of the node).
 
 #![allow(clippy::result_large_err)] // the Err is the response itself, built once per request
 
@@ -139,14 +139,12 @@ async fn request(
         return detail(StatusCode::UNPROCESSABLE_ENTITY, "`value` is required");
     };
     let header = |name: &str| headers.get(name).and_then(|h| h.to_str().ok()).map(str::trim).unwrap_or("");
-    // browsers refuse to set `Date` from script, so the web UI sends the same value as `X-Request-Date`
-    let date = Some(header(header::DATE.as_str())).filter(|d| !d.is_empty()).unwrap_or_else(|| header("x-request-date"));
-    let client_time = match DateTime::parse_from_rfc2822(date) {
+    let client_time = match DateTime::parse_from_rfc2822(header(header::DATE.as_str())) {
         Ok(t) => t.with_timezone(&Utc),
         Err(_) => {
             return refusal(Refusal::new(
                 Code::BadRequest,
-                "the Date header (or X-Request-Date, for browsers) is required (RFC 9110, for example `Date: Tue, 01 Dec 2026 10:00:00 GMT`)",
+                "the Date header is required (RFC 9110, for example `Date: Tue, 01 Dec 2026 10:00:00 GMT`)",
             ))
         }
     };
