@@ -598,6 +598,9 @@ pub struct ProjectV2 {
     pub channels: Vec<Channel>,
     #[serde(default)]
     pub excluded: Vec<ExcludedDevice>,
+    /// Output streams (RFC 0006): left out of the serialized file while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<super::streams::StreamSpec>,
 }
 
 impl ProjectV2 {
@@ -609,7 +612,8 @@ impl ProjectV2 {
             return Err(format!("revision: Input should be greater than or equal to 0 (got {})", self.revision));
         }
         validate_channels(&self.channels)?;
-        super::grants::validate_grants(&self.channels)
+        super::grants::validate_grants(&self.channels)?;
+        super::streams::validate_streams(&self.streams)
     }
 }
 
@@ -1340,6 +1344,12 @@ pub struct PollerConfig {
     /// RFC 0002: the node's write switches. Off by default; left out of the serialized file while default.
     #[serde(default, skip_serializing_if = "super::grants::WritesCfg::is_default")]
     pub writes: super::grants::WritesCfg,
+    /// RFC 0006: named connections that streams send to (per node, never in the project).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub connections: std::collections::BTreeMap<String, super::streams::ConnectionCfg>,
+    /// RFC 0006: the master switch and limits of user streams.
+    #[serde(default, skip_serializing_if = "super::streams::StreamsNodeCfg::is_default")]
+    pub streams: super::streams::StreamsNodeCfg,
 }
 
 impl Default for PollerConfig {

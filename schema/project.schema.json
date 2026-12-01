@@ -27,6 +27,83 @@
       "title": "Channel",
       "type": "object"
     },
+    "Deadband": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "absolute": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "absolute"
+          ],
+          "title": "DeadbandAbsolute",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "percent": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "percent"
+          ],
+          "title": "DeadbandPercent",
+          "type": "object"
+        }
+      ],
+      "title": "Deadband"
+    },
+    "DeliverySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "drop": {
+          "default": "oldest",
+          "enum": [
+            "oldest",
+            "newest"
+          ],
+          "type": "string"
+        },
+        "durable": {
+          "default": true,
+          "type": "boolean"
+        },
+        "max_bytes": {
+          "default": 268435456,
+          "maximum": 1099511627776,
+          "minimum": 1048576,
+          "type": "integer"
+        },
+        "rate_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RateLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "retry": {
+          "$ref": "#/$defs/RetrySpec",
+          "default": {
+            "initial_ms": 500,
+            "max_ms": 30000
+          }
+        }
+      },
+      "title": "DeliverySpec",
+      "type": "object"
+    },
     "Device": {
       "additionalProperties": false,
       "properties": {
@@ -276,6 +353,40 @@
       "title": "PublishCfg",
       "type": "object"
     },
+    "RateLimit": {
+      "additionalProperties": false,
+      "properties": {
+        "messages_per_s": {
+          "exclusiveMinimum": 0,
+          "maximum": 100000,
+          "type": "number"
+        }
+      },
+      "required": [
+        "messages_per_s"
+      ],
+      "title": "RateLimit",
+      "type": "object"
+    },
+    "RetrySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "initial_ms": {
+          "default": 500,
+          "maximum": 3600000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "max_ms": {
+          "default": 30000,
+          "maximum": 86400000,
+          "minimum": 10,
+          "type": "integer"
+        }
+      },
+      "title": "RetrySpec",
+      "type": "object"
+    },
     "Scale": {
       "additionalProperties": false,
       "description": "Kepware-style tag scaling. Defaults match Kepware's defaults.",
@@ -338,6 +449,255 @@
         }
       },
       "title": "Scale",
+      "type": "object"
+    },
+    "SelectSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "exclude": {
+          "default": [],
+          "items": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "include": {
+          "default": [],
+          "items": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "quality": {
+          "default": "any",
+          "enum": [
+            "any",
+            "good",
+            "not_bad"
+          ],
+          "type": "string"
+        },
+        "system": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "SelectSpec",
+      "type": "object"
+    },
+    "ShapeSpec": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "content_type": {
+              "default": "json",
+              "enum": [
+                "json",
+                "csv",
+                "text"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "const": "template",
+              "type": "string"
+            },
+            "template": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "template"
+          ],
+          "title": "Template",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "jq",
+              "type": "string"
+            },
+            "program": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "program"
+          ],
+          "title": "Jq",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "anyOf": [
+                {
+                  "pattern": "^scripts/[^/\\\\:]+\\.js$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "kind": {
+              "const": "script",
+              "type": "string"
+            },
+            "persist": {
+              "default": false,
+              "type": "boolean"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "maxLength": 65536,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "Script",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "preset",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "title": "Preset",
+          "type": "object"
+        }
+      ],
+      "title": "ShapeSpec"
+    },
+    "SinkSpec": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "connection": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "qos": {
+              "default": 1,
+              "maximum": 2,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retain": {
+              "default": false,
+              "type": "boolean"
+            },
+            "topic": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "mqtt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "connection",
+            "topic"
+          ],
+          "title": "Mqtt",
+          "type": "object"
+        }
+      ],
+      "title": "SinkSpec"
+    },
+    "StreamSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/DeliverySpec"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "id": {
+          "maxLength": 40,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "select": {
+          "$ref": "#/$defs/SelectSpec"
+        },
+        "shape": {
+          "$ref": "#/$defs/ShapeSpec"
+        },
+        "sink": {
+          "$ref": "#/$defs/SinkSpec"
+        },
+        "trigger": {
+          "$ref": "#/$defs/TriggerSpec"
+        }
+      },
+      "required": [
+        "id",
+        "select",
+        "trigger",
+        "shape",
+        "sink"
+      ],
+      "title": "StreamSpec",
       "type": "object"
     },
     "Tag": {
@@ -556,6 +916,213 @@
       ],
       "title": "TagWrite",
       "type": "object"
+    },
+    "TriggerPeriod": {
+      "maximum": 604800000,
+      "minimum": 50,
+      "type": "integer"
+    },
+    "TriggerSpec": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deadband": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Deadband"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "heartbeat_ms": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TriggerPeriod"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "kind": {
+              "const": "on_change",
+              "type": "string"
+            },
+            "per": {
+              "default": "tag",
+              "enum": [
+                "tag",
+                "stream"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "OnChange",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "align": {
+              "default": "none",
+              "enum": [
+                "none",
+                "wall_clock"
+              ],
+              "type": "string"
+            },
+            "every_ms": {
+              "$ref": "#/$defs/TriggerPeriod"
+            },
+            "kind": {
+              "const": "interval",
+              "type": "string"
+            },
+            "offset_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "every_ms"
+          ],
+          "title": "Interval",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "quality_change",
+              "type": "string"
+            },
+            "to": {
+              "default": "any",
+              "enum": [
+                "any",
+                "bad",
+                "good"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "QualityChange",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "events": {
+              "items": {
+                "enum": [
+                  "device_status_changed"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "include_values": {
+              "default": false,
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "events"
+          ],
+          "title": "Event",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "flush": {
+              "default": "window",
+              "enum": [
+                "window",
+                "count",
+                "first"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "const": "batch",
+              "type": "string"
+            },
+            "max_samples": {
+              "anyOf": [
+                {
+                  "maximum": 100000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "window_ms": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TriggerPeriod"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "Batch",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "any_of",
+              "type": "string"
+            },
+            "triggers": {
+              "items": {
+                "$ref": "#/$defs/TriggerSpec"
+              },
+              "maxItems": 8,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "triggers"
+          ],
+          "title": "AnyOf",
+          "type": "object"
+        }
+      ],
+      "title": "TriggerSpec"
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/project.schema.json",
@@ -618,6 +1185,13 @@
       "minimum": 0,
       "title": "Revision",
       "type": "integer"
+    },
+    "streams": {
+      "items": {
+        "$ref": "#/$defs/StreamSpec"
+      },
+      "title": "Streams",
+      "type": "array"
     },
     "title": {
       "default": "",

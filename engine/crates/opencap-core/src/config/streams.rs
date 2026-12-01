@@ -1,0 +1,1075 @@
+//! Output streams (RFC 0006, P1): the `streams` list of a project v2 and the node's `connections` and `streams`
+//! sections. This is **schema and validation only**: no build runs a stream yet, and a project that carries
+//! streams loads the same everywhere (the load adds one warning per stream, see [`stream_warnings`]).
+//!
+//! A stream is `select` (which tags) + `trigger` (when) + `shape` (how it looks) + `sink` (where) + `delivery`
+//! (what happens when the sink is down). It names a **connection** of the node, never a host (RFC 0006 §6):
+//! a project file cannot make the node send data to an address of its own choosing. Connections and limits are
+//! per node and are not part of the project.
+//!
+//! Rules that need only the stream are in [`validate_streams`] (run with the project); rules that need the node
+//! (the connection exists and has the right type, the limits) are in [`check_streams`] (run in `finalize_project`).
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::models::PollerConfig;
+
+/// Floor of every trigger period, as `MIN_PERIOD_MS` of the publisher (RFC 0006 §4).
+pub const MIN_TRIGGER_MS: i64 = 50;
+/// Events a stream may trigger on or select (`event:<name>`). Alarms follow with the alarm spec.
+pub const STREAM_EVENTS: &[&str] = &["device_status_changed"];
+const MAX_PATTERNS: usize = 1000;
+const MAX_PATTERN_LEN: usize = 512;
+const MAX_DAY_MS: i64 = 86_400_000;
+const MAX_PERIOD_MS: i64 = 7 * MAX_DAY_MS;
+const MAX_TEMPLATE_BYTES: usize = 64 * 1024;
+const MAX_ANY_OF: usize = 8;
+
+fn d_true() -> bool {
+    true
+}
+
+// ---------------------------------------------------------------------------------------------------- select
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityFilter {
+    /// Bad samples are delivered with their quality; the shape decides.
+    #[default]
+    Any,
+    Good,
+    NotBad,
+}
+
+/// What a stream looks at: patterns over tag paths `Channel/Device/Tag` (RFC 0006 §3).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectSpec {
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// Add the `_System` / `_Statistics` tags of the selected devices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub system: bool,
+    #[serde(default)]
+    pub quality: QualityFilter,
+}
+
+// --------------------------------------------------------------------------------------------------- trigger
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Deadband {
+    Absolute(f64),
+    Percent(f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Per {
+    /// A change of one tag gives a frame of that tag.
+    #[default]
+    Tag,
+    /// A change of any selected tag gives a frame of the whole selection.
+    Stream,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    #[default]
+    None,
+    /// Fires at `:00`, `:05` … of the wall clock, so streams and nodes line up.
+    WallClock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityTo {
+    #[default]
+    Any,
+    Bad,
+    Good,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flush {
+    /// One frame per window.
+    #[default]
+    Window,
+    /// One frame when `max_samples` is reached.
+    Count,
+    /// One frame when the first change arrives, with the window's changes so far.
+    First,
+}
+
+/// When a frame is produced (RFC 0006 §4). `any_of` combines several; it cannot be nested.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TriggerSpec {
+    OnChange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadband: Option<Deadband>,
+        #[serde(default)]
+        per: Per,
+        /// A frame of every selected sample at least this often.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat_ms: Option<i64>,
+    },
+    Interval {
+        every_ms: i64,
+        #[serde(default)]
+        align: Align,
+        #[serde(default)]
+        offset_ms: i64,
+    },
+    QualityChange {
+        #[serde(default)]
+        to: QualityTo,
+    },
+    Event {
+        events: Vec<String>,
+        /// Also put the selected samples in the frame.
+        #[serde(default)]
+        include_values: bool,
+    },
+    Batch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_samples: Option<i64>,
+        #[serde(default)]
+        flush: Flush,
+    },
+    AnyOf {
+        triggers: Vec<TriggerSpec>,
+    },
+}
+
+// ----------------------------------------------------------------------------------------------------- shape
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentType {
+    #[default]
+    Json,
+    Csv,
+    Text,
+}
+
+/// How a frame becomes messages (RFC 0006 §5): level 1 template, level 2 `jq` mapping, level 3 script.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ShapeSpec {
+    Template {
+        #[serde(default)]
+        content_type: ContentType,
+        template: String,
+    },
+    Jq {
+        program: String,
+    },
+    /// `file` (`scripts/<name>.js` next to the project) or `source`, not both.
+    Script {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        /// Keep `ctx.state` across restarts.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        persist: bool,
+    },
+    /// Built-in presets only (ids starting with `_`); refused in a project file.
+    Preset {
+        name: String,
+    },
+}
+
+// ------------------------------------------------------------------------------------------------------ sink
+
+/// Where a message goes (RFC 0006 §6). P1 has the MQTT sink; HTTP, file and the others follow in P2.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SinkSpec {
+    Mqtt {
+        /// A name in the node's `connections` (type `mqtt`).
+        connection: String,
+        /// May hold `{{ }}` holes; no wildcards.
+        topic: String,
+        #[serde(default = "d_qos")]
+        qos: u8,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retain: bool,
+    },
+}
+
+fn d_qos() -> u8 {
+    1
+}
+
+// -------------------------------------------------------------------------------------------------- delivery
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropPolicy {
+    /// The outbox is full: the oldest messages go (the default, as the SaF of the device payloads).
+    #[default]
+    Oldest,
+    Newest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateLimit {
+    pub messages_per_s: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetrySpec {
+    #[serde(default = "d_retry_initial")]
+    pub initial_ms: i64,
+    #[serde(default = "d_retry_max")]
+    pub max_ms: i64,
+}
+
+fn d_retry_initial() -> i64 {
+    500
+}
+fn d_retry_max() -> i64 {
+    30_000
+}
+
+impl Default for RetrySpec {
+    fn default() -> Self {
+        RetrySpec { initial_ms: d_retry_initial(), max_ms: d_retry_max() }
+    }
+}
+
+/// What happens to a message while the sink is down (RFC 0006 §7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliverySpec {
+    /// Messages are kept in the stream's SQLite outbox until the sink took them (at least once).
+    #[serde(default = "d_true")]
+    pub durable: bool,
+    #[serde(default = "d_outbox_bytes")]
+    pub max_bytes: i64,
+    #[serde(default)]
+    pub drop: DropPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<RateLimit>,
+    #[serde(default)]
+    pub retry: RetrySpec,
+}
+
+fn d_outbox_bytes() -> i64 {
+    256 * 1024 * 1024
+}
+
+impl Default for DeliverySpec {
+    fn default() -> Self {
+        DeliverySpec {
+            durable: true,
+            max_bytes: d_outbox_bytes(),
+            drop: DropPolicy::Oldest,
+            rate_limit: None,
+            retry: RetrySpec::default(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------- stream
+
+/// One output stream of a project v2 (`streams[]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamSpec {
+    /// A slug `[a-z0-9-]{1,40}`, unique; used in the outbox file name, the metrics and the idempotency key.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    pub select: SelectSpec,
+    pub trigger: TriggerSpec,
+    pub shape: ShapeSpec,
+    pub sink: SinkSpec,
+    #[serde(default)]
+    pub delivery: DeliverySpec,
+}
+
+// ---------------------------------------------------------------------------------------------------- node
+
+/// A named connection of the node (RFC 0006 §10.3). Secrets are named by environment variable, never held.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConnectionCfg {
+    Mqtt {
+        host: String,
+        #[serde(default = "d_mqtt_port")]
+        port: u16,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tls: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        /// The environment variable that holds the password.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        /// Defaults to `<instance>-<connection name>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+    },
+}
+
+fn d_mqtt_port() -> u16 {
+    1883
+}
+
+impl ConnectionCfg {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ConnectionCfg::Mqtt { .. } => "mqtt",
+        }
+    }
+}
+
+/// The `script` limits of the node's `streams` section (RFC 0006 §9.2); the host applies them in P3.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptLimits {
+    #[serde(default = "d_threads")]
+    pub threads: i64,
+    #[serde(default = "d_budget")]
+    pub call_budget: i64,
+    #[serde(default = "d_wall")]
+    pub wall_ms: i64,
+    #[serde(default = "d_memory")]
+    pub memory_mib: i64,
+    #[serde(default = "d_output")]
+    pub output_max_bytes: i64,
+}
+
+fn d_threads() -> i64 {
+    2
+}
+fn d_budget() -> i64 {
+    1_000_000
+}
+fn d_wall() -> i64 {
+    50
+}
+fn d_memory() -> i64 {
+    16
+}
+fn d_output() -> i64 {
+    1_048_576
+}
+
+impl Default for ScriptLimits {
+    fn default() -> Self {
+        ScriptLimits {
+            threads: d_threads(),
+            call_budget: d_budget(),
+            wall_ms: d_wall(),
+            memory_mib: d_memory(),
+            output_max_bytes: d_output(),
+        }
+    }
+}
+
+/// The `streams` section of `node.yaml` / `poller.yaml`: master switch and limits, per node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamsNodeCfg {
+    /// Master switch for user streams (built-in presets are unaffected).
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    #[serde(default = "d_max_streams")]
+    pub max_streams: i64,
+    #[serde(default = "d_max_tags")]
+    pub max_selected_tags: i64,
+    #[serde(default = "d_outbox_dir")]
+    pub outbox_dir: String,
+    #[serde(default)]
+    pub script: ScriptLimits,
+}
+
+fn d_max_streams() -> i64 {
+    64
+}
+fn d_max_tags() -> i64 {
+    100_000
+}
+fn d_outbox_dir() -> String {
+    "data/outbox".into()
+}
+
+impl Default for StreamsNodeCfg {
+    fn default() -> Self {
+        StreamsNodeCfg {
+            enabled: true,
+            max_streams: d_max_streams(),
+            max_selected_tags: d_max_tags(),
+            outbox_dir: d_outbox_dir(),
+            script: ScriptLimits::default(),
+        }
+    }
+}
+
+impl StreamsNodeCfg {
+    pub fn is_default(&self) -> bool {
+        *self == StreamsNodeCfg::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        range("streams.max_streams", self.max_streams, 1, 1024)?;
+        range("streams.max_selected_tags", self.max_selected_tags, 1, 10_000_000)?;
+        if self.outbox_dir.trim().is_empty() || self.outbox_dir.contains('\0') {
+            return Err("streams.outbox_dir: must be a directory path".into());
+        }
+        let s = &self.script;
+        range("streams.script.threads", s.threads, 1, 16)?;
+        range("streams.script.call_budget", s.call_budget, 1_000, 1_000_000_000)?;
+        range("streams.script.wall_ms", s.wall_ms, 1, 10_000)?;
+        range("streams.script.memory_mib", s.memory_mib, 1, 1024)?;
+        range("streams.script.output_max_bytes", s.output_max_bytes, 1024, 64 * 1024 * 1024)
+    }
+}
+
+/// `connections` of the node file: validated with the node.
+pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Result<(), String> {
+    for (name, c) in connections {
+        if !is_slug(name, 40) {
+            return Err(format!("connections.{name}: the name must be a slug of 1 to 40 characters [a-z0-9-]"));
+        }
+        let ConnectionCfg::Mqtt { host, port, username, password_env, client_id, .. } = c;
+        if host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
+            return Err(format!("connections.{name}.host: must be a host name or an address, without scheme or path"));
+        }
+        if *port == 0 {
+            return Err(format!("connections.{name}.port: must be 1 to 65535"));
+        }
+        if let Some(var) = password_env {
+            if !is_env_name(var) {
+                return Err(format!(
+                    "connections.{name}.password_env: must be the NAME of an environment variable (letters, digits, '_'), never the secret itself"
+                ));
+            }
+        }
+        if username.as_deref().is_some_and(|u| u.contains('\0')) {
+            return Err(format!("connections.{name}.username: must not contain NUL"));
+        }
+        if let Some(id) = client_id {
+            if id.is_empty() || id.len() > 23 * 4 || id.contains('\0') {
+                return Err(format!("connections.{name}.client_id: must be 1 to 92 characters"));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------- validation
+
+fn range(path: &str, v: i64, lo: i64, hi: i64) -> Result<(), String> {
+    if v < lo || v > hi {
+        return Err(format!("{path}: must be between {lo} and {hi} (got {v})"));
+    }
+    Ok(())
+}
+
+fn is_slug(s: &str, max: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+}
+
+fn is_env_name(s: &str) -> bool {
+    let mut b = s.bytes();
+    matches!(b.next(), Some(c) if c.is_ascii_alphabetic() || c == b'_')
+        && s.len() <= 128
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+/// One select pattern: a path pattern with an optional `group:` / `device:` / `event:` prefix.
+fn check_pattern(p: &str) -> Result<(), String> {
+    if p.trim().is_empty() {
+        return Err("is empty".into());
+    }
+    if p.len() > MAX_PATTERN_LEN {
+        return Err(format!("is longer than {MAX_PATTERN_LEN} characters"));
+    }
+    if p.chars().any(|c| c.is_control()) {
+        return Err("contains a control character".into());
+    }
+    if let Some(name) = p.strip_prefix("event:") {
+        return if STREAM_EVENTS.contains(&name) {
+            Ok(())
+        } else {
+            Err(format!("names an unknown event {name:?} (known: {})", STREAM_EVENTS.join(", ")))
+        };
+    }
+    let path = p.strip_prefix("group:").or_else(|| p.strip_prefix("device:")).unwrap_or(p);
+    if path.is_empty() {
+        return Err("has a prefix but no path".into());
+    }
+    for level in path.split('/') {
+        if level.is_empty() {
+            return Err("has an empty level (a leading, trailing or doubled '/')".into());
+        }
+        if level.contains("**") && level != "**" {
+            return Err("uses '**' inside a level: '**' must be a whole level".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_period(path: &str, v: i64) -> Result<(), String> {
+    if v < MIN_TRIGGER_MS {
+        return Err(format!("{path}: {v} ms is below the floor of {MIN_TRIGGER_MS} ms"));
+    }
+    if v > MAX_PERIOD_MS {
+        return Err(format!("{path}: {v} ms is above 7 days"));
+    }
+    Ok(())
+}
+
+fn check_trigger(path: &str, t: &TriggerSpec, nested: bool) -> Result<(), String> {
+    match t {
+        TriggerSpec::OnChange { deadband, heartbeat_ms, .. } => {
+            match deadband {
+                Some(Deadband::Absolute(v)) | Some(Deadband::Percent(v)) if !v.is_finite() || *v < 0.0 => {
+                    return Err(format!("{path}.deadband: must be a number of at least 0"));
+                }
+                Some(Deadband::Percent(v)) if *v > 100.0 => {
+                    return Err(format!("{path}.deadband.percent: must be at most 100"));
+                }
+                _ => {}
+            }
+            if let Some(h) = heartbeat_ms {
+                check_period(&format!("{path}.heartbeat_ms"), *h)?;
+            }
+        }
+        TriggerSpec::Interval { every_ms, offset_ms, .. } => {
+            check_period(&format!("{path}.every_ms"), *every_ms)?;
+            if *offset_ms < 0 || *offset_ms >= *every_ms {
+                return Err(format!("{path}.offset_ms: must be at least 0 and less than every_ms"));
+            }
+        }
+        TriggerSpec::QualityChange { .. } => {}
+        TriggerSpec::Event { events, .. } => {
+            if events.is_empty() {
+                return Err(format!("{path}.events: needs at least one event"));
+            }
+            for (i, e) in events.iter().enumerate() {
+                if !STREAM_EVENTS.contains(&e.as_str()) {
+                    return Err(format!(
+                        "{path}.events[{i}]: unknown event {e:?} (known: {})",
+                        STREAM_EVENTS.join(", ")
+                    ));
+                }
+            }
+        }
+        TriggerSpec::Batch { window_ms, max_samples, flush } => {
+            if window_ms.is_none() && max_samples.is_none() {
+                return Err(format!("{path}: a batch needs window_ms, max_samples or both"));
+            }
+            if let Some(w) = window_ms {
+                check_period(&format!("{path}.window_ms"), *w)?;
+            }
+            if let Some(m) = max_samples {
+                range(&format!("{path}.max_samples"), *m, 1, 100_000)?;
+            }
+            if *flush == Flush::Count && max_samples.is_none() {
+                return Err(format!("{path}.flush: \"count\" needs max_samples"));
+            }
+            if *flush == Flush::Window && window_ms.is_none() {
+                return Err(format!("{path}.flush: \"window\" needs window_ms"));
+            }
+        }
+        TriggerSpec::AnyOf { triggers } => {
+            if nested {
+                return Err(format!("{path}: any_of cannot be nested"));
+            }
+            if triggers.len() < 2 || triggers.len() > MAX_ANY_OF {
+                return Err(format!("{path}.triggers: needs 2 to {MAX_ANY_OF} triggers (got {})", triggers.len()));
+            }
+            for (i, t) in triggers.iter().enumerate() {
+                check_trigger(&format!("{path}.triggers[{i}]"), t, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A relative path inside the project: no `..`, no root, no drive, no backslash, `.js` for scripts.
+fn check_script_file(path: &str, file: &str) -> Result<(), String> {
+    let bad = file.is_empty()
+        || file.starts_with('/')
+        || file.contains('\\')
+        || file.contains('\0')
+        || file.contains(':')
+        || file.split('/').any(|l| l.is_empty() || l == "." || l == "..");
+    if bad {
+        return Err(format!("{path}: must be a relative path inside the project, without '..' (got {file:?})"));
+    }
+    if !file.starts_with("scripts/") || !file.ends_with(".js") {
+        return Err(format!("{path}: must be a file scripts/<name>.js (got {file:?})"));
+    }
+    Ok(())
+}
+
+fn check_shape(path: &str, s: &ShapeSpec) -> Result<(), String> {
+    match s {
+        ShapeSpec::Template { template, .. } => {
+            if template.trim().is_empty() {
+                return Err(format!("{path}.template: is empty"));
+            }
+            if template.len() > MAX_TEMPLATE_BYTES {
+                return Err(format!("{path}.template: is longer than {MAX_TEMPLATE_BYTES} bytes"));
+            }
+        }
+        ShapeSpec::Jq { program } => {
+            if program.trim().is_empty() {
+                return Err(format!("{path}.program: is empty"));
+            }
+            if program.len() > MAX_TEMPLATE_BYTES {
+                return Err(format!("{path}.program: is longer than {MAX_TEMPLATE_BYTES} bytes"));
+            }
+        }
+        ShapeSpec::Script { file, source, .. } => match (file, source) {
+            (Some(f), None) => check_script_file(&format!("{path}.file"), f)?,
+            (None, Some(s)) if s.trim().is_empty() => return Err(format!("{path}.source: is empty")),
+            (None, Some(s)) if s.len() > MAX_TEMPLATE_BYTES => {
+                return Err(format!("{path}.source: is longer than {MAX_TEMPLATE_BYTES} bytes; use a file"));
+            }
+            (None, Some(_)) => {}
+            _ => return Err(format!("{path}: a script has either file or source")),
+        },
+        ShapeSpec::Preset { name } => {
+            return Err(format!("{path}: preset {name:?} is built in; a project file cannot declare a preset"));
+        }
+    }
+    Ok(())
+}
+
+/// A topic with its `{{ }}` holes replaced by a letter, so the literal parts can be checked.
+fn topic_literal(topic: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = topic;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let j = after.find("}}").ok_or("has a '{{' without a closing '}}'")?;
+        out.push('x');
+        rest = &after[j + 2..];
+    }
+    if rest.contains("}}") {
+        return Err("has a '}}' without an opening '{{'".into());
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
+    match s {
+        SinkSpec::Mqtt { connection, topic, qos, .. } => {
+            if !is_slug(connection, 40) {
+                return Err(format!("{path}.connection: must be the name of a connection (a slug)"));
+            }
+            let lit = topic_literal(topic).map_err(|e| format!("{path}.topic: {e}"))?;
+            let bad = lit.is_empty()
+                || lit.contains(['+', '#', '\0'])
+                || lit.starts_with('$')
+                || lit.starts_with('/')
+                || lit.ends_with('/')
+                || lit.contains("//")
+                || lit.len() > 1024;
+            if bad {
+                return Err(format!(
+                    "{path}.topic: must be a publish topic: no '+' or '#', no '$' first, no empty level, at most 1024 bytes (got {topic:?})"
+                ));
+            }
+            if *qos > 2 {
+                return Err(format!("{path}.qos: must be 0, 1 or 2 (got {qos})"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_delivery(path: &str, d: &DeliverySpec) -> Result<(), String> {
+    range(&format!("{path}.max_bytes"), d.max_bytes, 1024 * 1024, 1 << 40)?;
+    if let Some(r) = &d.rate_limit {
+        if !r.messages_per_s.is_finite() || r.messages_per_s <= 0.0 || r.messages_per_s > 100_000.0 {
+            return Err(format!("{path}.rate_limit.messages_per_s: must be above 0 and at most 100000"));
+        }
+    }
+    range(&format!("{path}.retry.initial_ms"), d.retry.initial_ms, 10, 3_600_000)?;
+    range(&format!("{path}.retry.max_ms"), d.retry.max_ms, 10, 86_400_000)?;
+    if d.retry.max_ms < d.retry.initial_ms {
+        return Err(format!("{path}.retry.max_ms: must not be less than initial_ms"));
+    }
+    Ok(())
+}
+
+impl StreamSpec {
+    /// The rules that need only this stream. `path` is `streams[<i>]` for the message.
+    pub fn validate(&self, path: &str) -> Result<(), String> {
+        let at = |rest: &str| format!("{path} ({}){rest}", self.id);
+        if !is_slug(&self.id, 40) {
+            let hint = if self.id.starts_with('_') {
+                " (ids starting with '_' are reserved for the built-in presets)"
+            } else {
+                ""
+            };
+            return Err(format!("{path}.id: {:?} must be a slug of 1 to 40 characters [a-z0-9-]{hint}", self.id));
+        }
+        if let Some(n) = &self.name {
+            if n.trim().is_empty() || n.chars().count() > 120 || n.chars().any(|c| c.is_control()) {
+                return Err(at(".name: must be 1 to 120 printable characters"));
+            }
+        }
+        let sel = &self.select;
+        if sel.include.len() > MAX_PATTERNS || sel.exclude.len() > MAX_PATTERNS {
+            return Err(at(&format!(".select: at most {MAX_PATTERNS} patterns per list")));
+        }
+        for (i, p) in sel.include.iter().enumerate() {
+            check_pattern(p).map_err(|e| at(&format!(".select.include[{i}]: {e}")))?;
+        }
+        for (i, p) in sel.exclude.iter().enumerate() {
+            check_pattern(p).map_err(|e| at(&format!(".select.exclude[{i}]: {e}")))?;
+            if p.starts_with("event:") {
+                return Err(at(&format!(".select.exclude[{i}]: events are selected, not excluded")));
+            }
+        }
+        check_trigger(&at(".trigger"), &self.trigger, false)?;
+        check_shape(&at(".shape"), &self.shape)?;
+        check_sink(&at(".sink"), &self.sink)?;
+        check_delivery(&at(".delivery"), &self.delivery)
+    }
+}
+
+/// The project-only rules of the `streams` list: each stream, and unique ids.
+pub fn validate_streams(streams: &[StreamSpec]) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for (i, s) in streams.iter().enumerate() {
+        s.validate(&format!("streams[{i}]"))?;
+        if !seen.insert(s.id.as_str()) {
+            return Err(format!("streams[{i}].id: {:?} is used by another stream", s.id));
+        }
+    }
+    Ok(())
+}
+
+/// The rules that need the node: the connection of each sink exists and has the type of the sink, the number of
+/// streams is within `streams.max_streams`. Returns warnings.
+pub fn check_streams(streams: &[StreamSpec], node: &PollerConfig) -> Result<Vec<String>, String> {
+    let mut warnings = Vec::new();
+    if streams.len() as i64 > node.streams.max_streams {
+        return Err(format!(
+            "streams: {} streams, more than the node's streams.max_streams ({})",
+            streams.len(),
+            node.streams.max_streams
+        ));
+    }
+    for (i, s) in streams.iter().enumerate() {
+        let SinkSpec::Mqtt { connection, .. } = &s.sink;
+        match node.connections.get(connection) {
+            None => {
+                let known: Vec<&str> = node.connections.keys().map(String::as_str).collect();
+                let known = if known.is_empty() {
+                    "the node has none".to_string()
+                } else {
+                    format!("known: {}", known.join(", "))
+                };
+                return Err(format!(
+                    "streams[{i}] ({}).sink.connection: no connection named {connection:?} in node.yaml ({known})",
+                    s.id
+                ));
+            }
+            Some(c) if c.kind() != "mqtt" => {
+                return Err(format!(
+                    "streams[{i}] ({}).sink.connection: {connection:?} is a {} connection, the sink is mqtt",
+                    s.id,
+                    c.kind()
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    warnings.extend(stream_warnings(streams, node));
+    Ok(warnings)
+}
+
+/// One warning per enabled stream: no build runs streams yet.
+pub fn stream_warnings(streams: &[StreamSpec], node: &PollerConfig) -> Vec<String> {
+    let mut w = Vec::new();
+    for s in streams.iter().filter(|s| s.enabled) {
+        if !node.streams.enabled {
+            w.push(format!("stream {}: loaded, but streams.enabled is false in node.yaml", s.id));
+        } else {
+            w.push(format!("stream {}: loaded, but this build does not run streams yet (RFC 0006 P1)", s.id));
+        }
+    }
+    w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn stream(v: serde_json::Value) -> Result<StreamSpec, String> {
+        serde_json::from_value::<StreamSpec>(v).map_err(|e| e.to_string())
+    }
+
+    fn good() -> serde_json::Value {
+        json!({"id": "plant-a-json", "name": "Plant A to the historian",
+               "select": {"include": ["Plant A/**"], "exclude": ["**/_Debug*"]},
+               "trigger": {"kind": "on_change", "deadband": {"percent": 0.5}, "heartbeat_ms": 60000},
+               "shape": {"kind": "template", "content_type": "json", "template": "{\"v\": {{value}}}"},
+               "sink": {"type": "mqtt", "connection": "historian", "topic": "plant-a/{{device.name | slug}}/data"}})
+    }
+
+    fn with(path: &[&str], v: serde_json::Value) -> serde_json::Value {
+        let mut base = good();
+        let mut cur = &mut base;
+        for k in &path[..path.len() - 1] {
+            cur = &mut cur[*k];
+        }
+        cur[path[path.len() - 1]] = v;
+        base
+    }
+
+    fn problem(v: serde_json::Value) -> String {
+        match stream(v) {
+            Ok(s) => s.validate("streams[0]").expect_err("expected a validation error"),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn the_rfc_example_is_valid_and_round_trips() {
+        let s = stream(good()).unwrap();
+        s.validate("streams[0]").unwrap();
+        assert_eq!(s.delivery, DeliverySpec::default());
+        assert!(s.enabled);
+        let back = serde_json::to_value(&s).unwrap();
+        assert_eq!(stream(back.clone()).unwrap(), s);
+        // defaults are written out for delivery, left out for the optional parts
+        assert!(back["select"].get("system").is_none());
+    }
+
+    #[test]
+    fn ids_are_slugs_and_underscore_is_reserved() {
+        for bad in ["", "A", "a b", "a_b", "_json", "-a", &"x".repeat(41)] {
+            assert!(problem(with(&["id"], json!(bad))).contains("slug"), "{bad}");
+        }
+        assert!(problem(with(&["id"], json!("_iot"))).contains("reserved"));
+        for ok in ["a", "plant-a-1", &"x".repeat(40)] {
+            stream(with(&["id"], json!(ok))).unwrap().validate("s").unwrap();
+        }
+    }
+
+    #[test]
+    fn duplicate_ids_are_refused() {
+        let a = stream(good()).unwrap();
+        let e = validate_streams(&[a.clone(), a]).unwrap_err();
+        assert!(e.contains("streams[1].id") && e.contains("another stream"), "{e}");
+    }
+
+    #[test]
+    fn patterns() {
+        for ok in [
+            "Plant A/**",
+            "Plant A/PLC1/FLOW_*",
+            "group:Plant A/PLC1/Pumps",
+            "device:Plant A/PLC1",
+            "a/?b/c",
+            "event:device_status_changed",
+        ] {
+            check_pattern(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for (bad, why) in [
+            ("", "empty"),
+            ("a//b", "empty level"),
+            ("/a", "empty level"),
+            ("a/", "empty level"),
+            ("a/b**", "whole level"),
+            ("group:", "no path"),
+            ("event:nope", "unknown event"),
+            ("a\nb", "control"),
+        ] {
+            let e = check_pattern(bad).expect_err(bad);
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        assert!(problem(with(&["select", "exclude"], json!(["event:device_status_changed"]))).contains("not excluded"));
+    }
+
+    #[test]
+    fn triggers() {
+        let p = |t: serde_json::Value| problem(with(&["trigger"], t));
+        assert!(p(json!({"kind": "interval", "every_ms": 10})).contains("below the floor of 50"));
+        assert!(p(json!({"kind": "interval", "every_ms": 1000, "offset_ms": 1000})).contains("offset_ms"));
+        assert!(p(json!({"kind": "on_change", "deadband": {"percent": 101}})).contains("at most 100"));
+        assert!(p(json!({"kind": "on_change", "deadband": {"absolute": -1}})).contains("at least 0"));
+        assert!(p(json!({"kind": "on_change", "heartbeat_ms": 49})).contains("floor"));
+        assert!(p(json!({"kind": "event", "events": []})).contains("at least one"));
+        assert!(p(json!({"kind": "event", "events": ["nope"]})).contains("unknown event"));
+        assert!(p(json!({"kind": "batch"})).contains("window_ms, max_samples or both"));
+        assert!(p(json!({"kind": "batch", "max_samples": 10, "flush": "window"})).contains("needs window_ms"));
+        assert!(p(json!({"kind": "batch", "window_ms": 100, "flush": "count"})).contains("needs max_samples"));
+        assert!(p(json!({"kind": "any_of", "triggers": [{"kind": "quality_change"}]})).contains("2 to 8"));
+        let nested = json!({"kind": "any_of", "triggers": [{"kind": "quality_change"},
+            {"kind": "any_of", "triggers": [{"kind": "quality_change"}, {"kind": "interval", "every_ms": 1000}]}]});
+        assert!(p(nested).contains("cannot be nested"));
+        assert!(p(json!({"kind": "interval", "every_ms": 1000, "bogus": 1})).contains("unknown field"));
+        assert!(p(json!({"kind": "cron"})).contains("unknown variant"));
+        for ok in [
+            json!({"kind": "interval", "every_ms": 5000, "align": "wall_clock", "offset_ms": 1000}),
+            json!({"kind": "quality_change", "to": "bad"}),
+            json!({"kind": "event", "events": ["device_status_changed"], "include_values": true}),
+            json!({"kind": "batch", "window_ms": 1000, "max_samples": 500, "flush": "first"}),
+            json!({"kind": "any_of", "triggers": [{"kind": "on_change"}, {"kind": "interval", "every_ms": 60000}]}),
+        ] {
+            stream(with(&["trigger"], ok.clone())).unwrap().validate("s").unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+    }
+
+    #[test]
+    fn shapes() {
+        let p = |t: serde_json::Value| problem(with(&["shape"], t));
+        assert!(p(json!({"kind": "template", "template": "  "})).contains("is empty"));
+        assert!(p(json!({"kind": "jq", "program": ""})).contains("is empty"));
+        assert!(p(json!({"kind": "script"})).contains("either file or source"));
+        assert!(p(json!({"kind": "script", "file": "scripts/a.js", "source": "x"})).contains("either file or source"));
+        for bad in [
+            "/etc/passwd",
+            "scripts/../x.js",
+            "scripts\\a.js",
+            "C:/a.js",
+            "other/a.js",
+            "scripts/a.txt",
+            "scripts//a.js",
+        ] {
+            let e = p(json!({"kind": "script", "file": bad}));
+            assert!(e.contains("shape.file"), "{bad}: {e}");
+        }
+        assert!(p(json!({"kind": "preset", "name": "iot_gateway"})).contains("built in"));
+        for ok in [
+            json!({"kind": "script", "file": "scripts/plant-a.js", "persist": true}),
+            json!({"kind": "script", "source": "export default function shape(f){return null}"}),
+            json!({"kind": "jq", "program": ".samples | length"}),
+        ] {
+            stream(with(&["shape"], ok.clone())).unwrap().validate("s").unwrap();
+        }
+    }
+
+    #[test]
+    fn mqtt_topics() {
+        let p = |t: &str| problem(with(&["sink", "topic"], json!(t)));
+        for bad in ["", "a/+", "a/#", "$SYS/x", "/a", "a/", "a//b", "a\0b"] {
+            assert!(p(bad).contains("sink.topic"), "{bad}");
+        }
+        assert!(p("a/{{device").contains("without a closing"));
+        assert!(p("a/device}}").contains("without an opening"));
+        assert!(problem(with(&["sink", "qos"], json!(3))).contains("qos"));
+        assert!(problem(with(&["sink", "connection"], json!("My Broker"))).contains("connection"));
+        for ok in ["a", "plant/{{device.name}}/{{tag | slug}}", "{{stream.id}}"] {
+            stream(with(&["sink", "topic"], json!(ok))).unwrap().validate("s").unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+    }
+
+    #[test]
+    fn no_credentials_or_hosts_in_a_stream() {
+        // a stream names a connection; every struct refuses unknown keys, so a password, a token or a host cannot appear
+        for (path, key) in
+            [(vec!["sink"], "password"), (vec!["sink"], "host"), (vec!["sink"], "url"), (vec!["select"], "token")]
+        {
+            let mut v = good();
+            let mut cur = &mut v;
+            for k in &path {
+                cur = &mut cur[*k];
+            }
+            cur[key] = json!("x");
+            assert!(problem(v).contains("unknown field"), "{key}");
+        }
+    }
+
+    #[test]
+    fn delivery() {
+        let p = |v: serde_json::Value| problem(with(&["delivery"], v));
+        assert!(p(json!({"max_bytes": 10})).contains("max_bytes"));
+        assert!(p(json!({"rate_limit": {"messages_per_s": 0}})).contains("above 0"));
+        assert!(p(json!({"retry": {"initial_ms": 1000, "max_ms": 500}})).contains("less than initial_ms"));
+        assert!(p(json!({"drop": "random"})).contains("unknown variant"));
+        stream(with(
+            &["delivery"],
+            json!({"durable": false, "drop": "newest", "rate_limit": {"messages_per_s": 200.0}}),
+        ))
+        .unwrap()
+        .validate("s")
+        .unwrap();
+    }
+
+    #[test]
+    fn connections_and_node_limits() {
+        let conns = |v: serde_json::Value| -> Result<(), String> {
+            let m: BTreeMap<String, ConnectionCfg> = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            validate_connections(&m)
+        };
+        conns(json!({"historian": {"type": "mqtt", "host": "192.0.2.30", "port": 8883, "tls": true,
+                                   "username": "opencap", "password_env": "HISTORIAN_PASSWORD"}}))
+        .unwrap();
+        assert!(conns(json!({"Hist": {"type": "mqtt", "host": "h"}})).unwrap_err().contains("slug"));
+        assert!(conns(json!({"h": {"type": "mqtt", "host": "mqtts://h"}})).unwrap_err().contains("without scheme"));
+        assert!(conns(json!({"h": {"type": "mqtt", "host": "h", "port": 0}})).unwrap_err().contains("port"));
+        assert!(conns(json!({"h": {"type": "mqtt", "host": "h", "password_env": "s3cr3t pass!"}}))
+            .unwrap_err()
+            .contains("NAME of an environment variable"));
+        assert!(conns(json!({"h": {"type": "mqtt", "host": "h", "password": "x"}}))
+            .unwrap_err()
+            .contains("unknown field"));
+        assert!(conns(json!({"h": {"type": "ftp", "host": "h"}})).unwrap_err().contains("unknown variant"));
+        assert!(StreamsNodeCfg::default().validate().is_ok() && StreamsNodeCfg::default().is_default());
+        let mut c = StreamsNodeCfg::default();
+        c.script.wall_ms = 0;
+        assert!(c.validate().unwrap_err().contains("streams.script.wall_ms"));
+        c = StreamsNodeCfg { max_streams: 0, ..Default::default() };
+        assert!(c.validate().unwrap_err().contains("max_streams"));
+    }
+
+    #[test]
+    fn cross_checks_against_the_node() {
+        let s = stream(good()).unwrap();
+        let mut node = PollerConfig::default();
+        let e = check_streams(std::slice::from_ref(&s), &node).unwrap_err();
+        assert!(e.contains("no connection named \"historian\"") && e.contains("the node has none"), "{e}");
+        node.connections.insert(
+            "historian".into(),
+            ConnectionCfg::Mqtt {
+                host: "192.0.2.30".into(),
+                port: 8883,
+                tls: true,
+                username: None,
+                password_env: None,
+                client_id: None,
+            },
+        );
+        let w = check_streams(std::slice::from_ref(&s), &node).unwrap();
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("plant-a-json") && w[0].contains("does not run streams yet"));
+        node.streams.enabled = false;
+        assert!(check_streams(std::slice::from_ref(&s), &node).unwrap()[0].contains("streams.enabled is false"));
+        node.streams.max_streams = 1;
+        let mut s2 = s.clone();
+        s2.id = "other".into();
+        assert!(check_streams(&[s, s2], &node).unwrap_err().contains("max_streams"));
+    }
+}
