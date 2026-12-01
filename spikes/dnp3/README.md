@@ -18,3 +18,5 @@ This is throwaway code that supports [`docs/spikes/dnp3.md`](../../docs/spikes/d
 python3.12 -m venv /tmp/dnp3-spike && /tmp/dnp3-spike/bin/pip install yadnp3==3.2.1.5 dnp3py==0.6.0 pytest pytest-asyncio
 /tmp/dnp3-spike/bin/pytest spikes/dnp3 -q
 ```
+
+> The Python prototype scripts that accompanied this spike were removed with the Python code (the repository is Rust-only apart from the docs toolchain). They are in the git history before the removal commit.

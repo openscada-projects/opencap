@@ -2699,13 +2699,6 @@ Status: accepted.
 
 **Also.** A `dv` method of the tree view (diagnostic values) was shadowed by the first name of this dialog's state; the state is `devDlg`.
 
-<<<<<<< HEAD
-## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
-
-**Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
-
-**Not done.** `schema/poller.schema.json` still lists `viewer` and `admin`: it is generated from the Python models and its drift test would fail on a hand edit; it gains `operator` when the Python models are removed. No route yet checks the operator role (no write route exists); a role per tag is part of the grants schema (step 3).
-=======
 ## D-166: the audit log is hash-chained and rotates without loss (RFC 0002 §11, step 1 of the writes build order)
 
 **Decision.** Every audit line carries `seq` (1, 2, ...) and `prev`, the SHA-256 (hex) of the previous line's bytes without the newline; the first line has the all-zero `prev`. A log that started before this change continues the chain: the first chained line's `prev` is the hash of the last old line, and old lines stay valid. `opencap-engine audit-verify [--config DIR | --file PATH]` and `AuditLog::verify` walk every file from the oldest line and report the first break (a changed, removed or inserted line, a `seq` gap, an unchained line after chained ones); exit code 0 or 1. `AuditLog::head` gives `(seq, hash)` of the last line to keep elsewhere, because the chain cannot show that the **last** line was removed or edited.
@@ -2777,4 +2770,25 @@ The files are written by serialising the document (`serde_yaml_ng`), so **commen
 **Not done.** A comment-preserving edit (the Python engine's `yamledit`); the renames that move entries in these files (a channel, device or tag rename), still 409; deleting a channel, device or tag that these files name, still 409.
 
 **Rejected.** Hand-editing the YAML text to keep comments (a second YAML writer to maintain, for a file the API's own writes now own).
+<<<<<<< HEAD
+
+## D-167: the `operator` role and one name per token (RFC 0002, step 2 of the writes build order)
+
+**Decision.** `api.tokens[].role` takes a third value, `operator`, besides `viewer` and `admin`. An operator reads like a viewer and is the role the value-write routes will accept on tags whose grant lists it (RFC 0002 §4; `admin` counts as the RFC's `engineer`). In every build today it can change nothing: a write method answers 403 `token 'x' has role operator: read-only`, `whoami` says `operator` and `config_writable: false` with a reason. A principal is its **token name**, so the start-up check now also refuses two tokens with the same name (`api tokens: two tokens are named 'x'; each needs its own name`), and so a token named `default` next to the legacy `api.token_env` token; before, only equal secrets were refused. This is what lets the two-person rule mean two people: one name cannot approve its own request with a second token. The audit line's `role` and the refusal text use the one `role_name`.
+
+**Not done.** `schema/poller.schema.json` still lists `viewer` and `admin`: it is generated from the Python models and its drift test would fail on a hand edit; it gains `operator` when the Python models are removed. No route yet checks the operator role (no write route exists); a role per tag is part of the grants schema (step 3).
+=======
+
+
+## D-159: the Python engine, drivers and Python-only tests are deleted (python-removal step 3a)
+
+**Context.** The owner decided to delete the Python engine and drivers ("i allow", relayed by the lead, 2026-11-30); CI no longer needs the package (D-156) and the contract files are frozen with Rust drift tests (D-157).
+
+**Decision.** Deleted: `src/opencap/` (engine, API, drivers, north, plugin host stubs), `pyproject.toml`, `licenses/` (the Python licence allow-list), `bench/` (Python load generator), `tests/helpers`, `tests/integration`, `tests/unit`, `tests/conftest.py`, the pytest harness and asyncua client of `tests/scada`, the Python reference, loader and generators of `tests/conformance` (`vectors.py`, `reference.py`, `compare.py`, `test_system_tag_vectors.py`, `scripts/gen_conformance*.py`, `scripts/conformance_system_tags/`), `scripts/gen_openapi.py`, `scripts/check_licenses.py`, `plan/build_checklist.py` (the checklist is edited by hand), the Python spike prototypes under `spikes/`, and the Python service files `deploy/opencap.service`, `deploy/windows/service_smoke.py` (WinSW), `engine_service_smoke.py` and `opencap-service.xml`.
+
+Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust tests), `tests/fixtures/` (the KEPServerEX sample project and tag CSV, for the Rust importer), the Milo and open62541 client sources in `tests/scada/`, `tests/ui/browser_smoke.js`, `scripts/mkdocs_hooks.py` and `docs/requirements.txt` (the docs toolchain, build time only), `proto/third_party/sparkplug_b.proto` (used by the Rust Sparkplug crate), and `proto/opencap/plugin` with the `opencap-plugin` crate until step 3b removes them.
+
+`CONTRIBUTING.md` is rewritten for the Rust engine (setup, CI table, how to add a driver against the `Driver` trait); the pull-request template and `plan/README.md` lose their Python steps; READMEs of `tests/conformance` and `tests/scada` say their Python parts are gone.
+
+**Not done here.** Step 3b removes the `opencap-plugin` crate, `proto/opencap/plugin` and the `plugins`/`plugin` config; the remaining Python mentions in the dev docs (`docs/adr`, `docs/architecture`, `docs/decisions.md` history, `ROADMAP.md`) are history and are not rewritten.
 >>>>>>> origin/main
