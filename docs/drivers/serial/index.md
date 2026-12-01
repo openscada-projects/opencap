@@ -27,8 +27,20 @@ Set `transport` and the line settings in the device's `params` (in `devices.json
 
 Several devices on one line (same `transport`, host and port, or the same local port) share one connection and must
 agree on `baudrate`, `bytesize`, `parity`, `stopbits` and driver; a mismatch is a configuration error at load time.
-A project that came from KEPServerEX names a COM port (`com_port`); the `serial_ports` mapping from COM port to gateway
-is not applied by this engine yet, so set `transport`, `host` and `port` on each device yourself.
+A project that came from KEPServerEX names a COM port (`com_port`) and starts at `transport: unmapped`: map each COM
+port in `overrides.yaml` and the device takes the transport, host and port from it:
+
+```yaml
+serial_ports:
+  COM112: 192.0.2.50:4001            # raw TCP gateway (same as tcp://192.0.2.50:4001)
+  COM7: rfc2217://192.0.2.51:4002    # RFC 2217 COM-port server (ab_df1 only)
+  COM3: /dev/ttyUSB0                 # local serial port on the opencap host
+```
+
+Keys are case-insensitive, and one entry serves every device on that COM port. A device's own override (`host`, `port`,
+`params.transport`) wins. A device whose COM port has no entry is disabled with a warning; an entry no device uses is a
+warning; a value that cannot be parsed makes the configuration invalid. This applies to a v1 project (`devices.json`);
+a project v2 holds the transport, host and port in `project.json` itself.
 
 Check with `opencap-engine check --config DIR` and `opencap-engine read "Plant/PLC1" --config DIR`; on failure `read`
 prints why.
