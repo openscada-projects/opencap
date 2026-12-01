@@ -93,7 +93,7 @@ sink (a connection of `node.yaml` and a topic, QoS, retain) and delivery (outbox
 enable, disable and delete; everyone else sees the list and the forms read-only. The page uses the stream routes of the
 engine with `If-Match`, so a change made by someone else since the page loaded is refused and the page says so. A trigger
 of kind `any_of`, a preset shape or a script kept in a file is shown but not editable here: it is saved unchanged.
-Below the form a **live preview** asks the engine what the stream would do with the current form (a second after you stop typing): how many tags match and which, the frame (and whether it was made from the live values, made up or supplied), the messages the shape produces (topic, content type, size, payload), warnings, and errors by stage. An error in the script with a line and column is also underlined in the editor. A shape the engine cannot run yet (jq, for now) is shown as a notice, not an error. In this build streams are checked and saved but not run.
+Below the form a **live preview** asks the engine what the stream would do with the current form (a second after you stop typing): how many tags match and which, the frame (and whether it was made from the live values, made up or supplied), the messages the shape produces (topic, content type, size, payload), warnings, and errors by stage. You can paste a frame of your own (a JSON object with a `samples` array) to shape instead of the live values. An error in the script with a line and column is also underlined in the editor. A shape the engine cannot run yet (jq, for now) is shown as a notice, not an error. In this build streams are checked and saved but not run.
 
 ## Script editor (preview)
 

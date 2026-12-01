@@ -2926,7 +2926,7 @@
       return Object.assign({}, helpers, {
         isNew: false, id: "", form: blankStream(), keep: {}, connections: null, revision: "", loaded: false, loadError: "",
         tab: "script", errors: {}, general: [], busy: false, problems: [], frameReady: false, _onMessage: null,
-        pv: { busy: false, data: null, note: "", off: false }, _pvTimer: 0, _pvToken: 0,
+        pv: { busy: false, data: null, note: "", off: false, frameText: "" }, _pvTimer: 0, _pvToken: 0,
         init: function () {
           var self = this;
           this._onMessage = function (ev) {
@@ -2942,6 +2942,7 @@
           window.addEventListener("hashchange", this._onHash);
           // the live preview follows the form (debounced); the form is replaced on a load, so this sees that too
           this.$watch("form", function () { self.schedulePreview(); });
+          this.$watch("pv.frameText", function () { self.schedulePreview(); });
           call("GET", "/api/v1/connections").then(function (c) { self.connections = (c.connections || []).map(function (x) { return x.name; }); }).catch(function () { self.connections = null; });
           this.load();
         },
@@ -2983,8 +2984,16 @@
         runPreview: function () {
           var self = this, errs = {}, body = formToStream(this.form, this.keep, errs), my = ++this._pvToken;
           if (!body) { this.pv.data = null; this.pv.busy = false; this.pv.note = tr("streams.preview_incomplete"); toEditor({ type: "markers", list: [] }); return; }
+          var req = { stream: body }, ft = String(this.pv.frameText || "").trim();
+          if (ft) {
+            // a frame of your own to shape instead of the live values: a JSON object with a samples array
+            var fr = null;
+            try { fr = JSON.parse(ft); } catch (e) { fr = null; }
+            if (!fr || typeof fr !== "object" || !Array.isArray(fr.samples)) { this.pv.data = null; this.pv.busy = false; this.pv.note = tr("streams.preview_bad_frame"); return; }
+            req.frame = fr;
+          }
           this.pv.busy = true; this.pv.note = "";
-          call("POST", "/api/v1/streams/_preview", { body: { stream: body } }).then(function (r) {
+          call("POST", "/api/v1/streams/_preview", { body: req }).then(function (r) {
             if (my !== self._pvToken) return;
             self.pv.busy = false; self.pv.data = r;
             // errors of the shape stage with a position are marked in the editor; the rest are listed
@@ -3014,7 +3023,7 @@
         },
         pvMatched: function () {
           var s = this.pv.data && this.pv.data.select;
-          return s ? tr("streams.preview_matched", { n: s.matched, events: s.events || 0 }) : "";
+          return s ? tr("streams.preview_matched", { n: s.matched, events: (s.events || []).length }) : "";
         },
         pvPaths: function () { var s = this.pv.data && this.pv.data.select; return s && s.paths ? s.paths : []; },
         pvTruncated: function () { var s = this.pv.data && this.pv.data.select; return !!(s && s.truncated); },
@@ -3026,10 +3035,10 @@
             var p = m.payload;
             return { id: i, topic: m.topic, type: m.content_type, size: tr("streams.preview_bytes", { n: m.bytes }),
               payload: typeof p === "string" ? p : JSON.stringify(p, null, 2),
-              note: (m.payload_encoding && m.payload_encoding !== "utf8" ? tr("streams.preview_encoding", { enc: m.payload_encoding }) + " " : "") + (m.truncated ? tr("streams.preview_truncated") : "") };
+              note: (m.payload_encoding === "lossy" ? tr("streams.preview_lossy") + " " : "") + (m.truncated ? tr("streams.preview_truncated") : "") };
           });
         },
-        pvSkipped: function () { var d = this.pv.data; return d && d.skipped ? tr("streams.preview_skipped", { n: d.skipped }) : ""; },
+        pvSkipped: function () { var d = this.pv.data; return d && d.skipped ? tr("streams.preview_skipped") : ""; },
         pvWarnings: function () { var d = this.pv.data; return (d && d.warnings) || []; },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
         err: function (k) { return this.errors[k] || ""; },

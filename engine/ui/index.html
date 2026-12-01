@@ -1059,6 +1059,8 @@
 
       <h3 x-text="t('streams.sec_preview')"></h3>
       <div class="wide stack" id="stream-preview">
+        <label class="wide"><span x-text="t('streams.preview_frame_in')"></span>
+          <textarea name="preview-frame" id="stream-preview-frame-in" rows="3" spellcheck="false" x-model="pv.frameText" :placeholder="t('streams.preview_frame_hint')"></textarea></label>
         <p class="muted small" id="stream-preview-note" x-show="pvNote()" x-text="pvNote()"></p>
         <template x-for="(n, i) in pvNotices()" :key="i"><p class="banner info" x-text="n"></p></template>
         <div class="error-box" id="stream-preview-errors" x-show="pvErrors().length"><ul><template x-for="(e, i) in pvErrors()" :key="i"><li x-text="e"></li></template></ul></div>

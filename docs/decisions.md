@@ -3091,13 +3091,14 @@ kept, enable, stale 412, delete, the `used_by` of connections, viewer read-only,
 
 **Decision.** The form calls `POST /api/v1/streams/_preview` (admin) with `{stream: <the form as a StreamSpec>}` about 0.7 s after
 the last change (one call at a time, a late answer is dropped) and shows the always-200 answer: matched tags and paths, the
-frame with `frame_source` (live, synthetic, supplied), the messages (topic, content type, bytes, payload, encoding, cut-short
-flag), skipped count, warnings and errors by stage (spec, sink, select, frame, shape). No call is made while the form fails its
+frame with `frame_source` (live, synthetic, supplied), the messages (topic, content type, bytes, payload, `utf8` or `lossy`, cut-short
+flag), whether the shape gave nothing to send (`skipped`, a boolean), warnings and errors by stage (spec, sink, select, frame, shape). No call is made while the form fails its
 own checks (the page says to complete it). An error of stage `shape` with `line` and `col` is sent to the editor document as
 `markers` and drawn as squiggles under its own owner, which the editor leaves out of its problems list so the page does not
 show it twice. An error whose text says the shape is "not available in this build" (jq and script until their engines land) is a
-notice. An engine without the route (404 or 405) turns the preview off for the page with one line saying so. Not built: a
-supplied frame (the request has room for one).
+notice. An engine without the route (404 or 405) turns the preview off for the page with one line saying so. A textarea takes a frame of
+your own (a JSON object with a `samples` array) and sends it as `frame`; empty means the live values. Tested against the real route
+(live, a faulty template with its line and column, no match, a supplied frame, a malformed frame, the jq and script notices).
 
 ## D-217: the stream preview: a dry run that uses the real select, frame and shape code (RFC 0006 §11, P1)
 
