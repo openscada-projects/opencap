@@ -13,9 +13,17 @@ publish.workspace = true
 # `writes` feature. `tests/no_write_path.rs` walks `cargo metadata` and fails otherwise.
 [dependencies]
 opencap-core.workspace = true
+opencap-north.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

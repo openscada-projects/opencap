@@ -1,0 +1,246 @@
+//! The streams task against a real tag store, with tokio's paused time as the clock.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, TimeZone, Utc};
+use opencap_core::config::streams::StreamSpec;
+use opencap_core::config::{Channel, DType, Device, Tag};
+use opencap_core::store::{DeviceWriter, TagStore};
+use opencap_core::value::{Quality, TagValue, Value};
+use opencap_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle};
+use opencap_streams::catalog::Catalog;
+use opencap_streams::engine::{parse_event_line, BuildProblem, Clock, CollectingSink, StreamStats, StreamsPlugin};
+use serde_json::{json, Value as Json};
+use tokio::sync::broadcast;
+
+fn base() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap()
+}
+
+fn clock() -> Clock {
+    let start = tokio::time::Instant::now();
+    Arc::new(move || base() + chrono::Duration::from_std(tokio::time::Instant::now() - start).unwrap())
+}
+
+fn channel() -> Channel {
+    let tags = vec![
+        Tag::new("FLOW_1", "1", DType::Float32),
+        Tag::new("FLOW_2", "2", DType::Float32),
+        Tag::new("RUN", "3", DType::Bool),
+    ];
+    Channel {
+        name: "Plant A".into(),
+        enabled: true,
+        devices: vec![Device::new("Plant A/PLC1", "Plant A", "PLC1", "simulator", "192.0.2.1", 502, tags)],
+    }
+}
+
+fn spec(v: Json) -> StreamSpec {
+    serde_json::from_value(v).unwrap()
+}
+
+fn stream(id: &str, trigger: Json) -> Json {
+    json!({"id": id, "select": {"include": ["Plant A/PLC1/FLOW_*"]}, "trigger": trigger,
+           "shape": {"kind": "template", "template": "{\"n\":{{count}},\"v\":{{value}},\"tag\":\"{{tag}}\"}"},
+           "sink": {"type": "mqtt", "connection": "c", "topic": "t/{{tag | slug}}"}})
+}
+
+struct Rig {
+    store: Arc<TagStore>,
+    writer: DeviceWriter,
+    sink: Arc<CollectingSink>,
+}
+
+fn rig_with(capacity: usize) -> Rig {
+    let store = Arc::new(TagStore::with_options(capacity, None));
+    let writer = store.register(&channel().devices[0]);
+    Rig { store, writer, sink: Arc::new(CollectingSink::default()) }
+}
+
+/// What the plugin said about itself before it started: the running counters, the problems, the selection sizes.
+struct Info {
+    stats: Vec<(String, Arc<StreamStats>)>,
+    problems: Vec<BuildProblem>,
+    selected: Vec<(String, usize)>,
+}
+
+impl Info {
+    fn stats(&self, id: &str) -> Arc<StreamStats> {
+        self.stats.iter().find(|(i, _)| i == id).unwrap().1.clone()
+    }
+}
+
+fn start(
+    rig: &Rig,
+    specs: &[StreamSpec],
+    events: Option<broadcast::Receiver<opencap_streams::trigger::EventObs>>,
+) -> (NorthHandle, Info) {
+    let plugin = StreamsPlugin::build(specs, Catalog::from_channels(&[channel()]), rig.sink.clone(), clock(), events);
+    let info = Info { stats: plugin.stats(), problems: plugin.problems().to_vec(), selected: plugin.selected() };
+    let ctx = NorthContext::new("streams", rig.store.reader(), DeviceStatusReader::new(|_| None));
+    (plugin::spawn(Box::new(plugin), ctx), info)
+}
+
+async fn settle() {
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+fn f(v: f64) -> TagValue {
+    TagValue::good(Value::Float(v), base())
+}
+
+fn payloads(rig: &Rig) -> Vec<(String, String, Option<String>)> {
+    rig.sink
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(s, _, m)| (s.clone(), String::from_utf8(m.payload.clone()).unwrap(), m.topic.clone()))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_change_streams_a_message_per_changed_tag() {
+    let rig = rig_with(64);
+    let (h, _) = start(&rig, &[spec(stream("a", json!({"kind": "on_change"})))], None);
+    settle().await;
+    assert!(rig.writer.update([("FLOW_1", &f(1.5)), ("RUN", &TagValue::good(Value::Bool(true), base()))]));
+    settle().await;
+    // RUN is not selected: one message, for FLOW_1
+    assert_eq!(
+        payloads(&rig),
+        [("a".to_string(), "{\"n\":1,\"v\":1.5,\"tag\":\"FLOW_1\"}".to_string(), Some("t/flow_1".to_string()))]
+    );
+    // the same value again is no change; a new one is
+    rig.writer.update([("FLOW_1", &f(1.5))]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rig.writer.update([("FLOW_1", &f(2.5)), ("FLOW_2", &f(9.0))]);
+    settle().await;
+    let p = payloads(&rig);
+    assert_eq!(p.len(), 3, "{p:?}");
+    assert!(p[1].1.contains("2.5") && p[2].1.contains("FLOW_2"));
+    h.stop(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn interval_reads_the_store_and_follows_the_clock() {
+    let rig = rig_with(64);
+    rig.writer.update([("FLOW_1", &f(1.0)), ("FLOW_2", &f(2.0))]);
+    let mut s = stream("i", json!({"kind": "interval", "every_ms": 1000}));
+    s["shape"]["template"] = json!("{{#each samples}}{{tag}}={{value}};{{/each}}");
+    let (h, _) = start(&rig, &[spec(s)], None);
+    tokio::time::sleep(Duration::from_millis(999)).await;
+    assert!(payloads(&rig).is_empty());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(payloads(&rig)[0].1, "FLOW_1=1.0;FLOW_2=2.0;");
+    rig.writer.update([("FLOW_1", &f(7.0))]);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let p = payloads(&rig);
+    assert_eq!((p.len(), p[1].1.as_str()), (2, "FLOW_1=7.0;FLOW_2=2.0;"));
+    h.stop(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_filter_stats_and_a_failing_template() {
+    let rig = rig_with(64);
+    let mut good_only = stream("g", json!({"kind": "on_change"}));
+    good_only["select"]["quality"] = json!("good");
+    let mut broken = stream("b", json!({"kind": "on_change"}));
+    broken["shape"]["template"] = json!("{{channel | scale 2 0}}");
+    let specs = [spec(good_only), spec(broken)];
+    let (h, info) = start(&rig, &specs, None);
+    tokio::time::sleep(Duration::from_millis(60)).await; // past the 50 ms floor
+    rig.writer.update([("FLOW_1", &f(1.0))]);
+    tokio::time::sleep(Duration::from_millis(60)).await; // past the 50 ms floor
+    rig.writer.update([("FLOW_1", &TagValue::bad(Quality::BadComm, Some(base())))]);
+    tokio::time::sleep(Duration::from_millis(60)).await; // past the 50 ms floor
+    rig.writer.update([("FLOW_1", &f(3.0))]);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let p = payloads(&rig);
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p[0].1.contains("\"v\":1.0") && p[1].1.contains("\"v\":3.0"));
+    // g: two frames sent, one removed by the filter (the bad reading)
+    let g = info.stats("g");
+    use std::sync::atomic::Ordering::Relaxed;
+    assert_eq!(
+        (g.frames.load(Relaxed), g.messages.load(Relaxed), g.filtered.load(Relaxed), g.errors.load(Relaxed)),
+        (2, 2, 1, 0)
+    );
+    // b: all three changes were frames, none could be rendered: counted, dropped, the reason kept
+    let b = info.stats("b");
+    assert_eq!((b.frames.load(Relaxed), b.messages.load(Relaxed), b.errors.load(Relaxed)), (3, 0, 3));
+    assert!(b.last_error().unwrap().1.contains("scale needs a number"));
+    h.stop(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn events_trigger_streams_and_carry_their_fields() {
+    let rig = rig_with(64);
+    let (tx, rx) = broadcast::channel(8);
+    let mut s = stream("e", json!({"kind": "event", "events": ["device_status_changed"]}));
+    s["select"]["include"] = json!(["event:device_status_changed"]);
+    s["shape"]["template"] = json!("{{tag}}:{{value.device}}:{{value.old}}->{{value.new}}");
+    let (h, _) = start(&rig, &[spec(s)], Some(rx));
+    settle().await;
+    let line = r#"{"timestamp":"2026-12-01T10:00:00.123Z","level":"INFO","event":"device_status_changed","device":"Plant A/PLC1","old":"up","new":"down"}"#;
+    tx.send(parse_event_line(line, base()).unwrap()).unwrap();
+    settle().await;
+    assert_eq!(payloads(&rig)[0].1, "device_status_changed:Plant A/PLC1:up->down");
+    assert!(parse_event_line(r#"{"event":"other"}"#, base()).is_none());
+    assert!(parse_event_line("not json", base()).is_none());
+    h.stop(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bus_lag_rebuilds_from_the_snapshot() {
+    // a bus of one batch: many writes before the task looks overflow it
+    let rig = rig_with(1);
+    let mut s = stream("r", json!({"kind": "on_change", "per": "stream"}));
+    s["shape"]["template"] = json!("{{resync}}:{{count}}");
+    let (h, _) = start(&rig, &[spec(s)], None);
+    settle().await;
+    for i in 0..20 {
+        rig.writer.update([("FLOW_1", &f(i as f64)), ("FLOW_2", &f(i as f64))]);
+    }
+    settle().await;
+    let p = payloads(&rig);
+    assert!(p.iter().any(|(_, body, _)| body == "true:2"), "a resync frame with both selected tags: {p:?}");
+    h.stop(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streams_that_cannot_be_built_are_reported_and_the_others_run() {
+    let rig = rig_with(64);
+    let mut bad_template = stream("bad-t", json!({"kind": "on_change"}));
+    bad_template["shape"]["template"] = json!("{{value | nosuch}}");
+    let mut jq = stream("jq", json!({"kind": "on_change"}));
+    jq["shape"] = json!({"kind": "jq", "program": "."});
+    let mut off = stream("off", json!({"kind": "on_change"}));
+    off["enabled"] = json!(false);
+    let specs = [spec(bad_template), spec(jq), spec(off), spec(stream("ok", json!({"kind": "on_change"})))];
+    let (h, info) = start(&rig, &specs, None);
+    let (problems, probe) = (&info.problems, &info);
+    assert_eq!(problems.len(), 2);
+    assert!(problems.iter().any(|p| p.stream == "bad-t" && p.message.contains("unknown filter")));
+    assert!(problems.iter().any(|p| p.stream == "jq" && p.message.contains("not available")));
+    assert_eq!(probe.selected, [("ok".to_string(), 2)]);
+    let ids: Vec<String> = probe.stats.iter().map(|(i, _)| i.clone()).collect();
+    assert_eq!(ids.len(), 3, "the disabled one is not listed: {ids:?}");
+    settle().await;
+    rig.writer.update([("FLOW_1", &f(1.0))]);
+    settle().await;
+    assert_eq!(payloads(&rig).len(), 1);
+    h.stop(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_stops_the_task_and_an_empty_plugin_idles() {
+    let rig = rig_with(64);
+    let (h, _) = start(&rig, &[], None);
+    settle().await;
+    assert!(!h.is_finished());
+    h.stop(Duration::from_secs(1)).await;
+}
