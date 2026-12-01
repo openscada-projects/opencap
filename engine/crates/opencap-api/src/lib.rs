@@ -978,6 +978,7 @@ pub fn router_with_options(view: Arc<dyn EngineView>, auth: Auth, opts: ApiOptio
 
 fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiOptions) -> Router {
     let view_for_writes = view.clone();
+    let view_for_preview = view.clone();
     let audit = opts.audit_log.unwrap_or_else(|| Arc::new(opencap_core::config::audit::AuditLog::new(opts.audit_path)));
     #[cfg(feature = "writes")]
     let write_service = opts.writes;
@@ -1042,6 +1043,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
     router
         .layer(axum::Extension(audit))
         .layer(axum::Extension(config_api::Writes::new(&config, view_for_writes)))
+        .layer(axum::Extension(config_api::PreviewView(view_for_preview)))
         .layer(middleware::from_fn_with_state(state, guard))
 }
 
@@ -2341,6 +2343,78 @@ mod tests {
             .unwrap();
         assert_eq!(a.clone().oneshot(req).await.unwrap().status(), StatusCode::CONFLICT);
         assert!(!d.join("project.json").exists(), "a v1 config is not turned into a v2 project");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// RFC 0006: the preview shows what a stream would send, with the current values, and stores nothing.
+    #[tokio::test]
+    async fn the_streams_preview_shows_the_payload_and_changes_nothing() {
+        let d = std::env::temp_dir().join(format!("opencap-api-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let dev = DEV;
+        let (ch, name) = dev.split_once('/').unwrap();
+        let project = json!({"version": 2, "revision": 1, "name": "p", "channels": [{"name": ch, "devices": [
+            {"id": dev, "channel": ch, "name": name, "driver": "simulator", "host": "192.0.2.1", "port": 502,
+             "tags": [{"name": "FLOW_1", "address": "1", "dtype": "float32", "scale": {"units": "m3/h"}}]}]}]});
+        std::fs::write(d.join("project.json"), serde_json::to_string_pretty(&project).unwrap()).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\nconnections:\n  historian: {type: mqtt, host: 192.0.2.30}\n")
+            .unwrap();
+        let before = std::fs::read(d.join("project.json")).unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let post = |token: &'static str, body: Value| {
+            let a = a.clone();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/streams/_preview")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let resp = a.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        let stream = json!({"id": "draft", "select": {"include": [format!("{dev}/*")]}, "trigger": {"kind": "on_change"},
+            "shape": {"kind": "template", "template": "{\"v\":{{value}},\"u\":\"{{unit}}\"}"},
+            "sink": {"type": "mqtt", "connection": "historian", "topic": "t/{{tag | slug}}"}});
+        // admin only (it is a POST), like every other write route
+        assert_eq!(post("view", json!({"stream": stream})).await.0, StatusCode::FORBIDDEN);
+        let (st, out) = post("adm", json!({"stream": stream})).await;
+        assert_eq!(st, StatusCode::OK, "{out}");
+        assert_eq!((out["ok"].clone(), out["frame_source"].clone()), (json!(true), json!("live")), "{out}");
+        assert_eq!(out["messages"][0]["payload"], "{\"v\":1.5,\"u\":\"m3/h\"}");
+        assert_eq!(out["messages"][0]["topic"], "t/flow_1");
+        // a draft with a mistake is a 200 with the error located, not an HTTP error
+        let mut bad = stream.clone();
+        bad["shape"]["template"] = json!("{{value | nosuch}}");
+        let (st, out) = post("adm", json!({"stream": bad})).await;
+        assert_eq!(
+            (st, out["ok"].clone(), out["errors"][0]["stage"].clone()),
+            (StatusCode::OK, json!(false), json!("shape"))
+        );
+        assert_eq!(out["errors"][0]["line"], json!(1));
+        // a draft that does not even parse, and a supplied frame
+        let (st, out) = post("adm", json!({"stream": {"id": "x", "bogus": 1}})).await;
+        assert_eq!((st, out["errors"][0]["stage"].clone()), (StatusCode::OK, json!("spec")));
+        let frame = json!({"samples": [{"channel": "c", "device": "d", "tag": "t", "value": 7}]});
+        let (_, out) = post("adm", json!({"stream": stream, "frame": frame})).await;
+        assert_eq!(out["messages"][0]["payload"], "{\"v\":7,\"u\":\"\"}");
+        // no stream in the body
+        assert_eq!(post("adm", json!({"nope": 1})).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        // nothing was stored or audited
+        assert_eq!(std::fs::read(d.join("project.json")).unwrap(), before);
+        assert!(!d.join("audit.jsonl").exists() || std::fs::read_to_string(d.join("audit.jsonl")).unwrap().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

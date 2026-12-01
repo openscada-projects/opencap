@@ -1639,6 +1639,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "opencap-core",
+ "opencap-streams",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
