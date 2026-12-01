@@ -223,7 +223,7 @@ fn config_label() -> String {
 
 /// The Application event log source `opencap-engine`, through Windows' own `eventcreate.exe`
 /// and `reg.exe`: the workspace forbids `unsafe` (no FFI to ReportEventW), and `eventcreate`
-/// registers a new source with its message file, in which ids 1–1000 show the text as written.
+/// writes the events (its executable is the message file, in which ids 1–1000 show the text as written); the source key itself is created by `reg add`.
 mod eventlog {
     use std::io;
     use std::os::windows::process::CommandExt as _;
@@ -239,26 +239,43 @@ mod eventlog {
         Error,
     }
 
-    /// Creates the source and writes an "installed" event; needs an elevated prompt. Installing again with the
-    /// source already registered is fine (the event is then best effort); when creating it fails, the error
-    /// carries the whole command output, whether the process is elevated and whether the source key exists.
+    /// Registers the source and writes an "installed" event; needs an elevated prompt. The source is created
+    /// here with `reg add` (the values `eventcreate` itself writes: its own executable as the message file and
+    /// the three event types), never by `eventcreate`, whose first run both creates the key and writes the
+    /// event and answers `Access is denied` when the second step fails after the first has left the key (CI,
+    /// D-174). When the key is there nothing is created again. The "installed" event is best effort: a failure
+    /// is printed, not returned. When the key cannot be created, the error carries the whole command output,
+    /// whether the process is elevated and whether the key exists.
     pub fn register() -> io::Result<()> {
-        let text = format!("{SERVICE_NAME} service installed");
-        if source_exists() == Ok(true) {
-            if let Err(e) = write(Level::Info, &text) {
-                eprintln!("note: the event source {SERVICE_NAME} exists; the installed event was not written: {e}");
+        if source_exists() != Ok(true) {
+            let created = run(Command::new("reg").args([
+                "add",
+                KEY,
+                "/v",
+                "EventMessageFile",
+                "/t",
+                "REG_EXPAND_SZ",
+                "/d",
+                r"%SystemRoot%\System32\EventCreate.exe",
+                "/f",
+            ]))
+            .and_then(|()| {
+                run(Command::new("reg").args(["add", KEY, "/v", "TypesSupported", "/t", "REG_DWORD", "/d", "7", "/f"]))
+            });
+            if let Err(e) = created {
+                let groups = capture(Command::new("whoami").arg("/groups"));
+                let key = source_exists();
+                return Err(io::Error::other(crate::svcdiag::register_failure(
+                    &e.to_string(),
+                    groups.as_deref().map_err(String::as_str),
+                    key.as_ref().map(|b| *b).map_err(String::as_str),
+                )));
             }
-            return Ok(());
         }
-        write(Level::Info, &text).map_err(|e| {
-            let groups = capture(Command::new("whoami").arg("/groups"));
-            let key = source_exists();
-            io::Error::other(crate::svcdiag::register_failure(
-                &e.to_string(),
-                groups.as_deref().map_err(String::as_str),
-                key.as_ref().map(|b| *b).map_err(String::as_str),
-            ))
-        })
+        if let Err(e) = write(Level::Info, &format!("{SERVICE_NAME} service installed")) {
+            eprintln!("note: the event source {SERVICE_NAME} is registered; the installed event was not written: {e}");
+        }
+        Ok(())
     }
 
     /// Is the source's registry key there? `reg query` ends 1 when it is not (and says so), and anything else
