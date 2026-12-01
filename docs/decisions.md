@@ -2835,7 +2835,7 @@ Kept: `tests/conformance/**` data and READMEs (frozen data read by the Rust test
 
 **Not shown.** The original failure was never reproduced here (Linux); this removes the step that failed. The Windows smoke test checks that the install, the started and stopped events and the uninstall work with the new registration, and its result on this PR is the evidence.
 
-## D-172: stale Python references removed after the Python deletion (cleanup)
+## D-180: stale Python references removed after the Python deletion (cleanup)
 
 Fixed where a user or a build would trip over them: `config/poller.yaml` loses the `plugins:` block (D-170 makes the key an error); `demo/run_demo.sh` and `demo/README.md` run `opencap-engine` instead of the Python package; `NOTICE` names the vendored Alpine files at `engine/ui/vendor/`; the env-file example makes a token with `openssl`; the loader's "devices.json not found" message no longer tells the user to run an importer the Rust engine does not have; the stale `docs/getting-started`, `docs/how-it-works` and `docs/contributing` pages (README includes, excluded from the site) are deleted, and with them `mkdocs-include-markdown-plugin` goes from `docs/requirements.txt` (the strict build was checked in a clean venv without it); `plan/architecture.md` states the Rust-only rules. History (ADRs, RFCs, decision log entries, the architecture write-up) keeps its Python wording on purpose.
 
