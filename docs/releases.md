@@ -1,0 +1,31 @@
+# Release notes
+
+Releases are published on [GitHub](https://github.com/openscada-projects/opencap/releases) with the Linux and Windows
+archives, the desktop installers, the container image and `SHA256SUMS`. Versions follow [SemVer](https://semver.org/):
+before 1.0.0 a minor release may still change the config files, the MQTT payload or the admin API, and its notes say so.
+Pre-releases (`0.2.0-rc.1`) are marked as such and are not `:latest`.
+
+## 0.1.0
+
+The first release of the Rust engine.
+
+**Included**
+
+- Drivers: Modbus TCP and RTU, Allen-Bradley Logix, PCCC and DF1, Siemens S7, Mitsubishi MC, Omron FINS, OPC UA client
+  (polled reads) and a simulator.
+- MQTT publishing (QoS 1) through a local outbox, with retained status topics and a last-will message; Sparkplug B and the
+  IoT Gateway JSON format as options.
+- OPC UA server for SCADA clients (off by default, read-only).
+- Admin API, health endpoints and Prometheus metrics; web UI with a Configuration window, Quick Client, diagnostics and
+  event log; add, edit and delete channels and devices with an audit log.
+- `check`, `read`, `identity`, `info` and `drivers` commands; reload with SIGHUP or `POST /api/v1/reload`.
+- Linux and Windows builds (the Windows build can run as a service), a container image and a desktop app.
+
+**Known limits**
+
+- Some drivers (S7, MELSEC, FINS, OPC UA) have not yet been checked against real equipment.
+- opencap does not write to PLCs.
+- Tags, the device map and overrides are edited in the config files, not in the web UI.
+- KEPServerEX project import is not available.
+- The `serial_ports` COM-port mapping is not applied; set serial `transport` on each device.
+- The OPC UA client has no subscriptions, and secure policies are untested against real PLCs.

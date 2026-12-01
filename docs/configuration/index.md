@@ -1,8 +1,141 @@
-<!-- This page includes README.md at build time (#9): edit that file, not this page. -->
 # Configuration
 
-{% include-markdown "../../README.md" start="## Configuration reference" end="## MQTT topics and payload" heading-offset=-1 %}
+opencap reads one config directory (`--config DIR`, default `./config`). A starting point is
+`example-config/` in the release archive; `opencap-engine check --config DIR -v` validates it and
+prints the read plan.
+
+| File | Holds |
+|---|---|
+| `poller.yaml` | this node: MQTT broker, outbox, API, payload format, OPC UA server |
+| `devices.json` | channels, devices and tags |
+| `devices_map.yaml` | the name each device publishes under (`SubDeviceId`), its topic and environment |
+| `overrides.yaml` | optional per-device and per-tag changes layered on top of `devices.json` |
+
+Device ids are `<channel>/<device>`. Per-driver `params` and address syntax are on the
+[driver pages](../drivers/index.md).
+
+Unknown keys are
+errors. Unknown device ids or tag names in `overrides.yaml` and `devices_map.yaml` are
+warnings. `SIGHUP` or `POST /reload` re-reads the files and restarts only the channels
+whose config changed.
+
+## `poller.yaml`: global settings
+
+Every key is optional; a missing file means all defaults. `example-config/poller.yaml` in the release archive is an annotated template.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `instance` | `opencap-1` | name of this server; used in the LWT topic and as the MQTT client id |
+| `log_level` | `INFO` | `DEBUG` logs every request |
+| `stats_interval_s` | `300` | one `device.stats` INFO line per device (cycle times); `0` = off |
+| `mqtt.host` / `port` | `localhost` / `1883` | broker (8883 with TLS) |
+| `mqtt.tls` / `ca_file` | `false` / `null` | TLS on, and an optional CA bundle; sets `isSecure` in the payload |
+| `mqtt.username` / `password_env` | `null` / `OPENCAP_MQTT_PASSWORD` | user, and the **name** of the env var with the password |
+| `mqtt.client_id` | `null` | `null` = `instance` |
+| `mqtt.qos` / `keepalive_s` | `1` / `30` | |
+| `mqtt.topic_prefix` | `opencap` | first level(s) of every derived topic, e.g. `acme/plant-1` ([topics](../northbound/index.md)) |
+| `saf.path` | `data/saf.sqlite` | outbox file, relative to the working directory |
+| `saf.max_bytes` | 2 GiB | cap on queued topic + payload bytes; the oldest messages are dropped first |
+| `api.bind` / `port` | `127.0.0.1` / `8080` | admin API; bind to localhost or a VPN address only |
+| `api.token_env` | `OPENCAP_API_TOKEN` | **name** of the env var holding the bearer token |
+| `api.tokens` | `[]` | named tokens `{name, role: viewer\|admin, token_env}` ([tokens and roles](../web-ui.md#tokens-and-roles)) |
+| `api.audit_log` | `data/audit.jsonl` | audit log of config changes (JSON lines, hash-chained: each line has `seq` and `prev`; it rotates to `<file>.<UTC time>` at 16 MiB and rotated files are kept; `opencap-engine audit-verify` checks the chain) |
+| `api.cors_origins` | `[]` | other web origins allowed to call the API (desktop app) |
+| `payload.float_decimals` | `4` | floats rounded to this many decimal places |
+| `payload.bad_tags_field` | `true` | add `BadTags` for tags without good quality |
+| `payload.timezone` | `Asia/Kolkata` | zone of the payload's `DateTime`; set your own (any IANA name, e.g. `UTC`) |
+| `defaults.*` | see template | defaults for device fields a device does not set (`scan_ms`, `min_scan_ms`, `timeout_ms`, `retries`, `demote_after`, `demote_for_ms`) |
+| `check.est_rtt_ms` | `60` | assumed round trip per request in `opencap-engine check` estimates |
+
+Changes to `mqtt` connection settings and the LWT topic take effect at restart. A changed
+`mqtt.topic_prefix` moves the data and status topics at the next reload.
+
+## `devices.json`: channels, devices, tags
+
+The channels, devices and tags. Write it by hand, generate it, or edit it in the [web UI](../web-ui.md).
+
+```json
+{
+  "version": 1,
+  "channels": [
+    {
+      "name": "Plant A",
+      "enabled": true,
+      "devices": [
+        {
+          "id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1",
+          "driver": "modbus_tcp", "host": "192.0.2.10", "port": 502,
+          "params": {"unit_id": 1, "zero_based": true},
+          "scan_ms": 1000, "min_scan_ms": 1000, "timeout_ms": 3000, "retries": 2,
+          "demote_after": 3, "demote_for_ms": 30000, "enabled": true,
+          "tags": [
+            {"name": "FLOW_1", "address": "400001", "dtype": "float32"},
+            {"name": "PUMP_1_RUN", "address": "000010", "dtype": "bool", "scan_ms": 5000},
+            {"name": "LEVEL_1", "address": "300005", "dtype": "uint16",
+             "scale": {"raw_lo": 0, "raw_hi": 4095, "eng_lo": 0, "eng_hi": 10, "units": "m"}}
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+A tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`. A tag with no
+good read for 3 × that rate becomes `stale`.
+
+## `devices_map.yaml`: SubDeviceId, topic and env per device
+
+Names each device on the wire: the `SubDeviceId` in the payload, an optional topic and environment.
+
+```yaml
+defaults:                      # merged into every device's publish settings
+  env: prod
+  interval_ms: 10000
+devices:
+  "Plant A/PLC1":
+    sub_device_id: PLANT_A_PLC1
+    topic: plant-a/plc1/data   # optional; default <mqtt.topic_prefix>/<channel>/<device>/data
+    env: staging               # optional
+```
+
+Publish settings (`PublishCfg`): `sub_device_id`, `topic`, `env` (default `prod`), `mode`
+(`interval` or `on_change`), `interval_ms` (10000), `heartbeat_ms` (300000; `on_change`
+only), `deadband` (absolute, `on_change` only). They layer, lowest priority first:
+`devices.json` → `devices_map.yaml` `defaults` → `overrides.yaml` `publish` → the device's
+`devices_map.yaml` entry.
+
+## `overrides.yaml`: hand fixes layered on top
+
+```yaml
+channels:
+  "Plant B": {enabled: false}
+devices:
+  "Plant A/PLC1":
+    host: 192.0.2.11
+    min_scan_ms: 5000
+    params: {max_holding: 32}                  # merged into params
+    publish: {mode: on_change, deadband: 0.5}  # merged into publish settings
+    tags:
+      SPARE_1: {enabled: false}
+      FLOW_1: {address: "400047", dtype: float32, scan_ms: 10000}
+      LEVEL_1: {scale: {raw_lo: 0, raw_hi: 4095, eng_lo: 0, eng_hi: 10}}
+```
+
+Device fields: `enabled`, `host`, `port`, `scan_ms`, `min_scan_ms`, `timeout_ms`, `retries`,
+`demote_after`, `demote_for_ms`, `params`, `publish`, `tags`. Tag fields: `enabled`,
+`address`, `dtype`, `scan_ms`, `scale`.
+
 
 ## Secrets and environment variables
 
-{% include-markdown "../../README.md" start="## Secrets and environment variables" end="## Admin API and metrics" %}
+Secrets are never stored in config files. `poller.yaml` and `devices.json` hold only the
+**names** of the environment variables that contain them.
+
+| Variable | Used for |
+|---|---|
+| `OPENCAP_MQTT_PASSWORD` | broker password (the name is `mqtt.password_env`) |
+| `OPENCAP_API_TOKEN` | admin API bearer token (the name is `api.token_env`); required when `api.bind` is not loopback |
+| any name in `api.tokens[].token_env` | one named API/UI token each (e.g. `OPENCAP_TOKEN_ALICE`) |
+| the names in an OPC UA device's `params.username_env` / `password_env` | OPC UA client credentials |
+| `OPENCAP_HEALTH_URL` | Docker health check URL (default `http://127.0.0.1:8080/health/live`) |

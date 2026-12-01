@@ -1,6 +1,41 @@
-<!-- This page includes README.md at build time (#9): edit that file, not this page. -->
 # Import from KEPServerEX
 
-{% include-markdown "../../README.md" start="## Migrating from KEPServerEX" end="### 3. Validate, compare, cut over" heading-offset=-1 %}
+opencap is built to take over from KEPServerEX, keeping the same device ids (`<channel>/<device>`), address syntax and
+OPC UA NodeIds (`ns=2;s=<channel>.<device>.<tag>`), so a SCADA client changes only its endpoint URL.
 
-Next: [Commissioning](../commissioning/index.md), validate each device and cut over channel by channel.
+## Status
+
+**Reading a KEPServerEX project file is not available in this release's engine.** You build the configuration yourself: add
+channels and devices in the [web UI](../web-ui.md) and the tags in `devices.json` (see [Configuration](../configuration/index.md)),
+using the same addresses you used in KEPServerEX.
+
+## How KEPServerEX settings map
+
+| KEPServerEX | opencap |
+|---|---|
+| Channel | channel (`devices.json`); one request on the wire at a time per channel |
+| Device | device, id `<channel>/<device>` |
+| Tag group path | dot-joined tag name (`Group.Sub.TAG`) |
+| Tag address / data type | `address` / `dtype` (native address syntax kept) |
+| Tag scan rate | `scan_ms` per tag; tags with the same rate are read together |
+| Scan mode "Request data no faster than" | device `min_scan_ms` |
+| Scan mode "Request all data at scan rate" | device `scan_ms`, tag rates not set |
+| Request timeout | `timeout_ms` |
+| Retry attempts | `retries` = attempts − 1 (KEPServerEX counts the first request) |
+| Auto-demotion | `demote_after` (failed cycles), `demote_for_ms` |
+| Tag scaling (linear, square root, clamps, negate) | `scale` |
+| Driver-specific device properties | `params` ([drivers](../drivers/index.md)) |
+| IoT Gateway MQTT agent | `poller.yaml` `mqtt` and `devices_map.yaml`; payloads: [MQTT and payload](../northbound/index.md) |
+| OPC UA server | [OPC UA server](../northbound/opcua-server/index.md) |
+
+Not carried over: Advanced Tags, alarms, the data logger, IoT Gateway REST agents and the user manager.
+
+## Moving over safely
+
+1. Build the configuration, then run `opencap-engine check -v`: it shows each device's read plan and flags tags with an
+   unusable address (`bad_config`) before anything goes on the wire.
+2. `opencap-engine read "<channel>/<device>"` and compare every value with the KEPServerEX Quick Client.
+3. Run side by side: point opencap at a test broker and slow the device in `overrides.yaml` (`min_scan_ms: 30000`) so the two
+   servers do not compete for the PLC's connections. For PLCs with few free connections (Micro800), skip this and cut over directly.
+4. Cut over channel by channel: disable the channel in KEPServerEX, remove the slow-down override, reload.
+5. Watch `/metrics` (`poll_requests_total{result="conn_error"}` should stay flat), the device status topics and the Event Log.

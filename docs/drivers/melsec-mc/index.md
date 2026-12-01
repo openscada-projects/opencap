@@ -1,4 +1,15 @@
-<!-- This page includes docs/driver_params.md at build time (#9): edit that file, not this page. -->
-# Mitsubishi MC protocol (`melsec_mc`)
+# Mitsubishi MELSEC MC
 
-{% include-markdown "../../driver_params.md" start="## melsec_mc" end="## opcua_client" heading-offset=-1 %}
+| key | type | default | Notes (KEPServerEX source) |
+|---|---|---|---|
+| `plc_type` | "Q" \| "L" \| "QnA" \| "iQ-L" \| "iQ-R" | "Q" | `mitsubishi_ethernet.DEVICE_CPU` / `DEVICE_MODEL` (only "iQ-R" changes the frames) |
+| `protocol` | "tcp" \| "udp" | "tcp" | `mitsubishi_ethernet.DEVICE_IP_PROTOCOL` (0 = UDP, 1 = TCP) |
+| `first_word_low` | bool | true | `mitsubishi_ethernet.DEVICE_FIRST_WORD_LOW` (word order of every 32/64-bit value) |
+| `frame` | "3E" | "3E" | — (MC protocol 3E frame, binary; nothing else is supported) |
+| `max_words` | int | 960 | — (words per batch read, 1..960, the MC 3E limit) |
+| `max_gap` | int | 16 | — (unused words allowed between merged tags) |
+| `nonnormal_float` | "zero" \| "unmodified" | "zero" | — (channel `CHANNEL_NON_NORMALIZED_FLOATING_POINT_HANDLING`) |
+| `network` | int | 0 | `DEVICE_ID_STRING` `:Nzzz` network number (not imported) |
+| `pc` | int | 255 | `DEVICE_ID_STRING` `:XXX` PC number (not imported; 255 = the connected station) |
+| `dest_moduleio` | int | 1023 (0x3FF) | `mitsubishi_ethernet.DEVICE_CPU` (0x3FF = own CPU, 0x3E0..0x3E3 = CPU No. 1..4; not imported yet) |
+| `dest_modulesta` | int | 0 | — (3E request destination module station) |

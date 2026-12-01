@@ -1,11 +1,37 @@
-<!-- This page includes README.md at build time (#9): edit that file, not this page. -->
-{% include-markdown "../README.md" end="## Contents" %}
+# opencap
 
-## Where to go next
+**opencap** is an industrial connectivity server. It polls PLCs over their native protocols,
+publishes one JSON message per device to an MQTT broker, and can serve the same values to SCADA
+clients over OPC UA. A local outbox keeps messages while the broker is unreachable, so a broker
+outage loses no data. It is a single program (`opencap-engine`) with a built-in web UI.
 
-- [Quick start](getting-started/index.md): install, import a KEPServerEX project, check, read, run.
-- [Import from KEPServerEX](import/index.md) and [Commissioning](commissioning/index.md): the migration, step by step.
-- [Drivers](drivers/index.md): what each protocol driver supports and its parameters.
-- [Northbound](northbound/index.md): MQTT topics, the payload, store-and-forward; the OPC UA server for SCADA.
-- [Architecture](architecture/README.md), [ADRs](adr/README.md) and the [decisions log](decisions.md).
-- [Contributing](contributing/index.md) and the [program board](BOARD.md).
+- **Install and run:** unpack a tarball, or run the container image, or install the desktop app.
+  No language runtime is needed.
+- **Many protocols:** Modbus TCP and RTU, Allen-Bradley (Logix, PCCC, DF1), Siemens S7,
+  Mitsubishi MELSEC MC, Omron FINS and OPC UA, plus a built-in simulator for trying things out.
+- **Checked before it runs:** `opencap-engine check` validates your configuration and prints each
+  device's read plan and estimated cycle time before anything goes on the wire.
+- **Operated from a browser:** the web UI shows channels, devices, tags and live values, and
+  edits channels and devices.
+- **Observable:** health endpoints, Prometheus metrics, an event log and an audit log of every
+  configuration change.
+
+## Where to start
+
+| I want to... | Go to |
+|---|---|
+| see data flowing in five minutes, with no PLC | [User guide](user-guide.md) |
+| install it on a server | [Install and run](install.md) |
+| connect my PLC | [Drivers](drivers/index.md), then [Configuration](configuration/index.md) |
+| point SCADA or a broker consumer at it | [MQTT and payload](northbound/index.md), [OPC UA server](northbound/opcua-server/index.md) |
+| use the web UI | [Web UI guide](web-ui.md) |
+| move from KEPServerEX | [Import from KEPServerEX](import/index.md) |
+| find out why something does not work | [Troubleshooting](commissioning/index.md) |
+
+## Status
+
+This is version 0.1.0, an early release. Test it on a bench before you rely on it. The
+[release notes](releases.md) list what changed and what is known to be limited.
+
+opencap is open source under the Apache License 2.0:
+[github.com/openscada-projects/opencap](https://github.com/openscada-projects/opencap).
