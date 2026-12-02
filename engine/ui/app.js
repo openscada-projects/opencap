@@ -938,6 +938,30 @@
     // /system/tags. The route is #/tree/<kind>/<path>: ch/<channel>, dev/<channel>/<device>,
     // tag/<channel>/<device>/<tag>, sys, sys/<path>.
     var DRIVER_NAMES = ["modbus_tcp", "modbus_rtu", "ab_logix", "ab_pccc", "ab_df1", "s7", "melsec_mc", "omron_fins", "opcua_client", "simulator"];
+    // the well-known TCP port of a driver: a new device starts with it, as KEPServerEX's device wizard does
+    var DEFAULT_PORTS = { modbus_tcp: "502", ab_logix: "44818", ab_pccc: "44818", s7: "102", omron_fins: "9600", opcua_client: "4840" };
+    // KEPServerEX's data type names, for tag CSV files exported from it
+    var KEP_DTYPES = { boolean: "bool", short: "int16", word: "uint16", long: "int32", dword: "uint32", llong: "int64", qword: "uint64", float: "float32", double: "float64", string: "string" };
+    // one CSV (or tab/semicolon separated) text as rows of cells: quotes, doubled quotes, CRLF and a BOM are handled
+    function parseCsv(text) {
+      text = String(text || "").replace(/^\uFEFF/, "");
+      var first = text.split(/\r?\n/)[0] || "";
+      var delim = ",";
+      [["\t", /\t/g], [";", /;/g]].forEach(function (d) { if ((first.match(d[1]) || []).length > (first.match(/,/g) || []).length && delim === ",") delim = d[0]; });
+      var rows = [], row = [], cell = "", q = false, i, c;
+      for (i = 0; i < text.length; i++) {
+        c = text[i];
+        if (q) {
+          if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c;
+        } else if (c === '"') q = true;
+        else if (c === delim) { row.push(cell); cell = ""; }
+        else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cell); cell = ""; rows.push(row); row = []; }
+        else cell += c;
+      }
+      if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+      return rows.filter(function (r) { return r.some(function (x) { return String(x).trim() !== ""; }); });
+    }
+    function csvCell(v) { v = v === undefined || v === null ? "" : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
     var DEVICE_DEFAULTS = { port: "", scan_ms: 1000, min_scan_ms: 1000, timeout_ms: 3000, retries: 2, demote_after: 3, demote_for_ms: 30000 };
     var TREE_TAG_ROWS = 500;           // tag rows drawn per device; the filter narrows the rest
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
@@ -956,7 +980,7 @@
         wp: { open: false, items: [], loading: false, error: "", sel: "", busy: false, kill: false, reason: "", note: "" },
         tagDlg: { open: false, mode: "", device: "", name: "", orig: null, f: {}, bulk: "", errors: {}, error: "", busy: false },
         dtypeNames: DTYPES,
-        driverNames: DRIVER_NAMES, theme: "", paneFilter: "",
+        driverNames: DRIVER_NAMES, drvInfo: {}, drvLoading: {}, theme: "", paneFilter: "",
         init: function () {
           var self = this;
           this.theme = readPref(THEME_KEY) || "";
@@ -1455,7 +1479,7 @@
           if (key === "delete" && !this.canDeleteHere()) return tr("ws.pick_deletable");
           if (key === "new_device" && !this.newDeviceChannel()) return tr("ws.pick_channel");
           if (key === "edit_device" && !this.selDeviceId()) return tr("ws.pick_device");
-          if ((key === "new_tag" || key === "new_tags") && !this.selDeviceId()) return tr("ws.pick_device");
+          if ((key === "new_tag" || key === "new_tags" || key === "import_tags") && !this.selDeviceId()) return tr("ws.pick_device");
           if (key === "edit_tag" && !(this.sel.kind === "tag" && this.tagConf(this.sel.id, this.sel.tag))) return tr("ws.pick_tag");
           return "";
         },
@@ -1537,7 +1561,8 @@
         openNewDevice: function () {
           var ch = this.newDeviceChannel();
           if (!this.canEdit() || !ch) return;
-          this.devDlg = { open: true, mode: "new", channel: ch, id: "", orig: null, f: this.blankDevice(), errors: {}, error: "", busy: false, test: "", testClass: "" };
+          this.devDlg = { open: true, mode: "new", channel: ch, id: "", orig: null, f: this.blankDevice(), errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: "modbus_tcp" };
+          this.loadDrivers(); this.ensureDriverInfo("modbus_tcp");
           this.focusDv();
         },
         openEditDevice: function () {
@@ -1547,8 +1572,77 @@
           var f = { name: d.name, driver: d.driver, host: d.host, port: String(d.port), enabled: d.enabled !== false, params: pretty(d.params) };
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { f[k] = d[k] === undefined || d[k] === null ? "" : String(d[k]); });
           this.dlg = { open: false, tab: "general", kind: "" };
-          this.devDlg = { open: true, mode: "edit", channel: d.channel, id: id, orig: JSON.parse(JSON.stringify(d)), f: f, errors: {}, error: "", busy: false, test: "", testClass: "" };
+          this.devDlg = { open: true, mode: "edit", channel: d.channel, id: id, orig: JSON.parse(JSON.stringify(d)), f: f, errors: {}, error: "", busy: false, test: "", testClass: "", lastDriver: d.driver };
+          this.loadDrivers(); this.ensureDriverInfo(d.driver);
           this.focusDv();
+        },
+        // ---- the driver catalogue (GET /api/v1/drivers[/{name}]): the driver list, each driver's settings and address examples
+        loadDrivers: function () {
+          var self = this;
+          if (this.driversLoaded) return;
+          this.driversLoaded = true;
+          call("GET", "/api/v1/drivers").then(function (r) {
+            var names = (r.drivers || []).map(function (d) { return d.name; });
+            if (names.length) self.driverNames = names;
+          }).catch(function () { self.driversLoaded = false; });
+        },
+        ensureDriverInfo: function (name) {
+          var self = this;
+          if (!name || this.drvInfo[name] || this.drvLoading[name]) return;
+          this.drvLoading[name] = true;
+          call("GET", "/api/v1/drivers/" + enc(name)).then(function (d) {
+            var m = {}; m[name] = d;
+            self.drvInfo = Object.assign({}, self.drvInfo, m);
+          }).catch(function () { /* an unknown driver: the dialog keeps the raw JSON box */ }).then(function () { delete self.drvLoading[name]; });
+        },
+        dvInfo: function () { return this.drvInfo[this.devDlg.f.driver] || null; },
+        dvDriverChanged: function () {
+          var f = this.devDlg.f, old = this.devDlg.lastDriver, nu = f.driver;
+          this.ensureDriverInfo(nu);
+          if (this.devDlg.mode === "new" && (!String(f.port).trim() || String(f.port) === (DEFAULT_PORTS[old] || "")) && DEFAULT_PORTS[nu]) f.port = DEFAULT_PORTS[nu];
+          if (this.devDlg.mode === "new" && old !== nu && !this.devDlg.f.paramsTouched) f.params = "";
+          this.devDlg.lastDriver = nu;
+        },
+        // the driver's settings as form rows (booleans, choices, numbers, text); lists and objects stay in the JSON box
+        pvFields: function () {
+          var info = this.dvInfo(), props = info && info.params_schema && info.params_schema.properties, out = [];
+          if (!props) return out;
+          Object.keys(props).forEach(function (k) {
+            var sc = props[k], types = [].concat(sc.type || []), kind = "";
+            if (sc.enum) kind = "enum"; else if (types.indexOf("boolean") >= 0) kind = "bool";
+            else if (types.indexOf("integer") >= 0 || types.indexOf("number") >= 0) kind = "num";
+            else if (types.indexOf("string") >= 0) kind = "text";
+            if (!kind) return;
+            out.push({ key: k, kind: kind, def: sc.default === undefined || sc.default === null ? "" : String(sc.default), desc: sc.description || "", sc: sc });
+          });
+          return out;
+        },
+        pvParams: function () {
+          var t = String(this.devDlg.f.params || "").trim();
+          if (!t) return {};
+          try { var v = JSON.parse(t); return v && typeof v === "object" && !Array.isArray(v) ? v : null; } catch (e) { return null; }
+        },
+        pvGet: function (p) { var o = this.pvParams(), v = o ? o[p.key] : undefined; return v === undefined || v === null ? "" : String(v); },
+        pvOptions: function (p) {
+          var out = [{ v: "", label: tr("ws.drv_default") + (p.def !== "" ? " " + p.def : "") }];
+          if (p.kind === "bool") { out.push({ v: "true", label: "true" }); out.push({ v: "false", label: "false" }); }
+          else (p.sc.enum || []).forEach(function (e) { out.push({ v: String(e), label: String(e) }); });
+          return out;
+        },
+        pvSelected: function (p, o) { return this.pvGet(p) === o.v; },
+        pvSet: function (p, ev) {
+          var o = this.pvParams(), raw = String(ev.target.value).trim(), v, d = this.devDlg;
+          d.errors = Object.assign({}, d.errors); delete d.errors.params;
+          if (o === null) { d.errors.params = tr("ws.drv_json_invalid"); return; }
+          if (raw === "") delete o[p.key];
+          else if (p.kind === "num") {
+            if (!/^-?[0-9]+(\.[0-9]+)?$/.test(raw)) { d.errors.params = tr("ws.drv_bad_number", { key: p.key }); return; }
+            o[p.key] = Number(raw);
+          } else if (p.kind === "bool") o[p.key] = raw === "true";
+          else if (p.kind === "enum") { v = (p.sc.enum || []).filter(function (e) { return String(e) === raw; })[0]; o[p.key] = v === undefined ? raw : v; }
+          else o[p.key] = raw;
+          d.f.params = Object.keys(o).length ? JSON.stringify(o, null, 2) : "";
+          d.f.paramsTouched = true;
         },
         focusDv: function () { setTimeout(function () { var d = document.getElementById("ws-ddlg"); if (d) d.focus(); }, 0); },
         closeDv: function () { this.devDlg = { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" }; },
@@ -1662,6 +1756,7 @@
           var prefix = "";
           if (!bulk && this.sel.kind === "tag" && this.sel.tag.indexOf(".") > 0) prefix = this.sel.tag.slice(0, this.sel.tag.lastIndexOf(".") + 1);
           this.tagDlg = { open: true, mode: bulk ? "bulk" : "new", device: dev, name: "", orig: null, f: this.blankTag(prefix), bulk: "", errors: {}, error: "", busy: false };
+          this.ensureDriverInfo(this.tgDriverName());
           this.focusTg();
         },
         openEditTag: function () {
@@ -1677,7 +1772,62 @@
           }
           this.dlg = { open: false, tab: "general", kind: "" };
           this.tagDlg = { open: true, mode: "edit", device: dev, name: t.name, orig: JSON.parse(JSON.stringify(t)), f: f, bulk: "", errors: {}, error: "", busy: false };
+          this.ensureDriverInfo(this.tgDriverName());
           this.focusTg();
+        },
+        // the driver of the device the tag dialog is for, with its address examples and data types
+        tgDriverName: function () { var c = this.cfg[this.tagDlg.device]; return c && c.driver ? c.driver : ""; },
+        tgInfo: function () { return this.drvInfo[this.tgDriverName()] || null; },
+        tgExamples: function () { var i = this.tgInfo(); return i && i.address_examples ? i.address_examples : []; },
+        tgDtypes: function () { var i = this.tgInfo(); return i && i.dtypes && i.dtypes.length ? i.dtypes : DTYPES; },
+        tgPickExample: function (a) { this.tagDlg.f.address = a; },
+        // ---- tag CSV: export the selected device's tags; import a file (KEPServerEX column and data type names too) into the bulk box
+        exportTagsCsv: function () {
+          var id = this.selDeviceId(), c = id ? this.cfg[id] : null, tags = (c && c.tags) || [];
+          if (!id || !tags.length) { this.say(tr("ws.csv_none")); return; }
+          var lines = [["Tag Name", "Address", "Data Type", "Scan Rate", "Description"].join(",")];
+          tags.forEach(function (t) { lines.push([t.name, t.address, t.dtype, t.scan_ms, t.description].map(csvCell).join(",")); });
+          var file = id.replace(/[^A-Za-z0-9._-]+/g, "_") + "-tags.csv";
+          var blob = new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv" });
+          var a = document.createElement("a");
+          a.href = URL.createObjectURL(blob); a.download = file;
+          document.body.appendChild(a); a.click();
+          setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+          this.say(tr("ws.csv_exported", { n: tags.length, file: file }));
+        },
+        importTagsCsv: function () {
+          var self = this, inp = document.createElement("input");
+          if (!this.canEdit() || !this.selDeviceId()) return;
+          inp.type = "file"; inp.accept = ".csv,.tsv,.txt,text/csv";
+          inp.addEventListener("change", function () {
+            var f = inp.files && inp.files[0];
+            if (!f) return;
+            var r = new FileReader();
+            r.onload = function () { self.tagsFromCsv(String(r.result || ""), f.name); };
+            r.readAsText(f);
+          });
+          inp.click();
+        },
+        tagsFromCsv: function (text, file) {
+          var rows = parseCsv(text), col = { name: 0, address: 1, dtype: 2 }, head = rows[0] || [], out = [], n;
+          var lower = head.map(function (h) { return String(h).trim().toLowerCase(); });
+          if (lower.indexOf("address") >= 0) {
+            col = { name: Math.max(lower.indexOf("tag name"), lower.indexOf("name")), address: lower.indexOf("address"),
+                    dtype: Math.max(lower.indexOf("data type"), lower.indexOf("datatype"), lower.indexOf("type")) };
+            if (lower.indexOf("tag name") < 0 && lower.indexOf("name") < 0) col.name = 0;
+            rows = rows.slice(1);
+          }
+          rows.forEach(function (r) {
+            var name = String(r[col.name] || "").trim(), addr = String(r[col.address] || "").trim(), dt = col.dtype >= 0 ? String(r[col.dtype] || "").trim() : "";
+            if (!name || !addr) return;
+            dt = KEP_DTYPES[dt.toLowerCase()] || dt;
+            out.push([name, addr, dt].join("\t"));
+          });
+          n = out.length;
+          if (!n) { this.say(tr("ws.csv_empty", { file: file })); return; }
+          this.openNewTag(true);
+          this.tagDlg.bulk = out.join("\n");
+          this.say(tr("ws.csv_loaded", { n: n, file: file }));
         },
         focusTg: function () { setTimeout(function () { var d = document.getElementById("ws-tdlg"); if (d) d.focus(); }, 0); },
         closeTg: function () { this.tagDlg = { open: false, mode: "", device: "", name: "", orig: null, f: {}, bulk: "", errors: {}, error: "", busy: false }; },
@@ -1702,7 +1852,7 @@
           var d = this.tagDlg, out = [], seen = {};
           String(d.bulk || "").split(/\r?\n/).forEach(function (line, i) {
             if (!line.trim()) return;
-            var parts = line.split(/[,\t;]/).map(function (x) { return x.trim(); });
+            var parts = line.split(line.indexOf("\t") >= 0 ? /\t/ : /[,;]/).map(function (x) { return x.trim(); });
             var bad = "";
             if (parts.length < 2 || !parts[0] || !parts[1]) bad = tr("ws.bulk_line_short", { n: i + 1 });
             else if (parts.length > 3) bad = tr("ws.bulk_line_long", { n: i + 1 });
@@ -2068,6 +2218,8 @@
             if (kind === "device" || kind === "tag" || kind === "group") {
               out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tag") });
               out.push({ key: "new_tags", label: tr("ws.new_tags_bulk"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tags") });
+              out.push({ key: "import_tags", label: tr("ws.import_tags_csv"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("import_tags") });
+              out.push({ key: "export_tags", label: tr("ws.export_tags_csv"), disabled: !this.selDeviceId() });
             }
           }
           return out;
@@ -2183,6 +2335,8 @@
           else if (kind === "edit_device") this.openEditDevice();
           else if (kind === "new_tag") this.openNewTag(false);
           else if (kind === "new_tags") this.openNewTag(true);
+          else if (kind === "import_tags") this.importTagsCsv();
+          else if (kind === "export_tags") this.exportTagsCsv();
           else if (kind === "edit_tag") this.openEditTag();
           else if (kind === "write_tag") this.openWrite();
           else if (kind === "writes_panel") this.openWrites();
