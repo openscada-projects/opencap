@@ -2924,9 +2924,12 @@
           var s = this.cv.plan && this.cv.plan.summary;
           return s ? tr("streams.convert_summary", { channels: s.channels, devices: s.devices, tags: s.tags, excluded: s.excluded || 0 }) : "";
         },
+        cvSame: function () { return (this.cv.plan && this.cv.plan.same_result) || ""; },
         cvFiles: function () {
           return ((this.cv.plan && this.cv.plan.files) || []).map(function (f, i) {
-            return { id: i, text: f.action === "move" ? tr("streams.convert_file_move", { file: f.file, to: f.to || "" }) : tr("streams.convert_file_create", { file: f.file, bytes: f.bytes || 0 }) };
+            var text = f.action === "move" ? tr("streams.convert_file_move", { file: f.file, to: f.to || "" }) : tr("streams.convert_file_create", { file: f.file, bytes: f.bytes || 0 });
+            if (f.action !== "move" && f.from) text += ", " + tr("streams.convert_file_from", { from: f.from });
+            return { id: i, text: text };
           });
         },
         cvWarnings: function () {

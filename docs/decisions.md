@@ -3145,7 +3145,7 @@ only when the engine gave none); 409, 412, 422 and other messages were already s
 
 **Not done.** Renaming a device, a channel or a tag (it must rename the same entries; still a 409 "not implemented"), and a tag *rename* that keeps its override.
 
-## D-231: "Convert to project v2" on the Streams page (UI; draft until the migration route is on main)
+## D-231: "Convert to project v2" on the Streams page (UI)
 
 **Decision.** On a v1 node, an admin sees **Convert to project v2** on the Streams page (everyone else is told it needs an admin). It
 calls `POST /api/v1/project/migrate` in two steps: with `{dry_run: true}` (no `If-Match`, nothing written) the dialog shows the
@@ -3154,8 +3154,10 @@ warnings; **Convert now** sends `{dry_run: false}` with `If-Match` set to the dr
 to reload (`POST /api/v1/reload`), asks `whoami` again (what may be written changes), says what happened and shows the Streams page,
 which now answers `supported: true`. 412 and 428 mean the project changed since the check: the dialog checks again and says so. Any other
 refusal (409 already v2, 404 no devices.json, 422 "would change what runs", v1 does not load) shows the engine's message verbatim
-and offers no apply. If the reload fails the page says the project is converted and the reload is to be done by hand. Built to the
-core worker's contract and tested against a mock of it (plan, stale, apply, reload, refusal); to be re-run on the real route.
+and offers no apply. If the reload fails the page says the project is converted and the reload is to be done by hand. The dialog also shows each created file's source (`from`) and the engine's `same_result` line ("the new files load to the same channels, devices and node settings"). Tested
+against the real route on a real v1 engine (quickstart config): the plan, apply, the reload, the Streams page with `supported: true`, the files
+on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button, and a second run refused by the engine
+("project.json exists: this is already a project v2"); the stale-revision and refusal paths were tested against a mock.
 
 ## D-224: v1 -> project v2 migration: `opencap-engine config migrate` and `POST /api/v1/project/migrate`
 

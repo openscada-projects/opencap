@@ -949,6 +949,7 @@
           <h3 x-text="t('streams.convert_files')"></h3>
           <ul class="small" id="cv-files"><template x-for="f in cvFiles()" :key="f.id"><li><code x-text="f.text"></code></li></template></ul>
           <ul class="small" id="cv-warnings"><template x-for="w in cvWarnings()" :key="w.id"><li class="warn" x-text="w.text"></li></template></ul>
+          <p class="small ok" id="cv-same" x-show="cvSame()" x-text="cvSame()"></p>
           <p class="small" id="cv-keeps" x-text="t('streams.convert_keeps')"></p>
         </div>
         <p class="error" role="alert" id="cv-error" x-show="cv.error" x-text="cv.error"></p>

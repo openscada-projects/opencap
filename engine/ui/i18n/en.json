@@ -353,6 +353,7 @@
  "streams.convert_checking": "Checking what the conversion would do. Nothing is changed yet.",
  "streams.convert_done": "Converted to project v2. {what}",
  "streams.convert_file_create": "{file}: created ({bytes} bytes)",
+ "streams.convert_file_from": "from {from}",
  "streams.convert_file_move": "{file}: kept as {to}",
  "streams.convert_files": "Files",
  "streams.convert_keeps": "Your v1 files are kept as backups (the old name plus .bak). The node reloads its configuration right after the conversion.",
