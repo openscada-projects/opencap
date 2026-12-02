@@ -927,11 +927,16 @@
 <section x-data="streamsView" id="view-streams">
   <div class="toolbar">
     <h1 x-text="t('streams.title')"></h1>
-    <div class="actions"><a class="button primary" id="streams-new" x-show="mayEdit()" href="#/streamnew" x-text="t('streams.new')"></a></div>
+    <div class="actions"><a class="button primary" id="streams-new" x-show="mayEdit() && supported" href="#/streamnew" x-text="t('streams.new')"></a></div>
   </div>
   <p class="muted" x-rich="rich('streams.intro')"></p>
   <p class="error" role="alert" id="streams-error" x-show="error" x-text="error"></p>
-  <p class="banner warn" id="streams-unsupported" x-show="unsupported()" x-text="t('streams.needs_v2')"></p>
+  <section class="stack" id="streams-unsupported" x-show="unsupported()">
+    <h2 x-text="t('streams.v2_title')"></h2>
+    <p x-rich="rich('streams.v2_what')"></p>
+    <p x-rich="rich('streams.v2_now')"></p>
+    <p class="muted" x-rich="rich('streams.v2_convert')"></p>
+  </section>
   <p class="muted" id="streams-empty" x-show="none()" x-text="t('streams.empty')"></p>
   <div class="error-box" id="streams-confirm" x-show="askDelete">
     <p x-text="askText()"></p>

@@ -1481,6 +1481,8 @@
         clean: function (text) { return String(text || "").replace(/(^|\s)\S*opencap-probe[^\s:]*\/devices\.json: /g, "$1"); },
         failText: function (e) {
           var d404 = e.data && typeof e.data.detail === "string" ? e.data.detail : "";
+          // the engine's own words, verbatim, when it gives them; the generic line only when it says nothing
+          if (e.status === 501 && d404 && d404 !== "Not Implemented") return this.clean(d404);
           if (e.status === 501 || (e.status === 404 && (!d404 || d404 === "Not Found"))) return tr("ws.write_unavailable");
           if (e.status === 404) return d404;
           if (e.status === 412 || e.status === 428) return tr("ws.write_stale");
