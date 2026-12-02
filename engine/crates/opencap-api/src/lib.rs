@@ -1360,6 +1360,27 @@ mod tests {
             send_body("DELETE", "/api/v1/devices/B/D%201/tags/T1", "adm", Some(rev), "").await.0,
             StatusCode::OK
         );
+        // many tags in one write: PATCH with a list of patches, DELETE with a list of names
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        let three = r#"[{"name":"A","address":"1","dtype":"int16"},{"name":"B","address":"2","dtype":"int16"},{"name":"C","address":"3","dtype":"int16"}]"#;
+        let (st, c, _) = send_body("POST", "/api/v1/devices/B/D%201/tags", "adm", Some(rev), three).await;
+        assert_eq!(st, StatusCode::CREATED, "{c}");
+        let rev = c["revision"].as_str().unwrap().to_string();
+        let patches = r#"[{"name":"A","enabled":false},{"name":"B","enabled":false}]"#;
+        let (st, c, _) = send_body("PATCH", "/api/v1/devices/B/D%201/tags", "adm", Some(rev), patches).await;
+        assert_eq!((st, c["target"].clone()), (StatusCode::OK, json!("B/D 1 (2 tags)")), "{c}");
+        let rev = c["revision"].as_str().unwrap().to_string();
+        let (st, bad, _) =
+            send_body("PATCH", "/api/v1/devices/B/D%201/tags", "adm", Some(rev.clone()), r#"{"name":"A"}"#).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        let (st, bad, _) =
+            send_body("DELETE", "/api/v1/devices/B/D%201/tags", "adm", Some(rev.clone()), r#"["A","Nope"]"#).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{bad}");
+        let (st, c, _) = send_body("DELETE", "/api/v1/devices/B/D%201/tags", "adm", Some(rev), r#"["A","B"]"#).await;
+        assert_eq!((st, c["target"].clone()), (StatusCode::OK, json!("B/D 1 (2 tags)")), "{c}");
+        let (_, left) = call(&a, "GET", "/api/v1/devices/B/D%201/tags", Some("view")).await;
+        assert_eq!(left["tags"].as_array().map(Vec::len), Some(1), "{left}");
         let current =
             call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
         assert_eq!(send_body("DELETE", "/api/v1/devices/B/D%201", "adm", Some(current), "").await.0, StatusCode::OK);
@@ -1384,6 +1405,9 @@ mod tests {
                 ("device.delete", "ops"),
                 ("tag.delete", "ops"),
                 ("tag.update", "ops"),
+                ("tag.create", "ops"),
+                ("tag.delete", "ops"),
+                ("tag.update", "ops"),
                 ("tag.update", "ops"),
                 ("tag.create", "ops"),
                 ("device.update", "ops"),
@@ -1394,7 +1418,7 @@ mod tests {
             ]
         );
         let (_, revs) = (0, call(&a, "GET", "/api/v1/project/revisions", Some("view")).await.1);
-        assert_eq!(revs["revisions"].as_array().unwrap().len(), 11);
+        assert_eq!(revs["revisions"].as_array().unwrap().len(), 14);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

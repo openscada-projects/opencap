@@ -379,7 +379,10 @@ impl ConfigWriter {
         let plan = plan_devices_map(map_old.as_deref(), &kep.devices_file, "the config API import");
         let mut files: Vec<(String, String)> = Vec::new();
         let dev_text = devices_file_text(&kep.devices_file);
-        if self.text_of(DEVICES_FILE).as_deref() != Some(dev_text.as_str()) {
+        let dev_old = self.text_of(DEVICES_FILE);
+        if dev_old.as_deref() != Some(dev_text.as_str())
+            && !devices_text_unchanged(dev_old.as_deref(), &kep.devices_file)
+        {
             files.push((DEVICES_FILE.into(), dev_text));
         }
         if let Some(t) = &plan.new_text {
@@ -618,6 +621,19 @@ impl ConfigWriter {
         report["revision"] = json!(revision);
         Ok(report)
     }
+}
+
+/// Is `old` (the text of `devices.json` on disk) what `file` would write, apart from the `generated_at` stamp the
+/// importer puts on every run? An import of the same export again then changes nothing (no write, same revision),
+/// whatever the clock says.
+fn devices_text_unchanged(old: Option<&str>, file: &DevicesFile) -> bool {
+    let Some(old) = old else { return false };
+    let stamp = serde_json::from_str::<Json>(old)
+        .ok()
+        .and_then(|d| d.get("generated_at").and_then(Json::as_str).map(str::to_string));
+    let mut same = file.clone();
+    same.generated_at = stamp;
+    devices_file_text(&same) == old
 }
 
 // ------------------------------------------------------------------------------------------------ text diffs

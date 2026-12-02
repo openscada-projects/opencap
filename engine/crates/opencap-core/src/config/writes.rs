@@ -1024,6 +1024,109 @@ impl ConfigWriter {
         })
     }
 
+    /// `DELETE /devices/{id}/tags`, the body a list of tag names: all of them go in one write (and one audit entry),
+    /// each with its override. A name the device does not have is 404 and nothing is removed.
+    pub fn delete_tags(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        names: &[String],
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if names.is_empty() {
+            return Err(WriteFailure::invalid("no tag names in the request", &[]));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(d) = names.iter().find(|n| !seen.insert(n.as_str())) {
+            return Err(WriteFailure::invalid(format!("duplicate tag names in the request: {d:?}"), &["name"]));
+        }
+        let target = format!("{id} ({} tags)", names.len());
+        self.run_all(audit, actor, "tag.delete", &target, if_match, |doc, _map, ov| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
+            let missing: Vec<&String> =
+                names.iter().filter(|n| !tags.iter().any(|t| t["name"] == json!(n))).collect();
+            if !missing.is_empty() {
+                return Err(WriteFailure::new(404, format!("device {id:?} has no tag(s) {missing:?}")));
+            }
+            let (gone, kept): (Vec<Json>, Vec<Json>) =
+                tags.into_iter().partition(|t| names.iter().any(|n| t["name"] == json!(n)));
+            Self::channels(doc)[ci]["devices"][di]["tags"] = Json::Array(kept);
+            let mut changes: Vec<Json> =
+                gone.iter().map(|t| json!({"path": format!("tags.{}", t["name"].as_str().unwrap_or_default()), "old": t, "new": Json::Null})).collect();
+            // the overrides of those tags go with them
+            let dev_ov = ov.get_mut("devices").and_then(Json::as_object_mut).and_then(|d| d.get_mut(id)).and_then(Json::as_object_mut);
+            if let Some(dev_ov) = dev_ov {
+                if let Some(tag_ov) = dev_ov.get_mut("tags").and_then(Json::as_object_mut) {
+                    for n in names {
+                        if let Some(old) = tag_ov.remove(n) {
+                            changes.push(json!({"path": format!("{OVERRIDES_FILE}: devices.{id}.tags.{n}"), "old": old, "new": Json::Null}));
+                        }
+                    }
+                    if tag_ov.is_empty() {
+                        dev_ov.remove("tags");
+                    }
+                }
+            }
+            Ok((changes, Json::Null))
+        })
+    }
+
+    /// `PATCH /devices/{id}/tags`, the body a list of merge patches each naming its tag (`{"name": "T1", "enabled":
+    /// false}`): all of them in one write. A tag cannot be renamed here, and a name the device does not have is 404.
+    pub fn update_tags(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        patches: &[Json],
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if patches.is_empty() {
+            return Err(WriteFailure::invalid("no tags in the request", &[]));
+        }
+        let mut names: Vec<String> = Vec::new();
+        for (i, p) in patches.iter().enumerate() {
+            let name = p.get("name").and_then(Json::as_str).filter(|n| !n.is_empty()).ok_or_else(|| {
+                WriteFailure::invalid("every patch names its tag in \"name\"", &[&i.to_string(), "name"])
+            })?;
+            if names.iter().any(|n| n == name) {
+                return Err(WriteFailure::invalid(
+                    format!("duplicate tag names in the request: {name:?}"),
+                    &[&i.to_string(), "name"],
+                ));
+            }
+            names.push(name.to_string());
+        }
+        let target = format!("{id} ({} tags)", names.len());
+        self.run(audit, actor, "tag.update", &target, if_match, |doc| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            for (patch, name) in patches.iter().zip(&names) {
+                let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
+                let pos = tags
+                    .iter()
+                    .position(|t| t["name"] == json!(name))
+                    .ok_or_else(|| WriteFailure::new(404, format!("device {id:?} has no tag {name:?}")))?;
+                let mut body = patch.as_object().cloned().unwrap_or_default();
+                body.remove("name");
+                let mut new = Self::merge_patch(&tags[pos], &Json::Object(body));
+                Self::tag_checked(&new, &[])?;
+                if let Some(o) = new.as_object_mut() {
+                    o.retain(|_, v| !v.is_null());
+                }
+                before.push(tags[pos].clone());
+                after.push(new.clone());
+                Self::channels(doc)[ci]["devices"][di]["tags"][pos] = new;
+            }
+            let dev = Self::channels(doc)[ci]["devices"][di].clone();
+            self.check_tags(&dev, &Self::channel_name(doc, ci), &names)?;
+            Ok((Json::Array(before), Json::Array(after.clone()), Json::Array(after)))
+        })
+    }
+
     pub fn delete_device(
         &self,
         audit: &AuditLog,
@@ -1762,6 +1865,70 @@ mod tests {
         assert_eq!(o.files, ["devices.json", "overrides.yaml"]);
         let ov = fs::read_to_string(d.join("overrides.yaml")).unwrap();
         assert!(ov.contains("192.0.2.8") && !ov.contains("T1") && !ov.contains("tags"), "{ov}");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn many_tags_are_deleted_or_patched_in_one_write() {
+        let (d, w, audit) = setup("bulktags");
+        let id = "Site 001/PUMP";
+        let t = |n: &str| json!({"name": n, "address": "2", "dtype": "int16"});
+        let rev = config_revision(&d);
+        let made = w.create_tags(&audit, &actor(), id, &json!([t("A"), t("B"), t("C"), t("D")]), Some(&rev)).unwrap();
+        // patch three at once: one revision, one audit entry
+        let p = w
+            .update_tags(
+                &audit,
+                &actor(),
+                id,
+                &[
+                    json!({"name": "A", "enabled": false}),
+                    json!({"name": "B", "enabled": false}),
+                    json!({"name": "C", "scan_ms": 250}),
+                ],
+                Some(&made.revision),
+            )
+            .unwrap();
+        assert_eq!(p.target, "Site 001/PUMP (3 tags)");
+        assert_eq!(p.data[0]["enabled"], json!(false));
+        assert_eq!(p.data[2]["scan_ms"], json!(250));
+        let doc: Json = serde_json::from_str(&fs::read_to_string(d.join("devices.json")).unwrap()).unwrap();
+        let tags = doc["channels"][0]["devices"][0]["tags"].as_array().unwrap().clone();
+        assert!(tags.iter().any(|x| x["name"] == "B" && x["enabled"] == json!(false)));
+        // refusals leave the files alone: a missing tag, a nameless patch, a repeated name, an empty list
+        let bad = |patches: Vec<Json>, status: u16| {
+            assert_eq!(w.update_tags(&audit, &actor(), id, &patches, Some(&p.revision)).unwrap_err().status, status);
+        };
+        bad(vec![json!({"name": "A", "enabled": true}), json!({"name": "Z", "enabled": true})], 404);
+        bad(vec![json!({"enabled": true})], 422);
+        bad(vec![json!({"name": "A"}), json!({"name": "A"})], 422);
+        bad(vec![], 422);
+        assert_eq!(config_revision(&d), p.revision);
+        // delete: all or nothing
+        let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            w.delete_tags(&audit, &actor(), id, &names(&["A", "Z"]), Some(&p.revision)).unwrap_err().status,
+            404
+        );
+        assert_eq!(
+            w.delete_tags(&audit, &actor(), id, &names(&["A", "A"]), Some(&p.revision)).unwrap_err().status,
+            422
+        );
+        assert_eq!(w.delete_tags(&audit, &actor(), id, &[], Some(&p.revision)).unwrap_err().status, 422);
+        assert_eq!(config_revision(&d), p.revision);
+        fs::write(d.join("overrides.yaml"), "devices:\n  Site 001/PUMP:\n    host: 192.0.2.8\n    tags:\n      A: {scan_ms: 500}\n      D: {scan_ms: 900}\n")
+            .unwrap();
+        let rev = config_revision(&d);
+        let del = w.delete_tags(&audit, &actor(), id, &names(&["A", "B"]), Some(&rev)).unwrap();
+        assert_eq!(del.target, "Site 001/PUMP (2 tags)");
+        assert_eq!(del.files, ["devices.json", "overrides.yaml"]);
+        let text = fs::read_to_string(d.join("devices.json")).unwrap();
+        assert!(
+            !text.contains("\"A\"") && !text.contains("\"B\"") && text.contains("\"C\"") && text.contains("\"D\""),
+            "{text}"
+        );
+        let ov = fs::read_to_string(d.join("overrides.yaml")).unwrap();
+        assert!(ov.contains("192.0.2.8") && ov.contains("D:") && !ov.contains("A:"), "{ov}");
         fs::remove_dir_all(&d).unwrap();
     }
 

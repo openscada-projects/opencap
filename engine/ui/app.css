@@ -503,3 +503,9 @@ button.chip { padding: 0 8px; margin: 0 4px 2px 0; font: 12px ui-monospace, SFMo
 .drv-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .drv-grid select, .drv-grid input { width: 100%; }
 .ws-ddlg { width: min(820px, 96vw); }
+
+/* tag table: several rows picked together, a cell edited in place */
+#ws-tags tbody tr { user-select: none; }
+.picked { color: var(--accent); font-weight: 600; }
+input.cell-edit, select.cell-edit { width: 100%; min-width: 80px; padding: 0 4px; font: inherit; border: 1px solid var(--accent); border-radius: 0; background: var(--panel); }
+table.grid td[data-col] { cursor: cell; }
