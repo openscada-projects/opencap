@@ -3118,3 +3118,14 @@ your own (a JSON object with a `samples` array) and sends it as `frame`; empty m
 **Limits of this step.** `jq` and script shapers answer "not available in this build yet" (they arrive with their engines), the event trigger previews a synthetic `device_status_changed` event, system tags have null values in a live preview (their values are not in `device_values`), a frame is cut at 200 samples and a payload at 64 KiB in the answer. `api/openapi.json` goes to 1.8.0 (additions only).
 
 **Not done.** Test-publish (RFC 0006 §11: sends to a real broker, admin, audited, off by a node switch: with the MQTT sink), per-stream pause and metrics.
+
+## D-230: the Streams page explains project v2 on a v1 node; the engine's own error text is shown verbatim (UI)
+
+**Decision.** On a v1 project (`GET /api/v1/streams` answers `supported: false`) the Streams page no longer ends in one line: it says in plain
+words what a project v2 is (one `project.json` with channels, devices, tags and streams, next to `node.yaml` for the node's own
+settings), what the node uses now (the v1 files, which keep working unchanged), and that converting keeps the old files as backups and
+will be offered on that page as "Convert to project v2" when the engine can do it; the New stream button is hidden there. The
+convert flow itself (dry-run diff, confirmation, reload, landing on Streams) waits for the core worker's migration route and is its
+own change. A write that fails with 501 now shows the engine's `detail` as it is (the generic "not available in this engine" line
+only when the engine gave none); 409, 412, 422 and other messages were already shown as the engine wrote them.
+
