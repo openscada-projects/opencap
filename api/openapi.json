@@ -4882,13 +4882,111 @@
             }
           }
         }
+      },
+      "ProjectMigrateRequest": {
+        "title": "ProjectMigrateRequest",
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "default": true,
+            "description": "true (the default): report what would happen, write nothing, no If-Match needed. false: write it (If-Match required)."
+          }
+        }
+      },
+      "ProjectMigrateResult": {
+        "title": "ProjectMigrateResult",
+        "type": "object",
+        "required": [
+          "ok",
+          "dry_run",
+          "applied",
+          "summary",
+          "files"
+        ],
+        "description": "What a v1 -> project v2 migration does (or did).",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "summary": {
+            "type": "object",
+            "properties": {
+              "channels": {
+                "type": "integer"
+              },
+              "devices": {
+                "type": "integer"
+              },
+              "tags": {
+                "type": "integer"
+              },
+              "excluded": {
+                "type": "integer"
+              }
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "file",
+                "action"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "create",
+                    "move"
+                  ]
+                },
+                "to": {
+                  "type": "string",
+                  "description": "for a move: the backup name"
+                },
+                "bytes": {
+                  "type": "integer"
+                },
+                "from": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "v1_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "v2_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "same_result": {
+            "type": "string"
+          }
+        }
       }
     }
   },
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.8.0"
+    "version": "1.9.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11585,6 +11683,134 @@
           }
         },
         "summary": "Apply Staged Import"
+      }
+    },
+    "/api/v1/project/migrate": {
+      "post": {
+        "operationId": "migrate_project_api_v1_project_migrate_post",
+        "summary": "Migrate Project",
+        "description": "Convert a v1 config (poller.yaml, devices.json, devices_map.yaml, overrides.yaml) into a project v2 (project.json + node.yaml): the layout output streams (RFC 0006) need. Admin only. The default is a dry run. It refuses unless the new files load to the same channels, devices and node settings as the v1 layout; the v1 files are moved to `<name>.bak`, never deleted. Audited as `project.migrate`; the change shows as a pending reload. The CLI is `opencap-engine config migrate [--apply]`.",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "description": "required unless dry_run is true: the revision of your last read",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectMigrateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted (the new one after a real migration)",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectMigrateResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "there is no devices.json: nothing to migrate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "already a project v2, or a node.yaml is in the way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not match: the config changed since your read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the v1 config does not load, or the migrated project would not run the same: nothing was written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "If-Match is missing (a real migration)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the API runs without a config directory, or the audit log cannot be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/project/pending": {

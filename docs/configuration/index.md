@@ -85,6 +85,17 @@ The channels, devices and tags. Write it by hand, generate it, or edit it in the
 A tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`. A tag with no
 good read for 3 × that rate becomes `stale`.
 
+## Moving a v1 config to a project v2
+
+Output streams (and every other project v2 feature) need `project.json` + `node.yaml`. A v1 config (`poller.yaml`, `devices.json`, `devices_map.yaml`, `overrides.yaml`) converts in one step:
+
+```
+opencap-engine config migrate --config config            # shows what would happen, writes nothing
+opencap-engine config migrate --config config --apply    # writes it
+```
+
+or `POST /api/v1/project/migrate` (admin; `{"dry_run": false}` and `If-Match` to write; the web UI's "Convert to project v2" button uses it). The overrides, the map and the serial port mapping are applied once and written into `project.json`; `poller.yaml` becomes `node.yaml` unchanged (comments kept); a topic left to its default still follows `mqtt.topic_prefix`. **It refuses unless sure:** the two new files are loaded from a scratch directory first and must give the same channels, devices and node settings as the v1 layout, the directory must not be a project v2 already, and `node.yaml` must not exist. The v1 files are moved to `<name>.bak` (`.bak.2`... when one exists), never deleted: to go back, delete `project.json` and `node.yaml` and rename the `.bak` files. The API change is audited as `project.migrate` and shows as a pending reload; the CLI does not reload a running engine.
+
 ## Write grants (project v2)
 
 PLC writes are designed in [RFC 0002](../rfc/0002-write-safety.md) and described in [PLC writes](writes.md). **A build
