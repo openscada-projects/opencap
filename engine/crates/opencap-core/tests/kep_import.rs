@@ -256,3 +256,67 @@ fn a_file_that_is_not_an_export_is_refused() {
     assert!(import_kep(&d.join("missing.json"), &defaults()).is_err());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// --- the v2 output (RFC 0006 / ADR-0013: an import in the shape of a project v2) ---------------------------------
+
+#[test]
+fn the_v2_output_loads_and_runs_the_same_devices_as_the_v1_output() {
+    use opencap_core::config::kep_import::write_outputs_v2;
+    use opencap_core::config::loader::{load_config, load_v1_layered};
+    let import = || import_kep(&repo("tests/fixtures/project_sample.json"), &defaults()).expect("import");
+    // v1 files, then the layering a v2 would hold (what `config migrate` writes)
+    let d1 = tmp("v2-vs-v1");
+    let mut r1 = import();
+    write_outputs(&mut r1, &d1.join("config"), &d1.join("reports")).unwrap();
+    let layered = load_v1_layered(&d1.join("config")).unwrap();
+    // the v2 output
+    let d2 = tmp("v2-out");
+    let mut r2 = import();
+    let written = write_outputs_v2(&mut r2, &d2.join("config"), &d2.join("reports")).unwrap();
+    let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+    assert_eq!(names, ["node.yaml", "project.json", "same_address.csv", "import_summary.json"]);
+    let loaded = load_config(&d2.join("config")).expect("the v2 import loads");
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(d2.join("config/project.json")).unwrap()).unwrap();
+    assert_eq!((project["version"].clone(), project["revision"].clone()), (json!(2), json!(1)));
+    assert!(project.get("streams").is_none() && !project.to_string().contains("\"write\""), "no stream, no grant");
+    // the same devices, field for field, as the v1 flow gives before the load-time steps
+    let ours: Vec<_> = layered.devices().cloned().collect();
+    let project_devices: Vec<_> = serde_json::from_value::<opencap_core::config::ProjectV2>(project)
+        .unwrap()
+        .channels
+        .into_iter()
+        .flat_map(|c| c.devices)
+        .collect();
+    assert_eq!(project_devices, ours);
+    assert!(loaded.devices().count() >= ours.len());
+    // the summary names the stubs
+    assert!(r2.summary["outputs"]["stubs"].as_array().unwrap().len() >= 1);
+    assert_eq!(r2.summary["outputs"]["project_json"], "written");
+    // a node.yaml of the operator is kept
+    let d3 = tmp("v2-keep-node");
+    std::fs::create_dir_all(d3.join("config")).unwrap();
+    std::fs::write(d3.join("config/node.yaml"), "instance: mine\n").unwrap();
+    let mut r3 = import();
+    write_outputs_v2(&mut r3, &d3.join("config"), &d3.join("reports")).unwrap();
+    assert_eq!(std::fs::read_to_string(d3.join("config/node.yaml")).unwrap(), "instance: mine\n");
+    assert_eq!(r3.summary["outputs"]["node"], "existing file kept");
+    for d in [d1, d2, d3] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn the_v2_output_refuses_a_directory_that_has_a_config() {
+    use opencap_core::config::kep_import::write_outputs_v2;
+    for existing in ["project.json", "devices.json", "devices_map.yaml", "overrides.yaml"] {
+        let d = tmp(&format!("v2-refuse-{existing}"));
+        std::fs::create_dir_all(d.join("config")).unwrap();
+        std::fs::write(d.join("config").join(existing), "{}").unwrap();
+        let mut r = import_kep(&repo("tests/fixtures/project_sample.json"), &defaults()).unwrap();
+        let e = write_outputs_v2(&mut r, &d.join("config"), &d.join("reports")).unwrap_err().to_string();
+        assert!(e.contains(existing) && e.contains("empty directory"), "{e}");
+        assert!(!d.join("config/node.yaml").exists(), "nothing was written");
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

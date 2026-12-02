@@ -1920,3 +1920,94 @@ pub fn write_outputs(result: &mut ImportResult, config_dir: &Path, reports_dir: 
     written.push(summary_path);
     Ok(written)
 }
+
+// --- project v2 output ----------------------------------------------------------------------
+
+/// An import in the shape of a project v2: the devices as a v1 load would run them (the stub SubDeviceIds of
+/// `devices_map.yaml` applied), as `project.json` holds them. Streams, write grants and node settings are not part
+/// of an import and are never touched by it.
+#[derive(Debug, Clone)]
+pub struct V2Import {
+    pub project: super::models::ProjectV2,
+    /// The device ids that got a generated (stub) SubDeviceId, for the review report.
+    pub stubs: Vec<String>,
+}
+
+/// `result` as a project v2: `publish.sub_device_id` is the stub id the v1 flow writes into `devices_map.yaml`,
+/// default topics and unmapped serial devices stay for the load (as `config migrate` leaves them), tags carry no
+/// `write` block, so an import can never create a grant.
+pub fn v2_from_import(result: &ImportResult) -> V2Import {
+    let mut stubs = Vec::new();
+    let mut channels = result.devices_file.channels.clone();
+    for ch in &mut channels {
+        let single = ch.devices.len() == 1;
+        for dev in &mut ch.devices {
+            if dev.publish.sub_device_id.is_none() {
+                dev.publish.sub_device_id = Some(stub_sub_device_id(&ch.name, &dev.name, single));
+                stubs.push(dev.id.clone());
+            }
+        }
+    }
+    let project = super::models::ProjectV2 {
+        version: 2,
+        revision: 1,
+        generated_from: result.devices_file.generated_from.clone(),
+        generated_at: result.devices_file.generated_at.clone(),
+        name: None,
+        title: String::new(),
+        channels,
+        excluded: result.devices_file.excluded.clone(),
+        streams: Vec::new(),
+    };
+    V2Import { project, stubs }
+}
+
+/// `project.json` text (pretty JSON, one tag per line).
+pub fn project_v2_text(project: &super::models::ProjectV2) -> String {
+    devices_json_text(&without_nulls(serde_json::to_value(project).unwrap_or(Json::Null)))
+}
+
+/// `opencap-engine import-kep --format v2` into an **empty** config directory: writes `project.json` (and a
+/// `node.yaml` when there is none) and the review reports. A directory that holds a project or a v1 config is
+/// refused: re-importing is the merge of the API (ADR-0013), converting a v1 config is `config migrate`.
+pub fn write_outputs_v2(result: &mut ImportResult, config_dir: &Path, reports_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    for name in ["project.json", "devices.json", "devices_map.yaml", "overrides.yaml"] {
+        if config_dir.join(name).exists() {
+            return Err(io::Error::other(format!(
+                "{} exists: --format v2 writes a new project into an empty directory (a v1 config converts with `config migrate`; re-importing into a project is done through the API)",
+                config_dir.join(name).display()
+            )));
+        }
+    }
+    std::fs::create_dir_all(config_dir)?;
+    std::fs::create_dir_all(reports_dir)?;
+    let v2 = v2_from_import(result);
+    let mut written = Vec::new();
+    let mut outputs = Map::new();
+    if !config_dir.join("node.yaml").exists() && !config_dir.join("poller.yaml").exists() {
+        let node = config_dir.join("node.yaml");
+        atomic_write(
+            &node,
+            "# node.yaml (project v2): this node's settings. Written by `opencap-engine import-kep --format v2`.\n{}\n",
+        )?;
+        written.push(node);
+        outputs.insert("node".into(), json!("written"));
+    } else {
+        outputs.insert("node".into(), json!("existing file kept"));
+    }
+    let project = config_dir.join("project.json");
+    atomic_write(&project, &project_v2_text(&v2.project))?;
+    written.push(project);
+    outputs.insert("project_json".into(), json!("written"));
+    outputs.insert("stubs".into(), json!(v2.stubs));
+    let csv_path = reports_dir.join("same_address.csv");
+    atomic_write(&csv_path, &same_address_csv_text(&result.same_address))?;
+    written.push(csv_path);
+    result.summary["outputs"] = Json::Object(outputs);
+    let summary_path = reports_dir.join("import_summary.json");
+    let mut doc = result.summary.clone();
+    doc["problems"] = json!(result.problems);
+    atomic_write(&summary_path, &format!("{}\n", serde_json::to_string_pretty(&doc).unwrap_or_default()))?;
+    written.push(summary_path);
+    Ok(written)
+}
