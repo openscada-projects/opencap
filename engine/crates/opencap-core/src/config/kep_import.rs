@@ -1736,65 +1736,114 @@ fn parse_map(text: &str) -> Result<(Json, DeviceMap), String> {
     Ok((data, map))
 }
 
-/// Create `devices_map.yaml`, or append stubs for new device ids. Never rewrites it. Returns the human status
-/// and the path written (if any).
-pub fn update_devices_map(path: &Path, devices_file: &DevicesFile) -> io::Result<(String, Option<PathBuf>)> {
+/// What an import does to `devices_map.yaml`, as texts (nothing is written).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapPlan {
+    /// The new text of `devices_map.yaml` (`None`: leave the file as it is).
+    pub new_text: Option<String>,
+    /// Stubs that could not be appended safely, for a manual merge (`devices_map.stubs.yaml`).
+    pub side_text: Option<String>,
+    /// The human status line.
+    pub status: String,
+    /// The device ids that get a stub entry.
+    pub new_ids: Vec<String>,
+}
+
+/// File name of the manual-merge side file.
+pub const MAP_STUBS_FILE: &str = "devices_map.stubs.yaml";
+
+/// Create `devices_map.yaml`, or append stubs for new device ids below the existing text; never rewrite it. `by`
+/// names who wrote the comment above the appended block (`opencap-engine import-kep`, `the config API import`).
+pub fn plan_devices_map(existing: Option<&str>, devices_file: &DevicesFile, by: &str) -> MapPlan {
     let stubs = stub_entries(devices_file);
     let stamp = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    if !path.exists() {
+    let ids = |v: &[(String, DeviceMapEntry)]| v.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
+    let Some(text) = existing else {
         let body = if stubs.is_empty() {
             "defaults: {}\ndevices: {}\n".to_string()
         } else {
             format!("defaults: {{}}\ndevices:\n{}", indent(&yaml_entries(&stubs)))
         };
-        atomic_write(path, &format!("{DEVICES_MAP_HEADER}{body}"))?;
-        return Ok((format!("created with {} stub entries", stubs.len()), Some(path.to_path_buf())));
-    }
-    let text = std::fs::read_to_string(path)?;
-    let Ok((data, existing)) = parse_map(&text) else {
-        return Ok(("not updated: existing file is invalid; fix it and re-import".to_string(), None));
+        return MapPlan {
+            new_text: Some(format!("{DEVICES_MAP_HEADER}{body}")),
+            side_text: None,
+            status: format!("created with {} stub entries", stubs.len()),
+            new_ids: ids(&stubs),
+        };
+    };
+    let none = |status: String| MapPlan { new_text: None, side_text: None, status, new_ids: Vec::new() };
+    let Ok((data, existing)) = parse_map(text) else {
+        return none("not updated: existing file is invalid; fix it and re-import".to_string());
     };
     let new: Vec<(String, DeviceMapEntry)> =
         stubs.into_iter().filter(|(k, _)| !existing.devices.contains_key(k)).collect();
     if new.is_empty() {
-        return Ok((format!("unchanged ({} entries, no new devices)", existing.devices.len()), None));
+        return none(format!("unchanged ({} entries, no new devices)", existing.devices.len()));
     }
     let mut expected = existing.clone();
     for (k, v) in &new {
         expected.devices.insert(k.clone(), v.clone());
     }
-    let block = format!("  # stubs added by opencap-engine import-kep on {stamp}\n{}", indent(&yaml_entries(&new)));
-    let base = if text.ends_with('\n') || text.is_empty() { text.clone() } else { format!("{text}\n") };
+    let block = format!("  # stubs added by {by} on {stamp}\n{}", indent(&yaml_entries(&new)));
+    let base = if text.ends_with('\n') || text.is_empty() { text.to_string() } else { format!("{text}\n") };
     let mut candidates = vec![format!("{base}{block}")];
     if data.get("devices").is_none() {
         candidates.push(format!("{base}devices:\n{block}"));
     }
     for candidate in candidates {
         if parse_map(&candidate).is_ok_and(|(_, m)| m == expected) {
-            atomic_write(path, &candidate)?;
-            return Ok((
-                format!("appended {} stub entries ({} existing kept)", new.len(), existing.devices.len()),
-                Some(path.to_path_buf()),
-            ));
+            return MapPlan {
+                new_text: Some(candidate),
+                side_text: None,
+                status: format!("appended {} stub entries ({} existing kept)", new.len(), existing.devices.len()),
+                new_ids: ids(&new),
+            };
         }
     }
-    let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().to_string());
-    let side = path.with_file_name(format!("{stem}.stubs.yaml"));
-    atomic_write(
-        &side,
-        &format!(
+    MapPlan {
+        new_text: None,
+        side_text: Some(format!(
             "# New device ids not in devices_map.yaml: merge these by hand.\ndevices:\n{}",
             indent(&yaml_entries(&new))
+        )),
+        status: format!(
+            "not updated: cannot append safely to its layout; {} new stub entries written to {} for a manual merge",
+            new.len(),
+            // the CLI names the side file after the map's own stem; the API's is fixed
+            MAP_STUBS_FILE
         ),
-    )?;
-    let side_name = side.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string());
-    Ok((
-        format!(
-            "not updated: cannot append safely to its layout; {} new stub entries written to {side_name} for a manual merge",
-            new.len()
-        ),
-        Some(side),
-    ))
+        new_ids: ids(&new),
+    }
+}
+
+/// The text of the review template written when there is no `overrides.yaml`.
+pub const fn overrides_template() -> &'static str {
+    OVERRIDES_TEMPLATE
+}
+
+/// Create `devices_map.yaml`, or append stubs for new device ids. Never rewrites it. Returns the human status
+/// and the path written (if any).
+pub fn update_devices_map(path: &Path, devices_file: &DevicesFile) -> io::Result<(String, Option<PathBuf>)> {
+    let existing = if path.exists() { Some(std::fs::read_to_string(path)?) } else { None };
+    let plan = plan_devices_map(existing.as_deref(), devices_file, "opencap-engine import-kep");
+    if let Some(text) = &plan.new_text {
+        atomic_write(path, text)?;
+        return Ok((plan.status, Some(path.to_path_buf())));
+    }
+    if let Some(side_text) = &plan.side_text {
+        let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().to_string());
+        let side = path.with_file_name(format!("{stem}.stubs.yaml"));
+        atomic_write(&side, side_text)?;
+        let side_name = side.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string());
+        return Ok((
+            format!(
+                "not updated: cannot append safely to its layout; {} new stub entries written to {side_name} for a manual merge",
+                plan.new_ids.len()
+            ),
+            Some(side),
+        ));
+    }
+    Ok((plan.status, None))
 }
 
 fn csv_cell(s: &str) -> String {
