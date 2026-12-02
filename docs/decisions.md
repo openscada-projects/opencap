@@ -3129,3 +3129,11 @@ convert flow itself (dry-run diff, confirmation, reload, landing on Streams) wai
 own change. A write that fails with 501 now shows the engine's `detail` as it is (the generic "not available in this engine" line
 only when the engine gave none); 409, 412, 422 and other messages were already shown as the engine wrote them.
 
+
+## D-223: deleting a device, channel or tag takes its map and override entries with it, in one atomic write
+
+**Decision.** `DELETE /api/v1/devices/{id}`, `/channels/{name}` and `/devices/{id}/tags/{tag}` no longer answer 409 "has entries in devices_map.yaml or overrides.yaml; removing them is not implemented in the Rust engine yet" (the owner hit it deleting `Plant/PLC1`). `ConfigWriter::run_all` edits `devices.json`, `devices_map.yaml` and `overrides.yaml` together: a device loses `devices_map.devices[id]` and `overrides.devices[id]` (its tag overrides go with it); a channel loses its devices' entries and `overrides.channels[name]`; a tag loses `overrides.devices[id].tags[tag]` (the device's own override stays; an empty `tags` is dropped).
+
+**How it stays safe.** One lock and the `If-Match` revision first (428, 412); the three new documents are validated as models (`DevicesFile`, `DeviceMap`, `Overrides`) and then by loading a probe directory with the new texts as the engine would at start-up (the load's warnings are returned); only the files that changed are written, together (`write_files` puts the earlier ones back if a later one fails), each keeping `<name>.bak`; a file that does not exist is never made up; an audit line that cannot be written puts every changed file back from its old text, so an unaudited delete is not made. The answer's `changes` lists the device (`path ""`) and each removed entry (`{path: "devices_map.yaml: devices.<id>", old, new: null}`), and the audit line carries the same list and every file. YAML files are written with `serde_yaml_ng`, so comments are not kept: the answer has `comments_lost` and a warning, the audit `detail.comments_lost` names the file, the old text is in the file's `.bak` (the behaviour of the map and override routes already).
+
+**Not done.** Renaming a device, a channel or a tag (it must rename the same entries; still a 409 "not implemented"), and a tag *rename* that keeps its override.

@@ -170,6 +170,10 @@ A stream with `"shape": {"kind": "template", ...}` writes its message from text 
 - **Escaping:** `json` content escapes string contents, `csv` quotes a field with a comma, quote or line break, `text` writes as is. 64-bit integers stay exact unless a numeric filter rounds them (then the message gets a `precision_loss` warning).
 - The sink's `topic` is a template of its own (text); a result with `+`, `#`, an empty level or a leading `$` drops the frame and counts it.
 
+### Deleting through the API
+
+`DELETE` of a device, a channel or a tag also removes the entries that name it in `devices_map.yaml` and `overrides.yaml` (a tag's override, a device's map entry and override with its tag overrides, a channel's devices and its own override), in the same atomic write: each file that changes keeps its `<name>.bak`, the answer's `changes` lists every removed entry (`{path, old, new}`) and the audit line names every file. A YAML file that had comments is rewritten without them (the answer says `comments_lost`; the old text is in its `.bak`). A change the loader would refuse, or one whose audit line cannot be written, leaves all files as they were. Renaming a device, a channel or a tag (which must rename those entries too) is still not offered.
+
 ## `devices_map.yaml`: SubDeviceId, topic and env per device
 
 Names each device on the wire: the `SubDeviceId` in the payload, an optional topic and environment.
