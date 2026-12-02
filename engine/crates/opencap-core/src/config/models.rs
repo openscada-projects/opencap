@@ -895,12 +895,26 @@ pub struct ApiCfg {
     /// engine sends no CORS headers yet.
     #[serde(default)]
     pub cors_origins: Vec<String>,
+    /// Largest request body the project import routes accept, in bytes (every other route keeps 1 MiB).
+    /// A KEPServerEX export of a plant is several MiB.
+    #[serde(default = "d_import_max")]
+    pub max_import_bytes: i64,
+}
+
+fn d_import_max() -> i64 {
+    64 * 1024 * 1024
 }
 
 impl ApiCfg {
     /// pydantic's `min_length=1` on `ApiToken` fields and the `_unique_token_names` validator,
     /// same messages.
     pub fn validate(&self) -> Result<(), String> {
+        if !(1024 * 1024..=1024 * 1024 * 1024).contains(&self.max_import_bytes) {
+            return Err(format!(
+                "max_import_bytes: must be between 1048576 (1 MiB) and 1073741824 (1 GiB) (got {})",
+                self.max_import_bytes
+            ));
+        }
         for (i, t) in self.tokens.iter().enumerate() {
             for (field, value) in [("name", &t.name), ("token_env", &t.token_env)] {
                 if value.is_empty() {

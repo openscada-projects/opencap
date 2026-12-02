@@ -1,0 +1,10 @@
+{
+  "document": "node",
+  "expected_error": "max_import_bytes",
+  "semantic": true,
+  "data": {
+    "api": {
+      "max_import_bytes": 1000
+    }
+  }
+}
