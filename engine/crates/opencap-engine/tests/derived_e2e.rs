@@ -170,3 +170,58 @@ fn outbox(n: &Node) -> Vec<(String, String)> {
         .map(|m| m.into_iter().map(|m| (m.topic, String::from_utf8_lossy(&m.payload).to_string())).collect())
         .unwrap_or_default()
 }
+
+/// CPU seconds (user + system) and resident KiB of a process, from /proc (Linux).
+fn proc_figures(pid: u32) -> (f64, u64) {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let f: Vec<&str> = stat[stat.rfind(')').unwrap() + 2..].split_whitespace().collect();
+    let ticks: f64 = f[11].parse::<f64>().unwrap() + f[12].parse::<f64>().unwrap();
+    let rss = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:").map(|v| v.split_whitespace().next().unwrap().parse().unwrap()))
+        .unwrap_or(0);
+    (ticks / 100.0, rss)
+}
+
+/// The 50-device simulator load run: 50 simulator devices of 20 tags polled every 200 ms, with `LOAD_DERIVED` derived tags
+/// (default 0) on top; prints the engine's CPU seconds over 20 s and its RSS. Run by hand, in release, with and without
+/// derived tags: `LOAD_DERIVED=0 cargo test --release -p opencap-engine --test derived_e2e -- --ignored --nocapture load_50`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn load_50_simulator_devices() {
+    let extra: usize = std::env::var("LOAD_DERIVED").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let devices: Vec<Value> = (0..50)
+        .map(|d| {
+            let tags: Vec<Value> = (0..20)
+                .map(|t| json!({"name": format!("T{t}"), "address": if t % 2 == 0 { "SINE(60000, 20, 95)" } else { "RAMP(30000, 0, 100)" }, "dtype": "float32"}))
+                .collect();
+            sim_device(&format!("D{d:02}"), json!(tags))
+        })
+        .collect();
+    let derived: Vec<Value> = (0..extra)
+        .map(|i| {
+            let d = i % 50;
+            json!({"id": format!("d{i}"), "path": format!("Derived/G{}/X{i}", i % 10), "dtype": "float64",
+                   "inputs": {"a": format!("Sim/D{d:02}/T0"), "b": format!("Sim/D{d:02}/T1")}, "expression": "a * 2 + b"})
+        })
+        .collect();
+    let mut p = json!({"version": 2, "revision": 1, "name": "load", "title": "Load", "channels": [{"name": "Sim", "devices": devices}]});
+    if !derived.is_empty() {
+        p["derived"] = json!(derived);
+    }
+    let n = Node::with_project("load", p, false);
+    let pid = n.child.as_ref().unwrap().id();
+    std::thread::sleep(Duration::from_secs(5));
+    let (c0, _) = proc_figures(pid);
+    std::thread::sleep(Duration::from_secs(20));
+    let (c1, rss) = proc_figures(pid);
+    println!(
+        "LOAD derived={extra}: engine CPU {:.2} s over 20 s ({:.1} % of one core), RSS {} MiB",
+        c1 - c0,
+        (c1 - c0) / 20.0 * 100.0,
+        rss / 1024
+    );
+    let mut n = n;
+    n.stop();
+}
