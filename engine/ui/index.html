@@ -6,6 +6,7 @@
 <title>opencap</title>
 <link rel="stylesheet" href="app.css">
 <!-- app.js registers the components on alpine:init, so it loads first; both are deferred. -->
+<script src="browse.js" defer></script>
 <script src="app.js" defer></script>
 <script src="vendor/alpine-csp-3.17.5.min.js" defer></script>
 </head>
@@ -156,6 +157,11 @@
         <h2 class="ws-pane-title"><span class="muted small" x-text="kindText()"></span> <span x-text="paneTitle()"></span></h2>
         <span class="muted small" x-text="paneCountText()"></span>
         <span class="small picked" x-show="markedCount() > 0" x-text="t('ws.selected_n', {n: markedCount()})"></span>
+        <span class="ws-pane-actions" x-show="isPane('tags') && brDevice()">
+          <button type="button" class="small" name="browse-tags" :disabled="!canEdit() || !brCanBrowse()" :title="brBlocked() || brGenBlocked()" @click="openBrowse(false)" x-text="t('browse.menu_browse')"></button>
+          <button type="button" class="small" name="auto-generate" :disabled="!canEdit() || !brCanBrowse()" :title="brBlocked() || brGenBlocked()" @click="openBrowse(true)" x-text="t('browse.menu_auto')"></button>
+          <button type="button" class="small" name="generate-many" :disabled="!canEdit()" :title="brGenBlocked()" @click="openGenerate()" x-text="t('gen.menu')"></button>
+        </span>
         <input type="search" class="ws-pane-filter" x-show="isPane('tags') || isPane('channels') || isPane('devices') || isPane('sys')" :placeholder="t('ws.filter_items')" :aria-label="t('ws.filter_items')" x-model="paneFilter">
       </div>
       <p class="error ws-note" x-show="deviceError()" x-text="deviceError()"></p>
@@ -363,7 +369,7 @@
           <div class="stack">
             <fieldset>
               <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="tag-name" autocomplete="off" x-model="tagDlg.f.name" :disabled="tgIsEdit()"><span class="error small" x-show="tgErr('name')" x-text="tgErr('name')"></span></label>
-              <label class="field"><span x-text="t('common.address')"></span> <input type="text" name="tag-address" autocomplete="off" spellcheck="false" x-model="tagDlg.f.address"><span class="error small" x-show="tgErr('address')" x-text="tgErr('address')"></span></label>
+              <label class="field"><span><span x-text="t('common.address')"></span> <button type="button" class="link small" name="tag-address-help" @click.prevent="openAddressHelp('tag')" x-text="t('help.menu')"></button></span> <input type="text" name="tag-address" autocomplete="off" spellcheck="false" x-model="tagDlg.f.address"><span class="error small" x-show="tgErr('address')" x-text="tgErr('address')"></span></label>
               <label class="field"><span x-text="t('tree.dtype')"></span> <select name="tag-dtype" x-model="tagDlg.f.dtype"><template x-for="n in tgDtypes()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="tgErr('dtype')" x-text="tgErr('dtype')"></span></label>
               <label class="field"><span x-text="t('tree.scan')"></span> <input type="text" inputmode="numeric" name="tag-scan" x-model="tagDlg.f.scan_ms"><span class="error small" x-show="tgErr('scan_ms')" x-text="tgErr('scan_ms')"></span></label>
               <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="tag-enabled" x-model="tagDlg.f.enabled"></label>
@@ -392,6 +398,178 @@
         <button type="button" @click="closeTg()" x-text="t('ws.cancel')"></button>
         <button type="button" class="primary" :disabled="!tgCanSubmit()" @click="submitTg()" x-text="tgOk()"></button>
       </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="br.open" x-cloak @keydown.escape.window="br.open && closeBrowse()">
+    <div id="ws-brdlg" class="ws-dlg ws-bdlg" role="dialog" aria-modal="true" :aria-label="brTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="brTitle()"></h2><button type="button" class="link close" @click="closeBrowse()" :aria-label="t('shell.close')">×</button></div>
+      <div class="ws-dlg-body">
+        <p class="muted small" x-text="brIntro()"></p>
+        <p class="error" role="alert" x-show="br.error" x-text="br.error"></p>
+        <div x-show="brPicking()">
+          <div class="br-bar">
+            <input type="search" name="browse-filter" x-show="brFilterShown()" :placeholder="t('browse.filter')" :aria-label="t('browse.filter')" x-model="br.q">
+            <button type="button" class="small" name="browse-all" @click="brAll()" x-text="t('browse.select_all')"></button>
+            <button type="button" class="small" name="browse-none" @click="brNone()" x-text="t('browse.select_none')"></button>
+            <span class="muted small" x-text="brCountText()"></span>
+          </div>
+          <p class="muted" x-show="br.loading" x-text="t('browse.loading')"></p>
+          <p class="muted" x-show="brEmpty()" x-text="t('browse.empty')"></p>
+          <div class="br-tree" role="tree" :aria-label="t('browse.tree')">
+            <template x-for="r in brRows()" :key="r.id">
+              <div :class="brRowClass(r)" role="treeitem" :aria-expanded="brExpanded(r)" :data-id="r.id">
+                <span :class="brIndent(r)"></span>
+                <button type="button" class="br-chev" tabindex="-1" :aria-label="r.node.name" @click="brToggleOpen(r.id)" x-text="brChevron(r)"></button>
+                <button type="button" class="br-chk" role="checkbox" :aria-checked="brAria(r)" :disabled="!brCanCheck(r)" :aria-label="r.node.name" @click="brCheck(r.id)" x-text="brGlyph(r)"></button>
+                <span class="br-name" x-text="r.node.name" @click="brToggleOpen(r.id)"></span>
+                <span class="badge small" x-show="r.node.dtype" x-text="r.node.dtype"></span>
+                <code class="br-addr" x-show="r.node.address" x-text="r.node.address"></code>
+                <span class="badge small st-duplicate" x-show="r.node.present" x-text="t('browse.present')"></span>
+                <span class="muted small" x-show="r.node.note" x-text="r.node.note"></span>
+                <span class="muted small" x-show="brBusy(r)" x-text="t('browse.loading')"></span>
+              </div>
+            </template>
+          </div>
+          <ul class="muted small br-notes"><template x-for="n in brNotes()" :key="n"><li x-text="n"></li></template></ul>
+        </div>
+        <div x-show="brReviewing()">
+          <div class="br-bar">
+            <label class="field inline"><span x-text="t('browse.on_duplicate')"></span>
+              <select name="browse-on-duplicate" x-model="br.onDup" @change="brPreview()">
+                <option value="skip" x-text="t('browse.dup_skip')"></option>
+                <option value="replace" x-text="t('browse.dup_replace')"></option>
+                <option value="fail" x-text="t('browse.dup_fail')"></option>
+              </select>
+            </label>
+            <label class="field inline"><span x-text="t('browse.group')"></span> <input type="text" name="browse-group" autocomplete="off" x-model="br.group" @change="brPreview()"></label>
+          </div>
+          <p class="small" x-text="brSummaryText()"></p>
+          <div class="table-wrap br-review">
+            <table class="grid" id="browse-review">
+              <thead><tr><th x-text="t('common.name')"></th><th x-text="t('common.address')"></th><th x-text="t('tree.dtype')"></th><th x-text="t('browse.status')"></th></tr></thead>
+              <tbody>
+                <template x-for="x in brReviewRows()" :key="x.s.id">
+                  <tr>
+                    <td><input type="text" autocomplete="off" :name="'browse-name-' + x.s.id" x-model="x.s.name" @change="brRenamed(x.s); brPreview()"></td>
+                    <td><code x-text="x.s.address"></code></td>
+                    <td x-text="x.s.dtype"></td>
+                    <td><span :class="brRowClass2(x)" x-text="brRowStatus(x)"></span> <span class="muted small" x-text="brRowReason(x)"></span></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted small" x-text="brMoreRows()"></p>
+          <ul class="muted small br-notes"><template x-for="n in brNotes()" :key="n"><li x-text="n"></li></template></ul>
+        </div>
+      </div>
+      <div class="ws-dlg-foot">
+        <button type="button" class="left" x-show="brReviewing() && br.mode === 'browse'" @click="brBack()" x-text="t('browse.back')"></button>
+        <button type="button" @click="closeBrowse()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" name="browse-add" x-show="brPicking() && br.mode === 'browse'" :disabled="brCount() === 0" @click="brReview()" x-text="t('browse.add_selected')"></button>
+        <button type="button" class="primary" name="browse-apply" x-show="brReviewing()" :disabled="!brCanApply()" @click="brApply()" x-text="brApplyText()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="gn.open" x-cloak @keydown.escape.window="gn.open && closeGenerate()">
+    <div id="ws-gndlg" class="ws-dlg ws-bdlg" role="dialog" aria-modal="true" :aria-label="t('gen.title', {device: gn.device})" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="t('gen.title', {device: gn.device})"></h2><button type="button" class="link close" @click="closeGenerate()" :aria-label="t('shell.close')">×</button></div>
+      <div class="ws-dlg-body">
+        <p class="muted small" x-text="t('gen.intro')"></p>
+        <div class="grid-form gn-form">
+          <label class="field"><span x-text="t('gen.name')"></span> <input type="text" name="gen-name" autocomplete="off" spellcheck="false" x-model="gn.f.name" @input="gnChanged()"><span class="error small" x-show="gnErr('name')" x-text="gnErr('name')"></span></label>
+          <label class="field"><span x-text="t('gen.group')"></span> <input type="text" name="gen-group" autocomplete="off" x-model="gn.f.group" @input="gnChanged()"></label>
+          <label class="field"><span x-text="t('gen.start')"></span> <input type="text" inputmode="numeric" name="gen-start" x-model="gn.f.start" @input="gnChanged()"><span class="error small" x-show="gnErr('start')" x-text="gnErr('start')"></span></label>
+          <label class="field"><span x-text="t('gen.increment')"></span> <input type="text" inputmode="numeric" name="gen-increment" x-model="gn.f.increment" @input="gnChanged()"><span class="error small" x-show="gnErr('increment')" x-text="gnErr('increment')"></span></label>
+          <label class="field"><span x-text="t('tree.dtype')"></span> <select name="gen-dtype" x-model="gn.f.dtype" @change="gnChanged()"><template x-for="n in gnDtypes()" :key="n"><option :value="n" :selected="n === gn.f.dtype" x-text="n"></option></template></select></label>
+          <label class="field"><span x-text="t('tree.scan')"></span> <input type="text" inputmode="numeric" name="gen-scan" x-model="gn.f.scan_ms" @input="gnChanged()"><span class="error small" x-show="gnErr('scan_ms')" x-text="gnErr('scan_ms')"></span></label>
+          <label class="field"><span x-text="t('gen.count')"></span> <input type="text" inputmode="numeric" name="gen-count" x-model="gn.f.count" @input="gnChanged()"><span class="error small" x-show="gnErr('count')" x-text="gnErr('count')"></span></label>
+          <label class="field"><span x-text="t('gen.unit_bits')"></span> <input type="text" inputmode="numeric" name="gen-unit-bits" x-model="gn.f.unit_bits" @input="gnChanged()"><span class="error small" x-show="gnErr('unit_bits')" x-text="gnErr('unit_bits')"></span></label>
+        </div>
+        <h3 class="gn-h" x-text="t('gen.address_parts')"></h3>
+        <p class="error small" x-show="gnErr('address')" x-text="gnErr('address')"></p>
+        <template x-for="(p, i) in gn.parts" :key="i">
+          <div class="gn-part">
+            <select :name="'gen-kind-' + i" x-model="p.kind" @change="gnChanged()">
+              <option value="text" x-text="t('gen.part_text')"></option>
+              <option value="range" x-text="t('gen.part_range')"></option>
+              <option value="sequence" x-text="t('gen.part_sequence')"></option>
+            </select>
+            <input type="text" x-show="gnIs(p, 'text')" :name="'gen-text-' + i" autocomplete="off" spellcheck="false" :placeholder="t('gen.text_ph')" x-model="p.text" @input="gnChanged()">
+            <span class="gn-range" x-show="gnIs(p, 'range')">
+              <label class="field inline"><span x-text="t('gen.from')"></span> <input type="text" inputmode="numeric" :name="'gen-from-' + i" x-model="p.from" @input="gnChanged()"></label>
+              <label class="field inline"><span x-text="t('gen.to')"></span> <input type="text" inputmode="numeric" :name="'gen-to-' + i" x-model="p.to" @input="gnChanged()"></label>
+              <label class="field inline"><span x-text="t('gen.step')"></span> <input type="text" :name="'gen-step-' + i" :placeholder="t('gen.step_ph')" x-model="p.step" @input="gnChanged()"></label>
+              <label class="field inline"><span x-text="t('gen.base')"></span> <select :name="'gen-base-' + i" x-model="p.base" @change="gnChanged()"><option value="10">10</option><option value="16">16</option><option value="8">8</option></select></label>
+              <label class="field inline"><span x-text="t('gen.width')"></span> <input type="text" inputmode="numeric" :name="'gen-width-' + i" x-model="p.width" @input="gnChanged()"></label>
+            </span>
+            <textarea x-show="gnIs(p, 'sequence')" rows="2" :name="'gen-seq-' + i" spellcheck="false" :placeholder="t('gen.seq_ph')" x-model="p.seq" @input="gnChanged()"></textarea>
+            <button type="button" class="small" :aria-label="t('gen.remove_part')" @click="gnDelPart(i)" x-text="t('gen.remove_part')"></button>
+            <span class="error small" x-show="gnPartErr(i)" x-text="gnPartErr(i)"></span>
+          </div>
+        </template>
+        <p>
+          <button type="button" class="small" name="gen-add-text" @click="gnAddPart('text')" x-text="t('gen.add_text')"></button>
+          <button type="button" class="small" name="gen-add-range" @click="gnAddPart('range')" x-text="t('gen.add_range')"></button>
+          <button type="button" class="small" name="gen-add-sequence" @click="gnAddPart('sequence')" x-text="t('gen.add_sequence')"></button>
+          <button type="button" class="small" name="gen-help" @click="openAddressHelp('')" x-text="t('help.menu')"></button>
+        </p>
+        <p class="muted small" x-text="gnHelpText()"></p>
+        <p class="error" role="alert" x-show="gn.error" x-text="gn.error"></p>
+        <div x-show="gn.previewed">
+          <div class="br-bar">
+            <label class="field inline"><span x-text="t('browse.on_duplicate')"></span>
+              <select name="gen-on-duplicate" x-model="gn.onDup" @change="gnPreview()">
+                <option value="skip" x-text="t('browse.dup_skip')"></option>
+                <option value="replace" x-text="t('browse.dup_replace')"></option>
+                <option value="fail" x-text="t('browse.dup_fail')"></option>
+              </select>
+            </label>
+            <span class="small" x-text="gnSummaryText()"></span>
+          </div>
+          <div class="table-wrap br-review">
+            <table class="grid" id="gen-preview">
+              <thead><tr><th x-text="t('common.name')"></th><th x-text="t('common.address')"></th><th x-text="t('tree.dtype')"></th><th x-text="t('browse.status')"></th></tr></thead>
+              <tbody>
+                <template x-for="r in gnRows()" :key="r.name">
+                  <tr><td x-text="r.name"></td><td><code x-text="r.address"></code></td><td x-text="r.dtype"></td><td><span :class="gnRowClass(r)" x-text="gnStatus(r)"></span> <span class="muted small" x-text="r.reason"></span></td></tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted small" x-text="gnMore()"></p>
+        </div>
+      </div>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="closeGenerate()" x-text="t('ws.cancel')"></button>
+        <button type="button" name="gen-preview" :disabled="gn.working" @click="gnPreview()" x-text="t('gen.preview')"></button>
+        <button type="button" class="primary" name="gen-apply" :disabled="!gnCanApply()" @click="gnApply()" x-text="gnApplyText()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="ah.open" x-cloak @keydown.escape.window="ah.open && closeAddressHelp()">
+    <div id="ws-ahdlg" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="ahTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="ahTitle()"></h2><button type="button" class="link close" @click="closeAddressHelp()" :aria-label="t('shell.close')">×</button></div>
+      <div class="ws-dlg-body">
+        <p x-text="ahSyntax(ah.driver)"></p>
+        <h3 class="gn-h" x-text="t('help.examples')"></h3>
+        <ul class="ah-examples">
+          <template x-for="a in ahExamples()" :key="a"><li><button type="button" class="link" @click="ahPick(a)"><code x-text="a"></code></button></li></template>
+        </ul>
+        <p class="small"><span x-text="t('help.dtypes')"></span> <span x-text="ahDtypes().join(', ')"></span></p>
+        <h3 class="gn-h" x-text="t('help.check')"></h3>
+        <div class="gn-part">
+          <input type="text" name="help-address" autocomplete="off" spellcheck="false" :placeholder="t('help.address_ph')" x-model="ah.address" @keydown.enter.prevent="ahCheck()">
+          <select name="help-dtype" x-model="ah.dtype"><template x-for="n in ahDtypes()" :key="n"><option :value="n" :selected="n === ah.dtype" x-text="n"></option></template></select>
+          <button type="button" name="help-check" :disabled="!ahCanCheck()" @click="ahCheck()" x-text="t('help.check_btn')"></button>
+        </div>
+        <p :class="ah.resultClass" x-show="ah.result" x-text="ah.result"></p>
+        <p class="muted small" x-show="!isAdmin()" x-text="t('help.check_admin')"></p>
+      </div>
+      <div class="ws-dlg-foot"><button type="button" class="primary" @click="closeAddressHelp()" x-text="t('help.close')"></button></div>
     </div>
   </div>
 

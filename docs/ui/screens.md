@@ -332,8 +332,8 @@ UI-07, UI-10, UI-12).
 
 **Plan.** TAG-01/02/03/07/08/10/12 (done), TAG-04 and TAG-11 (8-bit, BCD, date, scaled data type,
 #115), TAG-05 (access is always "Read only"; no access column to edit), TAG-09 (multiple tag
-generation, #117), SYS-01/02 (CSV export and import, #10), API-17/18 (filter, sort, page, #129),
-API-21 (a POSTed list is all-or-nothing), UI-07 (address help, #139). TAG-06 (read/write) is out of
+generation, done), SYS-01/02 (CSV export and import, #10), API-17/18 (filter, sort, page, #129),
+API-21 (a POSTed list is all-or-nothing), UI-07 (address help, done). TAG-06 (read/write) is out of
 scope.
 
 **Data shown.** Name, group, address, dtype, scan rate (and the effective rate), enabled, scaling
@@ -352,18 +352,39 @@ are paged (100 rows) with a filter and sortable columns.
 - **CSV export** (SYS-01, #10): the KEPServerEX column layout, `,` or `;`, optionally one group.
 - **CSV import** (SYS-02, #10): upload → dry run listing added, changed and failed rows (row, column,
   value, reason) → apply (one change, `If-Match`).
-- **Generate tags** (TAG-09, #117): a dialog with name prefix and counter, address parts (static
-  text, numeric range with base and step, text list), dtype, scan rate and group; **Preview** lists
-  every tag with ok or the driver's reason; **Generate** adds only the valid ones.
+- **Generate many tags** (TAG-09, UI-10; done, D-241): a dialog with a name pattern and counter, address parts
+  (static text, numeric range with base, step or `auto`, text list), dtype, scan rate and group; **Preview** lists
+  every tag as new, replacing, already there or invalid with the driver's reason; **Add n tags** adds only the valid
+  ones in one audited change. The pane header has the button; so have the Edit menu and the right-click menu.
+- **Browse tags** (UI-09, DEV-12; done, D-241): a modal with the device's own address space as a tree (an
+  Allen-Bradley controller's programs, tags, structure members and array elements; an OPC UA server's folders and
+  variables), opened one folder at a time, with check boxes (ticking a folder takes everything below it), a filter,
+  and a mark on tags the project already has. **Add selected tags** shows the names (editable) and the dry-run result,
+  then adds them. **Auto-generate tags** does the same for the whole device in one step: it reads everything, proposes
+  the tags the project lacks and waits for **Add**. Both only read the device (ADR-0008).
+- **Address help** (UI-07; done, D-241): per driver, the address syntax in words, examples that fill the tag
+  dialog's address when clicked, the data types the driver offers, and **Check address**, which asks the driver's
+  own planner (the dry run of `tags:generate`) without saving anything.
 
 **API.**
 - ✓ `GET/POST /api/v1/devices/{id}/tags` (POST takes a list), `GET/PUT/PATCH/DELETE …/tags/{tag}`.
 - ✗ Bulk edit and delete: `PATCH /api/v1/devices/{id}/tags` with `{names: [...], patch: {...}}`
   and `DELETE /api/v1/devices/{id}/tags?names=…`, each one audited change: unfiled.
 - ✓ `q`, `sort`, `order`, `limit`, `offset` on the tag list (API-17/18, #129).
-- ✗ `GET /api/v1/drivers/{driver}/address-help`, `POST /api/v1/devices/{id}/tags/validate` (#139).
+- ✓ `GET|POST /api/v1/devices/{id}/browse`, `POST /api/v1/devices/browse` (an unsaved device), `POST …/tags:generate`
+  (dry run by default; D-240). The address help uses the drivers catalogue (`address_examples`, `dtypes`) and the
+  dry run of `tags:generate` as its check.
+- ✗ `GET /api/v1/drivers/{driver}/address-help`, `POST /api/v1/devices/{id}/tags/validate`: not built; the two calls
+  above cover the dialog.
 - ✗ `GET …/tags?format=csv`, `POST …/tags:import?dry_run=` (#10).
-- ✗ `POST …/tags:generate?dry_run=` (#117).
+
+![Browse tags: a controller's tree with a program and two array elements ticked](screenshots/browse/03-browse-tree-selected.png)
+![Browse tags: the review step with the names and the dry run](screenshots/browse/04-browse-review.png)
+![Auto-generate tags: every tag the project lacks](screenshots/browse/05-auto-generate-review.png)
+![Browse tags of an OPC UA server](screenshots/browse/07-browse-opcua-tree.png)
+![Generate many tags: the preview](screenshots/browse/10-generate-preview.png)
+![Generate many tags: an address the driver cannot read is marked invalid](screenshots/browse/11-generate-invalid.png)
+![Address help with a valid address checked](screenshots/browse/12-address-help-ok.png)
 
 **Roles.** viewer (see, export); engineer (edit, import, generate).
 

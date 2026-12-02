@@ -56,6 +56,8 @@ pub enum LogixBehaviour {
 struct Tag {
     instance: u32,
     kind: Atomic,
+    /// Elements of a one-dimensional array; 0 = a scalar.
+    elements: u32,
     bytes: Vec<u8>,
 }
 
@@ -73,12 +75,31 @@ pub struct LogixSim {
 
 impl LogixSim {
     pub async fn start(tags: &[(&str, Atomic)]) -> std::io::Result<Self> {
+        Self::start_full(tags, &[]).await
+    }
+
+    /// `tags` are scalars; a name `Program:Main.Count` lives in the program scope `Program:Main`. `arrays` are
+    /// one-dimensional (`name`, type, elements); an element reads as `Name[i]`.
+    pub async fn start_full(tags: &[(&str, Atomic)], arrays: &[(&str, Atomic, u32)]) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
         let mut st = State::default();
         for (i, (name, kind)) in tags.iter().enumerate() {
-            st.tags
-                .insert((*name).to_string(), Tag { instance: i as u32 + 1, kind: *kind, bytes: vec![0; kind.size()] });
+            st.tags.insert(
+                (*name).to_string(),
+                Tag { instance: i as u32 + 1, kind: *kind, elements: 0, bytes: vec![0; kind.size()] },
+            );
+        }
+        for (i, (name, kind, n)) in arrays.iter().enumerate() {
+            st.tags.insert(
+                (*name).to_string(),
+                Tag {
+                    instance: (tags.len() + i) as u32 + 1,
+                    kind: *kind,
+                    elements: *n,
+                    bytes: vec![0; kind.size() * *n as usize],
+                },
+            );
         }
         let state = Arc::new(Mutex::new(st));
         let shared = state.clone();
@@ -276,17 +297,23 @@ fn connection_manager(req: &[u8], ot_id: &mut u32) -> Vec<u8> {
     }
 }
 
-/// The symbolic name of a request path (`0x91 len name [pad]`), and the bytes after the path.
-fn symbolic(req: &[u8]) -> Option<(String, &[u8])> {
+/// The symbolic name of a request path (`0x91 len name [pad]` segments joined by dots, `Program:Main.Count`), the
+/// index of the array element it names (a `0x28 index` member segment after the names) and the bytes after the path.
+fn symbolic(req: &[u8]) -> Option<(String, Option<usize>, &[u8])> {
     let path_len = usize::from(*req.get(1)?) * 2;
     let path = req.get(2..2 + path_len)?;
     let rest = req.get(2 + path_len..)?;
-    if *path.first()? != 0x91 {
+    let (mut names, mut at) = (Vec::new(), 0);
+    while path.get(at) == Some(&0x91) {
+        let n = usize::from(*path.get(at + 1)?);
+        names.push(String::from_utf8_lossy(path.get(at + 2..at + 2 + n)?).to_string());
+        at += 2 + n + n % 2;
+    }
+    if names.is_empty() {
         return None;
     }
-    let n = usize::from(*path.get(1)?);
-    let name = String::from_utf8_lossy(path.get(2..2 + n)?).to_string();
-    Some((name, rest))
+    let element = (path.get(at) == Some(&0x28)).then(|| path.get(at + 1).map(|i| usize::from(*i))).flatten();
+    Some((names.join("."), element, rest))
 }
 
 /// One connected CIP request; `None` means "send nothing" (or close, for the drop fault).
@@ -295,23 +322,56 @@ fn cip_request(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
     match service {
         // Get Attributes All on the Program Name object: not there
         0x01 => Some(status_reply(service, 0x05)),
-        // Get Instance Attribute List on the Symbol class: every symbol from the instance asked for
+        // Get Instance Attribute List on the Symbol class: every symbol of the scope (the path starts with the program's
+        // symbol segment, or not) from the instance asked for
         0x55 => {
             let path_len = usize::from(*req.get(1)?) * 2;
             let path = req.get(2..2 + path_len)?;
-            let from = if path.len() >= 4 { u32::from(path[3]) } else { 0 };
+            let (mut scope, mut at) = (None, 0);
+            if path.first() == Some(&0x91) {
+                let n = usize::from(*path.get(1)?);
+                scope = Some(String::from_utf8_lossy(path.get(2..2 + n)?).to_string());
+                at = 2 + n + n % 2;
+            }
+            let from = match path.get(at + 2..)? {
+                [0x24, i, ..] => u32::from(*i),
+                [0x25, _, lo, hi, ..] => u32::from(u16::from_le_bytes([*lo, *hi])),
+                _ => 0,
+            };
             let mut out = status_reply(service, 0);
-            for (name, t) in &s.tags {
-                if t.instance < from {
-                    continue;
-                }
-                out.extend(t.instance.to_le_bytes());
+            let mut entry = |instance: u32, name: &str, type_word: u16, dim: u32| {
+                out.extend(instance.to_le_bytes());
                 out.extend((name.len() as u16).to_le_bytes());
                 out.extend(name.as_bytes());
-                out.extend(u16::from(t.kind.code()).to_le_bytes());
+                out.extend(type_word.to_le_bytes());
                 out.extend([0; 12]); // symbol address, object address, software control
-                out.extend([0; 12]); // dimensions: a scalar
+                out.extend(dim.to_le_bytes());
+                out.extend([0; 8]);
                 out.push(0); // External Access: read/write
+            };
+            match &scope {
+                None => {
+                    let mut programs: Vec<&str> =
+                        s.tags.keys().filter_map(|n| n.strip_prefix("Program:")?.split('.').next()).collect();
+                    programs.dedup();
+                    for (i, p) in programs.iter().enumerate() {
+                        let instance = 1000 + i as u32;
+                        if instance >= from {
+                            entry(instance, &format!("Program:{p}"), 0x0068, 0);
+                        }
+                    }
+                    for (name, t) in s.tags.iter().filter(|(n, t)| !n.starts_with("Program:") && t.instance >= from) {
+                        let word = u16::from(t.kind.code()) | if t.elements > 0 { 1 << 13 } else { 0 };
+                        entry(t.instance, name, word, t.elements);
+                    }
+                }
+                Some(scope) => {
+                    let prefix = format!("{scope}.");
+                    for (name, t) in s.tags.iter().filter(|(n, t)| n.starts_with(&prefix) && t.instance >= from) {
+                        let word = u16::from(t.kind.code()) | if t.elements > 0 { 1 << 13 } else { 0 };
+                        entry(t.instance, &name[prefix.len()..], word, t.elements);
+                    }
+                }
             }
             Some(out)
         }
@@ -349,19 +409,22 @@ fn cip_request(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn read_tag(s: &State, req: &[u8]) -> Vec<u8> {
-    let Some((name, rest)) = symbolic(req) else { return status_reply(0x4C, 0x04) };
+    let Some((name, element, _)) = symbolic(req) else { return status_reply(0x4C, 0x04) };
     let Some(t) = s.tags.get(&name) else { return status_reply(0x4C, 0x05) };
-    let _ = rest;
     let mut r = status_reply(0x4C, 0);
     r.extend([t.kind.code(), 0]);
-    r.extend(&t.bytes);
+    match (t.elements, element) {
+        (0, _) => r.extend(&t.bytes),
+        (n, Some(i)) if (i as u32) < n => r.extend(&t.bytes[i * t.kind.size()..(i + 1) * t.kind.size()]),
+        (_, _) => return status_reply(0x4C, 0x05),
+    }
     r
 }
 
 fn write_tag(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
-    let (name, rest) = symbolic(req)?;
+    let (name, _element, rest) = symbolic(req)?;
     let reject = |status: u8| Some(status_reply(0x4D, status));
-    let Some(t) = s.tags.get(&name) else { return reject(0x05) };
+    let Some(t) = s.tags.get(&name).filter(|t| t.elements == 0) else { return reject(0x05) };
     if rest.len() < 4 || rest[0] != t.kind.code() {
         return reject(0xFF); // a type mismatch: general status 0xFF, extended 0x2107 in a real controller
     }
