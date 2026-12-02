@@ -13,18 +13,18 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [02 Client interfaces](features/02-client-interfaces.md) | 20 | 3 | 0 | 8 | 3 | 6 |
 | [03 Projects and configuration files](features/03-projects-and-configuration-files.md) | 20 | 10 | 0 | 7 | 1 | 2 |
 | [04 Channels](features/04-channels.md) | 16 | 5 | 0 | 9 | 0 | 2 |
-| [05 Devices](features/05-devices.md) | 18 | 8 | 0 | 9 | 0 | 1 |
-| [06 Tags, tag groups and the alias map](features/06-tags-groups-aliases.md) | 16 | 9 | 0 | 6 | 0 | 1 |
+| [05 Devices](features/05-devices.md) | 18 | 9 | 0 | 8 | 0 | 1 |
+| [06 Tags, tag groups and the alias map](features/06-tags-groups-aliases.md) | 16 | 10 | 0 | 5 | 0 | 1 |
 | [07 Tag management and system tags](features/07-tag-management-and-system-tags.md) | 13 | 0 | 0 | 11 | 0 | 2 |
 | [08 Communications management: modems, phonebook, auto-dial](features/08-communications-management.md) | 4 | 0 | 0 | 3 | 0 | 1 |
 | [09 Administration and security](features/09-administration-and-security.md) | 23 | 8 | 0 | 10 | 3 | 2 |
-| [10 Configuration API](features/10-configuration-api.md) | 35 | 18 | 0 | 15 | 0 | 2 |
+| [10 Configuration API](features/10-configuration-api.md) | 35 | 19 | 0 | 14 | 0 | 2 |
 | [11 Store and forward](features/11-store-and-forward.md) | 20 | 10 | 0 | 9 | 0 | 1 |
 | [12 Diagnostics](features/12-diagnostics.md) | 13 | 3 | 0 | 6 | 3 | 1 |
 | [13 iFIX](features/13-ifix.md) | 12 | 2 | 0 | 5 | 3 | 2 |
 | [14 UI and tools](features/14-ui-and-tools.md) | 20 | 7 | 0 | 9 | 2 | 2 |
 | [15 Event log messages](features/15-event-log-messages.md) | 54 | 15 | 0 | 26 | 4 | 9 |
-| **Total** | **297** | **107** | **0** | **137** | **19** | **34** |
+| **Total** | **297** | **110** | **0** | **134** | **19** | **34** |
 
 ## [01 Runtime and process modes](features/01-runtime-and-process-modes.md)
 
@@ -120,7 +120,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **DEV-09** Initial updates from cache (Adapt · Done · — (OPC UA server: #74, #50) · M1)
 - [x] **DEV-10** Auto-demotion (Adapt · Done · #64 · M2)
 - [x] **DEV-11** Communication parameters / Ethernet encapsulation per device (Adapt · Done · #62 · M1)
-- [ ] **DEV-12** Automatic tag database generation (Adapt · Planned (#11) · #11 · M1)
+- [x] **DEV-12** Automatic tag database generation (Adapt · Done · #11 · M1)
 - [ ] **DEV-13** Device time zone for device timestamps (Defer · Planned (#112) · #112 · M5)
 - ~~DEV-14 Device clock synchronisation~~ (Out of scope · Out of scope · #19)
 - [x] **DEV-15** Timing: request timeout and attempts (Adapt · Done · #64 · M2)
@@ -138,7 +138,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - ~~TAG-06 Client access: read/write~~ (Out of scope · Out of scope · #19)
 - [x] **TAG-07** Per-tag scan rate (Adapt · Done · #64 · M2)
 - [x] **TAG-08** Description (Adopt · Done · — (OPC UA: #74, #50) · M1)
-- [ ] **TAG-09** Multiple tag generation (Adapt · Planned (#117) · #117)
+- [x] **TAG-09** Multiple tag generation (Adapt · Done · #117)
 - [x] **TAG-10** Scaling (Adopt · Done · #64; vectors #3 · M2)
 - [ ] **TAG-11** Scaled data type (Adopt · Planned (#115) · #115)
 - [x] **TAG-12** Static (user-defined) tags (Adopt · Done · M1)
@@ -226,7 +226,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [ ] **API-26** Users and user groups (Defer · Planned (#21) · #21 · M5)
 - [ ] **API-27** Group permissions per object type (Defer · Planned (#21) · #21 · M5)
 - [ ] **API-28** Asynchronous services and jobs (Defer · Planned (#132) · #132 · M3)
-- [ ] **API-29** Automatic tag generation (browse) (Defer · Planned (#11) · #11 · M3)
+- [x] **API-29** Automatic tag generation (browse) (Defer · Done · #11 · M3)
 - [x] **API-30** Project load and save (import, export) (Adapt · Done · #63 · M1)
 - [x] **API-31** Reinitialise the runtime (reload) (Adapt · Done · #63 · M1)
 - [x] **API-32** Response codes (Adapt · Done · #63 · M1)

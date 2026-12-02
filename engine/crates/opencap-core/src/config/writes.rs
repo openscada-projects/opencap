@@ -72,6 +72,45 @@ impl Outcome {
     }
 }
 
+/// What `tags:generate` does with a tag the device already has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnDuplicate {
+    /// Refuse the whole change (409), nothing is written.
+    Fail,
+    /// Keep the existing tag, leave the new one out.
+    Skip,
+    /// Put the new tag in the old one's place.
+    Replace,
+}
+
+impl OnDuplicate {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "fail" => Some(Self::Fail),
+            "skip" => Some(Self::Skip),
+            "replace" => Some(Self::Replace),
+            _ => None,
+        }
+    }
+}
+
+/// One proposed tag and what generating it would do.
+#[derive(Debug, Clone)]
+pub struct GeneratedRow {
+    pub tag: Json,
+    /// `new`, `replace` (an existing tag of this name would be replaced), `duplicate` (the device has the name
+    /// and it is kept, or refused with `on_duplicate: fail`) or `invalid` (the driver cannot plan it).
+    pub status: &'static str,
+    pub reason: Option<String>,
+}
+
+/// The classification of a batch of proposed tags against a device (the dry run of `tags:generate`).
+#[derive(Debug)]
+pub struct GeneratePreview {
+    pub rows: Vec<GeneratedRow>,
+    pub revision: String,
+}
+
 pub struct ConfigWriter {
     pub(super) dir: PathBuf,
     pub(super) lock: Mutex<()>,
@@ -1127,6 +1166,150 @@ impl ConfigWriter {
         })
     }
 
+    /// Sort proposed `tags` against the device `dev` (an object of the devices document): which are new, which
+    /// the device has, and which its driver cannot plan or the tag model refuses. Pure; writes nothing.
+    fn classify_generated(
+        &self,
+        dev: &Json,
+        channel: &str,
+        tags: &[Json],
+        on_duplicate: OnDuplicate,
+    ) -> Vec<GeneratedRow> {
+        let existing: Vec<String> = dev["tags"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        let mut rows: Vec<GeneratedRow> = tags
+            .iter()
+            .map(|tag| {
+                let name = tag["name"].as_str().unwrap_or_default();
+                if let Err(e) = Self::tag_checked(tag, &[]) {
+                    return GeneratedRow { tag: tag.clone(), status: "invalid", reason: Some(e.message) };
+                }
+                if let Err(e) = from_json::<super::models::Tag>(tag.clone()) {
+                    return GeneratedRow { tag: tag.clone(), status: "invalid", reason: Some(e) };
+                }
+                let dup = existing.iter().any(|n| n == name);
+                let status = match (dup, on_duplicate) {
+                    (false, _) => "new",
+                    (true, OnDuplicate::Replace) => "replace",
+                    (true, _) => "duplicate",
+                };
+                GeneratedRow { tag: tag.clone(), status, reason: dup.then(|| format!("the device has a tag {name:?}")) }
+            })
+            .collect();
+        // the tags that would be written, planned together with what stays
+        let adding: Vec<&GeneratedRow> = rows.iter().filter(|r| r.status == "new" || r.status == "replace").collect();
+        if let (Some(_), false) = (&self.tag_check, adding.is_empty()) {
+            let replaced: Vec<&str> =
+                adding.iter().filter(|r| r.status == "replace").filter_map(|r| r.tag["name"].as_str()).collect();
+            let mut candidate = dev.clone();
+            let mut all: Vec<Json> = dev["tags"]
+                .as_array()
+                .map(|a| {
+                    a.iter().filter(|t| !replaced.contains(&t["name"].as_str().unwrap_or_default())).cloned().collect()
+                })
+                .unwrap_or_default();
+            all.extend(adding.iter().map(|r| r.tag.clone()));
+            let names: Vec<String> = adding.iter().filter_map(|r| r.tag["name"].as_str().map(str::to_string)).collect();
+            candidate["tags"] = Json::Array(all);
+            if let Some(o) = candidate.as_object_mut() {
+                o.entry("channel").or_insert_with(|| json!(channel));
+            }
+            let bad: std::collections::HashMap<String, String> = self
+                .tag_check
+                .as_ref()
+                .map(|check| check(&candidate).into_iter().filter(|(n, _)| names.contains(n)).collect())
+                .unwrap_or_default();
+            for row in rows.iter_mut().filter(|r| r.status == "new" || r.status == "replace") {
+                if let Some(reason) = row.tag["name"].as_str().and_then(|n| bad.get(n)) {
+                    row.status = "invalid";
+                    row.reason = Some(reason.clone());
+                }
+            }
+        }
+        rows
+    }
+
+    /// Tags proposed for a device (from a template or a browse), classified, with the revision a following
+    /// `generate_tags` must send in `If-Match`. Writes nothing.
+    pub fn preview_generated(
+        &self,
+        id: &str,
+        tags: &[Json],
+        on_duplicate: OnDuplicate,
+    ) -> Result<GeneratePreview, WriteFailure> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = config_revision(&self.dir);
+        let mut doc = self.read_devices()?;
+        let (ci, di) = Self::locate(&mut doc, id)?;
+        let dev = doc["channels"][ci]["devices"][di].clone();
+        let rows = self.classify_generated(&dev, &Self::channel_name(&doc, ci), tags, on_duplicate);
+        Ok(GeneratePreview { rows, revision })
+    }
+
+    /// `POST /devices/{id}/tags:generate` with `dry_run=false`: add the valid proposed tags in one audited change.
+    /// An invalid tag is left out and reported; a duplicate follows `on_duplicate` (`Fail` refuses everything).
+    pub fn generate_tags(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        id: &str,
+        tags: &[Json],
+        on_duplicate: OnDuplicate,
+        if_match: Option<&str>,
+    ) -> Result<Outcome, WriteFailure> {
+        if tags.is_empty() {
+            return Err(WriteFailure::invalid("no tags in the request", &[]));
+        }
+        let names: Vec<&str> = tags.iter().filter_map(|t| t["name"].as_str()).collect();
+        if let Some(d) = names.iter().find(|n| names.iter().filter(|m| m == n).count() > 1) {
+            return Err(WriteFailure::invalid(format!("duplicate tag names in the request: {d:?}"), &["name"]));
+        }
+        let target = format!("{id} ({} tags generated)", tags.len());
+        self.run(audit, actor, "tag.generate", &target, if_match, |doc| {
+            let (ci, di) = Self::locate(doc, id)?;
+            let channel = Self::channel_name(doc, ci);
+            let dev = doc["channels"][ci]["devices"][di].clone();
+            let rows = self.classify_generated(&dev, &channel, tags, on_duplicate);
+            let clash: Vec<&str> =
+                rows.iter().filter(|r| r.status == "duplicate").filter_map(|r| r.tag["name"].as_str()).collect();
+            if on_duplicate == OnDuplicate::Fail && !clash.is_empty() {
+                return Err(WriteFailure::new(
+                    409,
+                    format!("device {id:?} already has tag(s) {clash:?} (on_duplicate: skip or replace changes this)"),
+                ));
+            }
+            let target_tags = &mut Self::channels(doc)[ci]["devices"][di];
+            if !target_tags["tags"].is_array() {
+                target_tags["tags"] = json!([]);
+            }
+            let list = target_tags["tags"].as_array_mut().expect("tags is an array");
+            let (mut added, mut replaced, mut skipped, mut invalid) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for row in &rows {
+                let name = row.tag["name"].as_str().unwrap_or_default().to_string();
+                match row.status {
+                    "new" => {
+                        list.push(row.tag.clone());
+                        added.push(name);
+                    }
+                    "replace" => {
+                        if let Some(pos) = list.iter().position(|t| t["name"] == json!(name)) {
+                            list[pos] = row.tag.clone();
+                        }
+                        replaced.push(name);
+                    }
+                    "duplicate" => skipped.push(name),
+                    _ => invalid.push(json!({"name": name, "reason": row.reason})),
+                }
+            }
+            let done: Vec<Json> =
+                rows.iter().filter(|r| r.status == "new" || r.status == "replace").map(|r| r.tag.clone()).collect();
+            let data = json!({"added": added, "replaced": replaced, "skipped": skipped, "invalid": invalid});
+            Ok((Json::Null, Json::Array(done), data))
+        })
+    }
+
     pub fn delete_device(
         &self,
         audit: &AuditLog,
@@ -1980,5 +2163,102 @@ mod tests {
         assert_eq!(e.status, 503);
         assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), before);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn checked(name: &str) -> (PathBuf, ConfigWriter, AuditLog) {
+        let (d, _w, audit) = setup(name);
+        // a planner that refuses addresses starting with "bad"
+        let check: TagCheck = std::sync::Arc::new(|dev| {
+            dev["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| t["address"].as_str().is_some_and(|a| a.starts_with("bad")))
+                .map(|t| (t["name"].as_str().unwrap_or_default().to_string(), "the driver cannot read it".to_string()))
+                .collect()
+        });
+        (d.clone(), ConfigWriter::new(d).with_tag_check(check), audit)
+    }
+
+    fn proposed() -> Vec<Json> {
+        vec![
+            json!({"name": "T1", "address": "9", "dtype": "int16"}),
+            json!({"name": "T2", "address": "2", "dtype": "int16"}),
+            json!({"name": "T3", "address": "bad3", "dtype": "int16"}),
+            json!({"name": "T4", "address": "4", "dtype": "nope"}),
+        ]
+    }
+
+    #[test]
+    fn a_generate_preview_sorts_new_duplicate_and_invalid_tags_and_writes_nothing() {
+        let (d, w, _audit) = checked("genprev");
+        let before = fs::read_to_string(d.join("devices.json")).unwrap();
+        let p = w.preview_generated("Site 001/PUMP", &proposed(), OnDuplicate::Skip).unwrap();
+        let st: Vec<&str> = p.rows.iter().map(|r| r.status).collect();
+        assert_eq!(st, ["duplicate", "new", "invalid", "invalid"]);
+        assert!(p.rows[2].reason.as_deref().unwrap().contains("driver cannot read"));
+        assert!(p.rows[3].reason.is_some(), "an unknown dtype is the model's refusal");
+        let p = w.preview_generated("Site 001/PUMP", &proposed(), OnDuplicate::Replace).unwrap();
+        assert_eq!(p.rows[0].status, "replace");
+        assert_eq!(p.revision, config_revision(&d));
+        assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), before);
+        assert_eq!(w.preview_generated("Nope/X", &proposed(), OnDuplicate::Skip).unwrap_err().status, 404);
+    }
+
+    #[test]
+    fn generating_adds_only_the_valid_tags_in_one_audited_change() {
+        let (d, w, audit) = checked("genapply");
+        let rev = config_revision(&d);
+        let out =
+            w.generate_tags(&audit, &actor(), "Site 001/PUMP", &proposed(), OnDuplicate::Skip, Some(&rev)).unwrap();
+        assert_eq!(out.data["added"], json!(["T2"]));
+        assert_eq!(out.data["skipped"], json!(["T1"]));
+        assert_eq!(out.data["invalid"].as_array().unwrap().len(), 2);
+        let doc: Json = serde_json::from_str(&fs::read_to_string(d.join("devices.json")).unwrap()).unwrap();
+        let names: Vec<&str> = doc["channels"][0]["devices"][0]["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["T1", "T2"]);
+        assert_eq!(doc["channels"][0]["devices"][0]["tags"][0]["address"], "1", "skip keeps the existing tag");
+        let log = fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        assert!(log.contains("tag.generate"), "{log}");
+        assert_eq!(log.lines().count(), 1, "one audit line for the whole batch");
+    }
+
+    #[test]
+    fn replace_keeps_the_position_and_fail_refuses_everything() {
+        let (d, w, audit) = checked("genreplace");
+        let rev = config_revision(&d);
+        let e = w
+            .generate_tags(&audit, &actor(), "Site 001/PUMP", &proposed()[..2], OnDuplicate::Fail, Some(&rev))
+            .unwrap_err();
+        assert_eq!(e.status, 409);
+        let doc: Json = serde_json::from_str(&fs::read_to_string(d.join("devices.json")).unwrap()).unwrap();
+        assert_eq!(doc["channels"][0]["devices"][0]["tags"].as_array().unwrap().len(), 1, "nothing was written");
+        let out = w
+            .generate_tags(&audit, &actor(), "Site 001/PUMP", &proposed()[..2], OnDuplicate::Replace, Some(&rev))
+            .unwrap();
+        assert_eq!(out.data["replaced"], json!(["T1"]));
+        let doc: Json = serde_json::from_str(&fs::read_to_string(d.join("devices.json")).unwrap()).unwrap();
+        assert_eq!(doc["channels"][0]["devices"][0]["tags"][0]["address"], "9");
+        assert_eq!(doc["channels"][0]["devices"][0]["tags"][1]["name"], "T2");
+    }
+
+    #[test]
+    fn generating_needs_the_current_revision_and_refuses_repeated_names() {
+        let (d, w, audit) = checked("genrev");
+        let e = w.generate_tags(&audit, &actor(), "Site 001/PUMP", &proposed(), OnDuplicate::Skip, None).unwrap_err();
+        assert_eq!(e.status, 428);
+        let e = w
+            .generate_tags(&audit, &actor(), "Site 001/PUMP", &proposed(), OnDuplicate::Skip, Some("stale"))
+            .unwrap_err();
+        assert_eq!(e.status, 412);
+        let rev = config_revision(&d);
+        let twice = vec![proposed()[1].clone(), proposed()[1].clone()];
+        let e = w.generate_tags(&audit, &actor(), "Site 001/PUMP", &twice, OnDuplicate::Skip, Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 422);
     }
 }

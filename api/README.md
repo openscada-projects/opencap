@@ -57,3 +57,11 @@ The running server does not serve this document.
   needs no `If-Match` and writes nothing; a real run needs it, moves the v1 files to `<name>.bak` and is audited. It
   refuses (409, 404, 422) unless the new files load to the same devices and node settings. `GET /api/v1/streams` says
   `supported: true` afterwards.
+- **Browse and tag generation** (since 1.10.0, D-240): `GET|POST /api/v1/devices/{id}/browse` (admin) lists the address
+  space of a device (`ab_logix`: the controller's tag list; `opcua_client`: the server's nodes) below `parent`, `depth`
+  levels, as `nodes` with `id`, `parent`, `kind` (`folder`/`tag`), `address`, `dtype`, `has_children` and `present` (a tag of
+  the device already reads it). `POST /api/v1/devices/browse` does the same for a device config that is not saved. A driver
+  without a browse service answers 409 with the reason. `POST /api/v1/devices/{id}/tags:generate` adds many tags in one
+  audited change from a `template` (name counter, address ranges, `step: auto`) or from browsed `tags`; `dry_run` is
+  **true** unless set false, lists every tag as `new`, `replace`, `duplicate` or `invalid` and returns the `revision` for
+  `If-Match`. Browsing reads and lists only (ADR-0008); nothing is written to a PLC.

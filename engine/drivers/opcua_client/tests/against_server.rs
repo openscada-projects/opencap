@@ -279,3 +279,64 @@ fn bad_params_are_refused_with_a_reason() {
     dev.params.insert("max_items".into(), json!(0));
     assert!(OpcUaParams::from_device(&dev).unwrap_err().contains("max_items"));
 }
+
+/// Browse (DEV-12, API-29): the Browse service over the server's address space, a DataType read for each variable, and
+/// the proposed addresses read back through the same driver.
+#[tokio::test(flavor = "multi_thread")]
+async fn browses_the_servers_nodes_and_every_proposed_node_reads_back() {
+    use opencap_core::driver::{BrowseKind, BrowseRequest};
+    let s = serve(&|_| {}, &|_| None).await;
+    let mut d = OpcUaClientDriver::new(&client_device(s.port, vec![])).unwrap();
+    let before = d.browse(&BrowseRequest::default()).await.unwrap_err();
+    assert!(matches!(before, DriverError::ConnectionLost(_)), "not connected: {before:?}");
+    d.connect().await.unwrap();
+
+    // the root: the Objects folder's children (the server's own objects and the opencap folder)
+    let root = d.browse(&BrowseRequest::default()).await.unwrap();
+    assert!(!root.nodes.is_empty());
+    assert!(root.nodes.iter().all(|n| n.parent.is_none()));
+    // walk down (depth 6) to the variables of the device
+    let all = d.browse(&BrowseRequest { parent: None, depth: 6, limit: 20_000 }).await.unwrap();
+    let tag = |name: &str| {
+        all.nodes.iter().find(|n| n.kind == BrowseKind::Tag && n.address.as_deref().is_some_and(|a| a.ends_with(name)))
+    };
+    let pv = tag("SITE.PLC.Pv")
+        .unwrap_or_else(|| panic!("no Pv in {:?}", all.nodes.iter().map(|n| (&n.id, &n.name)).collect::<Vec<_>>()));
+    assert_eq!(pv.dtype.as_deref(), Some("float64"));
+    assert_eq!(pv.address.as_deref(), Some("ns=2;s=SITE.PLC.Pv"));
+    assert_eq!(tag("SITE.PLC.Flag").unwrap().dtype.as_deref(), Some("bool"));
+    assert_eq!(tag("SITE.PLC.Name").unwrap().dtype.as_deref(), Some("string"));
+    assert_eq!(tag("SITE.PLC.G1.Count").unwrap().dtype.as_deref(), Some("uint16"));
+    // children are listed under their parent when it is named
+    let parent = pv.parent.clone().expect("a variable below a folder");
+    let below = d.browse(&BrowseRequest { parent: Some(parent.clone()), depth: 1, limit: 100 }).await.unwrap();
+    assert!(
+        below.nodes.iter().any(|n| n.id == pv.id)
+            && below.nodes.iter().all(|n| n.parent.as_deref() == Some(parent.as_str()))
+    );
+    // the limit truncates
+    let few = d.browse(&BrowseRequest { parent: None, depth: 6, limit: 3 }).await.unwrap();
+    assert_eq!(few.nodes.len(), 3);
+    assert!(few.truncated);
+    // a NodeId that is not one is refused, one the server lacks is an error from the server
+    assert!(d.browse(&BrowseRequest { parent: Some("not a node".into()), depth: 1, limit: 5 }).await.is_err());
+    // (a server may answer a bad status or an empty list for a node it lacks; neither is a node)
+    match d.browse(&BrowseRequest { parent: Some("ns=2;s=Nope".into()), depth: 1, limit: 5 }).await {
+        Err(_) => {}
+        Ok(r) => assert!(r.nodes.is_empty(), "{:?}", r.nodes),
+    }
+
+    // everything it proposes plans and reads good
+    let tags: Vec<Tag> = all
+        .nodes
+        .iter()
+        .filter(|n| n.selectable() && n.address.as_deref().is_some_and(|a| a.starts_with("ns=2;s=SITE.PLC.")))
+        .map(|n| Tag::new(&n.name, n.address.as_deref().unwrap(), DType::parse(n.dtype.as_deref().unwrap()).unwrap()))
+        .collect();
+    assert!(tags.len() >= 4, "{tags:?}");
+    let got = read_all(&mut d, &tags).await.unwrap();
+    assert_eq!(got["Pv"].value, Some(Value::Float(12.5)));
+    assert_eq!(got["Pv"].quality, Quality::Good);
+    d.close().await;
+    s.stop().await;
+}

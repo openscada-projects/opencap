@@ -17,3 +17,7 @@
 | `max_gap_bits` | int \| null | null | — (FC01/02 gap in bits; null = `max_gap` × 16) |
 | `nonnormal_float` | "zero" \| "unmodified" | "zero" | channel `servermain.CHANNEL_NON_NORMALIZED_FLOATING_POINT_HANDLING` (0 = zero, 1 = unmodified) |
 | `close_on_timeout` | bool | true | `modbus_ethernet.DEVICE_ETHERNET_CLOSE_TCP_SOCKET_ON_TIMEOUT` |
+
+**No browse.** Modbus has register numbers only, no names or types to list, so the browse route answers 409 with that reason.
+Generate many tags from a range with `tags:generate` (`{"range": {"from": 40001, "to": 40100}}`; `step: "auto"` advances by the
+dtype's size in registers).

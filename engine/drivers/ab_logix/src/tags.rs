@@ -48,6 +48,8 @@ impl Node {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagInfo {
     pub node: Node,
+    /// Elements per dimension (the first `node.dims` are meaningful).
+    pub dim_sizes: [u32; 3],
     pub instance: u32,
     /// External Access is "None": not readable from outside the controller.
     pub no_access: bool,
@@ -163,6 +165,7 @@ pub fn is_program_scope(sym: &Symbol) -> bool {
 pub fn tag_info(sym: &Symbol) -> TagInfo {
     TagInfo {
         node: Node::from_type(sym.symbol_type),
+        dim_sizes: sym.dims,
         instance: sym.instance,
         no_access: sym.external_access == Some(2),
     }
@@ -363,6 +366,7 @@ mod tests {
     fn sample() -> TagList {
         let atomic = |code: u8, dims: u8| TagInfo {
             node: Node { kind: Kind::Atomic(code), dims },
+            dim_sizes: [if dims > 0 { 4 } else { 0 }, 0, 0],
             instance: 1,
             no_access: false,
         };
@@ -373,7 +377,12 @@ mod tests {
         tags.insert("Secret".to_string(), TagInfo { no_access: true, ..atomic(0xC4, 0) });
         tags.insert(
             "Pump".to_string(),
-            TagInfo { node: Node { kind: Kind::Struct(0x10), dims: 0 }, instance: 2, no_access: false },
+            TagInfo {
+                node: Node { kind: Kind::Struct(0x10), dims: 0 },
+                dim_sizes: [0; 3],
+                instance: 2,
+                no_access: false,
+            },
         );
         tags.insert("Program:Main.Count".to_string(), atomic(0xC4, 0));
         let pump = Template {

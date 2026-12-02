@@ -12,6 +12,7 @@
 //! per-tag CIP errors -> `bad_config` / `bad_comm`; unparseable value -> `bad_decode`.
 
 pub mod address;
+pub mod browse;
 pub mod cip;
 pub mod conn;
 pub mod decode;
@@ -30,7 +31,7 @@ use serde_json::{json, Map, Value as Json};
 use tracing::{debug, info, warn};
 
 use opencap_core::config::{Device, Tag};
-use opencap_core::driver::{Block, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{Block, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
 use opencap_core::pyfmt::py_repr_str;
 use opencap_core::value::{now_utc, Quality, TagValue, Value};
 
@@ -454,6 +455,17 @@ impl Driver for AbLogixDriver {
     #[cfg(feature = "writes")]
     fn as_writer(&mut self) -> Option<&mut dyn opencap_core::writes::Writer> {
         Some(self)
+    }
+
+    /// The tag list the driver uploaded at connect (no request goes to the controller).
+    async fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
+        if self.session.is_none() {
+            return Err(DriverError::ConnectionLost(format!("{}: not connected", self.where_())));
+        }
+        let Some(cache) = &self.cache else {
+            return Err(DriverError::Other(format!("{}: the tag list was not uploaded", self.where_())));
+        };
+        browse::browse_tag_list(&cache.list, request).map_err(|e| DriverError::Other(format!("{}: {e}", self.where_())))
     }
 
     async fn identity(&mut self) -> Map<String, Json> {

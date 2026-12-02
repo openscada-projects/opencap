@@ -2286,6 +2286,358 @@
         "title": "DevicePlan",
         "type": "object"
       },
+      "BrowseNode": {
+        "description": "One node of a device's address space. `id` is what a later request names as `parent`.",
+        "properties": {
+          "address": {
+            "description": "The tag address that reads this node.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dtype": {
+            "description": "The dtype opencap reads it as; absent = not readable (see `note`).",
+            "type": "string"
+          },
+          "has_children": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "folder",
+              "tag"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "present": {
+            "description": "A tag of the device already reads this address.",
+            "type": "boolean"
+          },
+          "tag": {
+            "description": "That tag's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "has_children"
+        ],
+        "type": "object"
+      },
+      "BrowseResult": {
+        "properties": {
+          "depth": {
+            "type": "integer"
+          },
+          "device": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/BrowseNode"
+            },
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "nodes",
+          "truncated",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "TagGenerateRequest": {
+        "description": "`template` or `tags`, not both.",
+        "properties": {
+          "dry_run": {
+            "default": true,
+            "type": "boolean"
+          },
+          "group": {
+            "description": "A name prefix: `group.name`.",
+            "type": "string"
+          },
+          "on_duplicate": {
+            "default": "fail",
+            "enum": [
+              "fail",
+              "skip",
+              "replace"
+            ],
+            "type": "string"
+          },
+          "tags": {
+            "description": "Tags proposed by a browse (1 to 20000).",
+            "items": {
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "dtype": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "scan_ms": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "name",
+                "address",
+                "dtype"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "template": {
+            "description": "`name` has `{n}` or `{n:W}` (the counter from `start` by `increment`); the parts of `address` advance together; `step: auto` = the dtype's size in address units (`unit_bits`, default 16).",
+            "properties": {
+              "address": {
+                "items": {
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "range": {
+                          "properties": {
+                            "base": {
+                              "enum": [
+                                8,
+                                10,
+                                16
+                              ],
+                              "type": "integer"
+                            },
+                            "from": {
+                              "type": "integer"
+                            },
+                            "step": {
+                              "oneOf": [
+                                {
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                {
+                                  "enum": [
+                                    "auto"
+                                  ],
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "to": {
+                              "description": "included",
+                              "type": "integer"
+                            },
+                            "width": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "from",
+                            "to"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "range"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "sequence": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "sequence"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "count": {
+                "type": "integer"
+              },
+              "description": {
+                "type": "string"
+              },
+              "dtype": {
+                "type": "string"
+              },
+              "group": {
+                "type": "string"
+              },
+              "increment": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "scan_ms": {
+                "type": "integer"
+              },
+              "start": {
+                "type": "integer"
+              },
+              "unit_bits": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "address",
+              "dtype"
+            ],
+            "type": "object"
+          }
+        },
+        "title": "TagGenerateRequest",
+        "type": "object"
+      },
+      "TagGenerateResult": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "summary": {
+            "properties": {
+              "duplicate": {
+                "type": "integer"
+              },
+              "generated": {
+                "type": "integer"
+              },
+              "invalid": {
+                "type": "integer"
+              },
+              "new": {
+                "type": "integer"
+              },
+              "replace": {
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "tags": {
+            "description": "At most 5000 rows; `truncated` says there were more.",
+            "items": {
+              "allOf": [
+                {
+                  "properties": {
+                    "address": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "dtype": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "scan_ms": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "address",
+                    "dtype"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "new",
+                    "replace",
+                    "duplicate",
+                    "invalid"
+                  ],
+                  "type": "string"
+                }
+              }
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "title": "TagGenerateResult",
+        "type": "object"
+      },
       "DeviceResource": {
         "additionalProperties": true,
         "properties": {
@@ -4986,7 +5338,7 @@
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.9.0"
+    "version": "1.10.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7079,6 +7431,524 @@
         "tags": [
           "config"
         ]
+      }
+    },
+    "/api/v1/devices/browse": {
+      "post": {
+        "description": "Admin. Lists the address space of a device config that is not saved (the new-device wizard), over one connection that is closed again. Read and list services only (ADR-0008). Body: `{\"device\": {...}, \"parent\"?, \"depth\"?, \"limit\"?}`.",
+        "operationId": "browse_unsaved_device_api_v1_devices_browse_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "device": {
+                    "title": "Device",
+                    "type": "object"
+                  },
+                  "parent": {
+                    "type": "string"
+                  },
+                  "depth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  }
+                },
+                "required": [
+                  "device"
+                ],
+                "title": "BrowseUnsaved",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (browsing needs admin)"
+          },
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowseResult"
+                }
+              }
+            },
+            "description": "The nodes below `parent`."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the driver has no browse service (the text says why: S7 and Modbus have none)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a parameter is out of range, or (unsaved device) the device config does not load"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device could not be reached or did not answer"
+          }
+        },
+        "summary": "Browse a device that is not saved"
+      }
+    },
+    "/api/v1/devices/{device_id}/browse": {
+      "get": {
+        "description": "Admin. Lists the address space of the device (an Allen-Bradley controller's tag list, an OPC UA server's nodes) below `parent`, `depth` levels. Uses the device's own connection and opens it when it is not open (one attempt). Read and list services only (ADR-0008). Tags the device already has are marked `present` with their `tag` name. The result is a proposal: `POST .../tags:generate` adds the chosen tags.",
+        "operationId": "browse_device_api_v1_devices__device_id__browse_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The node whose children are listed (a `nodes[].id` of an earlier answer); empty = the root of the address space.",
+            "in": "query",
+            "name": "parent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Levels listed below `parent` (1 to 8).",
+            "in": "query",
+            "name": "depth",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 8,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most nodes returned (1 to 20000); `truncated` says when there were more.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 5000,
+              "maximum": 20000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (browsing needs admin)"
+          },
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowseResult"
+                }
+              }
+            },
+            "description": "The nodes below `parent`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the driver has no browse service (the text says why: S7 and Modbus have none)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a parameter is out of range, or (unsaved device) the device config does not load"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device could not be reached or did not answer"
+          }
+        },
+        "summary": "Browse a device"
+      },
+      "post": {
+        "description": "Same as GET, with the numbers in a JSON body (`parent`, `depth`, `limit`) or the query.",
+        "operationId": "browse_device_api_v1_devices__device_id__browse_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The node whose children are listed (a `nodes[].id` of an earlier answer); empty = the root of the address space.",
+            "in": "query",
+            "name": "parent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Levels listed below `parent` (1 to 8).",
+            "in": "query",
+            "name": "depth",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 8,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most nodes returned (1 to 20000); `truncated` says when there were more.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 5000,
+              "maximum": 20000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "parent": {
+                    "type": "string"
+                  },
+                  "depth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000
+                  }
+                },
+                "title": "BrowseRequest",
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (browsing needs admin)"
+          },
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowseResult"
+                }
+              }
+            },
+            "description": "The nodes below `parent`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the driver has no browse service (the text says why: S7 and Modbus have none)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a parameter is out of range, or (unsaved device) the device config does not load"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device could not be reached or did not answer"
+          }
+        },
+        "summary": "Browse a device (POST)"
+      }
+    },
+    "/api/v1/devices/{device_id}/tags:generate": {
+      "post": {
+        "description": "Admin. Adds many tags in one audited change, from a pattern (`template`, TAG-09) or from tags a browse proposed (`tags`). `dry_run` defaults to **true**: it lists every tag with `status` `new`, `replace`, `duplicate` or `invalid` (with the driver's reason) and the `revision` to send as `If-Match`; nothing is written. `dry_run=false` needs `If-Match`, adds the valid tags (invalid ones are left out and reported) and answers like any write. `on_duplicate`: `fail` (default, 409 and nothing written), `skip` or `replace`. Every tag goes through the driver's `plan()` as in a tag write. Nothing reaches a PLC.",
+        "operationId": "generate_tags_api_v1_devices__device_id__tags_generate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Default true. Also accepted in the body.",
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagGenerateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (browsing needs admin)"
+          },
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagGenerateResult"
+                }
+              }
+            },
+            "description": "The preview (`dry_run`) or the applied change (a `WriteResult` whose `data` lists `added`, `replaced`, `skipped`, `invalid`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`on_duplicate: fail` and the device has a tag of that name; or the project is a v2"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`If-Match` is not the current revision"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the template or the tags are not valid (the pydantic-style `detail` names the field)"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "a change needs `If-Match`"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory, or the audit log cannot be written"
+          }
+        },
+        "summary": "Generate tags (pattern or browse)"
       }
     },
     "/api/v1/devices/{device_id}": {

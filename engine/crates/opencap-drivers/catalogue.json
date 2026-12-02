@@ -638,7 +638,7 @@
         "title": "opcua_client params",
         "type": "object"
       },
-      "supports_browse": false,
+      "supports_browse": true,
       "supports_identity": true,
       "transport": "tcp (opc.tcp)"
     },

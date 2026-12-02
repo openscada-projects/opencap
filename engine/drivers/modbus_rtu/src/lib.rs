@@ -36,7 +36,7 @@ use tokio_modbus::Slave;
 use tracing::debug;
 
 use opencap_core::config::{Device, Tag};
-use opencap_core::driver::{Block, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{Block, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
 use opencap_core::pyfmt::py_repr_json;
 use opencap_driver_modbus_tcp::{
     exception_text, identity_from_objects, plan_tags, values_from_reply, ModbusBlock, ModbusParams, Reply,
@@ -294,6 +294,13 @@ impl Driver for ModbusRtuDriver {
 
     /// FC43/14 basic device identification. Empty when not connected or the unit does not
     /// answer; never fails. A timeout here does not close the line (many devices ignore FC43).
+    /// No browse: Modbus has register numbers only, no names or types to list.
+    async fn browse(&mut self, _request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
+        Err(DriverError::NotImplemented(
+            "modbus_rtu: Modbus has no browse service. A device offers register numbers only, with no names or types to list; add tags by hand, by a pattern (a range of registers) or from a CSV import".into(),
+        ))
+    }
+
     async fn identity(&mut self) -> Map<String, Json> {
         let (timeout, unit, gap) = (self.timeout(), self.params.unit_id, self.gap_s);
         let Some(lease) = self.lease.as_ref() else { return Map::new() };

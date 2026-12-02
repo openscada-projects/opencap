@@ -947,6 +947,112 @@ pub async fn tags_create(
     .await
 }
 
+/// Most rows a `tags:generate` dry run lists (the summary counts every tag).
+const GENERATE_ROWS: usize = 5000;
+
+fn generate_fault(loc: &str, message: String) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({"detail": [{"loc": ["body", loc], "msg": message, "type": "value_error"}], "message": message})),
+    )
+        .into_response()
+}
+
+/// `POST /api/v1/devices/{id}/tags:generate` (API-29, TAG-09, DEV-12): add many tags in one change.
+///
+/// The body is `{"template": {...}}` (a pattern, `opencap_core::config::generate`) or `{"tags": [...]}` (tags
+/// proposed by a browse), plus `on_duplicate` (`fail` default, `skip`, `replace`), an optional `group` prefix and
+/// `dry_run` (default `true`, also `?dry_run=`). A dry run lists each tag with `new`, `replace`, `duplicate` or
+/// `invalid` (the driver's reason) and the `revision` to send as `If-Match`; `dry_run=false` adds the valid ones
+/// (audited, one write). Nothing here reaches a PLC.
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
+pub async fn tags_generate(
+    w: Writes,
+    audit: Arc<AuditLog>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    query: HashMap<String, String>,
+    id: String,
+    body: axum::body::Bytes,
+) -> Response {
+    use opencap_core::config::generate::{generate, MAX_GENERATED};
+    use opencap_core::config::writes::OnDuplicate;
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let Some(obj) = body.as_object() else {
+        return generate_fault("body", "the body must be an object with \"template\" or \"tags\"".into());
+    };
+    let pick = |key: &str| -> Option<String> {
+        obj.get(key)
+            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+            .or_else(|| query.get(key).cloned())
+    };
+    let dry_run = !matches!(pick("dry_run").as_deref(), Some("false" | "0" | "no"));
+    let Some(on_duplicate) = OnDuplicate::parse(pick("on_duplicate").as_deref().unwrap_or("fail")) else {
+        return generate_fault("on_duplicate", "on_duplicate must be fail, skip or replace".into());
+    };
+    let mut tags: Vec<Value> = match (obj.get("template"), obj.get("tags")) {
+        (Some(_), Some(_)) => return generate_fault("template", "send \"template\" or \"tags\", not both".into()),
+        (Some(t), None) => match generate(t) {
+            Ok(tags) => tags,
+            Err(e) => return generate_fault("template", e),
+        },
+        (None, Some(Value::Array(a))) if !a.is_empty() && a.len() <= MAX_GENERATED => a.clone(),
+        (None, Some(_)) => {
+            return generate_fault("tags", format!("\"tags\" must be a list of 1 to {MAX_GENERATED} tag objects"))
+        }
+        (None, None) => return generate_fault("body", "send \"template\" or \"tags\"".into()),
+    };
+    if let Some(group) = obj.get("group").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()) {
+        for t in &mut tags {
+            if let Some(name) = t["name"].as_str().map(str::to_string) {
+                t["name"] = json!(format!("{group}.{name}"));
+            }
+        }
+    }
+    if !dry_run {
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.generate_tags(a, who, &id, &tags, on_duplicate, im)
+        })
+        .await;
+    }
+    let Some(writer) = w.0.clone() else {
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory");
+    };
+    let preview = tokio::task::spawn_blocking(move || writer.preview_generated(&id, &tags, on_duplicate)).await;
+    let preview = match preview {
+        Ok(Ok(p)) => p,
+        Ok(Err(f)) => return write_failure(f),
+        Err(e) => return detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the preview failed: {e}")),
+    };
+    let count = |status: &str| preview.rows.iter().filter(|r| r.status == status).count();
+    let rows: Vec<Value> = preview
+        .rows
+        .iter()
+        .take(GENERATE_ROWS)
+        .map(|r| {
+            let mut t = r.tag.clone();
+            if let Value::Object(o) = &mut t {
+                o.insert("status".into(), json!(r.status));
+                if let Some(reason) = &r.reason {
+                    o.insert("reason".into(), json!(reason));
+                }
+            }
+            t
+        })
+        .collect();
+    with_rev(json!({
+        "ok": true, "dry_run": true, "revision": preview.revision, "on_duplicate": match on_duplicate {
+            OnDuplicate::Fail => "fail", OnDuplicate::Skip => "skip", OnDuplicate::Replace => "replace" },
+        "summary": {"generated": preview.rows.len(), "new": count("new"), "replace": count("replace"),
+                    "duplicate": count("duplicate"), "invalid": count("invalid")},
+        "tags": rows, "truncated": preview.rows.len() > GENERATE_ROWS,
+    }))
+}
+
 /// `PUT /api/v1/map/defaults`.
 pub async fn map_defaults_put(
     Extension(w): Extension<Writes>,
