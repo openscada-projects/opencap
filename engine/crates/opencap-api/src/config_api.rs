@@ -660,9 +660,150 @@ async fn preview_stream(
     }
 }
 
+// ------------------------------------------------------------------------------------------------- import
+
+/// How the import answers are finished: `pending_reload`, and for `?apply=true` the reload right after the write.
+async fn import_answer(
+    view: &Arc<dyn crate::EngineView>,
+    who: &str,
+    via: &str,
+    mut report: Value,
+    applied: bool,
+    reload: bool,
+) -> Response {
+    if applied && reload {
+        match view.reload_by(who, via).await {
+            Ok(r) => report["reload"] = r,
+            Err(e) => report["reload_error"] = json!(format!("reload failed, old config kept: {e}")),
+        }
+    }
+    report["pending_reload"] = json!(view.config_status()["pending_reload"].as_bool().unwrap_or(false));
+    if report.get("applied").is_none() {
+        report["applied"] = json!(applied);
+    }
+    with_rev(report)
+}
+
+fn who_via(
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+) -> (Actor, String, String) {
+    let (who, role) =
+        principal.map_or(("unknown".to_string(), "viewer"), |Extension(p)| (p.name, crate::role_name(p.role)));
+    let via = caller.map_or("api", |Extension(c)| c.via).to_string();
+    (Actor { who: who.clone(), role: role.into(), via: via.clone() }, who, via)
+}
+
+fn truthy_param(p: &HashMap<String, String>, key: &str, default: bool) -> bool {
+    match p.get(key).map(String::as_str) {
+        None => default,
+        Some("true" | "1" | "yes") => true,
+        Some(_) => false,
+    }
+}
+
+/// `POST /api/v1/project/import`: a KEPServerEX `project.json` (the body). `?stage=true` keeps the importer's output
+/// for an hour and answers with an `import_id`; otherwise a dry run (the default) answers the report and keeps
+/// nothing, and `dry_run=false` with `If-Match` writes it.
+#[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
+async fn project_import(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    Extension(PreviewView(view)): Extension<PreviewView>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Query(p): Params,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(writer) = w.0.clone() else {
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory");
+    };
+    let (actor, who, via) = who_via(principal, caller);
+    let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let filename = p.get("filename").cloned();
+    let (stage, dry_run, reload) =
+        (truthy_param(&p, "stage", false), truthy_param(&p, "dry_run", true), truthy_param(&p, "apply", false));
+    let name = who.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        if stage {
+            writer.stage_import(&body, filename.as_deref(), &name).map(|r| (r, false))
+        } else if dry_run {
+            writer.import_dry_run(&body, filename.as_deref()).map(|r| (r, false))
+        } else {
+            writer.import_now(&audit, &actor, &body, filename.as_deref(), if_match.as_deref()).map(|r| (r, true))
+        }
+    })
+    .await;
+    match out {
+        Ok(Ok((report, applied))) => import_answer(&view, &who, &via, report, applied, reload).await,
+        Ok(Err(f)) => write_failure(f),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the import failed: {e}")),
+    }
+}
+
+/// `GET /api/v1/project/import/{id}`: the report of a staged import (admin: staging is part of changing the config).
+async fn staged_import(
+    Extension(w): Extension<Writes>,
+    Extension(PreviewView(view)): Extension<PreviewView>,
+    principal: Option<Extension<crate::Principal>>,
+    Path(id): Path<String>,
+) -> Response {
+    if principal.as_ref().is_none_or(|p| p.0.role != crate::Role::Admin) {
+        return detail(StatusCode::FORBIDDEN, "staged imports need the admin role");
+    }
+    let Some(writer) = w.0.clone() else {
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory");
+    };
+    match tokio::task::spawn_blocking(move || writer.staged_report(&id)).await {
+        Ok(Ok(report)) => import_answer(&view, "", "", report, false, false).await,
+        Ok(Err(f)) => write_failure(f),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the import failed: {e}")),
+    }
+}
+
+/// `POST /api/v1/project/import/{id}/apply`: write a staged import. `If-Match` is the report's `revision`: 412 when
+/// the configuration changed since it was staged. `?apply=true` reloads right after.
+#[allow(clippy::too_many_arguments)]
+async fn apply_staged_import(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    Extension(PreviewView(view)): Extension<PreviewView>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Query(p): Params,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(writer) = w.0.clone() else {
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory");
+    };
+    let (actor, who, via) = who_via(principal, caller);
+    let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let reload = truthy_param(&p, "apply", false);
+    let out = tokio::task::spawn_blocking(move || writer.apply_staged(&audit, &actor, &id, if_match.as_deref())).await;
+    match out {
+        Ok(Ok(report)) => import_answer(&view, &who, &via, report, true, reload).await,
+        Ok(Err(f)) => write_failure(f),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the import failed: {e}")),
+    }
+}
+
+/// `DELETE /api/v1/project/import/{id}`.
+async fn discard_staged_import(Extension(w): Extension<Writes>, Path(id): Path<String>) -> Response {
+    let Some(writer) = w.0.clone() else {
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory");
+    };
+    let shown = id.clone();
+    match tokio::task::spawn_blocking(move || writer.discard_staged(&id)).await {
+        Ok(Ok(())) => Json(json!({"discarded": shown})).into_response(),
+        Ok(Err(f)) => write_failure(f),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the import failed: {e}")),
+    }
+}
+
 /// The routes, with the reader as their state. Writes answer 501 on the same paths.
 pub fn routes(reader: Reader) -> Router {
-    use axum::routing::any;
     Router::new()
         .route("/api/v1/streams", get(list_streams).post(create_stream))
         .route("/api/v1/streams/_preview", axum::routing::post(preview_stream))
@@ -690,8 +831,9 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/project", get(project))
         .route("/api/v1/project/status", get(project_status))
         .route("/api/v1/project/revisions", get(project_revisions))
-        .route("/api/v1/project/import", any(writes_not_yet))
-        .route("/api/v1/project/import/{*rest}", any(writes_not_yet))
+        .route("/api/v1/project/import", axum::routing::post(project_import))
+        .route("/api/v1/project/import/{import_id}", get(staged_import).delete(discard_staged_import))
+        .route("/api/v1/project/import/{import_id}/apply", axum::routing::post(apply_staged_import))
         .route("/api/v1/audit", get(audit))
         .with_state(reader)
 }
