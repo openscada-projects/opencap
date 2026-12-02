@@ -45,7 +45,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
 use crate::config::{Channel, Device, Scale, Tag};
-use crate::driver::{BlockRef, Driver, DriverError, DriverFactory};
+use crate::driver::{BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, DriverFactory};
 use crate::health::{Backoff, DeviceHealth, HealthEvent, HealthStatus, State};
 use crate::metrics::{device_counts, observe_cycle, DeviceCounts, METRICS};
 use crate::registry::DevicePlan;
@@ -136,6 +136,19 @@ pub enum ReadOnceError {
     UnknownDevice(String, String),
     #[error("{0}")]
     Unusable(String),
+}
+
+/// Why a browse of a device gave nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum BrowseError {
+    #[error("device {0} is not in channel {1}")]
+    UnknownDevice(String, String),
+    /// The driver has no browse service (the text says why).
+    #[error("{0}")]
+    Unsupported(String),
+    /// The device could not be reached or did not answer.
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// Cycle-time summary between two `device.stats` log lines.
@@ -903,6 +916,50 @@ impl Runner {
         }
     }
 
+    /// The device's address space over its own connection (opened here when it is not open: one connect attempt),
+    /// under the device's state lock and the channel's wire lock like every other request. Read and list services
+    /// only: the driver's `browse()` has no way to change the device.
+    async fn browse(&self, w: &Shared, req: &BrowseRequest) -> Result<BrowseResult, BrowseError> {
+        if let Some(reason) = self.broken() {
+            return Err(BrowseError::Failed(format!("{}: {reason}", self.id)));
+        }
+        let mut st = self.state.lock().await;
+        if !st.connected {
+            match self.connect(&mut st, w, true).await {
+                Err(Unsupported(reason)) => return Err(BrowseError::Unsupported(reason)),
+                Ok(Some(reason)) => return Err(BrowseError::Failed(reason)),
+                Ok(None) => {}
+            }
+        }
+        let budget = Duration::from_secs_f64((self.safety_s * 10.0).clamp(30.0, 300.0));
+        let outcome = {
+            let Some(drv) = st.driver.as_mut() else {
+                return Err(BrowseError::Failed(format!("{}: the device has no driver", self.id)));
+            };
+            let _wire = w.wire().await;
+            tokio::time::timeout(budget, drv.browse(req)).await
+        };
+        match outcome {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(DriverError::NotImplemented(m))) => Err(BrowseError::Unsupported(m)),
+            Ok(Err(e @ DriverError::ConnectionLost(_))) => {
+                self.drop_conn(&mut st, w, "browse").await;
+                self.refresh_status(&st, w);
+                Err(BrowseError::Failed(e.describe()))
+            }
+            Ok(Err(e)) => Err(BrowseError::Failed(e.describe())),
+            Err(_) => {
+                self.drop_conn(&mut st, w, "browse timed out").await;
+                self.refresh_status(&st, w);
+                Err(BrowseError::Failed(format!(
+                    "{}: the browse did not finish within {:.0} s",
+                    self.id,
+                    budget.as_secs_f64()
+                )))
+            }
+        }
+    }
+
     /// One approved frame through the device's driver `Writer` (RFC 0002): under the device's state lock and the
     /// channel's wire lock, once, never retried. A timeout after the frame went out is `Unknown`, and the
     /// connection is closed so the next cycle starts from a clean one.
@@ -1098,6 +1155,20 @@ impl ChannelWorker {
             .cloned()
             .ok_or_else(|| ReadOnceError::UnknownDevice(device_id.into(), self.shared.channel.clone()))?;
         runner.identity(&self.shared).await
+    }
+
+    /// The device's address space (`Driver::browse`), over its connection. Opens the connection when it is not
+    /// open (one attempt). The device must be one of this channel's.
+    pub async fn browse(&self, device_id: &str, req: &BrowseRequest) -> Result<BrowseResult, BrowseError> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(BrowseError::Failed("channel worker stopped".into()));
+        }
+        let runner = self
+            .runners
+            .get(device_id)
+            .cloned()
+            .ok_or_else(|| BrowseError::UnknownDevice(device_id.into(), self.shared.channel.clone()))?;
+        runner.browse(&self.shared, req).await
     }
 
     /// Send one approved frame (RFC 0002): see `Runner::write_frame`. Nothing on the wire comes back as

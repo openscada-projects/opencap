@@ -30,7 +30,7 @@ use serde_json::{json, Map, Value as Json};
 use tracing::{debug, info, warn};
 
 use opencap_core::config::{Device, Tag};
-use opencap_core::driver::{Block, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{Block, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
 use opencap_core::value::{now_utc, Quality, TagValue};
 
 pub use address::{parse_s7_address, S7Address};
@@ -418,6 +418,13 @@ impl Driver for S7Driver {
     /// CPU identity from SZL 0x001C (component identification), 0x0011 (order code and
     /// firmware) and 0x0424 (operating mode), plus the negotiated PDU and connection type.
     /// Empty when not connected. A failed SZL read is reported as `<name>_error`.
+    /// No browse: S7 has no service that lists tags; symbol names exist only in the TIA Portal project.
+    async fn browse(&mut self, _request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
+        Err(DriverError::NotImplemented(
+            "s7: S7 has no tag-list service. A controller's symbol names exist only in the TIA Portal project, so addresses are written by hand (DB1.DBD0, MW10, I0.0) or generated from a pattern".into(),
+        ))
+    }
+
     async fn identity(&mut self) -> Map<String, Json> {
         let mut out = Map::new();
         let Some(pdu) = self.conn.as_ref().map(|c| c.pdu) else { return out };

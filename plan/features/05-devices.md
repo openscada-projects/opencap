@@ -190,7 +190,7 @@ plug-in (manual p. 86–95).
 - **Decision:** Adapt — generation is an operator action that produces a reviewed tag list, never an
   automatic rewrite of the project on start: `Driver.browse()` and `opencap browse` (#11), merged
   into the project through the audited API. Duplicate handling becomes explicit merge options.
-- **Status:** Planned (#11)
+- **Status:** Done (D-240: `Driver::browse()` for ab_logix and opcua_client, `opencap-engine browse`, `tags:generate` with `on_duplicate`)
 - **Requirements:**
   - `Driver.browse()` (read/list services only) for `ab_logix` first (#11), then `opcua_client` and
     others; `opencap browse <device-id> --out tags.json|tags.csv`.
@@ -294,7 +294,7 @@ plug-in (manual p. 86–95).
 | DEV-09 | Initial updates from cache | Adapt | Done | — (OPC UA server: #74, #50) | M1 |
 | DEV-10 | Auto-demotion | Adapt | Done | #64 | M2 |
 | DEV-11 | Communication parameters / Ethernet encapsulation per device | Adapt | Done | #62 | M1 |
-| DEV-12 | Automatic tag database generation | Adapt | Planned (#11) | #11 | M1 |
+| DEV-12 | Automatic tag database generation | Adapt | Done | #11 | M1 |
 | DEV-13 | Device time zone for device timestamps | Defer | Planned (#112) | #112 | M5 |
 | DEV-14 | Device clock synchronisation | Out of scope | Out of scope | #19 | — |
 | DEV-15 | Timing: request timeout and attempts | Adapt | Done | #64 | M2 |

@@ -25,3 +25,9 @@ opcua_client addresses are NodeIds (`ns=7;s=LTI002_PV`, `i=2258`, `ns=4;g=<guid>
 and name them in the `*_env` params. Security policy names: `None`, `Basic256Sha256`,
 `Aes128_Sha256_RsaOaep`, `Aes256_Sha256_RsaPss` (case and underscores do not matter); message
 mode `None`, `Sign` or `SignAndEncrypt`.
+
+**Browse and tag generation.** The Browse service lists the server's Objects and Variables (hierarchical references, one
+folder at a time) and each variable's built-in DataType; the web UI (device > **Browse tags**),
+`opencap-engine browse "<channel>/<device>"` and `GET /api/v1/devices/{id}/browse` show it, and the chosen variables become
+tags whose address is the NodeId (D-240). Array variables and types other than booleans, integers, floats and strings are
+listed but not selectable.

@@ -46,6 +46,26 @@ pub enum ReadOnceError {
     Failed(String),
 }
 
+/// What a browse is asked about: a device of the project, or one the wizard has not saved yet.
+#[derive(Debug, Clone)]
+pub enum BrowseTarget {
+    Device(String),
+    Unsaved(Value),
+}
+
+/// Why a browse gave nothing (the route turns each into its status).
+#[derive(Debug)]
+pub enum BrowseFailure {
+    /// 404: no such device in the project.
+    UnknownDevice,
+    /// 409: the driver has no browse service (the text says why).
+    Unsupported(String),
+    /// 422: the device config of an unsaved browse does not load.
+    Invalid(String),
+    /// 502: the device could not be reached or did not answer.
+    Failed(String),
+}
+
 #[async_trait]
 pub trait EngineView: Send + Sync + 'static {
     fn health(&self) -> Value;
@@ -111,6 +131,15 @@ pub trait EngineView: Send + Sync + 'static {
     /// it once (never writes). `Err` carries the message of a refusal (400/422).
     async fn test_device(&self, _device: Value) -> Result<Value, String> {
         Err("testing a device is not offered by this engine".into())
+    }
+    /// `GET|POST /api/v1/devices/{id}/browse` and `POST /api/v1/devices/browse`: list the device's address space
+    /// over its connection (one attempt to connect when it is not open). Read and list services only.
+    async fn browse_device(
+        &self,
+        _target: BrowseTarget,
+        _request: opencap_core::driver::BrowseRequest,
+    ) -> Result<opencap_core::driver::BrowseResult, BrowseFailure> {
+        Err(BrowseFailure::Failed("browsing a device is not offered by this engine".into()))
     }
     /// `GET /api/v1/events` (G6): the engine's recent log lines, newest first.
     fn events(&self, _query: &opencap_core::eventlog::EventQuery) -> Value {
@@ -747,6 +776,111 @@ async fn v1_device_test(State(st): St, caller: Option<axum::Extension<Caller>>, 
     }
 }
 
+/// The numbers of a browse request, from the query (GET) or the body (POST).
+fn browse_request(get: impl Fn(&str) -> Option<Value>) -> Result<opencap_core::driver::BrowseRequest, String> {
+    use opencap_core::driver::{BrowseRequest, BROWSE_LIMIT, BROWSE_MAX_DEPTH};
+    let number = |key: &str, default: u64, max: u64| -> Result<u64, String> {
+        match get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(Value::Number(n)) if n.as_u64().is_some_and(|v| (1..=max).contains(&v)) => {
+                Ok(n.as_u64().unwrap_or(default))
+            }
+            Some(Value::String(t)) if t.parse::<u64>().is_ok_and(|v| (1..=max).contains(&v)) => {
+                Ok(t.parse().unwrap_or(default))
+            }
+            Some(_) => Err(format!("{key} must be a whole number from 1 to {max}")),
+        }
+    };
+    let parent = match get("parent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(t)) if t.is_empty() => None,
+        Some(Value::String(t)) => Some(t),
+        Some(_) => return Err("parent must be a node id (text)".into()),
+    };
+    Ok(BrowseRequest {
+        parent,
+        depth: number("depth", 1, u64::from(BROWSE_MAX_DEPTH))? as u32,
+        limit: number("limit", BROWSE_LIMIT as u64, 20_000)? as usize,
+    })
+}
+
+/// Adds `present`/`tag` to the tag nodes whose address a tag of the device already reads.
+fn mark_present(st: &AppState, device_id: &str, nodes: &mut [Value]) {
+    let Some(config) = st.config.as_ref() else { return };
+    let Ok(dev) = config.get_device(device_id) else { return };
+    let by_address: HashMap<&str, &str> = dev["device"]["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| Some((t["address"].as_str()?, t["name"].as_str()?)))
+        .collect();
+    for n in nodes {
+        let existing = n["address"].as_str().and_then(|a| by_address.get(a)).copied();
+        if let (Some(name), Value::Object(o)) = (existing, n) {
+            o.insert("present".into(), json!(true));
+            o.insert("tag".into(), json!(name));
+        }
+    }
+}
+
+async fn run_browse(
+    st: &AppState,
+    principal: Option<axum::Extension<Principal>>,
+    caller: Option<axum::Extension<Caller>>,
+    target: BrowseTarget,
+    request: opencap_core::driver::BrowseRequest,
+) -> Response {
+    if !principal.as_ref().is_some_and(|p| p.0.role == Role::Admin) {
+        return detail(StatusCode::FORBIDDEN, "browsing a device needs the admin role");
+    }
+    let who = caller.map_or_else(|| UNKNOWN_WHO.to_string(), |axum::Extension(c)| c.who);
+    let device = match &target {
+        BrowseTarget::Device(id) => id.clone(),
+        BrowseTarget::Unsaved(_) => String::new(),
+    };
+    tracing::info!(who = %who, device = %device, parent = ?request.parent, depth = request.depth, "device.browse_requested");
+    let echo = (request.parent.clone(), request.depth);
+    match st.view.browse_device(target, request).await {
+        Ok(result) => {
+            let mut nodes: Vec<Value> = result.nodes.iter().filter_map(|n| serde_json::to_value(n).ok()).collect();
+            if !device.is_empty() {
+                mark_present(st, &device, &mut nodes);
+            }
+            Json(json!({"device": device, "parent": echo.0, "depth": echo.1, "nodes": nodes,
+                        "truncated": result.truncated, "notes": result.notes}))
+            .into_response()
+        }
+        Err(BrowseFailure::UnknownDevice) => {
+            detail(StatusCode::NOT_FOUND, format!("unknown device {}", py_repr(&device)))
+        }
+        Err(BrowseFailure::Unsupported(why)) => detail(StatusCode::CONFLICT, why),
+        Err(BrowseFailure::Invalid(why)) => detail(StatusCode::UNPROCESSABLE_ENTITY, why),
+        Err(BrowseFailure::Failed(why)) => detail(StatusCode::BAD_GATEWAY, why),
+    }
+}
+
+/// `POST /api/v1/devices/browse` (admin): browse a device config the wizard has not saved yet.
+/// Body `{"device": {...}, "parent"?, "depth"?, "limit"?}`.
+async fn v1_device_browse_unsaved(
+    State(st): St,
+    principal: Option<axum::Extension<Principal>>,
+    caller: Option<axum::Extension<Caller>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, format!("invalid JSON: {e}")),
+    };
+    let Some(device) = body.get("device").filter(|d| d.is_object()).cloned() else {
+        return detail(StatusCode::UNPROCESSABLE_ENTITY, "the body needs a \"device\" object");
+    };
+    let request = match browse_request(|k| body.get(k).cloned()) {
+        Ok(r) => r,
+        Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, e),
+    };
+    run_browse(&st, principal, caller, BrowseTarget::Unsaved(device), request).await
+}
+
 const UNKNOWN_WHO: &str = "unknown";
 
 async fn v1_pending(State(st): St) -> Response {
@@ -758,6 +892,7 @@ async fn v1_device_get(
     Path(path): Path<String>,
     Query(q): Query<HashMap<String, String>>,
     principal: Option<axum::Extension<Principal>>,
+    caller: Option<axum::Extension<Caller>>,
 ) -> Response {
     if let Some(id) = path.strip_suffix("/status") {
         return match st.view.device_detail(id) {
@@ -793,6 +928,13 @@ async fn v1_device_get(
             Some(v) => Json(v).into_response(),
             None => detail(StatusCode::NOT_FOUND, format!("device {} is not polled", py_repr(id))),
         };
+    }
+    if let Some(id) = path.strip_suffix("/browse") {
+        let request = match browse_request(|k| q.get(k).map(|v| Value::String(v.clone()))) {
+            Ok(r) => r,
+            Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, e),
+        };
+        return run_browse(&st, principal, caller, BrowseTarget::Device(id.to_string()), request).await;
     }
     if let Some(id) = path.strip_suffix("/identity") {
         let refresh = matches!(q.get("refresh").map(String::as_str), Some("true" | "1"));
@@ -848,10 +990,30 @@ async fn v1_device_post(
     caller: Option<axum::Extension<Caller>>,
     headers: HeaderMap,
     Path(path): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
     body: axum::body::Bytes,
 ) -> Response {
     if let Some(id) = path.strip_suffix("/tags") {
         return config_api::tags_create(w, audit, principal, caller, headers, id.to_string(), body).await;
+    }
+    if let Some(id) = path.strip_suffix("/tags:generate") {
+        return config_api::tags_generate(w, audit, principal, caller, headers, q, id.to_string(), body).await;
+    }
+    if let Some(id) = path.strip_suffix("/browse") {
+        let body: Value = if body.is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, format!("invalid JSON: {e}")),
+            }
+        };
+        let request =
+            match browse_request(|k| body.get(k).cloned().or_else(|| q.get(k).map(|v| Value::String(v.clone())))) {
+                Ok(r) => r,
+                Err(e) => return detail(StatusCode::UNPROCESSABLE_ENTITY, e),
+            };
+        return run_browse(&st, principal, caller, BrowseTarget::Device(id.to_string()), request).await;
     }
     let Some(id) = path.strip_suffix("/read-once") else {
         return config_api::not_yet();
@@ -1044,6 +1206,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/api/v1/project/schema", get(v1_project_schema))
         .route("/api/v1/project/validate", get(v1_validate))
         .route("/api/v1/devices/test", post(v1_device_test))
+        .route("/api/v1/devices/browse", post(v1_device_browse_unsaved))
         .route(
             "/api/v1/devices/{*path}",
             get(v1_device_get)
@@ -1220,6 +1383,34 @@ mod tests {
         }
         fn device_plan(&self, id: &str) -> Option<Value> {
             (id == DEV).then(|| json!({"id": id, "blocks": 1, "block_plan": []}))
+        }
+        async fn browse_device(
+            &self,
+            target: BrowseTarget,
+            request: opencap_core::driver::BrowseRequest,
+        ) -> Result<opencap_core::driver::BrowseResult, BrowseFailure> {
+            use opencap_core::driver::{BrowseNode, BrowseResult};
+            let id = match target {
+                BrowseTarget::Device(id) => id,
+                BrowseTarget::Unsaved(v) if v["driver"] == "bad" => {
+                    return Err(BrowseFailure::Invalid("device: unknown driver".into()))
+                }
+                BrowseTarget::Unsaved(_) => "unsaved".into(),
+            };
+            match id.as_str() {
+                "Site 001/NOPE" => Err(BrowseFailure::UnknownDevice),
+                "Site 001/S7" => Err(BrowseFailure::Unsupported("s7: S7 has no tag-list service".into())),
+                "Site 001/DOWN" => Err(BrowseFailure::Failed("connect failed: refused".into())),
+                _ => Ok(BrowseResult {
+                    nodes: vec![
+                        BrowseNode::folder("Program:Main", request.parent.clone(), "Program:Main", true),
+                        BrowseNode::tag("Count", None, "Count", "Count", Some("int32")),
+                        BrowseNode::tag("Depth", None, "Depth", "Depth", Some("float32")),
+                    ],
+                    truncated: request.depth > 1,
+                    notes: vec![format!("limit {}", request.limit)],
+                }),
+            }
         }
         async fn device_identity(&self, id: &str) -> Result<Value, ReadOnceError> {
             if id == "Site 001/BOOM" {
@@ -2782,5 +2973,145 @@ mod tests {
         assert_eq!(audit.lines().count(), 1, "the dry runs and refusals are not audited");
         assert!(audit.contains("project.migrate") && audit.contains("\"who\":\"ops\""));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Browse and tag generation (API-29, TAG-09): admin only, the 409/404/422/502 mapping, `present` marking, and a
+    /// generated batch that is previewed, applied once with `If-Match` and audited.
+    #[tokio::test]
+    async fn browse_and_generate_routes() {
+        let d = std::env::temp_dir().join(format!("opencap-api-browse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(
+            d.join("devices.json"),
+            r#"{"version": 1, "channels": [{"name": "Site 001", "devices": [{"id": "Site 001/PLC", "channel": "Site 001", "name": "PLC", "driver": "modbus_tcp", "host": "192.0.2.1", "port": 502, "tags": [{"name": "Count", "address": "Count", "dtype": "int32"}, {"name": "R1", "address": "1", "dtype": "int16"}]}]}]}"#,
+        )
+        .unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let send = |method: &'static str, path: String, token: &'static str, im: Option<String>, body: String| {
+            let a = a.clone();
+            async move {
+                let mut req = Request::builder()
+                    .method(method)
+                    .uri(path.replace(' ', "%20"))
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json");
+                if let Some(im) = im {
+                    req = req.header("If-Match", im);
+                }
+                let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        let get = |path: &str, token: &'static str| send("GET", path.to_string(), token, None, String::new());
+        // admin only, both verbs
+        assert_eq!(get("/api/v1/devices/Site 001/PLC/browse", "view").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            send("POST", "/api/v1/devices/Site 001/PLC/browse".into(), "view", None, "{}".into()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (st, b) = get("/api/v1/devices/Site 001/PLC/browse?depth=2&limit=7&parent=Program:Main", "adm").await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        assert_eq!(b["truncated"], true);
+        assert_eq!(b["notes"][0], "limit 7");
+        assert_eq!(b["parent"], "Program:Main");
+        assert_eq!(b["nodes"][0]["kind"], "folder");
+        assert_eq!(b["nodes"][1]["present"], true, "the device already has a tag at this address: {b}");
+        assert_eq!(b["nodes"][1]["tag"], "Count");
+        assert!(b["nodes"][2].get("present").is_none());
+        let (st, b) =
+            send("POST", "/api/v1/devices/Site 001/PLC/browse".into(), "adm", None, r#"{"depth": 3}"#.into()).await;
+        assert_eq!((st, b["depth"].clone()), (StatusCode::OK, json!(3)));
+        // the status mapping
+        assert_eq!(get("/api/v1/devices/Site 001/NOPE/browse", "adm").await.0, StatusCode::NOT_FOUND);
+        let (st, b) = get("/api/v1/devices/Site 001/S7/browse", "adm").await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert!(b["detail"].as_str().unwrap().contains("s7:"), "{b}");
+        assert_eq!(get("/api/v1/devices/Site 001/DOWN/browse", "adm").await.0, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            get("/api/v1/devices/Site 001/PLC/browse?depth=99", "adm").await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(get("/api/v1/devices/Site 001/PLC/browse?limit=0", "adm").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        // an unsaved device
+        let (st, b) =
+            send("POST", "/api/v1/devices/browse".into(), "adm", None, r#"{"device": {"driver": "x"}}"#.into()).await;
+        assert_eq!((st, b["device"].clone()), (StatusCode::OK, json!("")));
+        assert_eq!(
+            send("POST", "/api/v1/devices/browse".into(), "adm", None, r#"{"device": {"driver": "bad"}}"#.into())
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            send("POST", "/api/v1/devices/browse".into(), "adm", None, "{}".into()).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        // generate: a dry run by default, nothing written
+        let path = "/api/v1/devices/Site 001/PLC/tags:generate";
+        let tpl = r#"{"template": {"name": "Reg{n}", "address": [{"range": {"from": 1, "to": 4}}], "dtype": "int16", "group": "G"}}"#;
+        let (st, b) = send("POST", path.into(), "adm", None, tpl.into()).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        assert_eq!(b["dry_run"], true);
+        assert_eq!(b["summary"]["generated"], 4);
+        assert_eq!(b["summary"]["new"], 4);
+        assert_eq!(b["tags"][0]["name"], "G.Reg1");
+        assert_eq!(b["tags"][0]["status"], "new");
+        let rev = b["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            call(&a, "GET", "/api/v1/devices/Site 001/PLC/tags", Some("view")).await.1["tags"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        // a viewer cannot generate; applying needs If-Match
+        assert_eq!(send("POST", path.into(), "view", None, tpl.into()).await.0, StatusCode::FORBIDDEN);
+        let apply = tpl.replace(r#"{"template""#, r#"{"dry_run": false, "template""#);
+        assert_eq!(send("POST", path.into(), "adm", None, apply.clone()).await.0, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(
+            send("POST", path.into(), "adm", Some("old".into()), apply.clone()).await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        let (st, b) = send("POST", path.into(), "adm", Some(rev.clone()), apply).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        assert_eq!(b["data"]["added"].as_array().unwrap().len(), 4);
+        let (_, tags) = (0, call(&a, "GET", "/api/v1/devices/Site 001/PLC/tags", Some("view")).await.1);
+        assert_eq!(tags["tags"].as_array().unwrap().len(), 6);
+        assert!(std::fs::read_to_string(d.join("audit.jsonl")).unwrap().contains("tag.generate"));
+        // browsed tags: the one the device has is a duplicate, `skip` leaves it, `fail` refuses
+        let rev = b["revision"].as_str().unwrap().to_string();
+        let browsed = r#"{"on_duplicate": "%", "dry_run": false, "tags": [{"name": "Count", "address": "Count", "dtype": "int32"}, {"name": "Depth", "address": "Depth", "dtype": "float32"}]}"#;
+        let (st, _) = send("POST", path.into(), "adm", Some(rev.clone()), browsed.replace('%', "fail")).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        let (st, b) = send("POST", path.into(), "adm", Some(rev), browsed.replace('%', "skip")).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        assert_eq!((b["data"]["added"].clone(), b["data"]["skipped"].clone()), (json!(["Depth"]), json!(["Count"])));
+        // bad bodies
+        for body in [
+            r#"{}"#,
+            r#"{"template": {}, "tags": []}"#,
+            r#"{"tags": []}"#,
+            r#"{"template": {"name": "X"}}"#,
+            r#"{"on_duplicate": "maybe", "tags": [{"name": "a", "address": "1", "dtype": "int16"}]}"#,
+        ] {
+            let (st, b) = send("POST", path.into(), "adm", None, body.into()).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {b}");
+        }
+        assert_eq!(
+            send("POST", "/api/v1/devices/Site 001/NOPE/tags:generate".into(), "adm", None, tpl.into()).await.0,
+            StatusCode::NOT_FOUND
+        );
     }
 }

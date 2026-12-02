@@ -474,7 +474,7 @@ poll mechanism (p. 219–220).
 - **Decision:** Defer: it maps to the driver contract's `browse()` (ADR-0004), which is a PLC read and in
   scope. Logix browse is #11; other drivers follow plan 05 and plan 14. The result is a proposal: applying it
   is an ordinary tag create with `If-Match` and audit, dry run first like import.
-- **Status:** Planned (#11)
+- **Status:** Done (D-240: synchronous `GET|POST /devices/{id}/browse`, no job (API-28 is not built); 409 for a driver without browse)
 - **Requirements:**
   - `POST /api/v1/devices/{id}/browse` (admin) starts a job (API-28) whose result lists proposed tags and
     their differences from the current tags; it never writes config by itself.
@@ -612,7 +612,7 @@ poll mechanism (p. 219–220).
 | API-26 | Users and user groups | Defer | Planned (#21) | #21 | M5 |
 | API-27 | Group permissions per object type | Defer | Planned (#21) | #21 | M5 |
 | API-28 | Asynchronous services and jobs | Defer | Planned (#132) | #132 | M3 |
-| API-29 | Automatic tag generation (browse) | Defer | Planned (#11) | #11 | M3 |
+| API-29 | Automatic tag generation (browse) | Defer | Done | #11 | M3 |
 | API-30 | Project load and save (import, export) | Adapt | Done | #63 | M1 |
 | API-31 | Reinitialise the runtime (reload) | Adapt | Done | #63 | M1 |
 | API-32 | Response codes | Adapt | Done | #63 | M1 |

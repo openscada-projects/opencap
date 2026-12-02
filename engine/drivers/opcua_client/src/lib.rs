@@ -8,6 +8,7 @@
 //! Read-only (ADR-0008): this crate calls `Session::read` only. `tests/read_only.rs` fails if its
 //! sources name `write`, `call`, `history_update` or a node-management service.
 
+pub mod browse;
 pub mod params;
 pub mod values;
 
@@ -24,7 +25,7 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use opencap_core::config::{DType, Device, Tag};
-use opencap_core::driver::{Block, BlockRef, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
 use opencap_core::value::{Quality, TagValue};
 
 pub use params::OpcUaParams;
@@ -287,6 +288,18 @@ impl Driver for OpcUaClientDriver {
         }
         let _ = Quality::Good;
         Ok(out)
+    }
+
+    /// The server's nodes by the Browse service (hierarchical references from the Objects folder, or from
+    /// `request.parent`), with the DataType and ValueRank of each variable read once per level: read and
+    /// list services only.
+    async fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
+        let where_ = self.where_();
+        let Some(session) = self.session.clone().filter(|_| self.connected()) else {
+            return Err(DriverError::ConnectionLost(format!("{where_}: not connected")));
+        };
+        let per_call = self.timeout().max(Duration::from_secs(10));
+        browse::browse_session(&session, request, per_call, &where_).await
     }
 
     async fn identity(&mut self) -> Map<String, Json> {

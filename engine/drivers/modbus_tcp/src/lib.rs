@@ -28,7 +28,7 @@ use tokio_modbus::Slave;
 use tracing::debug;
 
 use opencap_core::config::{Device, Tag};
-use opencap_core::driver::{Block, BlockRef, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
 use opencap_core::value::{now_utc, Quality, TagValue};
 
 pub use address::{parse_address, ModbusAddress};
@@ -302,6 +302,13 @@ impl Driver for ModbusTcpDriver {
     /// FC43/14 basic device identification. Empty when not connected or the device does
     /// not answer; never fails. A timeout here does not close the socket (many devices
     /// silently ignore FC43).
+    /// No browse: Modbus has register numbers only, no names or types to list.
+    async fn browse(&mut self, _request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
+        Err(DriverError::NotImplemented(
+            "modbus_tcp: Modbus has no browse service. A device offers register numbers only, with no names or types to list; add tags by hand, by a pattern (a range of registers) or from a CSV import".into(),
+        ))
+    }
+
     async fn identity(&mut self) -> Map<String, Json> {
         let timeout = self.timeout();
         let Some(ctx) = self.ctx.as_mut() else { return Map::new() };

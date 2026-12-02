@@ -58,6 +58,16 @@ enum TagsCmd {
         #[arg(short, long, default_value = "config")]
         config: PathBuf,
     },
+    /// Preview the tags a template (TAG-09) would make for a device: each tag, and the ones its driver cannot plan.
+    /// Writes nothing; `POST /api/v1/devices/{id}/tags:generate` adds them.
+    Generate {
+        /// `<channel>/<device>`
+        device: String,
+        /// The template, a JSON file (see api/openapi.json `TagGenerateRequest.template`)
+        template: PathBuf,
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+    },
     /// Convert a KEPServerEX tag CSV to a JSON tag list (nothing is written if a row fails)
     Import {
         csv_file: PathBuf,
@@ -108,6 +118,22 @@ enum Cmd {
         /// Only print this tag
         #[arg(long)]
         tag: Option<String>,
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+    },
+    /// List a device's address space (its tag list, an OPC UA server's nodes) for tag generation. Read and list
+    /// services only. Prints a tree, or writes the proposed tags as JSON with `--out`.
+    Browse {
+        device_id: String,
+        /// The node whose children are listed (an `id` of an earlier listing); default the root
+        #[arg(long)]
+        parent: Option<String>,
+        /// Levels to list below it (1 to 8)
+        #[arg(long, default_value_t = 1)]
+        depth: u32,
+        /// Write the tags found (a JSON list for `tags:generate`) to this file instead of printing a tree
+        #[arg(long)]
+        out: Option<PathBuf>,
         #[arg(short, long, default_value = "config")]
         config: PathBuf,
     },
@@ -254,6 +280,60 @@ async fn cmd_read(config_dir: &Path, device_id: &str, tag: Option<&str>) -> Resu
     Ok(if bad == 0 { 0 } else { 3 })
 }
 
+async fn cmd_browse(
+    config_dir: &Path,
+    device_id: &str,
+    parent: Option<String>,
+    depth: u32,
+    out: Option<&Path>,
+) -> Result<i32> {
+    use opencap_core::driver::{BrowseKind, BrowseRequest, BROWSE_LIMIT, BROWSE_MAX_DEPTH};
+    configure_logging("WARNING", None);
+    let (channel, device) = find_device(config_dir, device_id)?;
+    if !(1..=BROWSE_MAX_DEPTH).contains(&depth) {
+        bail!("--depth must be 1 to {BROWSE_MAX_DEPTH}");
+    }
+    let factory = opencap_drivers::default_factory();
+    let plan = plan_device(&device, &factory);
+    if let Some(e) = &plan.error {
+        bail!("{device_id}: {e}");
+    }
+    let single = Channel { devices: vec![device.clone()], ..channel };
+    let store = Arc::new(TagStore::new());
+    let plans = [(device.id.clone(), Arc::new(plan))].into_iter().collect();
+    let worker = ChannelWorker::new(&single, &plans, store, factory, WorkerOptions::default());
+    let result = worker.browse(&device.id, &BrowseRequest { parent, depth, limit: BROWSE_LIMIT }).await;
+    worker.stop().await;
+    let found = result.map_err(|e| anyhow::anyhow!("{e}"))?;
+    if let Some(path) = out {
+        let tags: Vec<serde_json::Value> = found
+            .nodes
+            .iter()
+            .filter(|n| n.selectable())
+            .map(|n| serde_json::json!({"name": n.name, "address": n.address, "dtype": n.dtype}))
+            .collect();
+        std::fs::write(path, serde_json::to_string_pretty(&tags)? + "\n")
+            .with_context(|| format!("write {}", path.display()))?;
+        println!("wrote {} tags to {}", tags.len(), path.display());
+    } else {
+        for n in &found.nodes {
+            let level = n.parent.as_ref().map_or(0, |_| 1);
+            let what = match n.kind {
+                BrowseKind::Folder => "+".to_string(),
+                BrowseKind::Tag => n.dtype.clone().unwrap_or_else(|| "(not readable)".into()),
+            };
+            println!("{}{:<40} {:<12} {}", " ".repeat(level * 2), n.name, what, n.address.as_deref().unwrap_or(&n.id));
+        }
+    }
+    for note in &found.notes {
+        eprintln!("note: {note}");
+    }
+    if found.truncated {
+        eprintln!("note: more nodes exist than were listed; name a --parent or use a smaller --depth");
+    }
+    Ok(0)
+}
+
 async fn cmd_identity(config_dir: &Path, device_id: &str) -> Result<i32> {
     configure_logging("WARNING", None);
     let (_, device) = find_device(config_dir, device_id)?;
@@ -282,6 +362,45 @@ fn cmd_tags(cmd: TagsCmd) -> Result<i32> {
             std::fs::write(&out, render_kep_csv(&dev.tags)).with_context(|| format!("write {}", out.display()))?;
             println!("wrote {} tags to {}", dev.tags.len(), out.display());
             Ok(0)
+        }
+        TagsCmd::Generate { device, template, config } => {
+            let loaded = load_config(&config).map_err(|e| anyhow::anyhow!("config: {e}"))?;
+            let Some(dev) = loaded.channels.iter().flat_map(|c| &c.devices).find(|d| d.id == device) else {
+                bail!("no device {device:?} in {}", config.display());
+            };
+            let text = std::fs::read_to_string(&template).with_context(|| format!("read {}", template.display()))?;
+            let spec: serde_json::Value = serde_json::from_str(&text).context("the template is not JSON")?;
+            let spec = spec.get("template").cloned().unwrap_or(spec);
+            let tags = opencap_core::config::generate::generate(&spec).map_err(|e| anyhow::anyhow!("template: {e}"))?;
+            let mut candidate = dev.clone();
+            let mut fresh: Vec<String> = Vec::new();
+            for t in &tags {
+                let tag: opencap_core::config::Tag = serde_json::from_value(t.clone()).context("a generated tag")?;
+                if !candidate.tags.iter().any(|x| x.name == tag.name) {
+                    fresh.push(tag.name.clone());
+                    candidate.tags.push(tag);
+                }
+            }
+            let invalid =
+                opencap_core::registry::plan_device(&candidate, &opencap_drivers::default_factory()).invalid();
+            for t in &tags {
+                let name = t["name"].as_str().unwrap_or_default();
+                let state = match (fresh.iter().any(|f| f == name), invalid.get(name)) {
+                    (false, _) => "duplicate".to_string(),
+                    (true, Some(why)) => format!("invalid: {why}"),
+                    (true, None) => "ok".to_string(),
+                };
+                println!(
+                    "{:<40} {:<24} {:<8} {}",
+                    name,
+                    t["address"].as_str().unwrap_or_default(),
+                    t["dtype"].as_str().unwrap_or_default(),
+                    state
+                );
+            }
+            let bad = fresh.iter().filter(|n| invalid.contains_key(*n)).count();
+            println!("{} tags, {} new, {} invalid", tags.len(), fresh.len(), bad);
+            Ok(if bad == 0 { 0 } else { 3 })
         }
         TagsCmd::Import { csv_file, driver, out, default_type } => {
             let bytes = std::fs::read(&csv_file).with_context(|| format!("read {}", csv_file.display()))?;
@@ -595,6 +714,9 @@ fn main() {
                 ))
             }
             Cmd::Read { device_id, tag, config } => cmd_read(&config, &device_id, tag.as_deref()).await,
+            Cmd::Browse { device_id, parent, depth, out, config } => {
+                cmd_browse(&config, &device_id, parent, depth, out.as_deref()).await
+            }
             Cmd::Identity { device_id, config } => cmd_identity(&config, &device_id).await,
             Cmd::Healthcheck => healthcheck::run(),
             Cmd::Run { config, site } => {

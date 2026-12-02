@@ -135,7 +135,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
   counter, optional grouping and renumbering.
 - **Decision:** Adapt — a pure generator function behind the CLI and the config API; the UI dialog is
   plan 14. Every generated address is checked by the driver's `plan()` before anything is saved.
-- **Status:** Not started
+- **Status:** Done (D-240: `config::generate`, `opencap-engine tags generate` (preview) and `POST /devices/{id}/tags:generate`; the dialog is UI-10)
 - **Requirements:**
   - `generate_tags(template) -> (tags, invalid)` where the template has `name` (prefix + `{n}` counter
     with a start value), `address` parts (`text`, `range{from,to,step,base}`, `sequence[...]`), `dtype`,
@@ -252,7 +252,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 | TAG-06 | Client access: read/write | Out of scope | Out of scope | #19 | — |
 | TAG-07 | Per-tag scan rate | Adapt | Done | #64 | M2 |
 | TAG-08 | Description | Adopt | Done | — (OPC UA: #74, #50) | M1 |
-| TAG-09 | Multiple tag generation | Adapt | Planned (#117) | #117 | — |
+| TAG-09 | Multiple tag generation | Adapt | Done | #117 | — |
 | TAG-10 | Scaling | Adopt | Done | #64; vectors #3 | M2 |
 | TAG-11 | Scaled data type | Adopt | Planned (#115) | #115 | — |
 | TAG-12 | Static (user-defined) tags | Adopt | Done | — | M1 |

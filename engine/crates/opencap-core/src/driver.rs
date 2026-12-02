@@ -97,6 +97,144 @@ impl DriverError {
     }
 }
 
+/// What a node of a device's address space is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowseKind {
+    /// Has children (a program, a structure, an array, an OPC UA object).
+    Folder,
+    /// Can become a tag (it has an `address`; `dtype` says whether opencap can read it).
+    Tag,
+}
+
+/// One node of the address space a driver reports (`Driver::browse`). `id` is opaque to the caller: it is
+/// what a later request names as `parent` to list the node's children.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct BrowseNode {
+    pub id: String,
+    pub parent: Option<String>,
+    pub name: String,
+    pub kind: BrowseKind,
+    /// The tag address that reads this node (a tag, and a folder that is itself readable).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The opencap dtype the node reads as; `None` = a tag opencap cannot read (see `note`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dtype: Option<String>,
+    /// The node has children to list.
+    pub has_children: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Why a node is not selectable, or something to know about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl BrowseNode {
+    pub fn folder(id: impl Into<String>, parent: Option<String>, name: impl Into<String>, has_children: bool) -> Self {
+        Self {
+            id: id.into(),
+            parent,
+            name: name.into(),
+            kind: BrowseKind::Folder,
+            address: None,
+            dtype: None,
+            has_children,
+            description: None,
+            note: None,
+        }
+    }
+
+    pub fn tag(
+        id: impl Into<String>,
+        parent: Option<String>,
+        name: impl Into<String>,
+        address: impl Into<String>,
+        dtype: Option<&str>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            parent,
+            name: name.into(),
+            kind: BrowseKind::Tag,
+            address: Some(address.into()),
+            dtype: dtype.map(str::to_string),
+            has_children: false,
+            description: None,
+            note: None,
+        }
+    }
+
+    /// Can this node become a tag now (an address and a dtype opencap reads)?
+    pub fn selectable(&self) -> bool {
+        self.kind == BrowseKind::Tag && self.address.is_some() && self.dtype.is_some()
+    }
+}
+
+/// A browse request: the children of `parent` (`None` = the root of the address space), `depth` levels down.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrowseRequest {
+    pub parent: Option<String>,
+    /// Levels to list (1 = the children only).
+    pub depth: u32,
+    /// Stop after this many nodes (the answer says it did).
+    pub limit: usize,
+}
+
+impl Default for BrowseRequest {
+    fn default() -> Self {
+        Self { parent: None, depth: 1, limit: BROWSE_LIMIT }
+    }
+}
+
+/// The most nodes one browse answers with unless the caller asks for fewer.
+pub const BROWSE_LIMIT: usize = 5000;
+/// The deepest tree one browse lists.
+pub const BROWSE_MAX_DEPTH: u32 = 8;
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct BrowseResult {
+    pub nodes: Vec<BrowseNode>,
+    /// More nodes exist than `limit` allowed.
+    pub truncated: bool,
+    /// Things worth telling the operator (nodes left out and why).
+    pub notes: Vec<String>,
+}
+
+/// Keeps a browse inside its `limit`.
+#[derive(Debug)]
+pub struct BrowseSink {
+    limit: usize,
+    pub result: BrowseResult,
+}
+
+impl BrowseSink {
+    pub fn new(limit: usize) -> Self {
+        Self { limit: limit.max(1), result: BrowseResult::default() }
+    }
+
+    /// `false` once the limit is reached (the node is not added and the result is marked truncated).
+    pub fn push(&mut self, node: BrowseNode) -> bool {
+        if self.result.nodes.len() >= self.limit {
+            self.result.truncated = true;
+            return false;
+        }
+        self.result.nodes.push(node);
+        true
+    }
+
+    pub fn full(&self) -> bool {
+        self.result.nodes.len() >= self.limit
+    }
+
+    pub fn note(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !self.result.notes.contains(&text) {
+            self.result.notes.push(text);
+        }
+    }
+}
+
 pub type ReadResult = Result<HashMap<String, TagValue>, DriverError>;
 
 #[async_trait]
@@ -159,6 +297,14 @@ pub trait Driver: Send {
     #[cfg(feature = "writes")]
     fn as_writer(&mut self) -> Option<&mut dyn crate::writes::Writer> {
         None
+    }
+
+    /// List the device's address space (a PLC's tag list, an OPC UA server's nodes) so tags can be generated
+    /// from it. Read and list services only (ADR-0008); it needs a connected driver and sends nothing that
+    /// changes the device. The default says the protocol has no browse service: a driver that has one
+    /// overrides this, and one that does not overrides it with the reason.
+    async fn browse(&mut self, _request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
+        Err(DriverError::NotImplemented(format!("{}: this driver has no browse service", self.name())))
     }
 
     /// Vendor/model/firmware if the device reports it; empty otherwise. Never fails.

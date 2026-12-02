@@ -30,6 +30,8 @@ const UNDER_DEVICES: &[&str] = &[
     "/api/v1/devices/{}/identity",
     "/api/v1/devices/{}/read-once",
     "/api/v1/devices/{}/tags",
+    "/api/v1/devices/{}/browse",
+    "/api/v1/devices/{}/tags:generate",
     "/devices/{}",
     "/devices/{}/values",
     "/devices/{}/read-once",

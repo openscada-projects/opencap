@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
-use opencap_api::{EngineView, ReadOnceError};
+use opencap_api::{BrowseFailure, BrowseTarget, EngineView, ReadOnceError};
 use opencap_core::config::{config_revision, load_config, Channel, LoadedConfig};
 use opencap_core::driver::DriverFactory;
 use opencap_core::registry::Registry;
@@ -22,7 +22,7 @@ use opencap_core::store::TagStore;
 use opencap_core::system_tags::{
     ChannelState, DeviceState, DeviceStatusState, NodeState, NorthState, Outbox, State as SysState,
 };
-use opencap_core::worker::{ChannelWorker, WorkerOptions};
+use opencap_core::worker::{BrowseError, ChannelWorker, WorkerOptions};
 use opencap_core::FIRM_VERSION;
 use opencap_north::mqtt::{LinkOptions, MqttLink};
 use opencap_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle};
@@ -657,6 +657,64 @@ impl EngineView for Poller {
                        "elapsed_ms": elapsed_ms})
             }
         })
+    }
+
+    async fn browse_device(
+        &self,
+        target: BrowseTarget,
+        request: opencap_core::driver::BrowseRequest,
+    ) -> Result<opencap_core::driver::BrowseResult, BrowseFailure> {
+        use opencap_core::config::Device;
+        let fail = |e: BrowseError| match e {
+            BrowseError::UnknownDevice(..) => BrowseFailure::UnknownDevice,
+            BrowseError::Unsupported(why) => BrowseFailure::Unsupported(why),
+            BrowseError::Failed(why) => BrowseFailure::Failed(why),
+        };
+        let (device, saved_id): (Device, Option<String>) = match target {
+            BrowseTarget::Device(id) => {
+                let planned = rlock(&self.state).registry.plans.get(&id).map(|p| p.device.clone());
+                match planned {
+                    Some(device) => (device, Some(id)),
+                    None => {
+                        // in the files but not polled (disabled, added since the last reload)
+                        let loaded = load_config(&self.config_dir).map_err(|e| BrowseFailure::Failed(e.to_string()))?;
+                        let found = loaded.devices().find(|d| d.id == id).cloned();
+                        (found.ok_or(BrowseFailure::UnknownDevice)?, None)
+                    }
+                }
+            }
+            BrowseTarget::Unsaved(value) => {
+                let device: Device = opencap_core::config::loader::from_json(value)
+                    .map_err(|e| BrowseFailure::Invalid(format!("device: {e}")))?;
+                device.validate().map_err(|e| BrowseFailure::Invalid(format!("device: {e}")))?;
+                (device, None)
+            }
+        };
+        // A protocol without a browse service says so before any connection is tried: a refused connection must not
+        // hide the real reason.
+        if opencap_drivers::catalogue_entry(&device.driver).is_some_and(|e| e["supports_browse"] == false) {
+            if let Ok(mut driver) = (self.factory)(&device) {
+                if let Err(opencap_core::driver::DriverError::NotImplemented(why)) = driver.browse(&request).await {
+                    return Err(BrowseFailure::Unsupported(why));
+                }
+            }
+        }
+        if let Some(id) = saved_id {
+            if let Some(worker) = self.worker_for(&id) {
+                return worker.browse(&id, &request).await.map_err(fail);
+            }
+        }
+        let plan = opencap_core::registry::plan_device(&device, &self.factory);
+        if let Some(e) = &plan.error {
+            return Err(BrowseFailure::Unsupported(e.clone()));
+        }
+        let channel = Channel { name: device.channel.clone(), enabled: true, devices: vec![device.clone()] };
+        let store = Arc::new(TagStore::new());
+        let plans = [(device.id.clone(), Arc::new(plan))].into_iter().collect();
+        let worker = ChannelWorker::new(&channel, &plans, store, self.factory.clone(), WorkerOptions::default());
+        let result = worker.browse(&device.id, &request).await;
+        worker.stop().await;
+        result.map_err(fail)
     }
 
     fn events(&self, query: &opencap_core::eventlog::EventQuery) -> Value {

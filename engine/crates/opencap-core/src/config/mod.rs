@@ -1,6 +1,7 @@
 //! Configuration: models, loader, topic naming.
 
 pub mod audit;
+pub mod generate;
 pub mod grants;
 pub mod import_stage;
 pub mod kep_csv;
