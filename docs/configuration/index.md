@@ -41,6 +41,7 @@ Every key is optional; a missing file means all defaults. `example-config/poller
 | `api.tokens` | `[]` | named tokens `{name, role: viewer\|admin, token_env}` ([tokens and roles](../web-ui.md#tokens-and-roles)) |
 | `api.audit_log` | `data/audit.jsonl` | audit log of config changes (JSON lines, hash-chained: each line has `seq` and `prev`; it rotates to `<file>.<UTC time>` at 16 MiB and rotated files are kept; `opencap-engine audit-verify` checks the chain) |
 | `api.cors_origins` | `[]` | other web origins allowed to call the API (desktop app) |
+| `api.max_import_bytes` | `67108864` (64 MiB) | largest request body of the project import routes (`POST /api/v1/project/import…`); every other route keeps 1 MiB. 1 MiB to 1 GiB. A KEPServerEX export of a plant is several MiB |
 | `payload.float_decimals` | `4` | floats rounded to this many decimal places |
 | `payload.bad_tags_field` | `true` | add `BadTags` for tags without good quality |
 | `payload.timezone` | `Asia/Kolkata` | zone of the payload's `DateTime`; set your own (any IANA name, e.g. `UTC`) |

@@ -342,6 +342,8 @@ pub fn host_name(host: &str) -> String {
 
 struct AppState {
     view: Arc<dyn EngineView>,
+    /// The body cap of the import routes.
+    import_max: usize,
     auth: Auth,
     refusals: RefusalLog,
     config: Option<Arc<opencap_core::config::reader::ConfigReader>>,
@@ -378,6 +380,14 @@ const OPEN_PATHS: [&str; 8] =
 const OPEN_PREFIX: &str = "/ui/";
 /// Request body cap (Python `guard.MAX_BODY`).
 pub const MAX_BODY: usize = 1024 * 1024;
+/// The cap of the project import routes (`api.max_import_bytes` overrides it): a KEPServerEX export of a plant is
+/// several MiB. Only an authenticated admin gets this far, and the body is held in memory up to the cap.
+pub const DEFAULT_IMPORT_MAX: usize = 64 * 1024 * 1024;
+
+/// Is this one of the import routes (`POST /api/v1/project/import[/...]`)?
+fn is_import_route(method: &Method, path: &str) -> bool {
+    *method == Method::POST && (path == "/api/v1/project/import" || path.starts_with("/api/v1/project/import/"))
+}
 /// How much of a refused body is still read and dropped so the client gets the 413 (see
 /// [`drain`]); a body declared larger is refused without reading it.
 pub const DRAIN_MAX: u64 = 8 * 1024 * 1024;
@@ -434,12 +444,18 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
         }
     };
     let who = Some(principal.name.as_str());
-    if let Some(declared) = declared.filter(|n| *n > MAX_BODY as u64) {
+    // the import routes may carry a plant's export; an import is an admin's POST, so the token was checked above
+    let limit = if is_import_route(&parts.method, parts.uri.path()) && principal.role == Role::Admin {
+        st.import_max
+    } else {
+        MAX_BODY
+    };
+    if let Some(declared) = declared.filter(|n| *n > limit as u64) {
         refuse(StatusCode::PAYLOAD_TOO_LARGE, who);
         if declared <= DRAIN_MAX {
             drain(body).await;
         }
-        return too_large();
+        return too_large(limit);
     }
     let mut bytes: Vec<u8> = Vec::new();
     while let Some(frame) = body.frame().await {
@@ -447,10 +463,10 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
             return detail(StatusCode::BAD_REQUEST, "could not read the request body");
         };
         if let Ok(data) = frame.into_data() {
-            if bytes.len() + data.len() > MAX_BODY {
+            if bytes.len() + data.len() > limit {
                 refuse(StatusCode::PAYLOAD_TOO_LARGE, who);
                 drain(body).await;
-                return too_large();
+                return too_large(limit);
             }
             bytes.extend_from_slice(&data);
         }
@@ -470,9 +486,14 @@ pub struct Caller {
     pub via: &'static str,
 }
 
-/// 413 for a body over the cap, closing the connection.
-fn too_large() -> Response {
-    closing(detail(StatusCode::PAYLOAD_TOO_LARGE, format!("request body larger than {MAX_BODY} bytes")))
+/// 413 for a body over the cap, closing the connection. The message names the cap that applied.
+fn too_large(limit: usize) -> Response {
+    let hint = if limit == MAX_BODY {
+        ""
+    } else {
+        " (set api.max_import_bytes in node.yaml to change the limit of the import routes)"
+    };
+    closing(detail(StatusCode::PAYLOAD_TOO_LARGE, format!("request body larger than {limit} bytes{hint}")))
 }
 
 /// `Connection: close`: the request's unread body cannot be skipped, so the connection ends.
@@ -962,6 +983,8 @@ pub struct ApiOptions {
     pub audit_path: Option<std::path::PathBuf>,
     /// `api.cors_origins`: browser origins besides the API's own that may open the live feed.
     pub cors_origins: Vec<String>,
+    /// `api.max_import_bytes`: the body cap of the import routes (`None`: [`DEFAULT_IMPORT_MAX`]).
+    pub import_max_bytes: Option<usize>,
     pub live: live::LiveCfg,
     /// The audit log shared with the engine (the hash chain has one head, so every writer of the file uses the same
     /// instance). `None`: one is made from `audit_path`.
@@ -988,6 +1011,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
     let live = live::LiveHub::new(view.clone(), opts.live);
     let state = Arc::new(AppState {
         view,
+        import_max: opts.import_max_bytes.unwrap_or(DEFAULT_IMPORT_MAX),
         auth,
         refusals,
         config: config.clone(),
@@ -2416,6 +2440,67 @@ mod tests {
         assert_eq!(std::fs::read(d.join("project.json")).unwrap(), before);
         assert!(!d.join("audit.jsonl").exists() || std::fs::read_to_string(d.join("audit.jsonl")).unwrap().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The import routes take a plant's export (several MiB); every other route keeps 1 MiB.
+    #[tokio::test]
+    async fn the_import_routes_have_their_own_larger_body_cap() {
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let send = |a: &Router, path: &str, token: &'static str, len: usize, chunked: bool| {
+            let a = a.clone();
+            let path = path.to_string();
+            async move {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"));
+                let body = if chunked {
+                    let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+                        (0..len / 65536).map(|_| Ok(vec![b'x'; 65536])).collect();
+                    Body::from_stream(futures_util::stream::iter(chunks))
+                } else {
+                    req = req.header("Content-Length", len.to_string());
+                    Body::from(vec![b'x'; len])
+                };
+                let resp = a.oneshot(req.body(body).unwrap()).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        let opts = ApiOptions { import_max_bytes: Some(3 * MAX_BODY), ..Default::default() };
+        let a = router_with_options(Arc::new(FakePoller::default()), auth, opts);
+        // the default limit is large enough for a plant; 2 MiB gets past the 1 MiB guard (and is then judged by the
+        // importer: not JSON is a 422, never a 413)
+        const { assert!(DEFAULT_IMPORT_MAX >= 64 * 1024 * 1024) };
+        let (st, _) = send(&a, "/api/v1/project/import?stage=true", "adm", 2 * MAX_BODY, false).await;
+        assert_ne!(st, StatusCode::PAYLOAD_TOO_LARGE, "a 2 MiB import is past the 1 MiB guard");
+        let (st, _) = send(&a, "/api/v1/project/import/abc/apply", "adm", 2 * MAX_BODY, true).await;
+        assert_ne!(st, StatusCode::PAYLOAD_TOO_LARGE, "also chunked");
+        // over the import cap: 413 naming the cap that applied and how to change it
+        let (st, body) = send(&a, "/api/v1/project/import", "adm", 3 * MAX_BODY + 1, false).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+        let msg = body["detail"].as_str().unwrap();
+        assert!(msg.contains("larger than 3145728 bytes") && msg.contains("api.max_import_bytes"), "{msg}");
+        let (st, body) = send(&a, "/api/v1/project/import", "adm", 4 * MAX_BODY, true).await;
+        assert_eq!((st, body["detail"].as_str().unwrap().contains("3145728")), (StatusCode::PAYLOAD_TOO_LARGE, true));
+        // every other route keeps 1 MiB, with the old message
+        for path in
+            ["/api/v1/channels", "/api/v1/streams", "/api/v1/streams/_preview", "/reload", "/api/v1/project/imports"]
+        {
+            let (st, body) = send(&a, path, "adm", MAX_BODY + 1, false).await;
+            assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+            assert_eq!(body["detail"], "request body larger than 1048576 bytes", "{path}");
+        }
+        // a viewer cannot use the larger cap: the role is refused before any body is read
+        let (st, _) = send(&a, "/api/v1/project/import", "view", 2 * MAX_BODY, false).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
     }
 
     /// The KEP import wizard's API: upload, review, apply with the reload, discard.

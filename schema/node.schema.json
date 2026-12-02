@@ -20,6 +20,14 @@
           "title": "Cors Origins",
           "type": "array"
         },
+        "max_import_bytes": {
+          "default": 67108864,
+          "description": "Largest request body the project import routes accept, in bytes (every other route keeps 1 MiB).",
+          "maximum": 1073741824,
+          "minimum": 1048576,
+          "title": "Max Import Bytes",
+          "type": "integer"
+        },
         "port": {
           "default": 8080,
           "title": "Port",

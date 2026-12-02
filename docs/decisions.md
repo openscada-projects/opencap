@@ -3119,6 +3119,13 @@ your own (a JSON object with a `samples` array) and sends it as `frame`; empty m
 
 **Not done.** Test-publish (RFC 0006 §11: sends to a real broker, admin, audited, off by a node switch: with the MQTT sink), per-stream pause and metrics.
 
+## D-222: the project import routes have their own request body cap (64 MiB, `api.max_import_bytes`)
+
+**Decision.** The API guard caps every request body at 1 MiB (Python `MAX_BODY`). A KEPServerEX JSON export of a plant is larger (the owner's `poller.json` hit "request body larger than 1048576 bytes" in the import wizard), so `POST /api/v1/project/import` and `/api/v1/project/import/…` get `api.max_import_bytes` (node.yaml / poller.yaml, default **64 MiB**, allowed 1 MiB to 1 GiB, a load error outside it). Only an **authenticated admin** reaches the larger cap (the role check runs before a byte is read, so a viewer's POST is a 403 and an anonymous one a 401), and the body is held in memory up to it. Every other route keeps 1 MiB. The 413 names the cap that applied and, for the import routes, the setting that changes it. Content-Length over the cap is refused unread; a chunked body is counted while read; a refused body is drained only up to 8 MiB (so the client gets its 413), larger ones close the connection.
+
+**Tests.** 2 MiB to an import route passes the guard (Content-Length and chunked), over the cap is a 413 with the number in the message, six other routes keep 1 MiB and the old message, a viewer is refused; a node fixture with the setting and one below 1 MiB.
+
+**Not done.** The import routes themselves are still `501` in the Rust engine (`NOT_YET` in the openapi drift test): the staged import (upload, review report, apply with `If-Match`) is not implemented, so a file under the cap now reaches that 501 instead of the 413. The importer exists (`import-kep`, D-177) and the wizard's contract is `ImportReport` in `api/openapi.json`; wiring them is a separate PR.
 ## D-230: the Streams page explains project v2 on a v1 node; the engine's own error text is shown verbatim (UI)
 
 **Decision.** On a v1 project (`GET /api/v1/streams` answers `supported: false`) the Streams page no longer ends in one line: it says in plain
