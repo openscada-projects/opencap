@@ -1,0 +1,8 @@
+{
+  "document": "node",
+  "data": {
+    "api": {
+      "max_import_bytes": 134217728
+    }
+  }
+}
