@@ -3175,3 +3175,11 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 **Scope.** KEPServerEX `project.json` only (a top-level `project` object). The opencap export format (`GET /api/v1/project`) answers 422 with that said; a project v2 answers 409 (re-import into a v2 needs the three-way merge of ADR-0013, not built: migrate to v2 after importing). `kep_import::plan_devices_map` is the CLI's `update_devices_map` split into a pure planner and the writer (the differential tests against the Python importer still pass). Body limit: D-222.
 
 **Not done.** The export format, v2 targets, a timer for the sweep (it runs on every import call and on staging reads).
+
+## D-226: the KEP import in the shape of a project v2 (`import-kep --format v2`; step 1 of the v2 import)
+
+**Decision.** `kep_import::v2_from_import` turns an `ImportResult` into a `ProjectV2` (version 2, revision 1, `generated_from/at`, the devices with `publish.sub_device_id` set to the stub id the v1 flow writes into `devices_map.yaml`, `excluded`, no streams); default topics and unmapped serial devices stay for the load, exactly as `config migrate` leaves them. `write_outputs_v2` writes `project.json` (and a `node.yaml` when neither it nor `poller.yaml` exists) plus the review reports into an **empty** directory and refuses a directory with `project.json`, `devices.json`, `devices_map.yaml` or `overrides.yaml` (a v1 config converts with `config migrate`; re-importing into a project is the merge, steps 2 and 3). CLI: `opencap-engine import-kep --format v1|v2`, default v1 (closes the "v2 output for import-kep" gap of D-177).
+
+**Check.** A differential test imports the sample twice: the v1 files followed by the layered v1 load (what `config migrate` would write), and `--format v2`; the devices are equal field for field, the v2 directory loads, has no `streams` and no `write` anywhere (an import can never create a grant), and an operator's `node.yaml` is kept. The built binary was run on the sample (import, `check`, the second import refused).
+
+**Not done.** The 3-way merge into an existing project (step 2) and its staged API (step 3); `stub` is not a field of a v2 device, so the stubs are named in the summary (`outputs.stubs`) and by the API report to come.

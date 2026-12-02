@@ -146,6 +146,10 @@ enum Cmd {
         /// Where to write the review reports
         #[arg(long, default_value = "reports")]
         reports: PathBuf,
+        /// `v1` (devices.json + devices_map.yaml + overrides.yaml, the default) or `v2` (project.json into an empty
+        /// directory: re-importing into a project is done through the API)
+        #[arg(long, default_value = "v1", value_parser = ["v1", "v2"])]
+        format: String,
     },
     /// Configuration maintenance.
     Config {
@@ -316,8 +320,13 @@ fn cmd_tags(cmd: TagsCmd) -> Result<i32> {
     }
 }
 
-fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: &std::path::Path) -> Result<i32> {
-    use opencap_core::config::kep_import::{import_kep, write_outputs};
+fn cmd_import_kep(
+    project: &std::path::Path,
+    config: &std::path::Path,
+    reports: &std::path::Path,
+    format: &str,
+) -> Result<i32> {
+    use opencap_core::config::kep_import::{import_kep, write_outputs, write_outputs_v2};
     if opencap_core::config::is_v2(config) {
         bail!(
             "{} exists: re-importing into a project v2 is not supported; import into an empty directory",
@@ -326,7 +335,11 @@ fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: 
     }
     let mut result =
         import_kep(project, &opencap_core::config::PollerConfig::default().defaults).map_err(|e| anyhow::anyhow!(e))?;
-    let written = write_outputs(&mut result, config, reports).context("write the import outputs")?;
+    let written = if format == "v2" {
+        write_outputs_v2(&mut result, config, reports).context("write the import outputs")?
+    } else {
+        write_outputs(&mut result, config, reports).context("write the import outputs")?
+    };
     println!("{}", result.summary_text());
     for path in written {
         println!("wrote {}", path.display());
@@ -596,7 +609,7 @@ fn main() {
                 Ok(0)
             }
             Cmd::Tags { cmd } => cmd_tags(cmd),
-            Cmd::ImportKep { project, config, reports } => cmd_import_kep(&project, &config, &reports),
+            Cmd::ImportKep { project, config, reports, format } => cmd_import_kep(&project, &config, &reports, &format),
             Cmd::Config { cmd: ConfigCmd::Migrate { config, apply } } => cmd_migrate(&config, apply),
             Cmd::AuditVerify { config, file } => {
                 let path = match file {

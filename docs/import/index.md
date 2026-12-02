@@ -24,6 +24,10 @@ grant** ([RFC 0002](../rfc/0002-write-safety.md)): tags that were Read/Write in 
 Credentials in the export (OPC UA user and password) are not copied; the device gets the names of the environment
 variables to set. Importing into a project v2 directory is refused (import into an empty one).
 
+### Into a project v2 (`--format v2`)
+
+`opencap-engine import-kep project.json -c config --format v2` writes a **project v2** instead: `config/project.json` (the devices with the stub SubDeviceIds in `publish.sub_device_id`, no map or override files) and a `node.yaml` when there is none, into an **empty** directory. It refuses a directory that already holds `project.json` or a v1 file: a v1 config converts with `opencap-engine config migrate`, and re-importing into an existing project is a merge done through the API (ADR-0013). The devices are the ones the v1 command plus `config migrate` would give (tested field for field). Streams and write grants are not part of an import.
+
 ## In the web UI (the staged import)
 
 The import page uploads the export, shows a review and writes it only when you apply it (an admin token, a v1 config):
