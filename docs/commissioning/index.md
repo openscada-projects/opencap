@@ -14,7 +14,7 @@
    tags you want instead of typing addresses: in the web UI, open the device and use **Browse tags**; on the command line
    `opencap-engine browse "<channel>/<device>" --config DIR` prints the tree (`--out tags.json` writes the proposed tags),
    and `POST /api/v1/devices/{id}/tags:generate` adds them in one audited change (a dry run first). Many similar tags
-   (registers 40001 to 40100, `DB1.DBD0` ...) come from a template: `opencap-engine tags generate "<channel>/<device>"
+   (registers 40001 to 40100, `DB1,REAL0` ...) come from a template: `opencap-engine tags generate "<channel>/<device>"
    template.json` previews it and marks the addresses the driver cannot read. Browsing only reads and lists; it never writes
    to the PLC. S7 and Modbus have no tag list to browse: their addresses are typed or generated from a pattern.
 5. **Run.** `opencap-engine run`, then watch `mosquitto_sub -t '#' -v`, the Event Log and `/health/ready`.

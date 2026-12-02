@@ -11,5 +11,5 @@
 | `nonnormal_float` | "zero" \| "unmodified" | "zero" | — (NaN/Inf/denormal REAL/LREAL; Kepware's channel default "Replace with Zero") |
 
 **No browse.** S7 has no service that lists tags: symbol names exist only in the TIA Portal project, so the browse route
-answers 409 with that reason. Add tags by hand (`DB1.DBD0`, `MW10`, `I0.0`) or generate many from a template
+answers 409 with that reason. Add tags by hand (`DB1,REAL8`, `M10.3`, `I0.0`, `QW4`) or generate many from a template
 (`tags:generate`, `step: "auto"` with `unit_bits: 8`).
