@@ -30,7 +30,12 @@ fn check(document: &str, data: Value) -> Result<(), String> {
         "devices" => from_json::<DevicesFile>(data)?.validate(),
         "devices_map" => from_json::<DeviceMap>(data).map(drop),
         "overrides" => from_json::<Overrides>(data)?.validate(),
-        "project" => from_json::<ProjectV2>(data)?.validate(),
+        "project" => {
+            let p = from_json::<ProjectV2>(data)?;
+            p.validate()?;
+            // the rules that need the project's devices run in the loader's finalize step
+            opencap_core::config::derived::check_derived(&p.derived, &p.channels).map(drop)
+        }
         "poller" | "node" => {
             let p = from_json::<PollerConfig>(data)?;
             p.mqtt.validate().map_err(|e| format!("mqtt: {e}"))?;

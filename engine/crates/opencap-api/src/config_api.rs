@@ -615,6 +615,110 @@ async fn delete_stream(
     .await
 }
 
+// ------------------------------------------------------------------------------------------------- derived tags
+
+async fn list_derived(State(r): State<Reader>) -> Response {
+    match reader(&r) {
+        Ok(rd) => opencap_core::config::derived_edit::read_derived(rd.dir()).map_or_else(write_failure, with_rev),
+        Err(e) => e,
+    }
+}
+
+async fn get_derived(State(r): State<Reader>, Path(id): Path<String>) -> Response {
+    let rd = match reader(&r) {
+        Ok(rd) => rd,
+        Err(e) => return e,
+    };
+    match opencap_core::config::derived_edit::read_derived_one(rd.dir(), &id) {
+        Ok(Some((revision, spec))) => {
+            let mut resp = Json(serde_json::to_value(&spec).unwrap_or(Value::Null)).into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("\"{revision}\"")) {
+                resp.headers_mut().insert(header::ETAG, v);
+            }
+            resp
+        }
+        Ok(None) => detail(StatusCode::NOT_FOUND, format!("no derived tag {id:?}")),
+        Err(f) => write_failure(f),
+    }
+}
+
+async fn create_derived(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let id = body.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut resp = run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_derived(a, who, &body, im)
+    })
+    .await;
+    if resp.status() == StatusCode::CREATED {
+        if let Ok(v) = HeaderValue::from_str(&format!("/api/v1/derived/{id}")) {
+            resp.headers_mut().insert(header::LOCATION, v);
+        }
+    }
+    resp
+}
+
+async fn put_derived(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.put_derived(a, who, &id, &body, im)
+    })
+    .await
+}
+
+async fn patch_derived(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.patch_derived(a, who, &id, &body, im)
+    })
+    .await
+}
+
+async fn delete_derived(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.delete_derived(a, who, &id, im)
+    })
+    .await
+}
+
 /// The live engine, for the preview's current values (a read only).
 #[derive(Clone)]
 pub struct PreviewView(pub Arc<dyn crate::EngineView>);
@@ -894,6 +998,8 @@ async fn discard_staged_import(Extension(w): Extension<Writes>, Path(id): Path<S
 pub fn routes(reader: Reader) -> Router {
     Router::new()
         .route("/api/v1/project/migrate", axum::routing::post(migrate_project))
+        .route("/api/v1/derived", get(list_derived).post(create_derived))
+        .route("/api/v1/derived/{id}", get(get_derived).put(put_derived).patch(patch_derived).delete(delete_derived))
         .route("/api/v1/streams", get(list_streams).post(create_stream))
         .route("/api/v1/streams/_preview", axum::routing::post(preview_stream))
         .route("/api/v1/streams/{id}", get(get_stream).put(put_stream).delete(delete_stream))

@@ -601,6 +601,9 @@ pub struct ProjectV2 {
     /// Output streams (RFC 0006): left out of the serialized file while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub streams: Vec<super::streams::StreamSpec>,
+    /// Derived tags (docs/spec/derived-tags.md): left out of the serialized file while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived: Vec<super::derived::DerivedSpec>,
 }
 
 impl ProjectV2 {
@@ -613,7 +616,8 @@ impl ProjectV2 {
         }
         validate_channels(&self.channels)?;
         super::grants::validate_grants(&self.channels)?;
-        super::streams::validate_streams(&self.streams)
+        super::streams::validate_streams(&self.streams)?;
+        super::derived::validate_derived(&self.derived)
     }
 }
 

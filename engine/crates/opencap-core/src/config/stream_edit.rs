@@ -21,9 +21,7 @@ use super::streams::{ConnectionCfg, StreamSpec};
 use super::writer::{check_if_match, write_files};
 use super::writes::{devices_json_text, ConfigWriter, Outcome, WriteFailure};
 
-const NOT_V2: &str = "streams need a project v2 (project.json); this directory is a v1 config";
-
-fn read_project(dir: &Path) -> Result<Json, WriteFailure> {
+pub(crate) fn read_project(dir: &Path) -> Result<Json, WriteFailure> {
     let raw = fs::read(dir.join(PROJECT_FILE))
         .map_err(|e| WriteFailure::new(503, format!("cannot read {PROJECT_FILE}: {e}")))?;
     let raw = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw);
@@ -85,9 +83,10 @@ pub fn read_connections(dir: &Path) -> Result<Json, WriteFailure> {
 }
 
 /// `streams[1] (id).select.include[0]: msg` -> the `loc` of a 422 entry: `["streams", "id", "select", "include", 0]`.
-fn loc_of(message: &str, id: &str) -> Vec<Json> {
-    let mut loc: Vec<Json> = vec![json!("streams"), json!(id)];
-    let Some(start) = message.find("streams[") else { return loc };
+/// The same for the list `key` (`streams`, `derived`): `derived[0] (id).inputs.x: msg` -> `["derived", "id", "inputs", "x"]`.
+pub(crate) fn loc_in(key: &str, message: &str, id: &str) -> Vec<Json> {
+    let mut loc: Vec<Json> = vec![json!(key), json!(id)];
+    let Some(start) = message.find(&format!("{key}[")) else { return loc };
     let rest = &message[start..];
     let Some(close) = rest.find(')') else { return loc };
     let path = rest[close + 1..].split(':').next().unwrap_or("");
@@ -115,7 +114,11 @@ fn loc_of(message: &str, id: &str) -> Vec<Json> {
 }
 
 fn failure(message: String, id: &str) -> WriteFailure {
-    let loc = loc_of(&message, id);
+    failure_in("streams", message, id)
+}
+
+pub(crate) fn failure_in(key: &str, message: String, id: &str) -> WriteFailure {
+    let loc = loc_in(key, &message, id);
     WriteFailure { status: 422, errors: vec![json!({"loc": loc, "msg": message, "type": "value_error"})], message }
 }
 
@@ -151,7 +154,7 @@ fn parse_body(body: &Json, path_id: Option<&str>) -> Result<(StreamSpec, Json), 
 
 impl ConfigWriter {
     /// Load the directory as the engine would with `text` as `project.json`; returns the load's warnings.
-    fn probe_project(&self, text: &str, id: &str) -> Result<Vec<String>, WriteFailure> {
+    pub(crate) fn probe_project(&self, key: &str, text: &str, id: &str) -> Result<Vec<String>, WriteFailure> {
         let probe = std::env::temp_dir().join(format!(
             "opencap-probe-streams-{}-{}",
             std::process::id(),
@@ -166,7 +169,8 @@ impl ConfigWriter {
                 }
             }
             fs::write(probe.join(PROJECT_FILE), text).map_err(|e| WriteFailure::new(500, e.to_string()))?;
-            load_config(&probe).map_err(|e| failure(e.to_string().replace(&probe.display().to_string(), "."), id))
+            load_config(&probe)
+                .map_err(|e| failure_in(key, e.to_string().replace(&probe.display().to_string(), "."), id))
         })();
         let _ = fs::remove_dir_all(&probe);
         Ok(result?.warnings)
@@ -182,29 +186,47 @@ impl ConfigWriter {
         if_match: Option<&str>,
         apply: impl FnOnce(&mut Vec<Json>) -> Result<(Json, Json, Json), WriteFailure>,
     ) -> Result<Outcome, WriteFailure> {
+        self.run_list("streams", audit, actor, action, target, if_match, apply)
+    }
+
+    /// One change to the list `key` of `project.json` (`streams`, `derived`) under the rules of the config writes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_list(
+        &self,
+        key: &str,
+        audit: &AuditLog,
+        actor: &Actor,
+        action: &str,
+        target: &str,
+        if_match: Option<&str>,
+        apply: impl FnOnce(&mut Vec<Json>) -> Result<(Json, Json, Json), WriteFailure>,
+    ) -> Result<Outcome, WriteFailure> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let current = config_revision(&self.dir);
         check_if_match(if_match, &current)?;
         if !is_v2(&self.dir) {
-            return Err(WriteFailure::new(409, NOT_V2));
+            return Err(WriteFailure::new(
+                409,
+                format!("{key} need a project v2 (project.json); this directory is a v1 config"),
+            ));
         }
         let old_doc = read_project(&self.dir)?;
-        let mut streams: Vec<Json> = old_doc.get("streams").and_then(Json::as_array).cloned().unwrap_or_default();
+        let mut streams: Vec<Json> = old_doc.get(key).and_then(Json::as_array).cloned().unwrap_or_default();
         let (before, after, data) = apply(&mut streams)?;
         let mut doc = old_doc.clone();
         match doc.as_object_mut() {
             Some(o) if streams.is_empty() => {
-                o.remove("streams");
+                o.remove(key);
             }
             Some(o) => {
-                o.insert("streams".into(), Json::Array(streams));
+                o.insert(key.into(), Json::Array(streams));
             }
             None => {
                 return Err(WriteFailure::new(409, format!("{PROJECT_FILE} is not an object; fix it by hand first")))
             }
         }
         let new_text = devices_json_text(&doc);
-        let warnings = self.probe_project(&new_text, target)?;
+        let warnings = self.probe_project(key, &new_text, target)?;
         let old_text = fs::read_to_string(self.dir.join(PROJECT_FILE)).ok();
         if old_text.as_deref() == Some(new_text.as_str()) {
             return Ok(Outcome {
@@ -220,7 +242,7 @@ impl ConfigWriter {
         }
         write_files(&self.dir, &[(PROJECT_FILE, &new_text)])?;
         let revision = config_revision(&self.dir);
-        let changes = vec![json!({"path": format!("streams[{target}]"), "old": before, "new": after})];
+        let changes = vec![json!({"path": format!("{key}[{target}]"), "old": before, "new": after})];
         let files = vec![PROJECT_FILE.to_string()];
         let entry = Change {
             action: action.into(),
@@ -318,7 +340,7 @@ mod tests {
 
     #[test]
     fn locations_of_loader_messages() {
-        let loc = |m: &str| loc_of(m, "s1");
+        let loc = |m: &str| loc_in("streams", m, "s1");
         assert_eq!(
             loc("streams[0] (s1).select.include[2]: is empty"),
             [json!("streams"), json!("s1"), json!("select"), json!("include"), json!(2)]

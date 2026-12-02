@@ -1,0 +1,119 @@
+{
+  "document": "project",
+  "expected_error": "above a PLC tag; the limit is 8",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "FLOW_1",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "FLOW_2",
+                "address": "400003",
+                "dtype": "float32"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "derived": [
+      {
+        "id": "t0",
+        "path": "D/C/T0",
+        "dtype": "float64",
+        "inputs": {
+          "x": "Plant A/PLC1/FLOW_1"
+        },
+        "expression": "x"
+      },
+      {
+        "id": "t1",
+        "path": "D/C/T1",
+        "dtype": "float64",
+        "inputs": {
+          "x": "D/C/T0"
+        },
+        "expression": "x"
+      },
+      {
+        "id": "t2",
+        "path": "D/C/T2",
+        "dtype": "float64",
+        "inputs": {
+          "x": "D/C/T1"
+        },
+        "expression": "x"
+      },
+      {
+        "id": "t3",
+        "path": "D/C/T3",
+        "dtype": "float64",
+        "inputs": {
+          "x": "D/C/T2"
+        },
+        "expression": "x"
+      },
+      {
+        "id": "t4",
+        "path": "D/C/T4",
+        "dtype": "float64",
+        "inputs": {
+          "x": "D/C/T3"
+        },
+        "expression": "x"
+      },
+      {
+        "id": "t5",
+        "path": "D/C/T5",
+        "dtype": "float64",
+        "inputs": {
+          "x": "D/C/T4"
+        },
+        "expression": "x"
+      },
+      {
+        "id": "t6",
+        "path": "D/C/T6",
+        "dtype": "float64",
+        "inputs": {
+          "x": "D/C/T5"
+        },
+        "expression": "x"
+      },
+      {
+        "id": "t7",
+        "path": "D/C/T7",
+        "dtype": "float64",
+        "inputs": {
+          "x": "D/C/T6"
+        },
+        "expression": "x"
+      },
+      {
+        "id": "t8",
+        "path": "D/C/T8",
+        "dtype": "float64",
+        "inputs": {
+          "x": "D/C/T7"
+        },
+        "expression": "x"
+      }
+    ]
+  }
+}

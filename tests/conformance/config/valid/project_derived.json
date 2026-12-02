@@ -1,0 +1,92 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "FLOW_1",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "FLOW_2",
+                "address": "400003",
+                "dtype": "float32"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "derived": [
+      {
+        "id": "flow-total",
+        "path": "Derived/Calc/FLOW_TOTAL",
+        "dtype": "float64",
+        "inputs": {
+          "a": "Plant A/PLC1/FLOW_1",
+          "b": "Plant A/PLC1/FLOW_2"
+        },
+        "expression": "a + b",
+        "unit": "m3/h"
+      },
+      {
+        "id": "flow-avg",
+        "path": "Derived/Calc/Totals.AVG",
+        "dtype": "float64",
+        "inputs": {
+          "a": "Plant A/PLC1/FLOW_1",
+          "b": "Plant A/PLC1/FLOW_2"
+        },
+        "expression": "avg(a, b)",
+        "trigger": {
+          "kind": "interval",
+          "every_ms": 1000
+        }
+      },
+      {
+        "id": "flow-x2",
+        "path": "Derived/Calc/X2",
+        "dtype": "float64",
+        "inputs": {
+          "t": "Derived/Calc/FLOW_TOTAL"
+        },
+        "expression": "t * 2"
+      },
+      {
+        "id": "flow-sum",
+        "path": "Derived/Calc/SUM",
+        "dtype": "float64",
+        "kind": "totalizer",
+        "inputs": {
+          "f": "Plant A/PLC1/FLOW_1"
+        },
+        "rate": "f",
+        "per": "hour"
+      },
+      {
+        "id": "scripted",
+        "path": "Derived/Calc/SCRIPTED",
+        "dtype": "float64",
+        "kind": "script",
+        "inputs": {
+          "a": "Plant A/PLC1/FLOW_1"
+        },
+        "script": "return a * 2;",
+        "quality": "expression"
+      }
+    ]
+  }
+}

@@ -2348,6 +2348,105 @@ mod tests {
         assert_eq!(call(&a, "GET", "/health/ready", None).await.0, StatusCode::OK);
     }
 
+    /// docs/spec/derived-tags.md: the derived routes, over HTTP (roles, preconditions, audit, 422 locations, merge patch).
+    #[tokio::test]
+    async fn derived_routes_read_write_audit_and_refuse_what_the_loader_refuses() {
+        let d = std::env::temp_dir().join(format!("opencap-api-derived-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let project = json!({"version": 2, "revision": 1, "name": "p", "channels": [{"name": "Plant A", "devices": [
+            {"id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1", "driver": "simulator", "host": "192.0.2.1",
+             "port": 502, "tags": [{"name": "FLOW_1", "address": "1", "dtype": "int16"}]}]}]});
+        std::fs::write(d.join("project.json"), serde_json::to_string_pretty(&project).unwrap()).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let send = |method: &'static str, path: String, token: &'static str, im: Option<String>, body: String| {
+            let a = a.clone();
+            async move {
+                let mut req = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json");
+                if let Some(im) = im {
+                    req = req.header("If-Match", im);
+                }
+                let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                let st = resp.status();
+                let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), location)
+            }
+        };
+        let rev_now = || async {
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string()
+        };
+        let tag = |id: &str, path: &str, input: &str| json!({"id": id, "path": path, "dtype": "float64", "inputs": {"a": input}, "expression": "a * 2"});
+        let (st, list, _) = send("GET", "/api/v1/derived".into(), "view", None, String::new()).await;
+        assert_eq!((st, list["derived"].clone(), list["supported"].clone()), (StatusCode::OK, json!([]), json!(true)));
+        let rev = rev_now().await;
+        let body = tag("twice", "Derived/Calc/TWICE", "Plant A/PLC1/FLOW_1").to_string();
+        assert_eq!(
+            send("POST", "/api/v1/derived".into(), "view", Some(rev.clone()), body.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send("POST", "/api/v1/derived".into(), "adm", None, body.clone()).await.0,
+            StatusCode::PRECONDITION_REQUIRED
+        );
+        assert_eq!(
+            send("POST", "/api/v1/derived".into(), "adm", Some("0000".into()), body.clone()).await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        let bad = tag("bad", "Derived/Calc/BAD", "Plant A/PLC1/NOPE").to_string();
+        let (st, e, _) = send("POST", "/api/v1/derived".into(), "adm", Some(rev.clone()), bad).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(e["detail"][0]["loc"], json!(["derived", "bad", "inputs", "a"]), "{e}");
+        let (st, w, loc) = send("POST", "/api/v1/derived".into(), "adm", Some(rev.clone()), body.clone()).await;
+        assert_eq!(
+            (st, loc.as_deref(), w["action"].clone()),
+            (StatusCode::CREATED, Some("/api/v1/derived/twice"), json!("derived.create"))
+        );
+        assert_eq!(
+            send("POST", "/api/v1/derived".into(), "adm", Some(rev_now().await), body).await.0,
+            StatusCode::CONFLICT
+        );
+        let (st, got, _) = send("GET", "/api/v1/derived/twice".into(), "view", None, String::new()).await;
+        assert_eq!((st, got["path"].clone()), (StatusCode::OK, json!("Derived/Calc/TWICE")));
+        assert_eq!(
+            send("GET", "/api/v1/derived/nope".into(), "view", None, String::new()).await.0,
+            StatusCode::NOT_FOUND
+        );
+        // a merge patch
+        let (st, _, _) = send(
+            "PATCH",
+            "/api/v1/derived/twice".into(),
+            "adm",
+            Some(rev_now().await),
+            json!({"expression": "a * 3", "unit": "x"}).to_string(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, got, _) = send("GET", "/api/v1/derived/twice".into(), "view", None, String::new()).await;
+        assert_eq!((got["expression"].clone(), got["unit"].clone()), (json!("a * 3"), json!("x")));
+        // the rest of the project is as it was, and the audit log has the changes
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(d.join("project.json")).unwrap()).unwrap();
+        assert_eq!(file["channels"], project["channels"]);
+        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        assert!(audit.contains("derived.create") && audit.contains("derived.update"), "{audit}");
+        let (st, _, _) =
+            send("DELETE", "/api/v1/derived/twice".into(), "adm", Some(rev_now().await), String::new()).await;
+        assert_eq!(st, StatusCode::OK);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// RFC 0006: the streams routes are the one part of a project v2 the API changes.
     #[tokio::test]
     async fn streams_routes_read_write_audit_and_leave_the_rest_of_a_v2_project_alone() {

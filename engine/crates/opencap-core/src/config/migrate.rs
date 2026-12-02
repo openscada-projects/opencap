@@ -150,6 +150,7 @@ pub fn plan(dir: &Path) -> Result<Migration, MigrationError> {
     let layered = load_v1_layered(dir).map_err(from_config)?;
     let source = load_devices(&dir.join(DEVICES_FILE)).map_err(from_config)?;
     let project = ProjectV2 {
+        derived: Vec::new(),
         version: 2,
         revision: 1,
         generated_from: source.generated_from.clone(),

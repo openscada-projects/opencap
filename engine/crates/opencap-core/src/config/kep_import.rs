@@ -1949,6 +1949,7 @@ pub fn v2_from_import(result: &ImportResult) -> V2Import {
         }
     }
     let project = super::models::ProjectV2 {
+        derived: Vec::new(),
         version: 2,
         revision: 1,
         generated_from: result.devices_file.generated_from.clone(),

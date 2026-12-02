@@ -1,6 +1,8 @@
 //! Configuration: models, loader, topic naming.
 
 pub mod audit;
+pub mod derived;
+pub mod derived_edit;
 pub mod generate;
 pub mod grants;
 pub mod import_stage;

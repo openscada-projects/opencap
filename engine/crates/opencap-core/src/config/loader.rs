@@ -69,6 +69,8 @@ pub struct LoadedConfig {
     pub project_name: Option<String>,
     /// Project v2 `title` (system tag `_ProjectTitle`).
     pub project_title: String,
+    /// Project v2 derived tags (docs/spec/derived-tags.md); empty for a v1 config.
+    pub derived: Vec<super::derived::DerivedSpec>,
 }
 
 impl LoadedConfig {
@@ -589,6 +591,7 @@ fn load_v1_with(config_dir: &Path, for_project: bool) -> Result<LoadedConfig, Co
         warnings,
         project_name: None,
         project_title: String::new(),
+        derived: Vec::new(),
     })
 }
 
@@ -667,6 +670,12 @@ pub fn finalize_project(
     warnings.extend(
         super::streams::check_streams(&project.streams, &node).map_err(|e| invalid(format!("{PROJECT_FILE}: {e}")))?,
     );
+    // docs/spec/derived-tags.md: the inputs exist and no virtual device is a device of the project; the graph (cycles,
+    // depth) is checked with the project's own validation below
+    warnings.extend(
+        super::derived::check_derived(&project.derived, &project.channels)
+            .map_err(|e| invalid(format!("{PROJECT_FILE}: {e}")))?,
+    );
     let mut channels: Vec<Channel> = Vec::new();
     for ch in &project.channels {
         let mut devices: Vec<Device> = Vec::new();
@@ -715,6 +724,7 @@ pub fn finalize_project(
         warnings,
         project_name: project.name.clone(),
         project_title: project.title.clone(),
+        derived: project.derived.clone(),
     })
 }
 
