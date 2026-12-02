@@ -265,3 +265,20 @@ fn the_device_diff() {
     assert_eq!(c["tags_changed"][0], json!({"name": "t1", "changes": [{"path": "address", "old": "1", "new": "7"}]}));
     assert_eq!(devices_file_diff(&old, &old)["unchanged"], json!(true));
 }
+
+/// The importer stamps `generated_at` (to the second) on its output: an import of the same export again must change
+/// nothing even when the clock has moved on. (The check above straddled a second boundary now and then and failed.)
+#[test]
+fn importing_the_same_export_again_a_second_later_changes_nothing() {
+    let (d, w, audit) = setup("restamp");
+    let rev0 = config_revision(&d);
+    w.import_now(&audit, &actor(), &sample(), Some("p.json"), Some(&rev0)).unwrap();
+    let rev1 = config_revision(&d);
+    let text1 = fs::read_to_string(d.join("devices.json")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let again = w.import_now(&audit, &actor(), &sample(), Some("p.json"), Some(&rev1)).unwrap();
+    assert_eq!(again["files"], json!([]), "{again}");
+    assert_eq!(config_revision(&d), rev1);
+    assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), text1);
+    fs::remove_dir_all(&d).unwrap();
+}
