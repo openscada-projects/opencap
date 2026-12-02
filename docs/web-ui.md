@@ -54,6 +54,17 @@ With an admin token you can create, change and delete channels, devices and tags
    opencap (columns `Tag Name`, `Address`, `Data Type`; KEPServerEX type names such as `Word` and `Float` are converted)
    into the bulk list for you to check before **Create**; **Export tags to CSV** saves the selected device's tags.
 4. Edit with **Edit device** or **Edit tag**; delete with **Delete** or the Del key. A tag's name cannot be changed.
+5. **Duplicate Device…** (Edit menu or right-click on a device) opens the New Device dialog filled in from the selected
+   device, with all its tags, for the same channel or another one: change the name and host and press **Create**. The
+   device map entry (`SubDeviceId`) and overrides are not copied.
+
+**Several tags at once.** In a device's tag table, Ctrl-click (Cmd on a Mac) adds or removes a row, Shift-click takes a range,
+Shift+Up/Down extends it and Ctrl+A takes all rows; Esc lets go. **Delete**, **Enable selected tags** and **Disable selected
+tags** then act on every picked tag in one change (one revision, one audit entry), and either all of them are changed or none.
+
+**Editing in the table.** Double-click the Address, Data Type, Scan Rate or Description of a tag to edit it where it stands:
+Enter saves, Esc cancels. A data type, scan rate or description entered while several tags are picked is applied to all of
+them; an address only to the tag you edited. Double-click any other cell to open the properties.
 
 ![New channel](assets/ui/real-new-channel.png)
 

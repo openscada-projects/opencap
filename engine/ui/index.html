@@ -155,6 +155,7 @@
       <div class="ws-pane-head">
         <h2 class="ws-pane-title"><span class="muted small" x-text="kindText()"></span> <span x-text="paneTitle()"></span></h2>
         <span class="muted small" x-text="paneCountText()"></span>
+        <span class="small picked" x-show="markedCount() > 0" x-text="t('ws.selected_n', {n: markedCount()})"></span>
         <input type="search" class="ws-pane-filter" x-show="isPane('tags') || isPane('channels') || isPane('devices') || isPane('sys')" :placeholder="t('ws.filter_items')" :aria-label="t('ws.filter_items')" x-model="paneFilter">
       </div>
       <p class="error ws-note" x-show="deviceError()" x-text="deviceError()"></p>
@@ -188,9 +189,27 @@
           <thead><tr><th class="c-ico"></th><th x-text="t('ws.col_tag_name')"></th><th x-text="t('common.address')"></th><th x-text="t('ws.col_data_type')"></th><th x-text="t('ws.col_scan_rate')"></th><th x-text="t('tree.scaling')"></th><th x-text="t('tree.description')"></th><th x-text="t('common.value')"></th></tr></thead>
           <tbody>
             <template x-for="tg in tagTable()" :key="tg.name">
-              <tr tabindex="0" :class="trClass(tg)" :aria-selected="trSel(tg)" @click="tagPick(tg)" @dblclick="tagOpen(tg)" @keydown="tagKey($event, tg)" @contextmenu="tagCtx($event, tg)">
+              <tr tabindex="0" :class="trClass(tg)" :aria-selected="trSel(tg)" @click="tagPick(tg, $event)" @dblclick="tagDbl(tg, $event)" @keydown="tagKey($event, tg)" @contextmenu="tagCtx($event, tg)">
                 <td class="c-ico"><span :class="tg.icon" :title="tg.quality"></span></td>
-                <td x-text="tg.name"></td><td><code x-text="tg.address"></code></td><td x-text="tg.dtype"></td><td class="num" x-text="tg.scan"></td><td x-text="tg.scaling"></td><td x-text="tg.description"></td><td class="num" x-text="tg.value"></td>
+                <td x-text="tg.name"></td>
+                <td data-col="address">
+                  <template x-if="isEditing(tg, 'address')"><input id="ws-cell-edit" class="cell-edit" type="text" autocomplete="off" spellcheck="false" x-model="edit.text" @keydown.enter.prevent.stop="commitEdit()" @keydown.escape.prevent.stop="cancelEdit()" @keydown.stop="noop()" @click.stop="noop()" @dblclick.stop="noop()" @blur="commitEdit()"></template>
+                  <template x-if="!isEditing(tg, 'address')"><code x-text="tg.address"></code></template>
+                </td>
+                <td data-col="dtype">
+                  <template x-if="isEditing(tg, 'dtype')"><select id="ws-cell-edit" class="cell-edit" x-model="edit.text" @change="commitEdit()" @keydown.escape.prevent.stop="cancelEdit()" @keydown.stop="noop()" @click.stop="noop()" @dblclick.stop="noop()" @blur="commitEdit()"><template x-for="n in cellDtypes()" :key="n"><option :value="n" :selected="n === edit.text" x-text="n"></option></template></select></template>
+                  <template x-if="!isEditing(tg, 'dtype')"><span x-text="tg.dtype"></span></template>
+                </td>
+                <td class="num" data-col="scan_ms">
+                  <template x-if="isEditing(tg, 'scan_ms')"><input id="ws-cell-edit" class="cell-edit" type="text" inputmode="numeric" autocomplete="off" x-model="edit.text" @keydown.enter.prevent.stop="commitEdit()" @keydown.escape.prevent.stop="cancelEdit()" @keydown.stop="noop()" @click.stop="noop()" @dblclick.stop="noop()" @blur="commitEdit()"></template>
+                  <template x-if="!isEditing(tg, 'scan_ms')"><span x-text="tg.scan"></span></template>
+                </td>
+                <td x-text="tg.scaling"></td>
+                <td data-col="description">
+                  <template x-if="isEditing(tg, 'description')"><input id="ws-cell-edit" class="cell-edit" type="text" autocomplete="off" x-model="edit.text" @keydown.enter.prevent.stop="commitEdit()" @keydown.escape.prevent.stop="cancelEdit()" @keydown.stop="noop()" @click.stop="noop()" @dblclick.stop="noop()" @blur="commitEdit()"></template>
+                  <template x-if="!isEditing(tg, 'description')"><span x-text="tg.description"></span></template>
+                </td>
+                <td class="num" x-text="tg.value"></td>
               </tr>
             </template>
           </tbody>
@@ -278,6 +297,7 @@
       <div class="ws-dlg-head"><h2 x-text="dvTitle()"></h2><button type="button" class="link close" @click="closeDv()" :aria-label="t('shell.close')">×</button></div>
       <form class="ws-dlg-body grid-form" @submit.prevent="submitDv()">
         <fieldset>
+          <label class="field" x-show="dvIsDup()"><span x-text="t('common.channel')"></span> <select name="device-channel" x-model="devDlg.channel"><template x-for="c in channelList()" :key="c.name"><option :value="c.name" :selected="c.name === devDlg.channel" x-text="c.name"></option></template></select></label>
           <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="device-name" autocomplete="off" x-model="devDlg.f.name" :disabled="!dvIsNew()"><span class="error small" x-show="dvErr('name')" x-text="dvErr('name')"></span></label>
           <label class="field"><span x-text="t('common.driver')"></span> <select name="device-driver" x-model="devDlg.f.driver" @change="dvDriverChanged()"><template x-for="n in driverNames" :key="n"><option :value="n" :selected="n === devDlg.f.driver" x-text="n"></option></template></select><span class="error small" x-show="dvErr('driver')" x-text="dvErr('driver')"></span></label>
           <label class="field"><span x-text="t('common.host')"></span> <input type="text" name="device-host" autocomplete="off" x-model="devDlg.f.host"><span class="error small" x-show="dvErr('host')" x-text="dvErr('host')"></span></label>

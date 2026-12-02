@@ -402,7 +402,39 @@ pub async fn device_write(
     Path(path): Path<String>,
     body: axum::body::Bytes,
 ) -> Response {
-    if path.ends_with("/plan") || path.ends_with("/identity") || path.ends_with("/tags") {
+    if let Some(id) = path.strip_suffix("/tags") {
+        // many tags in one write: DELETE with a list of names, PATCH with a list of merge patches
+        let id = id.to_string();
+        let body = match json_body(&body) {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let list = body.as_array().cloned();
+        if method == axum::http::Method::DELETE {
+            let Some(list) = list else {
+                return detail(StatusCode::UNPROCESSABLE_ENTITY, "the body must be a list of tag names");
+            };
+            let names: Option<Vec<String>> = list.iter().map(|n| n.as_str().map(str::to_string)).collect();
+            let Some(names) = names else {
+                return detail(StatusCode::UNPROCESSABLE_ENTITY, "the body must be a list of tag names");
+            };
+            return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+                w.delete_tags(a, who, &id, &names, im)
+            })
+            .await;
+        }
+        if method == axum::http::Method::PATCH {
+            let Some(list) = list else {
+                return detail(StatusCode::UNPROCESSABLE_ENTITY, "the body must be a list of tag patches");
+            };
+            return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+                w.update_tags(a, who, &id, &list, im)
+            })
+            .await;
+        }
+        return not_yet();
+    }
+    if path.ends_with("/plan") || path.ends_with("/identity") {
         return not_yet();
     }
     if let Some((id, tag)) = path.rsplit_once("/tags/") {
