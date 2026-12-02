@@ -352,6 +352,147 @@ impl ConfigWriter {
         })
     }
 
+    /// One change that may touch `devices.json` and, in the same atomic write, `devices_map.yaml` and
+    /// `overrides.yaml` (a delete takes the entries that name the deleted thing with it). `apply` edits the
+    /// three documents and returns the changes it made (`{path, old, new}`) and the answer's `data`.
+    ///
+    /// Everything is validated as the engine would load it (the three new texts together), only the files that
+    /// changed are written (together: one that fails puts the others back), each keeps `<name>.bak`, and an
+    /// audit line that cannot be written puts every file back. A YAML file that had comments is rewritten
+    /// without them (the old text is in its `.bak`): `comments_lost` says so.
+    #[allow(clippy::type_complexity)] // the three documents and what the change reports
+    fn run_all(
+        &self,
+        audit: &AuditLog,
+        actor: &Actor,
+        action: &str,
+        target: &str,
+        if_match: Option<&str>,
+        apply: impl FnOnce(
+            &mut Json,
+            &mut Map<String, Json>,
+            &mut Map<String, Json>,
+        ) -> Result<(Vec<Json>, Json), WriteFailure>,
+    ) -> Result<Outcome, WriteFailure> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let current = config_revision(&self.dir);
+        check_if_match(if_match, &current)?;
+        let old_devices = self.read_devices()?;
+        let yaml = |file: &str| {
+            super::loader::read_yaml(&self.dir.join(file))
+                .map_err(|e| WriteFailure::new(409, format!("{file} is invalid; fix it by hand first: {e}")))
+        };
+        let (old_map, old_ov) = (yaml(MAP_FILE)?, yaml(OVERRIDES_FILE)?);
+        let old_text = |file: &str| fs::read_to_string(self.dir.join(file)).ok();
+        let (old_dev_text, old_map_text, old_ov_text) =
+            (old_text(DEVICES_FILE), old_text(MAP_FILE), old_text(OVERRIDES_FILE));
+        let (mut devices, mut map, mut ov) = (old_devices.clone(), old_map.clone(), old_ov.clone());
+        let (changes, data) = apply(&mut devices, &mut map, &mut ov)?;
+        // the new documents, as the models know them
+        let dumped = without_nulls(
+            serde_json::to_value(
+                from_json::<DevicesFile>(devices).map_err(|e| WriteFailure::invalid(e, &[DEVICES_FILE]))?,
+            )
+            .map_err(|e| WriteFailure::new(500, e.to_string()))?,
+        );
+        from_json::<DeviceMap>(Json::Object(map.clone())).map_err(|e| WriteFailure::invalid(e, &[MAP_FILE]))?;
+        from_json::<Overrides>(Json::Object(ov.clone()))
+            .and_then(|o| o.validate())
+            .map_err(|e| WriteFailure::invalid(e, &[OVERRIDES_FILE]))?;
+        let yaml_text = |doc: &Map<String, Json>| -> Result<String, WriteFailure> {
+            if doc.is_empty() {
+                Ok(String::new())
+            } else {
+                serde_yaml_ng::to_string(doc).map_err(|e| WriteFailure::new(500, e.to_string()))
+            }
+        };
+        let new_dev_text = devices_json_text(&dumped);
+        let (new_map_text, new_ov_text) = (yaml_text(&map)?, yaml_text(&ov)?);
+        let dev_changed = old_dev_text.as_deref() != Some(new_dev_text.as_str());
+        let map_changed = map != old_map;
+        let ov_changed = ov != old_ov;
+        let mut texts: Vec<(&str, &str)> = Vec::new();
+        if dev_changed {
+            texts.push((DEVICES_FILE, &new_dev_text));
+        }
+        if map_changed {
+            texts.push((MAP_FILE, &new_map_text));
+        }
+        if ov_changed {
+            texts.push((OVERRIDES_FILE, &new_ov_text));
+        }
+        let mut warnings = self.probe(&texts)?;
+        if texts.is_empty() {
+            return Ok(Outcome {
+                action: action.into(),
+                target: target.into(),
+                revision: current,
+                files: Vec::new(),
+                changes: Vec::new(),
+                warnings,
+                data,
+                comments_lost: Vec::new(),
+            });
+        }
+        let mut comments_lost = Vec::new();
+        for (file, old) in [(MAP_FILE, &old_map_text), (OVERRIDES_FILE, &old_ov_text)] {
+            if texts.iter().any(|(f, _)| *f == file) && old.as_deref().is_some_and(yaml_has_comments) {
+                comments_lost.push(file.to_string());
+                warnings.push(format!("{file}: comments could not be kept; the old text is in {file}.bak"));
+            }
+        }
+        write_files(&self.dir, &texts)?;
+        let revision = config_revision(&self.dir);
+        let files: Vec<String> = texts.iter().map(|(f, _)| f.to_string()).collect();
+        let entry = Change {
+            action: action.into(),
+            target: target.into(),
+            revision: Some(revision.clone()),
+            files: Some(files.clone()),
+            changes: Some(changes.clone()),
+            detail: (!comments_lost.is_empty()).then(|| json!({"comments_lost": comments_lost})),
+        };
+        if let Err(e) = audit.record(actor, &entry) {
+            // an unaudited change is not made: put every file back as it was
+            let restore: Vec<(&str, String)> = texts
+                .iter()
+                .map(|(f, _)| {
+                    let old = match *f {
+                        DEVICES_FILE => &old_dev_text,
+                        MAP_FILE => &old_map_text,
+                        _ => &old_ov_text,
+                    };
+                    (
+                        *f,
+                        old.clone().unwrap_or_else(|| {
+                            if *f == DEVICES_FILE {
+                                devices_json_text(&old_devices)
+                            } else {
+                                String::new()
+                            }
+                        }),
+                    )
+                })
+                .collect();
+            let refs: Vec<(&str, &str)> = restore.iter().map(|(f, t)| (*f, t.as_str())).collect();
+            let _ = write_files(&self.dir, &refs);
+            return Err(WriteFailure::new(
+                503,
+                format!("the audit log cannot be written, so the change was not made: {e}"),
+            ));
+        }
+        Ok(Outcome {
+            action: action.into(),
+            target: target.into(),
+            revision,
+            files,
+            changes,
+            warnings,
+            data,
+            comments_lost,
+        })
+    }
+
     fn device_exists(devices: &Json, id: &str) -> bool {
         devices["channels"]
             .as_array()
@@ -556,25 +697,6 @@ impl ConfigWriter {
             Some(n) if !n.trim().is_empty() => Ok(n.to_string()),
             _ => Err(WriteFailure::invalid("channel name is required", &["name"])),
         }
-    }
-
-    /// Do the map or the overrides name a device of this channel, or the channel itself?
-    fn referenced(&self, channel: &Json) -> bool {
-        let name = channel["name"].as_str().unwrap_or_default();
-        let ids: Vec<&str> =
-            channel["devices"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str()).collect();
-        self.names_in_yaml(&ids, Some(name))
-    }
-
-    /// Do `devices_map.yaml` or `overrides.yaml` name one of these device ids (or the channel)?
-    fn names_in_yaml(&self, ids: &[&str], channel: Option<&str>) -> bool {
-        let yaml = |f: &str| super::loader::read_yaml(&self.dir.join(f)).unwrap_or_default();
-        let (map, ov) = (yaml(MAP_FILE), yaml(OVERRIDES_FILE));
-        let keys = |m: &Map<String, Json>, section: &str| -> Vec<String> {
-            m.get(section).and_then(Json::as_object).map(|s| s.keys().cloned().collect()).unwrap_or_default()
-        };
-        keys(&map, "devices").iter().chain(keys(&ov, "devices").iter()).any(|k| ids.contains(&k.as_str()))
-            || channel.is_some_and(|name| keys(&ov, "channels").iter().any(|k| k == name))
     }
 
     fn find_channel<'a>(doc: &'a mut Json, name: &str) -> Result<&'a mut Json, WriteFailure> {
@@ -855,21 +977,28 @@ impl ConfigWriter {
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
         let target = format!("{id}#{tag}");
-        self.run(audit, actor, "tag.delete", &target, if_match, |doc| {
+        self.run_all(audit, actor, "tag.delete", &target, if_match, |doc, _map, ov| {
             let (ci, di) = Self::locate(doc, id)?;
             let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
             let pos = tags
                 .iter()
                 .position(|t| t["name"] == json!(tag))
                 .ok_or_else(|| WriteFailure::new(404, format!("device {id:?} has no tag {tag:?}")))?;
-            if self.tag_override_exists(id, tag) {
-                return Err(WriteFailure::new(
-                    409,
-                    format!("tag {tag:?} has an override in overrides.yaml; removing it is not implemented in the Rust engine yet"),
-                ));
-            }
             let removed = Self::channels(doc)[ci]["devices"][di]["tags"].as_array_mut().expect("tags").remove(pos);
-            Ok((removed, Json::Null, Json::Null))
+            let mut changes = vec![json!({"path": "", "old": removed, "new": Json::Null})];
+            // the tag's override goes with it
+            let dev_ov = ov.get_mut("devices").and_then(Json::as_object_mut).and_then(|d| d.get_mut(id));
+            if let Some(tags) = dev_ov.and_then(|d| d.get_mut("tags")).and_then(Json::as_object_mut) {
+                if let Some(old) = tags.remove(tag) {
+                    changes.push(json!({"path": format!("{OVERRIDES_FILE}: devices.{id}.tags.{tag}"), "old": old, "new": Json::Null}));
+                }
+                if tags.is_empty() {
+                    if let Some(o) = ov.get_mut("devices").and_then(Json::as_object_mut).and_then(|d| d.get_mut(id)).and_then(Json::as_object_mut) {
+                        o.remove("tags");
+                    }
+                }
+            }
+            Ok((changes, Json::Null))
         })
     }
 
@@ -880,23 +1009,22 @@ impl ConfigWriter {
         id: &str,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        self.run(audit, actor, "device.delete", id, if_match, |doc| {
-            let (ci, di) = Self::channels(doc)
-                .iter()
-                .enumerate()
-                .find_map(|(ci, c)| {
-                    c["devices"].as_array()?.iter().position(|d| d["id"] == json!(id)).map(|di| (ci, di))
-                })
-                .ok_or_else(|| WriteFailure::new(404, format!("unknown device {id:?}")))?;
-            if self.names_in_yaml(&[id], None) {
-                return Err(WriteFailure::new(
-                    409,
-                    format!("device {id:?} has entries in devices_map.yaml or overrides.yaml; removing them is not implemented in the Rust engine yet"),
-                ));
-            }
+        self.run_all(audit, actor, "device.delete", id, if_match, |doc, map, ov| {
+            let (ci, di) = Self::locate(doc, id)?;
             let removed = Self::channels(doc)[ci]["devices"].as_array_mut().expect("devices is an array").remove(di);
-            Ok((removed, Json::Null, Json::Null))
+            let mut changes = vec![json!({"path": "", "old": removed, "new": Json::Null})];
+            Self::drop_device_entries(&mut changes, map, ov, id);
+            Ok((changes, Json::Null))
         })
+    }
+
+    /// The device's entry in `devices_map.yaml` and in `overrides.yaml` (with its tag overrides), when there is one.
+    fn drop_device_entries(changes: &mut Vec<Json>, map: &mut Map<String, Json>, ov: &mut Map<String, Json>, id: &str) {
+        for (file, doc) in [(MAP_FILE, map), (OVERRIDES_FILE, ov)] {
+            if let Some(old) = doc.get_mut("devices").and_then(Json::as_object_mut).and_then(|d| d.remove(id)) {
+                changes.push(json!({"path": format!("{file}: devices.{id}"), "old": old, "new": Json::Null}));
+            }
+        }
     }
 
     pub fn create_channel(
@@ -1004,20 +1132,28 @@ impl ConfigWriter {
         name: &str,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        self.run(audit, actor, "channel.delete", name, if_match, |doc| {
+        self.run_all(audit, actor, "channel.delete", name, if_match, |doc, map, ov| {
             let channels = Self::channels(doc);
             let i = channels
                 .iter()
                 .position(|c| c["name"] == json!(name))
                 .ok_or_else(|| WriteFailure::new(404, format!("unknown channel {name:?}")))?;
-            if self.referenced(&channels[i]) {
-                return Err(WriteFailure::new(
-                    409,
-                    format!("channel {name:?} has entries in devices_map.yaml or overrides.yaml; removing them is not implemented in the Rust engine yet"),
-                ));
-            }
             let removed = channels.remove(i);
-            Ok((removed, Json::Null, Json::Null))
+            let ids: Vec<String> = removed["devices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d["id"].as_str().map(String::from))
+                .collect();
+            let mut changes = vec![json!({"path": "", "old": removed, "new": Json::Null})];
+            for id in &ids {
+                Self::drop_device_entries(&mut changes, map, ov, id);
+            }
+            if let Some(old) = ov.get_mut("channels").and_then(Json::as_object_mut).and_then(|c| c.remove(name)) {
+                changes
+                    .push(json!({"path": format!("{OVERRIDES_FILE}: channels.{name}"), "old": old, "new": Json::Null}));
+            }
+            Ok((changes, Json::Null))
         })
     }
 }
@@ -1264,11 +1400,6 @@ mod tests {
         let acts: Vec<_> =
             audit.tail(10, 0, &Default::default()).iter().map(|e| e["action"].as_str().unwrap().to_string()).collect();
         assert_eq!(acts, ["device.delete", "device.update", "device.update", "device.create"]);
-        fs::write(d.join("overrides.yaml"), "devices:\n  Site 001/PUMP:\n    host: 192.0.2.8\n").unwrap();
-        assert_eq!(
-            w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&config_revision(&d))).unwrap_err().status,
-            409
-        );
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1329,11 +1460,6 @@ mod tests {
         fs::write(d.join("overrides.yaml"), "devices:\n  Site 001/PUMP:\n    tags:\n      B: {scan_ms: 500}\n")
             .unwrap();
         let rev = config_revision(&d);
-        assert_eq!(
-            w.delete_tag(&audit, &actor(), id, "B", Some(&rev)).unwrap_err().status,
-            409,
-            "an override blocks the delete"
-        );
         assert_eq!(
             w.update_tag(&audit, &actor(), id, "B", &json!({"name": "B9"}), true, Some(&rev)).unwrap_err().status,
             409
@@ -1455,14 +1581,139 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Deleting takes the map and override entries of what is deleted with it, in one write.
     #[test]
-    fn a_channel_named_in_the_map_cannot_be_deleted_yet() {
-        let (d, w, audit) = setup("map");
-        fs::write(d.join("devices_map.yaml"), "devices:\n  Site 001/PUMP:\n    sub_device_id: SUB_1\n").unwrap();
+    fn deleting_a_device_takes_its_map_and_override_entries_with_it() {
+        let (d, w, audit) = setup("delmap");
+        let id = "Site 001/PUMP";
+        fs::write(
+            d.join("devices_map.yaml"),
+            "# the map, by hand\ndevices:\n  Site 001/PUMP: {sub_device_id: SUB_1}  # pump\n  Site 001/OTHER: {sub_device_id: SUB_2}\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("overrides.yaml"),
+            "devices:\n  Site 001/PUMP:\n    host: 192.0.2.8\n    tags:\n      T1: {scan_ms: 500}\n  Site 001/OTHER: {host: 192.0.2.9}\nchannels:\n  Site 001: {enabled: true}\n",
+        )
+        .unwrap();
+        let (dev_before, map_before, ov_before) = (
+            fs::read_to_string(d.join("devices.json")).unwrap(),
+            fs::read_to_string(d.join("devices_map.yaml")).unwrap(),
+            fs::read_to_string(d.join("overrides.yaml")).unwrap(),
+        );
         let rev = config_revision(&d);
-        let e = w.delete_channel(&audit, &actor(), "Site 001", Some(&rev)).unwrap_err();
-        assert_eq!(e.status, 409);
-        assert!(d.join("devices.json").exists());
+        let o = w.delete_device(&audit, &actor(), id, Some(&rev)).unwrap();
+        // one write, three files, each with its .bak, reported in the answer
+        assert_eq!(o.files, ["devices.json", "devices_map.yaml", "overrides.yaml"]);
+        let paths: Vec<&str> = o.changes.iter().map(|c| c["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["", "devices_map.yaml: devices.Site 001/PUMP", "overrides.yaml: devices.Site 001/PUMP"]);
+        assert_eq!(o.changes[1]["old"]["sub_device_id"], "SUB_1");
+        assert_eq!(o.changes[2]["old"]["tags"]["T1"]["scan_ms"], 500);
+        assert!(!fs::read_to_string(d.join("devices.json")).unwrap().contains("PUMP"));
+        let map = fs::read_to_string(d.join("devices_map.yaml")).unwrap();
+        let ov = fs::read_to_string(d.join("overrides.yaml")).unwrap();
+        assert!(!map.contains("PUMP") && map.contains("SUB_2"), "{map}");
+        assert!(!ov.contains("PUMP") && ov.contains("192.0.2.9") && ov.contains("channels"), "{ov}");
+        assert_eq!(fs::read_to_string(d.join("devices.json.bak")).unwrap(), dev_before);
+        assert_eq!(fs::read_to_string(d.join("devices_map.yaml.bak")).unwrap(), map_before);
+        assert_eq!(fs::read_to_string(d.join("overrides.yaml.bak")).unwrap(), ov_before);
+        // the comments of the rewritten map are gone, said so, and kept in the .bak
+        assert_eq!(o.comments_lost, ["devices_map.yaml"]);
+        assert!(
+            o.warnings.iter().any(|m| m.contains("devices_map.yaml: comments could not be kept")),
+            "{:?}",
+            o.warnings
+        );
+        assert!(map_before.contains("# the map, by hand"));
+        let line = &audit.tail(1, 0, &Default::default())[0];
+        assert_eq!((line["action"].as_str(), line["files"].as_array().unwrap().len()), (Some("device.delete"), 3));
+        assert_eq!(line["detail"]["comments_lost"][0], "devices_map.yaml");
+        assert_eq!(line["changes"].as_array().unwrap().len(), 3);
+        // and the directory loads as before, without the device
+        let loaded = super::super::load_config(&d).expect("loads");
+        assert!(loaded.devices().all(|dv| dv.id != id));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_device_without_entries_touches_only_devices_json() {
+        let (d, w, audit) = setup("delplain");
+        let rev = config_revision(&d);
+        let o = w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&rev)).unwrap();
+        assert_eq!(o.files, ["devices.json"]);
+        assert!(!d.join("devices_map.yaml").exists() && !d.join("overrides.yaml").exists(), "no file is made up");
+        assert!(o.comments_lost.is_empty());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_channel_takes_its_devices_entries_and_its_own_override() {
+        let (d, w, audit) = setup("delchan");
+        fs::write(d.join("devices_map.yaml"), "devices:\n  Site 001/PUMP:\n    sub_device_id: SUB_1\n").unwrap();
+        fs::write(
+            d.join("overrides.yaml"),
+            "channels:\n  Site 001: {enabled: false}\ndevices:\n  Site 001/PUMP: {host: 192.0.2.8}\n",
+        )
+        .unwrap();
+        let rev = config_revision(&d);
+        let o = w.delete_channel(&audit, &actor(), "Site 001", Some(&rev)).unwrap();
+        assert_eq!(o.files, ["devices.json", "devices_map.yaml", "overrides.yaml"]);
+        assert_eq!(o.changes.len(), 4, "{:?}", o.changes);
+        let ov = fs::read_to_string(d.join("overrides.yaml")).unwrap();
+        assert!(!ov.contains("Site 001") && !ov.contains("PUMP"), "{ov}");
+        assert!(super::super::load_config(&d).is_ok());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_tag_takes_its_override_with_it_and_leaves_the_device_override() {
+        let (d, w, audit) = setup("deltag");
+        fs::write(
+            d.join("overrides.yaml"),
+            "devices:\n  Site 001/PUMP:\n    host: 192.0.2.8\n    tags:\n      T1: {scan_ms: 500}\n",
+        )
+        .unwrap();
+        let rev = config_revision(&d);
+        let o = w.delete_tag(&audit, &actor(), "Site 001/PUMP", "T1", Some(&rev)).unwrap();
+        assert_eq!(o.files, ["devices.json", "overrides.yaml"]);
+        let ov = fs::read_to_string(d.join("overrides.yaml")).unwrap();
+        assert!(ov.contains("192.0.2.8") && !ov.contains("T1") && !ov.contains("tags"), "{ov}");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A change that cannot be audited or does not validate leaves all three files as they were.
+    #[test]
+    fn a_delete_that_fails_leaves_every_file_as_it_was() {
+        let (d, w, _) = setup("delundo");
+        fs::write(d.join("devices_map.yaml"), "# keep\ndevices:\n  Site 001/PUMP: {sub_device_id: SUB_1}\n").unwrap();
+        fs::write(d.join("overrides.yaml"), "devices:\n  Site 001/PUMP: {host: 192.0.2.8}\n").unwrap();
+        let snap = |d: &Path| -> Vec<String> {
+            ["devices.json", "devices_map.yaml", "overrides.yaml"]
+                .iter()
+                .map(|f| fs::read_to_string(d.join(f)).unwrap())
+                .collect()
+        };
+        let before = snap(&d);
+        // the audit log cannot be written: nothing stays changed, and no .bak is left misleading
+        let blocked = d.join("a-file");
+        fs::write(&blocked, "x").unwrap();
+        let broken = AuditLog::new(Some(blocked.join("audit.jsonl")));
+        let rev = config_revision(&d);
+        let e = w.delete_device(&broken, &actor(), "Site 001/PUMP", Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 503);
+        assert_eq!(snap(&d), before);
+        assert_eq!(config_revision(&d), rev);
+        // a precondition that fails, an unknown device: refused, nothing written
+        let audit = AuditLog::new(Some(d.join("audit.jsonl")));
+        assert_eq!(w.delete_device(&audit, &actor(), "Site 001/PUMP", None).unwrap_err().status, 428);
+        assert_eq!(w.delete_device(&audit, &actor(), "Site 001/PUMP", Some("0000")).unwrap_err().status, 412);
+        assert_eq!(w.delete_device(&audit, &actor(), "Site 001/NOPE", Some(&rev)).unwrap_err().status, 404);
+        assert_eq!(snap(&d), before);
+        // a map the models refuse (edited by hand): refused as invalid, not a half delete
+        fs::write(d.join("devices_map.yaml"), "devices: [not, a, map]\n").unwrap();
+        let rev = config_revision(&d);
+        assert_eq!(w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&rev)).unwrap_err().status, 422);
+        assert!(fs::read_to_string(d.join("devices.json")).unwrap().contains("PUMP"));
         fs::remove_dir_all(&d).unwrap();
     }
 
