@@ -3126,3 +3126,13 @@ your own (a JSON object with a `samples` array) and sends it as `frame`; empty m
 **Tests.** 2 MiB to an import route passes the guard (Content-Length and chunked), over the cap is a 413 with the number in the message, six other routes keep 1 MiB and the old message, a viewer is refused; a node fixture with the setting and one below 1 MiB.
 
 **Not done.** The import routes themselves are still `501` in the Rust engine (`NOT_YET` in the openapi drift test): the staged import (upload, review report, apply with `If-Match`) is not implemented, so a file under the cap now reaches that 501 instead of the 413. The importer exists (`import-kep`, D-177) and the wizard's contract is `ImportReport` in `api/openapi.json`; wiring them is a separate PR.
+## D-230: the Streams page explains project v2 on a v1 node; the engine's own error text is shown verbatim (UI)
+
+**Decision.** On a v1 project (`GET /api/v1/streams` answers `supported: false`) the Streams page no longer ends in one line: it says in plain
+words what a project v2 is (one `project.json` with channels, devices, tags and streams, next to `node.yaml` for the node's own
+settings), what the node uses now (the v1 files, which keep working unchanged), and that converting keeps the old files as backups and
+will be offered on that page as "Convert to project v2" when the engine can do it; the New stream button is hidden there. The
+convert flow itself (dry-run diff, confirmation, reload, landing on Streams) waits for the core worker's migration route and is its
+own change. A write that fails with 501 now shows the engine's `detail` as it is (the generic "not available in this engine" line
+only when the engine gave none); 409, 412, 422 and other messages were already shown as the engine wrote them.
+
