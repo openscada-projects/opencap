@@ -443,6 +443,7 @@ async fn cmd_run(
                 #[cfg(feature = "writes")]
                 writes: Some(write_service),
                 cors_origins: api_cfg.cors_origins.clone(),
+                import_max_bytes: usize::try_from(api_cfg.max_import_bytes).ok(),
                 ..Default::default()
             },
         ),
