@@ -77,7 +77,7 @@ fn parse_body(body: &Json, path_id: Option<&str>) -> Result<(DerivedSpec, Json),
 }
 
 /// RFC 7386 merge patch.
-fn merge_patch(target: &mut Json, patch: &Json) {
+pub fn merge_patch(target: &mut Json, patch: &Json) {
     match patch {
         Json::Object(p) => {
             if !target.is_object() {

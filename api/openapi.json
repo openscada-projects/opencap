@@ -5569,6 +5569,145 @@
             }
           }
         }
+      },
+      "DerivedState": {
+        "title": "DerivedState",
+        "type": "object",
+        "required": [
+          "running",
+          "problems",
+          "tags"
+        ],
+        "properties": {
+          "running": {
+            "type": "boolean",
+            "description": "the derived task runs"
+          },
+          "problems": {
+            "type": "array",
+            "description": "tags the engine could not build (a syntax error, an unknown name): they are `bad_config` until fixed",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "engine": {
+                  "type": "string",
+                  "enum": [
+                    "plain",
+                    "script",
+                    "totalizer",
+                    ""
+                  ]
+                },
+                "evaluations": {
+                  "type": "integer"
+                },
+                "errors": {
+                  "type": "integer"
+                },
+                "last_error": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "DerivedPreview": {
+        "title": "DerivedPreview",
+        "type": "object",
+        "required": [
+          "ok",
+          "errors"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "the draft compiles"
+          },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`plain` (no script context), `script` or `totalizer`"
+          },
+          "result": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "the value, quality, source_ts and error the tag would have now",
+            "additionalProperties": true
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reading": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "stage": {
+                  "type": "string",
+                  "enum": [
+                    "spec",
+                    "compile",
+                    "evaluate"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -15671,6 +15810,112 @@
           },
           "428": {
             "description": "If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/derived/_preview": {
+      "post": {
+        "operationId": "preview_derived_api_v1_derived__preview_post",
+        "summary": "Preview Derived Tag",
+        "description": "Evaluate a draft derived tag now on the live values of its inputs (docs/spec/derived-tags.md): which engine it takes, the result, the inputs' readings, the errors by stage with line and column. Admin only (a POST). Nothing is stored. A draft that does not parse or compile is a 200 with `ok: false`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "derived"
+                ],
+                "properties": {
+                  "derived": {
+                    "$ref": "#/components/schemas/DerivedSpec"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DerivedPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "the body has no `derived` object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/derived/_state": {
+      "get": {
+        "operationId": "derived_state_api_v1_derived__state_get",
+        "summary": "Derived Tags State",
+        "description": "What the engine runs of the derived tags: the evaluation path, counters and last error of each, and the tags it could not build. Any token.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DerivedState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (viewer: GET only)",
             "content": {
               "application/json": {
                 "schema": {

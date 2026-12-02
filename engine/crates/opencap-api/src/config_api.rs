@@ -642,9 +642,40 @@ async fn get_derived(State(r): State<Reader>, Path(id): Path<String>) -> Respons
     }
 }
 
+/// The dtype of an input tag, from the running engine (an unknown one makes the tag a script tag: the safe side).
+fn dtype_lookup(
+    view: Arc<dyn crate::EngineView>,
+) -> impl Fn(&str) -> Option<opencap_core::config::DType> + Sync + Send {
+    move |path: &str| {
+        let (c, d, t) = opencap_core::config::derived::split_tag_path(path)?;
+        let map = view.device_dtypes(&format!("{c}/{d}"), false)?;
+        opencap_core::config::DType::parse(map.get(t)?.as_str()?)
+    }
+}
+
+/// 422 for a definition that parses and validates but that the script engine cannot compile (a syntax error with its
+/// line and column, a name that does not exist). A body that does not validate is the writer's 422.
+async fn derived_precheck(view: &Arc<dyn crate::EngineView>, body: &Value) -> Option<Response> {
+    use opencap_core::config::derived::{DerivedKind, DerivedSpec};
+    let spec: DerivedSpec = opencap_core::config::loader::from_json(body.clone()).ok()?;
+    spec.validate(&format!("derived[0] ({})", spec.id)).ok()?;
+    let lookup = dtype_lookup(view.clone());
+    let c = opencap_streams::derived::check(&spec, &lookup).await;
+    let msg = c.error?;
+    let field = if spec.kind == DerivedKind::Script { "script" } else { "expression" };
+    Some(
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": [{"loc": ["derived", spec.id, field], "msg": msg, "type": "value_error"}]})),
+        )
+            .into_response(),
+    )
+}
+
 async fn create_derived(
     Extension(w): Extension<Writes>,
     Extension(audit): Extension<Arc<AuditLog>>,
+    Extension(PreviewView(view)): Extension<PreviewView>,
     principal: Option<Extension<crate::Principal>>,
     caller: Option<Extension<crate::Caller>>,
     headers: axum::http::HeaderMap,
@@ -654,6 +685,9 @@ async fn create_derived(
         Ok(b) => b,
         Err(r) => return r,
     };
+    if let Some(r) = derived_precheck(&view, &body).await {
+        return r;
+    }
     let id = body.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     let mut resp = run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
         w.create_derived(a, who, &body, im)
@@ -670,6 +704,7 @@ async fn create_derived(
 async fn put_derived(
     Extension(w): Extension<Writes>,
     Extension(audit): Extension<Arc<AuditLog>>,
+    Extension(PreviewView(view)): Extension<PreviewView>,
     principal: Option<Extension<crate::Principal>>,
     caller: Option<Extension<crate::Caller>>,
     headers: axum::http::HeaderMap,
@@ -680,6 +715,13 @@ async fn put_derived(
         Ok(b) => b,
         Err(r) => return r,
     };
+    let mut named = body.clone();
+    if let Some(o) = named.as_object_mut() {
+        o.entry("id").or_insert_with(|| json!(id));
+    }
+    if let Some(r) = derived_precheck(&view, &named).await {
+        return r;
+    }
     run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
         w.put_derived(a, who, &id, &body, im)
     })
@@ -687,8 +729,10 @@ async fn put_derived(
 }
 
 async fn patch_derived(
+    State(r): State<Reader>,
     Extension(w): Extension<Writes>,
     Extension(audit): Extension<Arc<AuditLog>>,
+    Extension(PreviewView(view)): Extension<PreviewView>,
     principal: Option<Extension<crate::Principal>>,
     caller: Option<Extension<crate::Caller>>,
     headers: axum::http::HeaderMap,
@@ -699,10 +743,79 @@ async fn patch_derived(
         Ok(b) => b,
         Err(r) => return r,
     };
+    // the check runs on what the patch would make of the stored tag
+    if let Ok(rd) = reader(&r) {
+        if let Ok(Some((_, stored))) = opencap_core::config::derived_edit::read_derived_one(rd.dir(), &id) {
+            let mut merged = serde_json::to_value(&stored).unwrap_or(Value::Null);
+            opencap_core::config::derived_edit::merge_patch(&mut merged, &body);
+            if let Some(r) = derived_precheck(&view, &merged).await {
+                return r;
+            }
+        }
+    }
     run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
         w.patch_derived(a, who, &id, &body, im)
     })
     .await
+}
+
+/// `GET /api/v1/derived/_state` (any token): what the engine runs of the derived tags and what it could not build.
+async fn derived_state(Extension(PreviewView(view)): Extension<PreviewView>) -> Response {
+    Json(view.derived_state()).into_response()
+}
+
+/// `POST /api/v1/derived/_preview` (admin): evaluate a draft now on the live values of its inputs; nothing is stored.
+/// Body `{"derived": DerivedSpec}`. A draft that does not parse or compile is a 200 with `ok: false` and the errors.
+async fn preview_derived(Extension(PreviewView(view)): Extension<PreviewView>, body: axum::body::Bytes) -> Response {
+    use opencap_streams::derived::Reading;
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let Some(draft) = body.get("derived").filter(|d| d.is_object()) else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": [{"loc": ["body", "derived"], "msg": "the body needs a \"derived\" object", "type": "value_error"}]})),
+        )
+            .into_response();
+    };
+    let spec = match opencap_core::config::loader::from_json::<opencap_core::config::derived::DerivedSpec>(draft.clone())
+    {
+        Ok(s) => s,
+        Err(e) => return Json(json!({"ok": false, "engine": null, "result": null, "inputs": [], "errors": [{"stage": "spec", "message": e}]})).into_response(),
+    };
+    if let Err(e) = spec.validate(&format!("derived[0] ({})", spec.id)) {
+        return Json(json!({"ok": false, "engine": null, "result": null, "inputs": [], "errors": [{"stage": "spec", "message": e}]})).into_response();
+    }
+    let mut cache: HashMap<String, Option<Value>> = HashMap::new();
+    let mut inputs: Vec<(String, Reading)> = Vec::new();
+    for path in spec.inputs.values() {
+        let Some((c, d, t)) = opencap_core::config::derived::split_tag_path(path) else { continue };
+        let device = format!("{c}/{d}");
+        let values = cache.entry(device.clone()).or_insert_with(|| view.device_values(&device));
+        let reading = values.as_ref().and_then(|v| v.get(t)).map_or_else(Reading::never, Reading::from_json);
+        inputs.push((path.clone(), reading));
+    }
+    let lookup = dtype_lookup(view.clone());
+    let (check, out) = opencap_streams::derived::preview(&spec, &inputs, &lookup, chrono::Utc::now()).await;
+    let named: Vec<Value> = spec
+        .inputs
+        .iter()
+        .map(|(n, p)| {
+            let r = inputs.iter().find(|(q, _)| q == p).map(|(_, r)| r.to_json()).unwrap_or(Value::Null);
+            json!({"name": n, "path": p, "reading": r})
+        })
+        .collect();
+    let mut errors = Vec::new();
+    if let Some(e) = &check.error {
+        errors.push(json!({"stage": "compile", "message": e}));
+    }
+    if let Some(e) = out.as_ref().and_then(|o| o.error.clone()) {
+        errors.push(json!({"stage": "evaluate", "message": e}));
+    }
+    Json(json!({"ok": check.error.is_none(), "engine": check.engine, "result": out.map(|o| o.to_json()),
+                "inputs": named, "errors": errors}))
+    .into_response()
 }
 
 async fn delete_derived(
@@ -999,6 +1112,8 @@ pub fn routes(reader: Reader) -> Router {
     Router::new()
         .route("/api/v1/project/migrate", axum::routing::post(migrate_project))
         .route("/api/v1/derived", get(list_derived).post(create_derived))
+        .route("/api/v1/derived/_state", get(derived_state))
+        .route("/api/v1/derived/_preview", axum::routing::post(preview_derived))
         .route("/api/v1/derived/{id}", get(get_derived).put(put_derived).patch(patch_derived).delete(delete_derived))
         .route("/api/v1/streams", get(list_streams).post(create_stream))
         .route("/api/v1/streams/_preview", axum::routing::post(preview_stream))

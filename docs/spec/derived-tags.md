@@ -20,9 +20,11 @@ values routes, the Quick Client, streams and other derived tags all see it.
   - the UI proposes `Derived/Calc/<name>`.
   - two derived tags cannot have the same `path`, and a path cannot equal a tag path of the project.
 - `inputs`: `{name: path}`. A name is an identifier `[A-Za-z_][A-Za-z0-9_]{0,31}` (so the expression can use it), not a
-  reserved word of the language, at most 64 inputs per tag. A path is a tag path of the project, a system tag
-  (`_System/...`) or another derived tag.
-- `dtype`: `bool`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`, `float32`, `float64`, `string`. `unit`
+  reserved word of the language, at most 64 inputs per tag. A path is a tag path of the project or another derived tag
+  (the tag of a disabled device or a disabled tag cannot be an input). **System tags as inputs are deferred**: their
+  store folders are not addressed by `Channel/Device/Tag`.
+- `dtype`: `bool`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`, `float32`, `float64`, `string`. A numeric result is **rounded half away from zero** for an integer `dtype` and must fit it (else it is an evaluation error); `float32`
+  rounds to 32 bits. `unit`
   (optional) is shown by the UIs and sent as the OPC UA engineering unit; it does not convert anything.
 
 ## 2. Kinds
@@ -38,8 +40,10 @@ values routes, the Quick Client, streams and other derived tags all see it.
 The language is a JavaScript expression (RFC 0006 §9.1). The **plain** subset runs without a JavaScript context, in a few
 microseconds:
 
-- numbers (`12`, `0.5`, `1e3`, `0x1F`), `true`, `false`, strings (`'x'`, `"x"`), the inputs by name, parentheses;
-- `+ - * / % **`, `< <= > >= == !=` (`==` is strict, there is no coercion), `&& || !`, the conditional `c ? a : b`;
+- numbers (`12`, `0.5`, `1e3`, `0x1F`), `true`, `false`, the inputs by name, parentheses (no strings: a tag with a text
+  input takes the script engine);
+- `+ - * / % **`, `< <= > >= == != === !==` (as JavaScript: `==` of a number and a boolean converts), `&& || !` (they
+  give an operand, as JavaScript does), the conditional `c ? a : b`;
 - the functions of section 2.2.
 
 Anything else (bitwise operators, arrow functions, `Math.sin`, member access, `let`) makes the tag a **script-engine
@@ -66,7 +70,7 @@ All of them exist on both paths with the same meaning. `x` and the arguments are
 | `bit(x, n)` | bit `n` (0 to 63) of the integer `x`, as a boolean |
 | `bits(x, lo, width)` | the `width` bits of `x` from bit `lo`, as an integer (extraction) |
 | `between(x, lo, hi)` | `lo <= x && x <= hi` |
-| `good(name)`, `quality(name)` | only with `quality: "expression"` (section 3) |
+| `good(x)` | `true` when the input `x` has a value (a not-good input reads as `NaN`; see section 3) |
 
 `bit` and `bits` take the integer part of `x` as a 64-bit integer (two's complement for negatives); a non-integer or a
 value outside the 64-bit range is an error of the evaluation (section 3). An empty argument list of `avg`, `min`, `max`
@@ -90,7 +94,8 @@ return ctx.state.max;           // a number, string or boolean; or {value, quali
 ```
 
 `ctx` is the subset of the script API (`schema/opencap-script.d.ts`) that makes sense without a frame: `ctx.now` (the
-evaluation time), `ctx.state`, `ctx.log`, `ctx.units.convert`. There is no way to read another tag by path (so the
+evaluation time), `ctx.state` (kept between calls, lost at a reload) and `ctx.log` (does nothing yet); `ctx.units.convert`
+throws. There is no way to read another tag by path (so the
 dependency graph is exactly `inputs`) and no way to write anything.
 
 ### 2.4 Totalizer
@@ -104,8 +109,8 @@ trigger is `interval` 1000 ms (an `on_change` totalizer would stop counting whil
 
 While the rate input is bad the total is **held** (output bad, see 3) and the time of the bad period is not integrated: when
 the input is good again, integration restarts from that moment. A gap longer than 10 trigger periods (the engine was
-stopped or starved) is treated as a bad period, never integrated. The total is **kept in memory only**; a restart begins
-at 0 (persistence is deferred, section 8).
+stopped or starved) is treated as a bad period, never integrated. The total is **kept in memory only**: a reload of the configuration keeps it, a restart of the engine begins at 0
+(persistence is deferred, section 8).
 
 ## 3. Quality and timestamp
 
@@ -113,15 +118,16 @@ The qualities of the tag store are `good`, `stale` (never read, or older than al
 `bad_config`, `bad_decode`. A derived tag's quality is:
 
 1. **`quality: "propagate"` (default).** The output takes the **worst quality of its inputs**, in the order
-   good < stale < bad_decode < bad_config < bad_comm. With any input not good the expression is **not evaluated** and the
-   value is empty. An input that has never had a value counts as `stale`. This is the rule of ROADMAP "any bad input gives
+   good < stale < bad_decode < bad_config < bad_comm. With any input not good the expression is **not evaluated**; the tag is written with that
+   quality and, as for a PLC tag, the store keeps the last good value beside it. An input that has never had a value counts as `stale`. This is the rule of ROADMAP "any bad input gives
    a bad output".
 2. **`quality: "expression"`.** The tag is evaluated whatever the inputs' quality; a not-good input has the value
-   `null` (`NaN` in a plain expression), and the expression can ask `good(a)` and `quality(a)` (`"good"`, `"stale"`, ...).
-   The result is `good` unless a script returns `{value, quality}`. This is how to write "the average of the inputs that
-   are good": `avg(...)` skips `null` and `NaN` arguments in this mode (and gives an error when none is left).
+   `NaN` (on both paths), and the expression can ask `good(a)`. The result is `good` unless a script returns `{value,
+   quality}` (`good`, `stale`, `bad_comm`, `bad_config` or `bad_decode`). This is how to write "the average of the
+   inputs that are good": `avg`, `min`, `max` and `sum` skip `NaN` arguments (`avg` and `min`/`max` give an error when
+   none is left).
 3. **An evaluation error** (division by zero, a non-finite result, a conversion that does not fit `dtype`, a script
-   exception, a limit hit) gives `bad_decode` with the value empty, counts in the tag's error counter and keeps the last
+   exception, a limit hit) gives `bad_decode` (the store keeps the last good value beside it), counts in the tag's error counter and keeps the last
    message, which the API shows (`last_error`). The tag carries on at the next evaluation.
 4. **A tag that cannot be built** (syntax error, unknown function or input) is `bad_config`, listed under `problems` of
    the API, and does not stop any other derived tag.
@@ -166,14 +172,15 @@ of a project device (404), and no derived tag can be given a `write` grant.
 | script length | 64 KiB | project validation |
 | inputs per tag | 64 | project validation |
 | derived tags per node | 10 000 | project validation |
-| script CPU budget per call | 1 000 000 ticks | `streams.script.call_budget` in the node file |
+| script CPU budget per call | 1 000 000 ticks (one tick is one call of QuickJS's interrupt handler, every 10 000 operations) | `streams.script.call_budget` in the node file |
 | script wall time per call | 50 ms | `streams.script.wall_ms` |
 | script heap per tag | 16 MiB | `streams.script.memory_mib` |
 | `ctx.state` | 64 KiB serialised | engine |
+| script tags per node | 1000 (each has a runtime of about 200 KiB) | engine |
+| script threads | 1 (`streams.script.threads` applies when streams get scripts) | engine |
 | failures in a row before a script tag is suspended | 10 (for 60 s) | engine |
 
-A script has no clock (`Date.now()` is the evaluation time), no `Math.random` that differs between runs of the same
-inputs (a PRNG seeded with the tag id), no `eval`, no `Function`, no I/O. The sandbox rules of RFC 0006 §9.2 apply
+A script has no clock (`Date.now()` is the evaluation time), no `Math.random` that differs between runs (a PRNG seeded with the tag id), no `eval`, no `Function`, no I/O. The sandbox rules of RFC 0006 §9.2 apply
 unchanged.
 
 ## 8. KEPServerEX Advanced Tags: adopted, adapted, deferred
@@ -212,7 +219,9 @@ Project v2 `derived` list (a node without derived tags has no `derived` key):
 ```
 
 `GET /api/v1/derived`, `GET|PUT|PATCH|DELETE /api/v1/derived/{id}`, `POST /api/v1/derived`: the rules of the streams
-routes (admin, `If-Match`: 428 and 412, one audited atomic write, 422 with a `loc`). `GET /api/v1/derived/{id}` adds the
-live state: the current reading, the evaluation path (`plain` or `script`), `evaluations`, `errors`, `last_error`.
-`POST /api/v1/derived/_preview` evaluates a definition against the live inputs and stores nothing. A project v1 node
+routes (admin, `If-Match`: 428 and 412, one audited atomic write, 422 with a `loc`). `GET /api/v1/derived/_state` tells what the engine runs: for each tag the evaluation path (`plain`, `script` or
+`totalizer`), `evaluations`, `errors` and `last_error`, and the tags it could not build (`problems`). The readings are the
+values of the virtual device (`GET /api/v1/devices/Derived%2FCalc/values`). `POST /api/v1/derived/_preview` evaluates a
+draft against the live inputs and stores nothing; writes check that an expression compiles (a syntax error or an unknown
+name is a 422 with line and column). A project v1 node
 answers 409 as the streams routes do.

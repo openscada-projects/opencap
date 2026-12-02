@@ -98,6 +98,11 @@ pub trait EngineView: Send + Sync + 'static {
         serde_json::json!({"items": [], "revision": ""})
     }
     async fn read_once(&self, device_id: &str) -> Result<Value, ReadOnceError>;
+    /// `GET /api/v1/derived/_state`: `{"running", "problems": [{id, message}], "tags": [{id, engine, evaluations, errors,
+    /// last_error}]}` of the derived tags this engine runs.
+    fn derived_state(&self) -> Value {
+        json!({"running": false, "problems": [], "tags": []})
+    }
     /// Err = the new config was rejected; the old one is kept.
     async fn reload(&self) -> Result<Value, String>;
     /// A reload asked for through the API: `who` is the token name and `via` `api` or `ui`, for the
