@@ -22,9 +22,9 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [11 Store and forward](features/11-store-and-forward.md) | 20 | 10 | 0 | 9 | 0 | 1 |
 | [12 Diagnostics](features/12-diagnostics.md) | 13 | 3 | 0 | 6 | 3 | 1 |
 | [13 iFIX](features/13-ifix.md) | 12 | 2 | 0 | 5 | 3 | 2 |
-| [14 UI and tools](features/14-ui-and-tools.md) | 20 | 10 | 0 | 7 | 1 | 2 |
+| [14 UI and tools](features/14-ui-and-tools.md) | 20 | 12 | 0 | 5 | 1 | 2 |
 | [15 Event log messages](features/15-event-log-messages.md) | 54 | 15 | 0 | 26 | 4 | 9 |
-| **Total** | **297** | **113** | **0** | **132** | **18** | **34** |
+| **Total** | **297** | **115** | **0** | **130** | **18** | **34** |
 
 ## [01 Runtime and process modes](features/01-runtime-and-process-modes.md)
 
@@ -293,8 +293,8 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **UI-01** Engine as a service, UI as a client (Adapt · Done · D-030, D-031, #57 · M1)
 - [x] **UI-02** Desktop app with connection profiles (Adapt · Done (#87); sidecar Planned (#58) · #87, #27, #58 · M4)
 - [x] **UI-03** Navigate channels → devices → tags (Adapt · Done · #63 · M1)
-- [ ] **UI-04** New-channel wizard (Adapt · Planned (#26) · #26, #12)
-- [ ] **UI-05** New-device wizard with a test step (Adapt · Planned (#26) · #26, #12)
+- [x] **UI-04** New-channel wizard (Adapt · Done · #26, #12)
+- [x] **UI-05** New-device wizard with a test step (Adapt · Done · #26, #12)
 - [x] **UI-06** Add and edit user-defined tags (Adapt · Done · #63 · M1)
 - [x] **UI-07** Address help per driver (Adapt · Done · #139)
 - [ ] **UI-08** Pick tags from the project (tag picker) (Adapt · Planned (#139) · #139)

@@ -549,3 +549,28 @@ table.grid td[data-col] { cursor: cell; }
 .ah-examples { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .ah-examples code { background: var(--code-bg); padding: 1px 6px; }
 @media (max-width: 720px) { .gn-form { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* the New Channel and New Device wizards (D-242) */
+.ws-wiz { width: min(900px, 96vw); }
+.ws-wiz-body { display: flex; flex: 1 1 auto; min-height: 380px; overflow: hidden; }
+.wz-steps { list-style: none; margin: 0; padding: 10px 0; width: 190px; flex: 0 0 190px; border-right: 1px solid var(--line); background: var(--bg); overflow: auto; }
+.wz-step button.link { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; padding: 5px 12px; color: var(--muted); }
+.wz-step button.link:disabled { opacity: 1; cursor: default; }
+.wz-step .wz-n { display: inline-block; min-width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 9px; background: var(--code-bg); font-size: 11px; }
+.wz-step.done button.link { color: var(--text); }
+.wz-step.done .wz-n { background: var(--ok-bg); color: var(--ok); }
+.wz-step.on button.link { color: var(--text); font-weight: 700; background: var(--info-bg); }
+.wz-step.on .wz-n { background: var(--accent); color: var(--accent-text); }
+.wz-step.bad .wz-n { background: var(--bad-bg); color: var(--bad); }
+.wz-page { flex: 1 1 auto; padding: 10px 16px; overflow: auto; }
+.wz-page h3 { font-size: 14px; margin: 0 0 4px; }
+.wz-page .stack { display: flex; flex-direction: column; gap: 10px; }
+.wz-page input[type=text], .wz-page select, .wz-page textarea { width: 100%; }
+.wz-page .field.check { flex-direction: row; align-items: center; gap: 8px; justify-content: flex-start; }
+.wz-page .grid-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+.wz-page textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.wz-drivers { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px; }
+button.wz-drv { display: flex; flex-direction: column; align-items: flex-start; gap: 0; text-align: left; padding: 6px 10px; }
+button.wz-drv.on { border-color: var(--accent); background: var(--info-bg); box-shadow: inset 3px 0 0 var(--accent); }
+.wz-test.ok { color: var(--ok); } .wz-test.error { color: var(--bad); } .wz-test.muted { color: var(--muted); }
+#wiz-summary th { width: 34%; text-align: left; }
