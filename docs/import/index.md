@@ -22,8 +22,20 @@ TCP/IP Ethernet, Mitsubishi Ethernet, OPC UA Client, Allen-Bradley DF1 (serial, 
 data collection off and devices without a usable host are listed as excluded. **An import never creates a write
 grant** ([RFC 0002](../rfc/0002-write-safety.md)): tags that were Read/Write in KEPServerEX stay read-only.
 Credentials in the export (OPC UA user and password) are not copied; the device gets the names of the environment
-variables to set. Importing into a project v2 directory is refused (import into an empty one). The staged upload in
-the web UI is not part of the Rust engine yet; use the command.
+variables to set. Importing into a project v2 directory is refused (import into an empty one).
+
+## In the web UI (the staged import)
+
+The import page uploads the export, shows a review and writes it only when you apply it (an admin token, a v1 config):
+
+```
+POST   /api/v1/project/import?stage=true&filename=plant.json   upload; the report has an import_id and expires_at
+GET    /api/v1/project/import/{import_id}                      the report again
+POST   /api/v1/project/import/{import_id}/apply[?apply=true]   write it (If-Match = the report's revision); apply=true reloads
+DELETE /api/v1/project/import/{import_id}                      discard it
+```
+
+The review is the same report as the command's (counts, drivers, excluded devices, same-address groups) plus what would change in `devices.json` (devices and tags added, removed, changed), the stub SubDeviceIds for `devices_map.yaml` and a diff of the YAML files. A staged import lives in `config/.import-staging/` (private to the service user) for an hour; the uploaded file is deleted as soon as it was read, and no credential is kept. Applying is one atomic write of `devices.json`, `devices_map.yaml` and `overrides.yaml` with `.bak` copies and an audit line (`config.import_kep`); a changed configuration since the upload is a 412. A project v2 answers 409, and an opencap export (`GET /api/v1/project`) is not accepted yet (422). The size limit of these routes is `api.max_import_bytes` (64 MiB by default).
 
 ## How KEPServerEX settings map
 

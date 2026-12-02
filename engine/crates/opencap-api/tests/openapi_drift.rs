@@ -15,13 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 /// Documented in the contract, not served by the Rust engine yet (a route that answers 501 counts as not served).
-const NOT_YET: &[&str] = &[
-    "/api/v1/devices/{}/tags/{}",
-    "/api/v1/project/import",
-    "/api/v1/project/import/{}",
-    "/api/v1/project/import/{}/apply",
-    "/api/v1/ws",
-];
+const NOT_YET: &[&str] = &["/api/v1/devices/{}/tags/{}", "/api/v1/ws"];
 
 /// Served, but deliberately not part of the contract (the UI and the static files).
 const NOT_DOCUMENTED: &[&str] = &["/", "/ui", "/ui/", "/ui/{}"];

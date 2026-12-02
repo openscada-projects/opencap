@@ -154,7 +154,7 @@ impl ConfigWriter {
         &self.dir
     }
 
-    fn read_devices(&self) -> Result<Json, WriteFailure> {
+    pub(super) fn read_devices(&self) -> Result<Json, WriteFailure> {
         if is_v2(&self.dir) {
             return Err(WriteFailure::new(
                 409,
@@ -181,7 +181,7 @@ impl ConfigWriter {
     }
 
     /// Load the directory as the engine would, with `texts` in place of those files; returns the load's warnings.
-    fn probe(&self, texts: &[(&str, &str)]) -> Result<Vec<String>, WriteFailure> {
+    pub(super) fn probe(&self, texts: &[(&str, &str)]) -> Result<Vec<String>, WriteFailure> {
         let probe = std::env::temp_dir().join(format!(
             "opencap-probe-{}-{}",
             std::process::id(),
