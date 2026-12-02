@@ -1,30 +1,34 @@
 /* opencap web UI. No inline styles anywhere (Content-Security-Policy: style-src 'self'). */
 [x-cloak] { display: none !important; }
 :root {
-  --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #dfe3ea;
-  --accent: #1f5fbf; --accent-text: #ffffff; --ok: #187a3e; --ok-bg: #e3f4e9; --bad: #b42318; --bad-bg: #fdeceb;
-  --warn: #9a5b00; --warn-bg: #fff4dc; --info-bg: #e8f0fc; --code-bg: #eef1f5; --purple: #6b3fa0; --purple-bg: #f1eafb;
-  --radius: 6px; --gutter: 16px;
+  --bg: #f0f0f0; --panel: #ffffff; --text: #1b1b1b; --muted: #5b5b5b; --line: #cfcfcf; --line-strong: #8c8c8c;
+  --accent: #0a64ad; --accent-text: #ffffff; --ok: #187a3e; --ok-bg: #e3f4e9; --bad: #b42318; --bad-bg: #fdeceb;
+  --warn: #9a5b00; --warn-bg: #fff4dc; --info-bg: #cce4f7; --code-bg: #f3f3f3; --purple: #6b3fa0; --purple-bg: #f1eafb;
+  --btn-top: #fcfcfc; --btn-bot: #e6e6e6; --btn-hover: #e5f1fb; --title-top: #fdfdfd; --title-bot: #e4e4e4;
+  --radius: 2px; --gutter: 10px;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #12151b; --panel: #1b2029; --text: #e5e9f0; --muted: #9aa4b5; --line: #2d3442;
     --accent: #6ea2ff; --accent-text: #0b1220; --ok: #5fd08a; --ok-bg: #12301f; --bad: #ff8a80; --bad-bg: #3a1716;
-    --warn: #f3b453; --warn-bg: #352710; --info-bg: #182640; --code-bg: #252b37; --purple: #c6a5f5; --purple-bg: #2c2140;
+    --warn: #f3b453; --warn-bg: #352710; --info-bg: #1d3556; --code-bg: #252b37; --purple: #c6a5f5; --purple-bg: #2c2140;
+    --line-strong: #5b6578; --btn-top: #2a313d; --btn-bot: #20262f; --btn-hover: #263a57; --title-top: #232a35; --title-bot: #181d25;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --bg: #12151b; --panel: #1b2029; --text: #e5e9f0; --muted: #9aa4b5; --line: #2d3442;
   --accent: #6ea2ff; --accent-text: #0b1220; --ok: #5fd08a; --ok-bg: #12301f; --bad: #ff8a80; --bad-bg: #3a1716;
-  --warn: #f3b453; --warn-bg: #352710; --info-bg: #182640; --code-bg: #252b37; --purple: #c6a5f5; --purple-bg: #2c2140;
+  --warn: #f3b453; --warn-bg: #352710; --info-bg: #1d3556; --code-bg: #252b37; --purple: #c6a5f5; --purple-bg: #2c2140;
+  --line-strong: #5b6578; --btn-top: #2a313d; --btn-bot: #20262f; --btn-hover: #263a57; --title-top: #232a35; --title-bot: #181d25;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #dfe3ea;
-  --accent: #1f5fbf; --accent-text: #ffffff; --ok: #187a3e; --ok-bg: #e3f4e9; --bad: #b42318; --bad-bg: #fdeceb;
-  --warn: #9a5b00; --warn-bg: #fff4dc; --info-bg: #e8f0fc; --code-bg: #eef1f5; --purple: #6b3fa0; --purple-bg: #f1eafb;
+  --bg: #f0f0f0; --panel: #ffffff; --text: #1b1b1b; --muted: #5b5b5b; --line: #cfcfcf; --line-strong: #8c8c8c;
+  --accent: #0a64ad; --accent-text: #ffffff; --ok: #187a3e; --ok-bg: #e3f4e9; --bad: #b42318; --bad-bg: #fdeceb;
+  --warn: #9a5b00; --warn-bg: #fff4dc; --info-bg: #cce4f7; --code-bg: #f3f3f3; --purple: #6b3fa0; --purple-bg: #f1eafb;
+  --btn-top: #fcfcfc; --btn-bot: #e6e6e6; --btn-hover: #e5f1fb; --title-top: #fdfdfd; --title-bot: #e4e4e4;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -376,3 +380,126 @@ table.grid code { background: none; padding: 0; }
 .preview-box { margin: 0 0 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; max-height: 14rem; overflow: auto; white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; }
 .preview-msg { border-left: 3px solid var(--line); padding-left: 8px; }
 
+
+
+/* =====================================================================================================
+   KEPServerEX skin: the whole app is one window. Title bar with the view tabs on top, the page in the
+   middle, a status bar at the bottom. Dense 13px text, flat grids, classic buttons and group boxes.
+   ===================================================================================================== */
+body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; font: 13px/1.4 "Segoe UI", Tahoma, "Noto Sans", system-ui, sans-serif; }
+main { flex: 1 1 auto; min-height: 0; max-width: none; margin: 0; padding: 0; overflow: auto; display: flex; flex-direction: column; }
+main:has(> .ws) { overflow: hidden; }
+main > section:not(.ws) { flex: 0 0 auto; margin: 0; padding: 8px 10px 14px; }
+.ws { flex: 1 1 auto; height: auto; min-height: 0; border-top: 0; }
+
+/* title bar + view tabs */
+.top { flex: 0 0 auto; gap: 0 14px; padding: 0 10px 0 8px; min-height: 30px; background: linear-gradient(var(--title-top), var(--title-bot)); border-bottom: 1px solid var(--line-strong); align-items: stretch; flex-wrap: nowrap; }
+.brand { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
+.brand::before { content: ""; width: 12px; height: 12px; background: var(--accent); border-radius: 2px; box-shadow: inset -4px -4px 0 rgba(255, 255, 255, 0.35); }
+.nav { align-items: flex-end; gap: 2px; flex-wrap: nowrap; }
+.nav a { padding: 5px 14px 4px; border: 1px solid transparent; border-bottom: 0; border-top: 2px solid transparent; border-radius: 2px 2px 0 0; color: var(--text); white-space: nowrap; }
+.nav a:hover { text-decoration: none; background: var(--btn-hover); border-color: var(--line); border-top-color: var(--line); }
+.nav a[aria-current="page"] { background: var(--panel); border-color: var(--line-strong); border-top-color: var(--accent); font-weight: 600; margin-bottom: -1px; padding-bottom: 5px; }
+.who { align-self: center; font-size: 12px; }
+.lang { align-self: center; }
+.banner { padding: 4px 10px; font-size: 12px; flex: 0 0 auto; }
+#flash { flex: 0 0 auto; max-width: none; padding: 0 10px; }
+.flash { margin: 4px 0; padding: 4px 10px; }
+
+/* status bar */
+.foot { flex: 0 0 auto; max-width: none; margin: 0; padding: 2px 10px; background: var(--bg); border-top: 1px solid var(--line-strong); font-size: 12px; color: var(--muted); }
+body:has(.ws) .foot { display: none; }
+
+/* page captions: a document window's title strip */
+h1 { font-size: 13px; font-weight: 600; margin: 0 0 8px; padding: 4px 8px; background: linear-gradient(var(--title-top), var(--title-bot)); border: 1px solid var(--line); border-left: 3px solid var(--accent); }
+.toolbar h1 { flex: 1 1 auto; margin: 0; }
+.toolbar { margin: 0 0 8px; gap: 6px 10px; }
+h2 { font-size: 13px; font-weight: 600; margin: 14px 0 6px; padding-bottom: 2px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 13px; margin: 10px 0 4px; }
+.crumbs { margin: 0 0 6px; font-size: 12px; }
+
+/* classic buttons and fields */
+input, select, textarea { border: 1px solid var(--line-strong); border-radius: 2px; padding: 2px 6px; background: var(--panel); }
+input[type=file] { border: 0; padding: 0; }
+button, .button { background: linear-gradient(var(--btn-top), var(--btn-bot)); border: 1px solid var(--line-strong); border-radius: 2px; padding: 3px 14px; line-height: 1.35; }
+button:hover:not(:disabled), .button:hover { background: var(--btn-hover); border-color: var(--accent); }
+button:active:not(:disabled) { background: var(--info-bg); }
+button.primary { background: linear-gradient(#2f86cf, #0a64ad); border-color: #07508c; color: #fff; }
+button.primary:hover:not(:disabled) { background: linear-gradient(#3a93dd, #0d6fbf); border-color: #07508c; }
+button.danger { background: linear-gradient(var(--btn-top), var(--btn-bot)); }
+button.link, button.link:hover:not(:disabled) { background: none; border: 0; padding: 0; }
+button.small { padding: 1px 8px; font-size: 12px; }
+label { font-size: 12px; color: var(--text); }
+label input, label select, label textarea { font-size: 13px; }
+.field-error, .error.small { font-size: 12px; }
+fieldset.group, .stack > fieldset:not(:only-child) { border: 1px solid var(--line); padding: 8px 10px 10px; }
+
+/* every table is a grid */
+table { font-size: 12.5px; border-radius: 0; }
+th, td { padding: 2px 8px; vertical-align: middle; border-right: 1px solid var(--line); }
+th:last-child, td:last-child { border-right: 0; }
+th { background: var(--bg); color: var(--text); text-transform: none; letter-spacing: 0; font-size: 12.5px; padding: 3px 8px; border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+tbody tr:hover { background: var(--code-bg); }
+table.kv th { background: var(--bg); width: 28%; }
+table.compact td, table.compact th { padding: 2px 8px; }
+pre.diff { border-radius: 0; }
+
+/* the dashboard: status strip + one grid per channel */
+.cards { display: flex; flex-wrap: wrap; gap: 0; margin: 0 0 10px; border: 1px solid var(--line); background: var(--panel); }
+.card { flex: 1 1 150px; border: 0; border-right: 1px solid var(--line); border-radius: 0; padding: 4px 10px; background: none; }
+.card:last-child { border-right: 0; }
+.card .label { font-size: 11px; letter-spacing: 0; }
+.card .value { font-size: 16px; }
+.card .value.small { font-size: 13px; }
+.dash-grid { table-layout: fixed; }
+.dash-grid th:nth-child(1) { width: 34%; } .dash-grid th:nth-child(2) { width: 14%; } .dash-grid th:nth-child(3) { width: 12%; }
+.dash-grid td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-grid tbody.site tr.group td { background: var(--bg); border-top: 1px solid var(--line-strong); padding: 3px 8px; }
+.dash-grid tbody.site tr:not(.group) td:first-child { padding-left: 22px; }
+
+/* Quick Client, project tree page and friends: flat panes */
+.quick-tree, .tree-pane { border-radius: 0; background: var(--panel); }
+.login { border-radius: 2px; margin-top: 60px; padding: 0 0 16px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15); }
+.login h1 { margin: 0 0 12px; }
+.login > :not(h1) { margin-left: 16px; margin-right: 16px; }
+.steps { gap: 2px; margin: 0 0 10px; border-bottom: 1px solid var(--line-strong); }
+.steps li { padding: 3px 14px; border: 1px solid transparent; border-bottom: 0; border-radius: 2px 2px 0 0; margin-bottom: -1px; }
+.steps li[aria-current] { background: var(--panel); border-color: var(--line-strong); font-weight: 600; }
+.badge { border-radius: 2px; padding: 0 6px; font-weight: 600; }
+.stubs, .error-box, .flash, .banner, .preview-box { border-radius: 2px; }
+.stack { max-width: 900px; }
+
+/* the project window keeps its own density; align it with the rest */
+.ws-menubar { background: var(--bg); }
+.ws-toolbar { background: linear-gradient(var(--title-top), var(--title-bot)); }
+.ws-pane-head, .ws-log-head { background: var(--bg); }
+.ws-status { background: var(--bg); border-top-color: var(--line-strong); }
+table.grid th { background: var(--bg); border-bottom-color: var(--line-strong); }
+.ws-dlg { border-radius: 2px; border-color: var(--line-strong); }
+.ws-dlg-head { background: linear-gradient(var(--title-top), var(--title-bot)); padding: 5px 10px; }
+.ws-dlg-foot { background: var(--bg); }
+
+@media (max-width: 640px) {
+  body { height: auto; overflow: auto; display: block; }
+  main { overflow: visible; display: block; }
+  .top { flex-wrap: wrap; }
+  .nav { flex-wrap: wrap; overflow: visible; }
+  .ws { height: auto; }
+  .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* commissioning dialogs: driver settings form, address examples */
+.drv-settings { border: 1px solid var(--line); padding: 6px 10px 10px; }
+.drv-settings legend { padding: 0 6px; font-weight: 600; }
+.drv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 14px; max-height: 240px; overflow: auto; padding: 2px; }
+.drv-grid .drv-desc { font-size: 11px; line-height: 1.25; }
+.drv-grid label.field { justify-content: flex-start; }
+.drv-json { margin: 4px 0 0; }
+.drv-json summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.tag-examples code { white-space: normal; word-break: break-word; }
+button.chip { padding: 0 8px; margin: 0 4px 2px 0; font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; border-radius: 10px; }
+.grid-form .wide { grid-column: 1 / -1; }
+.grid-form fieldset.drv-settings, .ws-ddlg fieldset.drv-settings { display: block; grid-column: 1 / -1; border: 1px solid var(--line); padding: 4px 10px 10px; margin: 2px 0; }
+.drv-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.drv-grid select, .drv-grid input { width: 100%; }
+.ws-ddlg { width: min(820px, 96vw); }

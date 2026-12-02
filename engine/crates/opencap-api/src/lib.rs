@@ -1068,6 +1068,11 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .layer(axum::Extension(audit))
         .layer(axum::Extension(config_api::Writes::new(&config, view_for_writes)))
         .layer(axum::Extension(config_api::PreviewView(view_for_preview)))
+        // The guard below is the one body cap (1 MiB, or the import cap for the import routes) and has already
+        // buffered the body. axum's `Bytes`/`Json` extractors would add their own 2 MiB default on top and answer
+        // "Failed to buffer the request body: length limit exceeded" to a 7 MiB KEPServerEX export that the guard
+        // let through, so that default is switched off here.
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(state, guard))
 }
 
@@ -2475,7 +2480,7 @@ mod tests {
             }
         };
         let opts = ApiOptions { import_max_bytes: Some(3 * MAX_BODY), ..Default::default() };
-        let a = router_with_options(Arc::new(FakePoller::default()), auth, opts);
+        let a = router_with_options(Arc::new(FakePoller::default()), auth.clone(), opts);
         // the default limit is large enough for a plant; 2 MiB gets past the 1 MiB guard (and is then judged by the
         // importer: not JSON is a 422, never a 413)
         const { assert!(DEFAULT_IMPORT_MAX >= 64 * 1024 * 1024) };
@@ -2501,6 +2506,45 @@ mod tests {
         // a viewer cannot use the larger cap: the role is refused before any body is read
         let (st, _) = send(&a, "/api/v1/project/import", "view", 2 * MAX_BODY, false).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    /// A plant's export is bigger than axum's own 2 MiB extractor default: a 7.2 MiB KEPServerEX project got "Failed to
+    /// buffer the request body: length limit exceeded" from the handler although the guard allowed it.
+    #[tokio::test]
+    async fn a_plant_sized_import_gets_past_the_extractor_limit() {
+        let d = std::env::temp_dir().join(format!("opencap-api-bigimport-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        let auth = Auth::new(None, &[spec("ops", Role::Admin, "OPS")], env(&[("OPS", "adm")])).unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        // valid JSON, 7.5 MiB: one long string inside an object
+        let mut body = br#"{"junk": ""#.to_vec();
+        body.resize(body.len() + 7 * 1024 * 1024 + 512 * 1024, b'x');
+        body.extend_from_slice(br#""}"#);
+        for path in ["/api/v1/project/import?stage=true", "/api/v1/project/import"] {
+            let req = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("Host", "127.0.0.1")
+                .header("Authorization", "Bearer adm")
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.clone()))
+                .unwrap();
+            let resp = a.clone().oneshot(req).await.unwrap();
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            assert!(!text.contains("buffer the request body"), "{path}: {st} {text}");
+            assert_ne!(st, StatusCode::PAYLOAD_TOO_LARGE, "{path}: {text}");
+            assert_eq!(
+                st,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{path}: reached the importer, which says this is no project: {text}"
+            );
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// The KEP import wizard's API: upload, review, apply with the reload, discard.

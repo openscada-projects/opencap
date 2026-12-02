@@ -71,12 +71,12 @@
     <div class="card"><div class="label" x-text="t('dashboard.instance')"></div><div class="value small" x-text="health().instance"></div><div class="sub" x-text="health().version"></div></div>
   </div>
   <p class="muted" x-show="noChannels()" x-rich="rich('dashboard.no_channels')"></p>
-  <template x-for="ch in sites()" :key="ch.name">
-    <section class="site">
-      <h2><span x-text="ch.name"></span> <small class="muted" x-text="t('dashboard.devices_n', {n: count(ch.devices)})"></small></h2>
-      <table class="devices responsive">
-        <thead><tr><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.state')"></th><th x-text="t('common.last_good')"></th><th x-text="t('common.errors')"></th><th x-text="t('common.cycle')"></th></tr></thead>
-        <tbody>
+  <div class="table-wrap" x-show="!noChannels()">
+    <table class="devices dash-grid responsive">
+      <thead><tr><th x-text="t('common.device')"></th><th x-text="t('common.driver')"></th><th x-text="t('common.state')"></th><th x-text="t('common.last_good')"></th><th x-text="t('common.errors')"></th><th x-text="t('common.cycle')"></th></tr></thead>
+      <template x-for="ch in sites()" :key="ch.name">
+        <tbody class="site">
+          <tr class="group"><td colspan="6"><strong x-text="ch.name"></strong> <small class="muted" x-text="t('dashboard.devices_n', {n: count(ch.devices)})"></small></td></tr>
           <template x-for="d in ch.devices" :key="d.id">
             <tr>
               <td :data-label="t('common.device')"><a :href="deviceHref(d.id)" x-text="deviceName(d, ch)"></a></td>
@@ -88,9 +88,9 @@
             </tr>
           </template>
         </tbody>
-      </table>
-    </section>
-  </template>
+      </template>
+    </table>
+  </div>
 </section>
 </template>
 
@@ -279,8 +279,7 @@
       <form class="ws-dlg-body grid-form" @submit.prevent="submitDv()">
         <fieldset>
           <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="device-name" autocomplete="off" x-model="devDlg.f.name" :disabled="!dvIsNew()"><span class="error small" x-show="dvErr('name')" x-text="dvErr('name')"></span></label>
-          <label class="field"><span x-text="t('common.driver')"></span> <input type="text" name="device-driver" list="ws-drivers" autocomplete="off" x-model="devDlg.f.driver"><span class="error small" x-show="dvErr('driver')" x-text="dvErr('driver')"></span></label>
-          <datalist id="ws-drivers"><template x-for="n in driverNames" :key="n"><option :value="n"></option></template></datalist>
+          <label class="field"><span x-text="t('common.driver')"></span> <select name="device-driver" x-model="devDlg.f.driver" @change="dvDriverChanged()"><template x-for="n in driverNames" :key="n"><option :value="n" :selected="n === devDlg.f.driver" x-text="n"></option></template></select><span class="error small" x-show="dvErr('driver')" x-text="dvErr('driver')"></span></label>
           <label class="field"><span x-text="t('common.host')"></span> <input type="text" name="device-host" autocomplete="off" x-model="devDlg.f.host"><span class="error small" x-show="dvErr('host')" x-text="dvErr('host')"></span></label>
           <label class="field"><span x-text="t('common.port')"></span> <input type="text" inputmode="numeric" name="device-port" x-model="devDlg.f.port"><span class="error small" x-show="dvErr('port')" x-text="dvErr('port')"></span></label>
           <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="device-enabled" x-model="devDlg.f.enabled"></label>
@@ -293,7 +292,30 @@
           <label class="field"><span x-text="t('ws.demote_after')"></span> <input type="text" inputmode="numeric" name="device-demote-after" :placeholder="dvDefault('demote_after')" x-model="devDlg.f.demote_after"><span class="error small" x-show="dvErr('demote_after')" x-text="dvErr('demote_after')"></span></label>
           <label class="field"><span x-text="t('ws.demote_for')"></span> <input type="text" inputmode="numeric" name="device-demote-for" :placeholder="dvDefault('demote_for_ms')" x-model="devDlg.f.demote_for_ms"><span class="error small" x-show="dvErr('demote_for_ms')" x-text="dvErr('demote_for_ms')"></span></label>
         </fieldset>
-        <label class="field wide"><span x-text="t('tree.params')"></span> <textarea name="device-params" rows="3" spellcheck="false" x-model="devDlg.f.params"></textarea><span class="error small" x-show="dvErr('params')" x-text="dvErr('params')"></span></label>
+        <fieldset class="wide drv-settings" x-show="pvFields().length">
+          <legend x-text="t('ws.drv_settings')"></legend>
+          <div class="drv-grid">
+            <template x-for="p in pvFields()" :key="p.key">
+              <label class="field" :title="p.desc">
+                <span x-text="p.key"></span>
+                <template x-if="p.kind === 'num' || p.kind === 'text'">
+                  <input type="text" autocomplete="off" :name="'drv-' + p.key" :value="pvGet(p)" :placeholder="p.def" @change="pvSet(p, $event)">
+                </template>
+                <template x-if="p.kind === 'bool' || p.kind === 'enum'">
+                  <select :name="'drv-' + p.key" @change="pvSet(p, $event)">
+                    <template x-for="o in pvOptions(p)" :key="o.v"><option :value="o.v" :selected="pvSelected(p, o)" x-text="o.label"></option></template>
+                  </select>
+                </template>
+                <span class="muted small drv-desc" x-text="p.desc"></span>
+              </label>
+            </template>
+          </div>
+        </fieldset>
+        <details class="wide drv-json">
+          <summary x-text="t('ws.drv_json')"></summary>
+          <label class="field wide"><span x-text="t('tree.params')"></span> <textarea name="device-params" rows="4" spellcheck="false" x-model="devDlg.f.params"></textarea></label>
+        </details>
+        <p class="error small wide" x-show="dvErr('params')" x-text="dvErr('params')"></p>
         <p class="error" role="alert" x-show="devDlg.error" x-text="devDlg.error"></p>
         <p :class="'small ' + devDlg.testClass" x-show="devDlg.test" x-text="devDlg.test"></p>
       </form>
@@ -312,7 +334,8 @@
         <template x-if="tgIsBulk()">
           <div class="stack">
             <p class="muted small" x-text="t('ws.bulk_help')"></p>
-            <label class="field"><span x-text="t('ws.bulk_default_type')"></span> <select name="tag-bulk-type" x-model="tagDlg.f.dtype"><template x-for="n in dtypeNames" :key="n"><option :value="n" x-text="n"></option></template></select></label>
+            <p class="muted small tag-examples" x-show="tgExamples().length"><span x-text="t('ws.tag_examples', {driver: tgDriverName()})"></span> <code x-text="tgExamples().join('   ')"></code></p>
+            <label class="field"><span x-text="t('ws.bulk_default_type')"></span> <select name="tag-bulk-type" x-model="tagDlg.f.dtype"><template x-for="n in tgDtypes()" :key="n"><option :value="n" x-text="n"></option></template></select></label>
             <label class="field wide"><span x-text="t('ws.bulk_tags')"></span> <textarea name="tag-bulk" rows="9" spellcheck="false" x-model="tagDlg.bulk"></textarea><span class="error small" x-show="tgErr('bulk')" x-text="tgErr('bulk')"></span></label>
           </div>
         </template>
@@ -321,10 +344,12 @@
             <fieldset>
               <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="tag-name" autocomplete="off" x-model="tagDlg.f.name" :disabled="tgIsEdit()"><span class="error small" x-show="tgErr('name')" x-text="tgErr('name')"></span></label>
               <label class="field"><span x-text="t('common.address')"></span> <input type="text" name="tag-address" autocomplete="off" spellcheck="false" x-model="tagDlg.f.address"><span class="error small" x-show="tgErr('address')" x-text="tgErr('address')"></span></label>
-              <label class="field"><span x-text="t('tree.dtype')"></span> <select name="tag-dtype" x-model="tagDlg.f.dtype"><template x-for="n in dtypeNames" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="tgErr('dtype')" x-text="tgErr('dtype')"></span></label>
+              <label class="field"><span x-text="t('tree.dtype')"></span> <select name="tag-dtype" x-model="tagDlg.f.dtype"><template x-for="n in tgDtypes()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="tgErr('dtype')" x-text="tgErr('dtype')"></span></label>
               <label class="field"><span x-text="t('tree.scan')"></span> <input type="text" inputmode="numeric" name="tag-scan" x-model="tagDlg.f.scan_ms"><span class="error small" x-show="tgErr('scan_ms')" x-text="tgErr('scan_ms')"></span></label>
               <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="tag-enabled" x-model="tagDlg.f.enabled"></label>
             </fieldset>
+            <p class="muted small tag-examples" x-show="tgExamples().length"><span x-text="t('ws.tag_examples', {driver: tgDriverName()})"></span>
+              <template x-for="a in tgExamples()" :key="a"><button type="button" class="chip" @click="tgPickExample(a)" x-text="a"></button></template></p>
             <p class="muted small" x-text="t('ws.tag_address_hint')"></p>
             <label class="field wide"><span x-text="t('tree.description')"></span> <input type="text" name="tag-description" autocomplete="off" x-model="tagDlg.f.description"><span class="error small" x-show="tgErr('description')" x-text="tgErr('description')"></span></label>
             <label class="field check"><span x-text="t('ws.tag_scaling')"></span> <input type="checkbox" name="tag-scaled" x-model="tagDlg.f.scaled"></label>

@@ -42,11 +42,17 @@ is read-only. Bind the API to localhost or a VPN address only.
 With an admin token you can create, change and delete channels, devices and tags.
 
 1. Select **Connectivity** and choose **New Channel** (toolbar, File or right-click). Fill in the name and save.
-2. Select the channel and choose **New Device**: name, driver, host, port, scan and timeout settings and the driver's
-   `params`. **Test connection** connects with the unsaved device and reads its tags once; nothing is stored. A new device has no tags yet, so for it the button only checks the configuration and says nothing was read: add a tag, then edit the device and test again. The result tells how many tags could be read and why the others could not (for example `bad_comm`).
+2. Select the channel and choose **New Device**: name, driver (a list of the drivers this engine has), host, port, scan and
+   timeout settings. Picking a driver fills in its usual port and shows that driver's own settings (byte order, unit id, rack
+   and slot, ...) as a form with the defaults and a hint for each; **All settings as JSON** holds the same values for anything
+   the form does not cover. **Test connection** connects with the unsaved device and reads its tags once; nothing is stored. A new device has no tags yet, so for it the button only checks the configuration and says nothing was read: add a tag, then edit the device and test again. The result tells how many tags could be read and why the others could not (for example `bad_comm`).
 3. Select a device and choose **New Tag**: name, address (in the syntax of the device's driver), data type, scan rate,
    description and, if you want, scaling. A tag under a group (`Pump.Motor.Speed`) starts with its group in the name.
    **Add tags in bulk** takes one tag per line: `name, address[, data type]`.
+   The dialogs list example addresses for the device's driver (click one to use it) and offer only the data types that
+   driver reads. **Import tags from CSV…** (Edit menu or right-click on a device) reads a tag export from KEPServerEX or
+   opencap (columns `Tag Name`, `Address`, `Data Type`; KEPServerEX type names such as `Word` and `Float` are converted)
+   into the bulk list for you to check before **Create**; **Export tags to CSV** saves the selected device's tags.
 4. Edit with **Edit device** or **Edit tag**; delete with **Delete** or the Del key. A tag's name cannot be changed.
 
 ![New channel](assets/ui/real-new-channel.png)
