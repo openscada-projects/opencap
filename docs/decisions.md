@@ -3145,6 +3145,20 @@ only when the engine gave none); 409, 412, 422 and other messages were already s
 
 **Not done.** Renaming a device, a channel or a tag (it must rename the same entries; still a 409 "not implemented"), and a tag *rename* that keeps its override.
 
+## D-231: "Convert to project v2" on the Streams page (UI)
+
+**Decision.** On a v1 node, an admin sees **Convert to project v2** on the Streams page (everyone else is told it needs an admin). It
+calls `POST /api/v1/project/migrate` in two steps: with `{dry_run: true}` (no `If-Match`, nothing written) the dialog shows the
+summary (channels, devices, tags, excluded), the file list (`create` with its size, `move` with its `.bak` name) and the v1 and v2
+warnings; **Convert now** sends `{dry_run: false}` with `If-Match` set to the dry run's `ETag`. On success the page asks the node
+to reload (`POST /api/v1/reload`), asks `whoami` again (what may be written changes), says what happened and shows the Streams page,
+which now answers `supported: true`. 412 and 428 mean the project changed since the check: the dialog checks again and says so. Any other
+refusal (409 already v2, 404 no devices.json, 422 "would change what runs", v1 does not load) shows the engine's message verbatim
+and offers no apply. If the reload fails the page says the project is converted and the reload is to be done by hand. The dialog also shows each created file's source (`from`) and the engine's `same_result` line ("the new files load to the same channels, devices and node settings"). Tested
+against the real route on a real v1 engine (quickstart config): the plan, apply, the reload, the Streams page with `supported: true`, the files
+on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button, and a second run refused by the engine
+("project.json exists: this is already a project v2"); the stale-revision and refusal paths were tested against a mock.
+
 ## D-224: v1 -> project v2 migration: `opencap-engine config migrate` and `POST /api/v1/project/migrate`
 
 **Decision.** A v1 installation had no way to use streams (they live in a project v2; the UI said "needs project v2"). The Python `config migrate` (ADR-0013, deleted with the Python engine) is ported to `opencap-core::config::migrate`: `plan` loads the v1 layout twice (as the engine would, and **layered**: overrides, map and serial port mapping applied, no default topics, unmapped serial devices left as they are, because a v2 does those at load), builds `project.json` (version 2, revision 1, `generated_from/at` of `devices.json`, channels and excluded) and takes `poller.yaml` as `node.yaml` text (comments kept; `{}` when there is none), then loads the two new files from a scratch directory and **refuses (422, nothing written) unless channels, devices (every field) and node settings equal the v1 load**. It also refuses when `project.json` exists (409), when there is no `devices.json` (404), and at apply when `node.yaml` is already there (409). `apply` writes `node.yaml`, then `project.json` last (until it exists the directory still loads as v1), then moves each v1 file to `<name>.bak` (`.bak.2`... never overwriting a backup); a failure undoes the moves and removes the new files.

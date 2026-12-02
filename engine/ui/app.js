@@ -40,6 +40,7 @@
     if (opts.rev) headers["If-Match"] = '"' + opts.rev + '"';
     if (opts.headers) Object.keys(opts.headers).forEach(function (k) { headers[k] = opts.headers[k]; });
     return fetch(BASE + path, { method: method, headers: headers, body: body, cache: "no-store" }).then(function (resp) {
+      if (opts.onResponse) opts.onResponse(resp);
       return resp.text().then(function (text) {
         var data = null;
         if (text) { try { data = JSON.parse(text); } catch (e) { data = { detail: text }; } }
@@ -472,6 +473,13 @@
     return ev.data;
   }
   function toEditor(msg) { var f = document.getElementById("script-frame"); if (f && f.contentWindow) f.contentWindow.postMessage(msg, location.origin); }
+  // the caller's flags again (a converted project changes what may be written)
+  function refreshMe() {
+    return call("GET", "/api/v1/whoami").then(function (me) {
+      var s = Alpine.store("app");
+      s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable;
+    }).catch(function () { /* the next page load asks again */ });
+  }
   function darkNow() {
     var t = document.documentElement.getAttribute("data-theme");
     return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -2883,6 +2891,7 @@
     Alpine.data("streamsView", function () {
       return Object.assign({}, helpers, {
         list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false, supported: true,
+        cv: { open: false, busy: false, error: "", plan: null, etag: "", stage: "" },
         init: function () { this.load(); },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
         load: function (keepError) {
@@ -2893,6 +2902,68 @@
         rows: function () { return this.list.slice().sort(function (x, y) { return x.id < y.id ? -1 : 1; }); },
         none: function () { return this.loaded && !this.error && this.supported && !this.list.length; },
         unsupported: function () { return this.loaded && !this.error && !this.supported; },
+        // ---- Convert to project v2: dry run (what would happen), confirmation, apply, reload (POST /api/v1/project/migrate)
+        canConvert: function () { return this.unsupported() && Alpine.store("app").role === "admin"; },
+        cannotConvert: function () { return this.unsupported() && Alpine.store("app").role !== "admin"; },
+        convertError: function (e) {
+          if (e.status === 412 || e.status === 428) return tr("streams.convert_stale");
+          if (e.data && typeof e.data.detail === "string") return e.data.detail;
+          return streamErrors(e).general.join(" ");
+        },
+        openConvert: function () {
+          var self = this;
+          this.cv = { open: true, busy: true, error: "", plan: null, etag: "", stage: "check" };
+          call("POST", "/api/v1/project/migrate", { body: { dry_run: true }, onResponse: function (resp) { self.cv.etag = String(resp.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, ""); } })
+            .then(function (r) { self.cv.busy = false; self.cv.plan = r; self.cv.stage = "plan"; })
+            .catch(function (e) { self.cv.busy = false; self.cv.error = self.convertError(e); self.cv.stage = "failed"; });
+        },
+        closeConvert: function () { if (!this.cv.busy) this.cv = { open: false, busy: false, error: "", plan: null, etag: "", stage: "" }; },
+        cvAtPlan: function () { return this.cv.stage === "plan" && !!this.cv.plan; },
+        cvChecking: function () { return this.cv.stage === "check"; },
+        cvSummary: function () {
+          var s = this.cv.plan && this.cv.plan.summary;
+          return s ? tr("streams.convert_summary", { channels: s.channels, devices: s.devices, tags: s.tags, excluded: s.excluded || 0 }) : "";
+        },
+        cvSame: function () { return (this.cv.plan && this.cv.plan.same_result) || ""; },
+        cvFiles: function () {
+          return ((this.cv.plan && this.cv.plan.files) || []).map(function (f, i) {
+            var text = f.action === "move" ? tr("streams.convert_file_move", { file: f.file, to: f.to || "" }) : tr("streams.convert_file_create", { file: f.file, bytes: f.bytes || 0 });
+            if (f.action !== "move" && f.from) text += ", " + tr("streams.convert_file_from", { from: f.from });
+            return { id: i, text: text };
+          });
+        },
+        cvWarnings: function () {
+          var p = this.cv.plan || {}, out = [];
+          (p.v1_warnings || []).forEach(function (w, i) { out.push({ id: "a" + i, text: tr("streams.convert_warn_v1", { text: w }) }); });
+          (p.v2_warnings || []).forEach(function (w, i) { out.push({ id: "b" + i, text: tr("streams.convert_warn_v2", { text: w }) }); });
+          return out;
+        },
+        cvApplyLabel: function () { return tr(this.cv.busy && this.cv.stage === "apply" ? "streams.convert_applying" : "streams.convert_apply"); },
+        applyConvert: function () {
+          var self = this;
+          if (this.cv.busy || !this.cv.plan) return;
+          this.cv.busy = true; this.cv.error = ""; this.cv.stage = "apply";
+          call("POST", "/api/v1/project/migrate", { body: { dry_run: false }, rev: this.cv.etag }).then(function () {
+            // the files are written; the node reloads its configuration, then the page asks who may write what again
+            return call("POST", "/api/v1/reload").then(function (r) {
+              var parts = [];
+              ["started", "restarted", "stopped"].forEach(function (k) { if (r && r[k] && r[k].length) parts.push(tr("reload." + k, { names: r[k].join(", ") })); });
+              return parts.join("; ");
+            }).catch(function (e) { return { failed: e.message }; });
+          }).then(function (reloaded) {
+            return refreshMe().then(function () { return reloaded; });
+          }).then(function (reloaded) {
+            self.cv = { open: false, busy: false, error: "", plan: null, etag: "", stage: "" };
+            changed();
+            if (reloaded && reloaded.failed) shellFlash(tr("streams.convert_reload_failed", { error: reloaded.failed }), "error");
+            else shellFlash(tr("streams.convert_done", { what: reloaded || tr("streams.convert_reloaded") }), "ok");
+            self.load();
+          }).catch(function (e) {
+            var msg = self.convertError(e);
+            if (e.status === 412 || e.status === 428) { self.openConvert(); self.cv.error = msg; return; }
+            self.cv.busy = false; self.cv.stage = "plan"; self.cv.error = msg;
+          });
+        },
         title: function (s) { return s.name || s.id; },
         stateText: function (s) { return tr(s.enabled === false ? "streams.state_disabled" : "streams.state_enabled"); },
         triggerText: function (s) { return triggerSummary(s.trigger); },
