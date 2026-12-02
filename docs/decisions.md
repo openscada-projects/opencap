@@ -3137,3 +3137,16 @@ only when the engine gave none); 409, 412, 422 and other messages were already s
 **How it stays safe.** One lock and the `If-Match` revision first (428, 412); the three new documents are validated as models (`DevicesFile`, `DeviceMap`, `Overrides`) and then by loading a probe directory with the new texts as the engine would at start-up (the load's warnings are returned); only the files that changed are written, together (`write_files` puts the earlier ones back if a later one fails), each keeping `<name>.bak`; a file that does not exist is never made up; an audit line that cannot be written puts every changed file back from its old text, so an unaudited delete is not made. The answer's `changes` lists the device (`path ""`) and each removed entry (`{path: "devices_map.yaml: devices.<id>", old, new: null}`), and the audit line carries the same list and every file. YAML files are written with `serde_yaml_ng`, so comments are not kept: the answer has `comments_lost` and a warning, the audit `detail.comments_lost` names the file, the old text is in the file's `.bak` (the behaviour of the map and override routes already).
 
 **Not done.** Renaming a device, a channel or a tag (it must rename the same entries; still a 409 "not implemented"), and a tag *rename* that keeps its override.
+
+## D-231: "Convert to project v2" on the Streams page (UI; draft until the migration route is on main)
+
+**Decision.** On a v1 node, an admin sees **Convert to project v2** on the Streams page (everyone else is told it needs an admin). It
+calls `POST /api/v1/project/migrate` in two steps: with `{dry_run: true}` (no `If-Match`, nothing written) the dialog shows the
+summary (channels, devices, tags, excluded), the file list (`create` with its size, `move` with its `.bak` name) and the v1 and v2
+warnings; **Convert now** sends `{dry_run: false}` with `If-Match` set to the dry run's `ETag`. On success the page asks the node
+to reload (`POST /api/v1/reload`), asks `whoami` again (what may be written changes), says what happened and shows the Streams page,
+which now answers `supported: true`. 412 and 428 mean the project changed since the check: the dialog checks again and says so. Any other
+refusal (409 already v2, 404 no devices.json, 422 "would change what runs", v1 does not load) shows the engine's message verbatim
+and offers no apply. If the reload fails the page says the project is converted and the reload is to be done by hand. Built to the
+core worker's contract and tested against a mock of it (plan, stale, apply, reload, refusal); to be re-run on the real route.
+

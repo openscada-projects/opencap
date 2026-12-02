@@ -936,7 +936,29 @@
     <p x-rich="rich('streams.v2_what')"></p>
     <p x-rich="rich('streams.v2_now')"></p>
     <p class="muted" x-rich="rich('streams.v2_convert')"></p>
+    <div class="buttons"><button type="button" class="primary" id="streams-convert" x-show="canConvert()" @click="openConvert()" x-text="t('streams.convert_button')"></button></div>
+    <p class="muted small" id="streams-convert-admin" x-show="cannotConvert()" x-text="t('streams.convert_admin_only')"></p>
   </section>
+  <div class="ws-modal" x-show="cv.open" x-cloak>
+    <div id="ws-cvdlg" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="t('streams.convert_title')" tabindex="-1" @keydown.escape="closeConvert()">
+      <div class="ws-dlg-head"><h2 x-text="t('streams.convert_title')"></h2><button type="button" class="link close" @click="closeConvert()" :aria-label="t('shell.close')">×</button></div>
+      <div class="ws-dlg-body stack">
+        <p class="muted" id="cv-checking" x-show="cvChecking()" x-text="t('streams.convert_checking')"></p>
+        <div class="stack" x-show="cvAtPlan()">
+          <p id="cv-summary"><strong x-text="cvSummary()"></strong></p>
+          <h3 x-text="t('streams.convert_files')"></h3>
+          <ul class="small" id="cv-files"><template x-for="f in cvFiles()" :key="f.id"><li><code x-text="f.text"></code></li></template></ul>
+          <ul class="small" id="cv-warnings"><template x-for="w in cvWarnings()" :key="w.id"><li class="warn" x-text="w.text"></li></template></ul>
+          <p class="small" id="cv-keeps" x-text="t('streams.convert_keeps')"></p>
+        </div>
+        <p class="error" role="alert" id="cv-error" x-show="cv.error" x-text="cv.error"></p>
+      </div>
+      <div class="ws-dlg-foot">
+        <button type="button" @click="closeConvert()" :disabled="cv.busy" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" id="cv-apply" x-show="cvAtPlan()" :disabled="cv.busy" @click="applyConvert()" x-text="cvApplyLabel()"></button>
+      </div>
+    </div>
+  </div>
   <p class="muted" id="streams-empty" x-show="none()" x-text="t('streams.empty')"></p>
   <div class="error-box" id="streams-confirm" x-show="askDelete">
     <p x-text="askText()"></p>
