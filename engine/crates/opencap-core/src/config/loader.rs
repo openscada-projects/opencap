@@ -209,6 +209,7 @@ fn resolve_serial(
     ports: &indexmap::IndexMap<String, String>,
     used: &mut std::collections::HashSet<String>,
     warnings: &mut Vec<String>,
+    disable_unmapped: bool,
 ) -> Result<(), ConfigError> {
     use super::serial_ports::{find_mapping, parse_port_mapping};
     let params = dev.entry("params").or_insert_with(|| Json::Object(Map::new()));
@@ -220,6 +221,9 @@ fn resolve_serial(
     let com = params.get("com_port").filter(|v| truthy_json(v)).map(py_str);
     let dev_id = dev.get("id").and_then(Json::as_str).unwrap_or_default().to_string();
     let Some((key, target)) = find_mapping(ports, com.as_deref()) else {
+        if !disable_unmapped {
+            return Ok(());
+        }
         if dev.get("enabled").is_none_or(truthy_json) {
             let where_ = com.clone().unwrap_or_else(|| "its serial port".into());
             warnings.push(format!(
@@ -408,6 +412,17 @@ pub fn load_config(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
 
 /// The v1 layout: `poller.yaml`, `devices.json`, `overrides.yaml`, `devices_map.yaml`.
 pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
+    load_v1_with(config_dir, false)
+}
+
+/// The v1 layout stopped after layering (`opencap-engine config migrate`): overrides, the map and the serial port
+/// mapping are applied, but no default topic is filled in and an unmapped serial device is left as it is, because a
+/// project v2 runs those steps itself when it loads (`finalize_project`).
+pub fn load_v1_layered(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
+    load_v1_with(config_dir, true)
+}
+
+fn load_v1_with(config_dir: &Path, for_project: bool) -> Result<LoadedConfig, ConfigError> {
     let config_dir = PathBuf::from(config_dir);
     let mut warnings: Vec<String> = Vec::new();
 
@@ -510,11 +525,11 @@ pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
             }
             dev.insert("publish".into(), Json::Object(publish));
             if SERIAL_DRIVERS.contains(&device.driver.as_str()) {
-                resolve_serial(&mut dev, &overrides.serial_ports, &mut serial_used, &mut warnings)?;
+                resolve_serial(&mut dev, &overrides.serial_ports, &mut serial_used, &mut warnings, !for_project)?;
             }
             let mut new: Device = from_json(Json::Object(dev)).map_err(|e| invalid(format!("{}: {e}", device.id)))?;
             new.validate().map_err(invalid)?;
-            if new.publish.topic.is_none() {
+            if new.publish.topic.is_none() && !for_project {
                 new.publish.topic = Some(default_topic(&new, &poller.mqtt.topic_prefix));
             }
             devices.push(new);
@@ -542,7 +557,10 @@ pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
     }
 
     warnings.extend(duplicate_warnings(&channels.iter().flat_map(|c| c.devices.iter()).collect::<Vec<_>>()));
-    run_load_checks(&channels, &mut warnings)?;
+    if !for_project {
+        // a project v2 runs them in `finalize_project`
+        run_load_checks(&channels, &mut warnings)?;
+    }
 
     if devices_file.version < 2 {
         // names starting with '_' are an error from v2 on (spec 3.2)

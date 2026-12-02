@@ -74,6 +74,21 @@ enum TagsCmd {
 }
 
 #[derive(Subcommand)]
+enum ConfigCmd {
+    /// Convert a v1 config (poller.yaml, devices.json, devices_map.yaml, overrides.yaml) into a project v2
+    /// (project.json + node.yaml), the layout output streams need. Shows what would happen and writes nothing
+    /// unless `--apply`; refuses unless the new files load to the same devices and node settings. The v1 files are
+    /// moved to `<name>.bak`, not deleted.
+    Migrate {
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+        /// Write the files (the default only reports)
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Validate config, print the block plan and estimated cycle time per site.
     Check {
@@ -131,6 +146,11 @@ enum Cmd {
         /// Where to write the review reports
         #[arg(long, default_value = "reports")]
         reports: PathBuf,
+    },
+    /// Configuration maintenance.
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
     },
     /// Check the audit log's hash chain (`api.audit_log` of the config, relative to the working
     /// directory): exit 0 when every line follows the one before, 1 and the first break otherwise.
@@ -314,6 +334,47 @@ fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: 
     Ok(0)
 }
 
+fn cmd_migrate(config: &std::path::Path, apply: bool) -> Result<i32> {
+    use opencap_core::config::migrate;
+    let m = match migrate::plan(config) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("config migrate: {e}");
+            return Ok(1);
+        }
+    };
+    let (channels, devices, tags) = m.counts();
+    println!("v1 -> project v2: {channels} channels, {devices} devices, {tags} tags; the new files load to the same devices and node settings");
+    for w in &m.v1.warnings {
+        println!("  v1 warning: {w}");
+    }
+    for w in &m.v2.warnings {
+        println!("  v2 warning: {w}");
+    }
+    let verb = if apply { "writing" } else { "would write" };
+    let mv = if apply { "moving" } else { "would move" };
+    println!(
+        "  {verb} {} ({} bytes) and {} ({} bytes)",
+        migrate::PROJECT_FILE,
+        m.project_text.len(),
+        migrate::NODE_FILE,
+        m.node_text.len()
+    );
+    for (from, to) in &m.moves {
+        println!("  {mv} {from} -> {to}");
+    }
+    if !apply {
+        println!("dry run: nothing was written. Run again with --apply to write it.");
+        return Ok(0);
+    }
+    if let Err(e) = migrate::apply(&m) {
+        eprintln!("config migrate: {e}");
+        return Ok(1);
+    }
+    println!("done: {} and {} written, the v1 files are kept as <name>.bak (move them back to return to v1: delete {} and {} first)", migrate::PROJECT_FILE, migrate::NODE_FILE, migrate::PROJECT_FILE, migrate::NODE_FILE);
+    Ok(0)
+}
+
 /// Which of the schema's drivers (`KNOWN_DRIVERS`, in its order) this build can poll:
 /// `implemented` (compiled in), `not_compiled_in` (a crate exists, its Cargo feature is off),
 /// `not_implemented` (no Rust crate yet).
@@ -443,6 +504,7 @@ async fn cmd_run(
                 #[cfg(feature = "writes")]
                 writes: Some(write_service),
                 cors_origins: api_cfg.cors_origins.clone(),
+                import_max_bytes: usize::try_from(api_cfg.max_import_bytes).ok(),
                 ..Default::default()
             },
         ),
@@ -535,6 +597,7 @@ fn main() {
             }
             Cmd::Tags { cmd } => cmd_tags(cmd),
             Cmd::ImportKep { project, config, reports } => cmd_import_kep(&project, &config, &reports),
+            Cmd::Config { cmd: ConfigCmd::Migrate { config, apply } } => cmd_migrate(&config, apply),
             Cmd::AuditVerify { config, file } => {
                 let path = match file {
                     Some(f) => f,

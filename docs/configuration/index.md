@@ -41,6 +41,7 @@ Every key is optional; a missing file means all defaults. `example-config/poller
 | `api.tokens` | `[]` | named tokens `{name, role: viewer\|admin, token_env}` ([tokens and roles](../web-ui.md#tokens-and-roles)) |
 | `api.audit_log` | `data/audit.jsonl` | audit log of config changes (JSON lines, hash-chained: each line has `seq` and `prev`; it rotates to `<file>.<UTC time>` at 16 MiB and rotated files are kept; `opencap-engine audit-verify` checks the chain) |
 | `api.cors_origins` | `[]` | other web origins allowed to call the API (desktop app) |
+| `api.max_import_bytes` | `67108864` (64 MiB) | largest request body of the project import routes (`POST /api/v1/project/import…`); every other route keeps 1 MiB. 1 MiB to 1 GiB. A KEPServerEX export of a plant is several MiB |
 | `payload.float_decimals` | `4` | floats rounded to this many decimal places |
 | `payload.bad_tags_field` | `true` | add `BadTags` for tags without good quality |
 | `payload.timezone` | `Asia/Kolkata` | zone of the payload's `DateTime`; set your own (any IANA name, e.g. `UTC`) |
@@ -84,6 +85,17 @@ The channels, devices and tags. Write it by hand, generate it, or edit it in the
 
 A tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`. A tag with no
 good read for 3 × that rate becomes `stale`.
+
+## Moving a v1 config to a project v2
+
+Output streams (and every other project v2 feature) need `project.json` + `node.yaml`. A v1 config (`poller.yaml`, `devices.json`, `devices_map.yaml`, `overrides.yaml`) converts in one step:
+
+```
+opencap-engine config migrate --config config            # shows what would happen, writes nothing
+opencap-engine config migrate --config config --apply    # writes it
+```
+
+or `POST /api/v1/project/migrate` (admin; `{"dry_run": false}` and `If-Match` to write; the web UI's "Convert to project v2" button uses it). The overrides, the map and the serial port mapping are applied once and written into `project.json`; `poller.yaml` becomes `node.yaml` unchanged (comments kept); a topic left to its default still follows `mqtt.topic_prefix`. **It refuses unless sure:** the two new files are loaded from a scratch directory first and must give the same channels, devices and node settings as the v1 layout, the directory must not be a project v2 already, and `node.yaml` must not exist. The v1 files are moved to `<name>.bak` (`.bak.2`... when one exists), never deleted: to go back, delete `project.json` and `node.yaml` and rename the `.bak` files. The API change is audited as `project.migrate` and shows as a pending reload; the CLI does not reload a running engine.
 
 ## Write grants (project v2)
 

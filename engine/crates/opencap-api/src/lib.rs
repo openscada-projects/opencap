@@ -342,6 +342,8 @@ pub fn host_name(host: &str) -> String {
 
 struct AppState {
     view: Arc<dyn EngineView>,
+    /// The body cap of the import routes.
+    import_max: usize,
     auth: Auth,
     refusals: RefusalLog,
     config: Option<Arc<opencap_core::config::reader::ConfigReader>>,
@@ -378,6 +380,14 @@ const OPEN_PATHS: [&str; 8] =
 const OPEN_PREFIX: &str = "/ui/";
 /// Request body cap (Python `guard.MAX_BODY`).
 pub const MAX_BODY: usize = 1024 * 1024;
+/// The cap of the project import routes (`api.max_import_bytes` overrides it): a KEPServerEX export of a plant is
+/// several MiB. Only an authenticated admin gets this far, and the body is held in memory up to the cap.
+pub const DEFAULT_IMPORT_MAX: usize = 64 * 1024 * 1024;
+
+/// Is this one of the import routes (`POST /api/v1/project/import[/...]`)?
+fn is_import_route(method: &Method, path: &str) -> bool {
+    *method == Method::POST && (path == "/api/v1/project/import" || path.starts_with("/api/v1/project/import/"))
+}
 /// How much of a refused body is still read and dropped so the client gets the 413 (see
 /// [`drain`]); a body declared larger is refused without reading it.
 pub const DRAIN_MAX: u64 = 8 * 1024 * 1024;
@@ -434,12 +444,18 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
         }
     };
     let who = Some(principal.name.as_str());
-    if let Some(declared) = declared.filter(|n| *n > MAX_BODY as u64) {
+    // the import routes may carry a plant's export; an import is an admin's POST, so the token was checked above
+    let limit = if is_import_route(&parts.method, parts.uri.path()) && principal.role == Role::Admin {
+        st.import_max
+    } else {
+        MAX_BODY
+    };
+    if let Some(declared) = declared.filter(|n| *n > limit as u64) {
         refuse(StatusCode::PAYLOAD_TOO_LARGE, who);
         if declared <= DRAIN_MAX {
             drain(body).await;
         }
-        return too_large();
+        return too_large(limit);
     }
     let mut bytes: Vec<u8> = Vec::new();
     while let Some(frame) = body.frame().await {
@@ -447,10 +463,10 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
             return detail(StatusCode::BAD_REQUEST, "could not read the request body");
         };
         if let Ok(data) = frame.into_data() {
-            if bytes.len() + data.len() > MAX_BODY {
+            if bytes.len() + data.len() > limit {
                 refuse(StatusCode::PAYLOAD_TOO_LARGE, who);
                 drain(body).await;
-                return too_large();
+                return too_large(limit);
             }
             bytes.extend_from_slice(&data);
         }
@@ -470,9 +486,14 @@ pub struct Caller {
     pub via: &'static str,
 }
 
-/// 413 for a body over the cap, closing the connection.
-fn too_large() -> Response {
-    closing(detail(StatusCode::PAYLOAD_TOO_LARGE, format!("request body larger than {MAX_BODY} bytes")))
+/// 413 for a body over the cap, closing the connection. The message names the cap that applied.
+fn too_large(limit: usize) -> Response {
+    let hint = if limit == MAX_BODY {
+        ""
+    } else {
+        " (set api.max_import_bytes in node.yaml to change the limit of the import routes)"
+    };
+    closing(detail(StatusCode::PAYLOAD_TOO_LARGE, format!("request body larger than {limit} bytes{hint}")))
 }
 
 /// `Connection: close`: the request's unread body cannot be skipped, so the connection ends.
@@ -962,6 +983,8 @@ pub struct ApiOptions {
     pub audit_path: Option<std::path::PathBuf>,
     /// `api.cors_origins`: browser origins besides the API's own that may open the live feed.
     pub cors_origins: Vec<String>,
+    /// `api.max_import_bytes`: the body cap of the import routes (`None`: [`DEFAULT_IMPORT_MAX`]).
+    pub import_max_bytes: Option<usize>,
     pub live: live::LiveCfg,
     /// The audit log shared with the engine (the hash chain has one head, so every writer of the file uses the same
     /// instance). `None`: one is made from `audit_path`.
@@ -988,6 +1011,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
     let live = live::LiveHub::new(view.clone(), opts.live);
     let state = Arc::new(AppState {
         view,
+        import_max: opts.import_max_bytes.unwrap_or(DEFAULT_IMPORT_MAX),
         auth,
         refusals,
         config: config.clone(),
@@ -1692,8 +1716,8 @@ mod tests {
             .unwrap()
             .starts_with("attachment; filename=\"opencap-config-"));
         assert_eq!(call(&a, "GET", "/api/v1/audit", t).await.1["entries"], json!([]));
-        // the project import is not ported: said plainly, and the guard still refuses a viewer first
-        assert_eq!(call(&a, "POST", "/api/v1/project/import", t).await.0, StatusCode::NOT_IMPLEMENTED);
+        // the import is a POST: an empty body is not a project (422), the guard decided the role first
+        assert_eq!(call(&a, "POST", "/api/v1/project/import", t).await.0, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(call(&a, "GET", "/api/v1/channels", None).await.0, StatusCode::UNAUTHORIZED);
         // without a config directory: 503, as Python's Unavailable
         let (bare, _) = app();
@@ -2415,6 +2439,280 @@ mod tests {
         // nothing was stored or audited
         assert_eq!(std::fs::read(d.join("project.json")).unwrap(), before);
         assert!(!d.join("audit.jsonl").exists() || std::fs::read_to_string(d.join("audit.jsonl")).unwrap().is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The import routes take a plant's export (several MiB); every other route keeps 1 MiB.
+    #[tokio::test]
+    async fn the_import_routes_have_their_own_larger_body_cap() {
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let send = |a: &Router, path: &str, token: &'static str, len: usize, chunked: bool| {
+            let a = a.clone();
+            let path = path.to_string();
+            async move {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"));
+                let body = if chunked {
+                    let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+                        (0..len / 65536).map(|_| Ok(vec![b'x'; 65536])).collect();
+                    Body::from_stream(futures_util::stream::iter(chunks))
+                } else {
+                    req = req.header("Content-Length", len.to_string());
+                    Body::from(vec![b'x'; len])
+                };
+                let resp = a.oneshot(req.body(body).unwrap()).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        let opts = ApiOptions { import_max_bytes: Some(3 * MAX_BODY), ..Default::default() };
+        let a = router_with_options(Arc::new(FakePoller::default()), auth, opts);
+        // the default limit is large enough for a plant; 2 MiB gets past the 1 MiB guard (and is then judged by the
+        // importer: not JSON is a 422, never a 413)
+        const { assert!(DEFAULT_IMPORT_MAX >= 64 * 1024 * 1024) };
+        let (st, _) = send(&a, "/api/v1/project/import?stage=true", "adm", 2 * MAX_BODY, false).await;
+        assert_ne!(st, StatusCode::PAYLOAD_TOO_LARGE, "a 2 MiB import is past the 1 MiB guard");
+        let (st, _) = send(&a, "/api/v1/project/import/abc/apply", "adm", 2 * MAX_BODY, true).await;
+        assert_ne!(st, StatusCode::PAYLOAD_TOO_LARGE, "also chunked");
+        // over the import cap: 413 naming the cap that applied and how to change it
+        let (st, body) = send(&a, "/api/v1/project/import", "adm", 3 * MAX_BODY + 1, false).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+        let msg = body["detail"].as_str().unwrap();
+        assert!(msg.contains("larger than 3145728 bytes") && msg.contains("api.max_import_bytes"), "{msg}");
+        let (st, body) = send(&a, "/api/v1/project/import", "adm", 4 * MAX_BODY, true).await;
+        assert_eq!((st, body["detail"].as_str().unwrap().contains("3145728")), (StatusCode::PAYLOAD_TOO_LARGE, true));
+        // every other route keeps 1 MiB, with the old message
+        for path in
+            ["/api/v1/channels", "/api/v1/streams", "/api/v1/streams/_preview", "/reload", "/api/v1/project/imports"]
+        {
+            let (st, body) = send(&a, path, "adm", MAX_BODY + 1, false).await;
+            assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+            assert_eq!(body["detail"], "request body larger than 1048576 bytes", "{path}");
+        }
+        // a viewer cannot use the larger cap: the role is refused before any body is read
+        let (st, _) = send(&a, "/api/v1/project/import", "view", 2 * MAX_BODY, false).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    /// The KEP import wizard's API: upload, review, apply with the reload, discard.
+    #[tokio::test]
+    async fn the_staged_import_api() {
+        let d = std::env::temp_dir().join(format!("opencap-api-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        let sample = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/project_sample.json"),
+        )
+        .unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let fake = Arc::new(FakePoller::default());
+        let a = router_with_audit(fake.clone(), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let send = |method: &'static str, path: String, token: &'static str, im: Option<String>, body: Vec<u8>| {
+            let a = a.clone();
+            async move {
+                let mut req = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"));
+                if let Some(im) = im {
+                    req = req.header("If-Match", im);
+                }
+                let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                let st = resp.status();
+                let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), etag)
+            }
+        };
+        // upload: admin only; a bad file is a 422 with the reason
+        assert_eq!(
+            send("POST", "/api/v1/project/import?stage=true".into(), "view", None, sample.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (st, e, _) =
+            send("POST", "/api/v1/project/import?stage=true".into(), "adm", None, b"nonsense".to_vec()).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+        let (st, rep, etag) =
+            send("POST", "/api/v1/project/import?stage=true&filename=plant.json".into(), "adm", None, sample.clone())
+                .await;
+        assert_eq!(st, StatusCode::OK, "{rep}");
+        let id = rep["import_id"].as_str().unwrap().to_string();
+        let rev = rep["revision"].as_str().unwrap().to_string();
+        assert_eq!(
+            (rep["kind"].clone(), rep["staged"].clone(), rep["applied"].clone(), rep["pending_reload"].clone()),
+            (json!("kepserver"), json!(true), json!(false), json!(false))
+        );
+        assert_eq!(etag, Some(format!("\"{rev}\"")));
+        assert_eq!(rep["import_summary"]["source"]["file"], "plant.json");
+        // the report again (admin only), unknown ids
+        assert_eq!(
+            send("GET", format!("/api/v1/project/import/{id}"), "view", None, vec![]).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (st, again, _) = send("GET", format!("/api/v1/project/import/{id}"), "adm", None, vec![]).await;
+        assert_eq!((st, again["import_id"].clone()), (StatusCode::OK, json!(id)));
+        assert_eq!(
+            send("GET", "/api/v1/project/import/00000000000000000000000000000000".into(), "adm", None, vec![]).await.0,
+            StatusCode::NOT_FOUND
+        );
+        // nothing was written
+        assert_eq!(std::fs::read_to_string(d.join("devices.json")).unwrap(), r#"{"version": 1, "channels": []}"#);
+        // apply: If-Match, the viewer, then for real with the reload
+        let apply = format!("/api/v1/project/import/{id}/apply");
+        assert_eq!(send("POST", apply.clone(), "view", Some(rev.clone()), vec![]).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send("POST", apply.clone(), "adm", None, vec![]).await.0, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(
+            send("POST", apply.clone(), "adm", Some("old".into()), vec![]).await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(fake.reloads.load(Ordering::SeqCst), 0);
+        let (st, done, etag) = send("POST", format!("{apply}?apply=true"), "adm", Some(rev.clone()), vec![]).await;
+        assert_eq!(st, StatusCode::OK, "{done}");
+        assert_eq!((done["applied"].clone(), done["import_id"].clone()), (json!(true), json!(id)));
+        assert_eq!(done["files"], json!(["devices.json", "devices_map.yaml", "overrides.yaml"]));
+        assert!(done.get("reload").is_some() && done.get("reload_error").is_none(), "{done}");
+        assert_eq!(fake.reloads.load(Ordering::SeqCst), 1);
+        let new_rev = done["revision"].as_str().unwrap().to_string();
+        assert_ne!(new_rev, rev);
+        assert_eq!(etag, Some(format!("\"{new_rev}\"")));
+        assert!(std::fs::read_to_string(d.join("devices.json")).unwrap().contains("SITE MODBUS"));
+        // used up
+        assert_eq!(send("POST", apply, "adm", Some(new_rev), vec![]).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            send("GET", format!("/api/v1/project/import/{id}"), "adm", None, vec![]).await.0,
+            StatusCode::NOT_FOUND
+        );
+        // discard
+        let (_, rep2, _) = send("POST", "/api/v1/project/import?stage=true".into(), "adm", None, sample.clone()).await;
+        let id2 = rep2["import_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            send("DELETE", format!("/api/v1/project/import/{id2}"), "view", None, vec![]).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (st, gone, _) = send("DELETE", format!("/api/v1/project/import/{id2}"), "adm", None, vec![]).await;
+        assert_eq!((st, gone["discarded"].clone()), (StatusCode::OK, json!(id2)));
+        assert_eq!(
+            send("DELETE", format!("/api/v1/project/import/{id2}"), "adm", None, vec![]).await.0,
+            StatusCode::NOT_FOUND
+        );
+        // a dry run (the default without stage) shows the report and keeps nothing; the audit has the one import
+        let (st, dry, _) = send("POST", "/api/v1/project/import".into(), "adm", None, sample).await;
+        assert_eq!(
+            (st, dry["dry_run"].clone(), dry.get("import_id").is_none()),
+            (StatusCode::OK, json!(true), true),
+            "{dry}"
+        );
+        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        assert_eq!(audit.lines().count(), 1);
+        assert!(audit.contains("config.import_kep") && audit.contains("plant.json"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// RFC 0006: a v1 config becomes a project v2 through the API (so it can have streams).
+    #[tokio::test]
+    async fn migrating_a_v1_config_to_a_project_v2() {
+        let d = std::env::temp_dir().join(format!("opencap-api-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "# node\ninstance: t\n").unwrap();
+        std::fs::write(
+            d.join("devices.json"),
+            r#"{"version": 1, "channels": [{"name": "Plant A", "devices": [{"id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1", "driver": "simulator", "host": "192.0.2.1", "port": 502, "tags": [{"name": "T", "address": "1", "dtype": "int16"}]}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(d.join("devices_map.yaml"), "devices:\n  Plant A/PLC1: {sub_device_id: SUB_1}\n").unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let post = |token: &'static str, im: Option<String>, body: &'static str| {
+            let a = a.clone();
+            async move {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/project/migrate")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json");
+                if let Some(im) = im {
+                    req = req.header("If-Match", im);
+                }
+                let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                let st = resp.status();
+                let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), etag)
+            }
+        };
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_eq!(call(&a, "GET", "/api/v1/streams", Some("view")).await.1["supported"], json!(false));
+        // a viewer cannot; the default is a dry run, which needs no If-Match and writes nothing
+        assert_eq!(post("view", None, "{}").await.0, StatusCode::FORBIDDEN);
+        let (st, dry, etag) = post("adm", None, "").await;
+        assert_eq!(
+            (st, dry["dry_run"].clone(), dry["applied"].clone()),
+            (StatusCode::OK, json!(true), json!(false)),
+            "{dry}"
+        );
+        assert_eq!(etag, Some(format!("\"{rev}\"")));
+        assert_eq!(dry["summary"], json!({"channels": 1, "devices": 1, "tags": 1, "excluded": 0}));
+        assert!(dry["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["file"] == "project.json" && f["action"] == "create"));
+        assert!(dry["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["file"] == "devices.json" && f["to"] == "devices.json.bak"));
+        assert!(d.join("devices.json").exists() && !d.join("project.json").exists());
+        assert_eq!(post("adm", None, r#"{"dry_run": "yes"}"#).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        // the real one: If-Match first
+        assert_eq!(post("adm", None, r#"{"dry_run": false}"#).await.0, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(post("adm", Some("old".into()), r#"{"dry_run": false}"#).await.0, StatusCode::PRECONDITION_FAILED);
+        assert!(!d.join("project.json").exists());
+        let (st, done, etag) = post("adm", Some(rev.clone()), r#"{"dry_run": false}"#).await;
+        assert_eq!((st, done["applied"].clone()), (StatusCode::OK, json!(true)), "{done}");
+        let new_rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_ne!(new_rev, rev);
+        assert_eq!(etag, Some(format!("\"{new_rev}\"")));
+        assert!(
+            d.join("project.json").exists()
+                && d.join("node.yaml").exists()
+                && d.join("devices.json.bak").exists()
+                && !d.join("devices.json").exists()
+        );
+        // now streams are supported, a second migrate is refused, and the audit has the change
+        assert_eq!(call(&a, "GET", "/api/v1/streams", Some("view")).await.1["supported"], json!(true));
+        let (st, e, _) = post("adm", Some(new_rev), r#"{"dry_run": false}"#).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{e}");
+        assert!(e["detail"].as_str().unwrap().contains("already a project v2"));
+        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        assert_eq!(audit.lines().count(), 1, "the dry runs and refusals are not audited");
+        assert!(audit.contains("project.migrate") && audit.contains("\"who\":\"ops\""));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
