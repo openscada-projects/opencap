@@ -900,3 +900,9 @@ an open issue covers it; the unfiled rows are for the lead to file (#26 asks for
 | **Certificates**: `GET /api/v1/certificates[/{feature}]`, reissue, import, trust, remove | 11 | ADM-22 | unfiled |
 | **Process figures** (uptime, CPU, memory, threads, listeners) in about or status | 12 | ADM-09, RT-10 | unfiled (or part of #123/#144) |
 | **COM-port mapping** during a staged import (KEPServerEX COM ports → local port or gateway) | 9 | UI-14 | unfiled |
+
+## Derived Tags (D-263)
+
+The **Derived Tags** branch of the project tree and its dialog (`docs/spec/derived-tags.md`). Screenshots from `tests/ui/derived.js`:
+[tree and table](screenshots/derived-tree.png), [the tag dialog with the live preview](screenshots/derived-dialog.png),
+[an error in the editor and the error list](screenshots/derived-error.png), [the table after a save and a reload](screenshots/derived-table.png).

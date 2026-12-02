@@ -260,3 +260,4 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 | TAG-14 | Tag groups in the browse tree | Adapt | Done | — (OPC UA: #74, #50) | M1 |
 | TAG-15 | Tag group objects in the API and UI | Adapt | Planned (#117) | #117 | — |
 | TAG-16 | Alias map | Defer | Planned (#108) | #108 | — |
+| TAG-17 | Derived tags (KEPServerEX Advanced Tags) | Adapt | Done (D-260 to D-264); import step 5 partly | docs/spec/derived-tags.md | — |

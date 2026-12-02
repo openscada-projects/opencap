@@ -91,7 +91,7 @@ fn keys_in(arg: &str, keys: &mut BTreeSet<String>, prefixes: &mut BTreeSet<Strin
 }
 
 fn used() -> (BTreeSet<String>, BTreeSet<String>) {
-    let (page, js) = (ui_file("index.html"), ui_file("app.js"));
+    let (page, js) = (ui_file("index.html"), format!("{}\n{}", ui_file("app.js"), ui_file("derived.js")));
     let (mut keys, mut prefixes) = (BTreeSet::new(), BTreeSet::new());
     for arg in first_arguments(&page, &["t", "rich"]).into_iter().chain(first_arguments(&js, &["tr", "hasText"])) {
         keys_in(&arg, &mut keys, &mut prefixes);
@@ -222,8 +222,8 @@ fn the_ui_never_offers_a_plc_write() {
     // en.json without the `writes.` strings: those are the write feature's own wording (RFC 0002, D-190) and are
     // shown only when the engine reports writes built and on; everything else must stay free of write wording.
     let rest: BTreeMap<String, String> = table().into_iter().filter(|(k, _)| !k.starts_with("writes.")).collect();
-    let all =
-        format!("{}{}{:?}", ui_file("index.html"), ui_file("app.js"), rest).replace("never writes a PLC value", "");
+    let all = format!("{}{}{}{:?}", ui_file("index.html"), ui_file("app.js"), ui_file("derived.js"), rest)
+        .replace("never writes a PLC value", "");
     let lower = all.to_lowercase();
     for bad in [
         "write a value",

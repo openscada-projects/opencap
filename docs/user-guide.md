@@ -198,6 +198,16 @@ A data message carries only tags with good quality in `Data`. If a tag is not go
 
 For the complete topic and quality rules, see the [payload spec](northbound/payload-iotgw-json.md).
 
+### Derived tags
+
+A derived tag is computed from other tags: a sum, an average, a bit of a status word, a scaled value, a totalizer. In the
+Configuration window it is the **Derived Tags** branch of the project tree; **New derived tag** opens a dialog with the
+inputs (pick a device and a tag, give the input a name), an editor for the expression, and a live preview that shows the
+result on the real input values and which engine runs it. A derived tag lives on a virtual device (for example
+`Derived/Calc`) and is published like any other tag, to MQTT, to the OPC UA server and to the API. It is read-only and never
+reaches a PLC. If an input is bad the derived tag is bad. The full rules are in the [spec](spec/derived-tags.md); saving
+changes the project file and the change applies at the next reload.
+
 ## 5. Test store-and-forward (broker outage)
 
 This test shows that data survives a broker outage. Run it with a device that is publishing.

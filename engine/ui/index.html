@@ -6,6 +6,7 @@
 <title>opencap</title>
 <link rel="stylesheet" href="app.css">
 <!-- app.js registers the components on alpine:init, so it loads first; both are deferred. -->
+<script src="derived.js" defer></script>
 <script src="app.js" defer></script>
 <script src="vendor/alpine-csp-3.17.5.min.js" defer></script>
 </head>
@@ -156,7 +157,8 @@
         <h2 class="ws-pane-title"><span class="muted small" x-text="kindText()"></span> <span x-text="paneTitle()"></span></h2>
         <span class="muted small" x-text="paneCountText()"></span>
         <span class="small picked" x-show="markedCount() > 0" x-text="t('ws.selected_n', {n: markedCount()})"></span>
-        <input type="search" class="ws-pane-filter" x-show="isPane('tags') || isPane('channels') || isPane('devices') || isPane('sys')" :placeholder="t('ws.filter_items')" :aria-label="t('ws.filter_items')" x-model="paneFilter">
+        <button type="button" class="primary small" id="drv-new" x-show="isPane('advanced') && drvMay() && drv.supported" @click="drvNew()" x-text="t('derived.new')"></button>
+        <input type="search" class="ws-pane-filter" x-show="isPane('tags') || isPane('channels') || isPane('devices') || isPane('sys') || isPane('advanced')" :placeholder="t('ws.filter_items')" :aria-label="t('ws.filter_items')" x-model="paneFilter">
       </div>
       <p class="error ws-note" x-show="deviceError()" x-text="deviceError()"></p>
       <p class="muted ws-note" x-show="missing()" x-text="t('tree.node_missing')"></p>
@@ -220,6 +222,27 @@
             <template x-for="st in sysRows()" :key="st.path">
               <tr tabindex="0" :class="trClass(st)" :aria-selected="trSel(st)" @click="sysPick(st)" @keydown="sysKey($event, st)">
                 <td class="c-ico"><span :class="'ico-q ico-q-' + st.quality"></span></td><td x-text="st.path"></td><td x-text="st.dtype"></td><td class="num" x-text="st.value"></td><td><span :class="qualityClass(st.quality)" x-text="st.quality"></span></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <div class="error-box" id="drv-confirm" x-show="drv.ask">
+          <p x-text="drvAskText()"></p>
+          <div class="buttons"><button type="button" class="danger" id="drv-confirm-yes" :disabled="drv.busy" @click="drvDelete()" x-text="t('derived.delete')"></button> <button type="button" @click="drvCancelAsk()" x-text="t('ws.cancel')"></button></div>
+        </div>
+        <table class="grid" id="ws-pane-derived" x-show="isPane('advanced') &amp;&amp; drvRows().length">
+          <thead><tr><th class="c-ico"></th><th x-text="t('common.name')"></th><th x-text="t('derived.col_kind')"></th><th x-text="t('derived.col_expression')"></th><th x-text="t('common.value')"></th><th x-text="t('common.quality')"></th><th x-text="t('derived.col_error')"></th><th></th></tr></thead>
+          <tbody>
+            <template x-for="d in drvRows()" :key="d.id">
+              <tr tabindex="0" :class="drvSelected(d.id) ? 'sel' : ''" @click="rowPick(d.href)" @dblclick="drvEdit(d.id)" @keydown.enter="drvEdit(d.id)">
+                <td class="c-ico"><span :class="'ico-q ico-q-' + d.quality"></span></td>
+                <td><span x-text="d.path"></span> <small class="muted" x-text="d.id"></small></td>
+                <td><span x-text="d.kind"></span> <small class="muted" x-text="d.engine"></small></td>
+                <td><code x-text="d.text"></code></td>
+                <td class="num" x-text="d.value"></td>
+                <td><span :class="qualityClass(d.quality)" x-text="d.quality"></span></td>
+                <td class="error small" x-text="d.error"></td>
+                <td class="nowrap"><button type="button" class="drv-edit" @click.stop="drvEdit(d.id)" x-text="t(drvMay() ? 'derived.edit' : 'derived.view')"></button> <button type="button" class="danger drv-delete" x-show="drvMay()" @click.stop="drvAsk(d.id)" x-text="t('derived.delete')"></button></td>
               </tr>
             </template>
           </tbody>
@@ -343,6 +366,78 @@
         <button type="button" class="left" @click="testDv()" x-text="t('ws.test_connection')"></button>
         <button type="button" @click="closeDv()" x-text="t('ws.cancel')"></button>
         <button type="button" class="primary" :disabled="!dvCanSubmit()" @click="submitDv()" x-text="dvOk()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="dd.open" x-cloak @keydown.escape.window="dd.open && drvClose()">
+    <div id="drv-dlg" class="ws-dlg ws-ddlg drv-dlg" role="dialog" aria-modal="true" :aria-label="drvTitle()" tabindex="-1" @keydown.escape="drvClose()">
+      <div class="ws-dlg-head"><h2 x-text="drvTitle()"></h2><button type="button" class="link close" @click="drvClose()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body grid-form" @submit.prevent="drvSubmit()">
+        <div class="error-box" id="drv-errors" x-show="drvErrorList().length"><strong x-text="t('derived.errors_title')"></strong><ul><template x-for="e in drvErrorList()" :key="e.id"><li x-text="e.text"></li></template></ul></div>
+        <fieldset>
+          <label class="field"><span x-text="t('derived.f_id')"></span> <input type="text" name="drv-id" autocomplete="off" spellcheck="false" x-model="dd.f.id" :disabled="drvIsEdit()"><span class="error small" x-show="drvErr('id')" x-text="drvErr('id')"></span></label>
+          <label class="field"><span x-text="t('derived.f_path')"></span> <input type="text" name="drv-path" autocomplete="off" spellcheck="false" x-model="dd.f.path"><span class="error small" x-show="drvErr('path')" x-text="drvErr('path')"></span></label>
+          <label class="field"><span x-text="t('tree.dtype')"></span> <select name="drv-dtype" x-model="dd.f.dtype"><template x-for="n in drvDtypes" :key="n"><option :value="n" x-text="n"></option></template></select></label>
+          <label class="field"><span x-text="t('derived.f_unit')"></span> <input type="text" name="drv-unit" autocomplete="off" x-model="dd.f.unit"></label>
+          <label class="field"><span x-text="t('derived.f_kind')"></span> <select name="drv-kind" x-model="dd.f.kind" @change="drvOpenEditor()"><option value="expression" x-text="t('derived.kind_expression')"></option><option value="script" x-text="t('derived.kind_script')"></option><option value="totalizer" x-text="t('derived.kind_totalizer')"></option></select></label>
+          <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="drv-enabled" x-model="dd.f.enabled"></label>
+          <label class="field wide"><span x-text="t('tree.description')"></span> <input type="text" name="drv-description" autocomplete="off" x-model="dd.f.description"></label>
+        </fieldset>
+        <h3 x-text="t('derived.sec_inputs')"></h3>
+        <p class="error small" x-show="drvErr('inputs')" x-text="drvErr('inputs')"></p>
+        <div class="drv-inputs" id="drv-inputs">
+          <template x-for="(r, i) in dd.inputs" :key="i">
+            <div class="drv-input">
+              <input type="text" class="drv-in-name" name="drv-in-name" autocomplete="off" spellcheck="false" x-model="r.name" :aria-label="t('derived.input_name')" @change="drvOpenEditor()">
+              <input type="text" class="drv-in-path" name="drv-in-path" autocomplete="off" spellcheck="false" x-model="r.path" :aria-label="t('derived.input_path')" :placeholder="t('derived.input_path_hint')">
+              <button type="button" class="link" @click="drvRemoveInput(i)" :aria-label="t('derived.remove_input')">×</button>
+              <span class="error small" x-show="drvInputErr(i)" x-text="drvInputErr(i)"></span>
+            </div>
+          </template>
+        </div>
+        <div class="drv-pick" id="drv-pick">
+          <select name="drv-pick-device" x-model="dd.pick.device" @change="drvPickDevice()" :aria-label="t('derived.pick_device')"><option value="" x-text="t('derived.pick_device')"></option><template x-for="d in drvDevices()" :key="d"><option :value="d" x-text="d"></option></template></select>
+          <select name="drv-pick-tag" x-model="dd.pick.tag" :disabled="!dd.pick.tags.length" :aria-label="t('derived.pick_tag')"><option value="" x-text="t('derived.pick_tag')"></option><template x-for="n in dd.pick.tags" :key="n"><option :value="n" x-text="n"></option></template></select>
+          <input type="text" name="drv-pick-name" class="drv-in-name" autocomplete="off" x-model="dd.pick.name" :placeholder="t('derived.input_name')" :aria-label="t('derived.input_name')">
+          <button type="button" id="drv-pick-add" @click="drvPickAdd()" :disabled="!dd.pick.tag" x-text="t('derived.pick_add')"></button>
+          <select name="drv-pick-derived" @change="drvPickDerived($event.target.value); $event.target.value = ''" :aria-label="t('derived.pick_derived')"><option value="" x-text="t('derived.pick_derived')"></option><template x-for="p in drvDerivedPaths()" :key="p"><option :value="p" x-text="p"></option></template></select>
+        </div>
+        <template x-if="drvIsExpr()">
+          <div class="stack">
+            <h3 x-text="t(dd.f.kind === 'script' ? 'derived.f_script' : 'derived.f_expression')"></h3>
+            <p class="muted small" x-text="t(dd.f.kind === 'script' ? 'derived.script_help' : 'derived.expression_help')"></p>
+            <p class="muted small"><code x-text="drvFunctions()"></code></p>
+            <div id="drv-editor-host" class="drv-editor"></div>
+            <span class="error small" x-show="drvErr('expression') || drvErr('script')" x-text="drvErr('expression') || drvErr('script')"></span>
+          </div>
+        </template>
+        <template x-if="drvIsTotal()">
+          <fieldset>
+            <label class="field"><span x-text="t('derived.f_rate')"></span> <select name="drv-rate" x-model="dd.f.rate"><option value="" x-text="t('derived.none')"></option><template x-for="n in drvInputNames()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="drvErr('rate')" x-text="drvErr('rate')"></span></label>
+            <label class="field"><span x-text="t('derived.f_per')"></span> <select name="drv-per" x-model="dd.f.per"><template x-for="p in drvPers" :key="p"><option :value="p" x-text="t('derived.per_' + p)"></option></template></select></label>
+            <label class="field"><span x-text="t('derived.f_reset')"></span> <select name="drv-reset" x-model="dd.f.reset"><option value="" x-text="t('derived.none')"></option><template x-for="n in drvInputNames()" :key="n"><option :value="n" x-text="n"></option></template></select><span class="error small" x-show="drvErr('reset')" x-text="drvErr('reset')"></span></label>
+            <p class="muted small wide" x-text="t('derived.totalizer_help')"></p>
+          </fieldset>
+        </template>
+        <h3 x-text="t('derived.sec_when')"></h3>
+        <fieldset>
+          <label class="field"><span x-text="t('derived.f_trigger')"></span> <select name="drv-trigger" x-model="dd.f.trigger"><option value="on_change" x-text="t('derived.trig_on_change')"></option><option value="interval" x-text="t('derived.trig_interval')"></option></select></label>
+          <label class="field" x-show="drvIsInterval()"><span x-text="t('derived.f_every')"></span> <input type="text" inputmode="numeric" name="drv-every" x-model="dd.f.every"><span class="error small" x-show="drvErr('every')" x-text="drvErr('every')"></span></label>
+          <label class="field"><span x-text="t('derived.f_quality')"></span> <select name="drv-quality" x-model="dd.f.quality"><option value="propagate" x-text="t('derived.q_propagate')"></option><option value="expression" x-text="t('derived.q_expression')"></option></select></label>
+        </fieldset>
+        <h3 x-text="t('derived.pv_title')"></h3>
+        <div class="drv-preview" id="drv-preview">
+          <p class="muted small" id="drv-pv-note" x-show="drvPvNote()" x-text="drvPvNote()"></p>
+          <p class="small" id="drv-pv-engine" x-show="drvPvEngine()"><span x-text="t('derived.pv_engine')"></span> <strong x-text="drvPvEngine()"></strong></p>
+          <p class="small" id="drv-pv-result" x-show="drvPvResult()"><strong x-text="drvPvResult()"></strong></p>
+          <table class="grid small" x-show="drvPvInputs().length"><tbody><template x-for="i in drvPvInputs()" :key="i.name"><tr><td x-text="i.name"></td><td><code x-text="i.path"></code></td><td x-text="i.text"></td></tr></template></tbody></table>
+        </div>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" class="left" x-show="dd.f.kind !== 'totalizer'" @click="drvFormat()" x-text="t('script.format')"></button>
+        <button type="button" @click="drvClose()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" id="drv-save" :disabled="!drvCanSubmit()" @click="drvSubmit()" x-text="drvOk()"></button>
       </div>
     </div>
   </div>

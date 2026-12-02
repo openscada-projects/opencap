@@ -47,6 +47,8 @@ macro_rules! gz {
 static FILES: &[File] = &[
     file!("index.html", "text/html; charset=utf-8"),
     file!("app.js", "text/javascript; charset=utf-8"),
+    // the derived-tag mixin of the tree view (docs/spec/derived-tags.md)
+    file!("derived.js", "text/javascript; charset=utf-8"),
     file!("app.css", "text/css; charset=utf-8"),
     file!("i18n/en.json", "application/json"),
     file!("i18n/languages.json", "application/json"),
