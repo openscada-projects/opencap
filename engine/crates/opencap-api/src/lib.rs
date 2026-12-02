@@ -2477,7 +2477,7 @@ mod tests {
         let opts = ApiOptions { import_max_bytes: Some(3 * MAX_BODY), ..Default::default() };
         let a = router_with_options(Arc::new(FakePoller::default()), auth, opts);
         // the default limit is large enough for a plant (and a stage route that is not served yet answers 501, not 413)
-        assert!(DEFAULT_IMPORT_MAX >= 64 * 1024 * 1024);
+        const { assert!(DEFAULT_IMPORT_MAX >= 64 * 1024 * 1024) };
         let (st, _) = send(&a, "/api/v1/project/import?stage=true", "adm", 2 * MAX_BODY, false).await;
         assert_eq!(st, StatusCode::NOT_IMPLEMENTED, "a 2 MiB import is past the 1 MiB guard");
         let (st, _) = send(&a, "/api/v1/project/import/abc/apply", "adm", 2 * MAX_BODY, true).await;
