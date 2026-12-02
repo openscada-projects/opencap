@@ -291,7 +291,7 @@ fn the_v2_output_loads_and_runs_the_same_devices_as_the_v1_output() {
     assert_eq!(project_devices, ours);
     assert!(loaded.devices().count() >= ours.len());
     // the summary names the stubs
-    assert!(r2.summary["outputs"]["stubs"].as_array().unwrap().len() >= 1);
+    assert!(!r2.summary["outputs"]["stubs"].as_array().unwrap().is_empty());
     assert_eq!(r2.summary["outputs"]["project_json"], "written");
     // a node.yaml of the operator is kept
     let d3 = tmp("v2-keep-node");
