@@ -3688,3 +3688,12 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 
 **Why.** The new features were each tested alone. Fault injection and the broker were not.
 
+## D-227 — Import into an existing project is a pure three-way merge (ADR-0013 step 2)
+
+**Context.** A re-import of the same KEP export must not overwrite what the owner confirmed in the project (SubDeviceIds, hosts, renamed tags), yet must bring in what changed in the export.
+
+**Decision.** `config::import_merge::merge_import(base, ours, theirs, excluded)` is a pure function over channels: *base* is the previous import, *theirs* the new import, *ours* the current project. Per field: unchanged in the export → ours; unchanged in the project → theirs; both changed differently → a `field` conflict and ours is kept. Devices are keyed by `id`, tags by `name`. Dropped by the export and untouched by you → removed; dropped but edited → `removed_by_import` conflict and kept; removed by you but changed in the export → `removed_by_you` conflict and it stays removed. Without a base (`None`) the project wins everywhere and only new devices are added, with a note. Conflicts are reported, never silently resolved; grants and streams are not part of channels and are never touched.
+
+**Check.** `tests/import_merge.rs` holds the case table (13 cases, including idempotence).
+
+**Not done.** The staged import on a v2 project that uses it (step 3).
