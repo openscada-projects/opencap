@@ -660,6 +660,62 @@ async fn preview_stream(
     }
 }
 
+/// `POST /api/v1/project/migrate` (admin): convert a v1 config into a project v2. Body `{"dry_run": bool}`, default
+/// true: a dry run needs no `If-Match` and writes nothing; the real one needs the revision of your last read.
+async fn migrate_project(
+    State(r): State<Reader>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let rd = match reader(&r) {
+        Ok(rd) => rd,
+        Err(e) => return e,
+    };
+    let body = if body.iter().all(u8::is_ascii_whitespace) {
+        json!({})
+    } else {
+        match json_body(&body) {
+            Ok(b) => b,
+            Err(r) => return r,
+        }
+    };
+    let dry_run = match body.get("dry_run") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"detail": [{"loc": ["body", "dry_run"], "msg": "dry_run must be true or false", "type": "type_error"}]})),
+            )
+                .into_response();
+        }
+    };
+    let (who, role) =
+        principal.map_or(("unknown".to_string(), "viewer"), |Extension(p)| (p.name, crate::role_name(p.role)));
+    let via = caller.map_or("api", |Extension(c)| c.via);
+    let actor = Actor { who, role: role.into(), via: via.into() };
+    let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let dir = rd.dir().to_path_buf();
+    let out = tokio::task::spawn_blocking(move || {
+        opencap_core::config::migrate::migrate_with_audit(&dir, &audit, &actor, dry_run, if_match.as_deref())
+    })
+    .await;
+    match out {
+        Ok(Ok((report, revision))) => {
+            let mut resp = Json(report).into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("\"{revision}\"")) {
+                resp.headers_mut().insert(header::ETAG, v);
+            }
+            resp
+        }
+        Ok(Err(e)) => detail(StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), e.message),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the migration failed: {e}")),
+    }
+}
+
 // ------------------------------------------------------------------------------------------------- import
 
 /// How the import answers are finished: `pending_reload`, and for `?apply=true` the reload right after the write.
@@ -805,6 +861,7 @@ async fn discard_staged_import(Extension(w): Extension<Writes>, Path(id): Path<S
 /// The routes, with the reader as their state. Writes answer 501 on the same paths.
 pub fn routes(reader: Reader) -> Router {
     Router::new()
+        .route("/api/v1/project/migrate", axum::routing::post(migrate_project))
         .route("/api/v1/streams", get(list_streams).post(create_stream))
         .route("/api/v1/streams/_preview", axum::routing::post(preview_stream))
         .route("/api/v1/streams/{id}", get(get_stream).put(put_stream).delete(delete_stream))

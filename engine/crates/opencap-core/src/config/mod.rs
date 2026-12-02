@@ -6,6 +6,7 @@ pub mod import_stage;
 pub mod kep_csv;
 pub mod kep_import;
 pub mod loader;
+pub mod migrate;
 pub mod models;
 pub mod reader;
 pub mod serial_ports;

@@ -2624,4 +2624,95 @@ mod tests {
         assert!(audit.contains("config.import_kep") && audit.contains("plant.json"));
         std::fs::remove_dir_all(&d).unwrap();
     }
+
+    /// RFC 0006: a v1 config becomes a project v2 through the API (so it can have streams).
+    #[tokio::test]
+    async fn migrating_a_v1_config_to_a_project_v2() {
+        let d = std::env::temp_dir().join(format!("opencap-api-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("poller.yaml"), "# node\ninstance: t\n").unwrap();
+        std::fs::write(
+            d.join("devices.json"),
+            r#"{"version": 1, "channels": [{"name": "Plant A", "devices": [{"id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1", "driver": "simulator", "host": "192.0.2.1", "port": 502, "tags": [{"name": "T", "address": "1", "dtype": "int16"}]}]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(d.join("devices_map.yaml"), "devices:\n  Plant A/PLC1: {sub_device_id: SUB_1}\n").unwrap();
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let post = |token: &'static str, im: Option<String>, body: &'static str| {
+            let a = a.clone();
+            async move {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/project/migrate")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json");
+                if let Some(im) = im {
+                    req = req.header("If-Match", im);
+                }
+                let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                let st = resp.status();
+                let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), etag)
+            }
+        };
+        let rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_eq!(call(&a, "GET", "/api/v1/streams", Some("view")).await.1["supported"], json!(false));
+        // a viewer cannot; the default is a dry run, which needs no If-Match and writes nothing
+        assert_eq!(post("view", None, "{}").await.0, StatusCode::FORBIDDEN);
+        let (st, dry, etag) = post("adm", None, "").await;
+        assert_eq!(
+            (st, dry["dry_run"].clone(), dry["applied"].clone()),
+            (StatusCode::OK, json!(true), json!(false)),
+            "{dry}"
+        );
+        assert_eq!(etag, Some(format!("\"{rev}\"")));
+        assert_eq!(dry["summary"], json!({"channels": 1, "devices": 1, "tags": 1, "excluded": 0}));
+        assert!(dry["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["file"] == "project.json" && f["action"] == "create"));
+        assert!(dry["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["file"] == "devices.json" && f["to"] == "devices.json.bak"));
+        assert!(d.join("devices.json").exists() && !d.join("project.json").exists());
+        assert_eq!(post("adm", None, r#"{"dry_run": "yes"}"#).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        // the real one: If-Match first
+        assert_eq!(post("adm", None, r#"{"dry_run": false}"#).await.0, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(post("adm", Some("old".into()), r#"{"dry_run": false}"#).await.0, StatusCode::PRECONDITION_FAILED);
+        assert!(!d.join("project.json").exists());
+        let (st, done, etag) = post("adm", Some(rev.clone()), r#"{"dry_run": false}"#).await;
+        assert_eq!((st, done["applied"].clone()), (StatusCode::OK, json!(true)), "{done}");
+        let new_rev =
+            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
+        assert_ne!(new_rev, rev);
+        assert_eq!(etag, Some(format!("\"{new_rev}\"")));
+        assert!(
+            d.join("project.json").exists()
+                && d.join("node.yaml").exists()
+                && d.join("devices.json.bak").exists()
+                && !d.join("devices.json").exists()
+        );
+        // now streams are supported, a second migrate is refused, and the audit has the change
+        assert_eq!(call(&a, "GET", "/api/v1/streams", Some("view")).await.1["supported"], json!(true));
+        let (st, e, _) = post("adm", Some(new_rev), r#"{"dry_run": false}"#).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{e}");
+        assert!(e["detail"].as_str().unwrap().contains("already a project v2"));
+        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        assert_eq!(audit.lines().count(), 1, "the dry runs and refusals are not audited");
+        assert!(audit.contains("project.migrate") && audit.contains("\"who\":\"ops\""));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

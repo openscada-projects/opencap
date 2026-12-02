@@ -52,3 +52,8 @@ The running server does not serve this document.
   and returns what the stream would send now: the selected tag paths, the frame (live values, or synthetic, or the one you
   supplied), the shaped messages and the errors by stage with line and column. A faulty draft is a 200 with `ok: false`; nothing
   is stored, sent or audited. The id `_preview` cannot clash with a stream id (ids never start with `_`).
+- **Project migration** (since 1.9.0, D-224): `POST /api/v1/project/migrate` (admin) converts a v1 config into a project v2
+  (`project.json` + `node.yaml`), which output streams need. Body `{"dry_run": true|false}`, default true: a dry run
+  needs no `If-Match` and writes nothing; a real run needs it, moves the v1 files to `<name>.bak` and is audited. It
+  refuses (409, 404, 422) unless the new files load to the same devices and node settings. `GET /api/v1/streams` says
+  `supported: true` afterwards.
