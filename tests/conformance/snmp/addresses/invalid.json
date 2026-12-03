@@ -1,0 +1,25 @@
+{
+ "format": 1,
+ "area": "snmp/addresses",
+ "description": "SNMP tag addresses that are refused, with the reason class.",
+ "generated_by": "written by hand from RFC 3416 (object identifiers: two to 128 sub-identifiers, the first 0 to 2, the second at most 39 under 0 and 1) and the names of SNMPv2-MIB, IF-MIB, IP-MIB and UCD-SNMP-MIB",
+ "vectors": [
+ {"id":"empty","description":"nothing","input":{"address":""},"expected":{"error":"empty"}},
+ {"id":"blank","description":"only spaces","input":{"address":"   "},"expected":{"error":"empty"}},
+ {"id":"next-alone","description":"next: without an OID","input":{"address":"next:"},"expected":{"error":"empty"}},
+ {"id":"one-arc","description":"an OID has two numbers at least","input":{"address":"1"},"expected":{"error":"too_short"}},
+ {"id":"letters","description":"not numbers","input":{"address":"1.3.six"},"expected":{"error":"bad_oid"}},
+ {"id":"double-dot","description":"an empty arc","input":{"address":"1.3..6"},"expected":{"error":"bad_oid"}},
+ {"id":"trailing-dot","description":"an empty last arc","input":{"address":"1.3.6."},"expected":{"error":"bad_oid"}},
+ {"id":"negative","description":"no sign","input":{"address":"1.3.-6"},"expected":{"error":"bad_oid"}},
+ {"id":"arc-too-large","description":"an arc has 32 bits","input":{"address":"1.3.6.1.4294967296"},"expected":{"error":"bad_oid"}},
+ {"id":"first-arc","description":"the first number is 0, 1 or 2","input":{"address":"3.1.2"},"expected":{"error":"bad_first_arc"}},
+ {"id":"second-arc","description":"under 0 and 1 the second is at most 39","input":{"address":"1.40.1"},"expected":{"error":"bad_second_arc"}},
+ {"id":"unknown-name","description":"a name that is not in the table","input":{"address":"fooBar.0"},"expected":{"error":"unknown_name"}},
+ {"id":"name-bad-index","description":"the index is numbers","input":{"address":"sysDescr.zero"},"expected":{"error":"bad_oid"}},
+ {"id":"too-long","description":"an OID has 128 numbers at most","input":{"address":"1.3.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1"},"expected":{"error":"too_long"}},
+ {"id":"set","description":"a write is not a read","input":{"address":"set:1.3.6.1.2.1.1.5.0"},"expected":{"error":"write"}},
+ {"id":"write","description":"a write is not a read","input":{"address":"write:1.3.6.1.2.1.1.5.0"},"expected":{"error":"write"}},
+ {"id":"trap","description":"a trap is not a read","input":{"address":"trap:1.3.6.1.2.1.1.5.0"},"expected":{"error":"write"}}
+ ]
+}

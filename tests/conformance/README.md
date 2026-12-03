@@ -30,6 +30,9 @@ tests/conformance/
   system_tags_catalogue.json  every system tag as data (level, name, dtype, update class, presence)
   quality/*.json       quality -> OPC UA StatusCode, OPC DA byte, Sparkplug, SubDevice JSON; worst-of (ADR-0006)
   omron_fins/addresses/*.json  KEPServerEX Omron FINS address parsing (#13, #166; no Python driver, see below)
+  snmp/addresses/*.json    SNMP OIDs: numbers, names with an index, `next:`, refused write prefixes (D-361)
+  snmp/values/*.json       SNMP values to opencap values and quality (D-363)
+  snmp/frames/*.json       SNMP v2c replies captured from net-snmp's snmpd and what they decode to (D-362)
   dnp3/addresses/*.json    DNP3 point addresses, opencap and KEPServerEX forms (D-325); see dnp3/README.md
   dnp3/decode/*.json       DNP3 response fragments captured from opendnp3 and their points (D-321)
   melsec_mc/plan/*.json    MELSEC MC address parsing, block planning, params (D-054, D-055)

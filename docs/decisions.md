@@ -3472,3 +3472,41 @@ The banner "Configuration editing is off" is hidden on the pages that edit throu
 **Why.** BACnet object names and units (D-304) are lost if only name, address and type are generated.
 
 **Not done.** The wizard's **Test connection** on a new device sends no tags (the test page comes before the tags page, for every driver since D-242), so it checks the configuration and reads nothing; browsing the unsaved device is what contacts it.
+
+## D-360: the `snmp` driver: adopt `snmp2` (ADR-0019); the OSS-first check
+
+**Decision.** `engine/drivers/snmp` (`opencap-driver-snmp`) reads SNMP v1, v2c and v3 on the `snmp2` crate 0.5.3 (MIT OR Apache-2.0; `tokio`, `crypto-rust`, `heap_buffers`; no OpenSSL). The order of ADR-0018 was followed: `csnmp` 1.6 (CC0) has no SNMPv3 and was not adopted; no C library was considered because a Rust crate works. `cargo deny check licenses bans sources advisories` passes with the engine's `deny.toml`. Registered like the other drivers: `KNOWN_DRIVERS`, `NEEDS_PORT`, the catalogue, both schemas, `api/openapi.json` (1.15.0), the UI driver list and default port 161, the `driver-snmp` feature (default).
+
+**Why.** Network gear and meters are reached through SNMP, and sites that forbid community strings need v3. One crate covers both.
+
+**Not done.** MIB files; traps and informs; SNMP over TCP or TLS.
+
+## D-361: SNMP addresses: numeric OIDs, a small name table, `next:`; no write forms
+
+**Decision.** An address is an OID as numbers (`1.3.6.1.2.1.1.3.0`, a leading dot allowed), or a name from a built-in table plus an index (`sysUpTime.0`, `ifInOctets.2`), or either behind `next:` / `getnext:` (GETNEXT). `set:`, `write:`, `trap:` and `inform:` are refused with the reason. The text opencap writes reads back as the same address (`snmp/addresses` vectors). The table covers the SNMPv2-MIB system group, IF-MIB (and ifX), IP, TCP, UDP, HOST-RESOURCES and a few UCD-SNMP objects.
+
+**Why.** MIB parsing is a project of its own; the common objects are worth naming. Browse writes numeric addresses, and the browse dialog marks an existing tag only when the address text is the same, so a project written by hand should use numbers where it wants that mark.
+
+## D-362: SNMP tests: the testkit agent and net-snmp `snmpd` as the independent peer
+
+**Decision.** `opencap-testkit` gets an SNMP agent (`SnmpSim`: v1 and v2c, GET, GETNEXT and GETBULK, tooBig, drops and delays, counters of what arrived; a SET is answered notWritable and counted) and an example `snmp_sim` for the UI tests. `tests/snmpd_peer.rs` starts net-snmp's `snmpd` with a temporary configuration and a `pass` script serving an enterprise subtree, and reads it over v1, v2c and v3 (noAuthNoPriv, authNoPriv with SHA and MD5, authPriv with AES and DES), with wrong credentials, a walk compared with `snmpwalk`, and browse. The CI workflow `snmp-peer.yml` installs `snmpd` and `snmp` from apt and sets `OPENCAP_REQUIRE_SNMPD=1`; elsewhere the peer tests print a message and skip. Ten replies captured from `snmpd` are the `snmp/frames` vectors, and the testkit's encoder is checked against one byte for byte.
+
+**Not verified.** AES-192/256 key extension and SHA-2 authentication (the distribution's `snmpd` lacks them), a real device.
+
+## D-363: SNMP values and quality
+
+**Decision.** A number must fit the tag's dtype or the tag is `bad_decode`; INTEGER, Counter32, Gauge32, TimeTicks and Counter64 are numbers; an OCTET STRING in a number dtype is read as a decimal number when it is one; `bool` reads 1 as true and 0 and 2 (TruthValue false) as false; a `string` is printable UTF-8 as it is, other bytes as hex pairs with colons, an IpAddress or OID in dotted text; Opaque float and double (`9f78`, `9f79`) are read as numbers. noSuchObject, noSuchInstance and endOfMibView make that tag `bad_config`. No answer, a v3 authentication failure or a malformed reply is `bad_comm`. `snmp/values` has the vectors.
+
+## D-364: SNMP credentials come from environment variables, never from the project
+
+**Decision.** `community_env`, `username_env`, `auth_password_env` and `priv_password_env` name variables read when the driver connects; the keys `community`, `username`, `password`, `passphrase` and similar are refused at load time with a message that does not repeat the value. No community means `public`. Nothing secret is logged or put in an error, in `identity` or in a debug print. The KEPServerEX importer drops the community, user and passwords of the export and tells the operator which `*_env` parameters to set. A test checks the engine's output and the project file for the community.
+
+**Why.** The owner's rule for this driver (and the way `opcua_client` already handles its user and password).
+
+## D-365: SNMP browse is a walk; the tree is found without reading all of it
+
+**Decision.** Children of a folder are found by walking from `browse_root` (default mib-2) with GETBULK (GETNEXT on v1), and after the first object of a child that has more below it the walk jumps past that subtree (`folder.child.4294967295`), so listing `mib-2` takes a few requests. A scalar's `.0` is folded into the tag; a table's rows are the tags of the column's folder; tag names have no dots (`ifDescr_3`, `enterprises_54321_4`). A listing stops at `max_walk` objects (20000) and says so. The type of a generated tag follows the SNMP type; the description holds the type and any text.
+
+## D-366: SNMP reading: chunks, tooBig, v1 noSuchName, a new socket after a timeout; `identity`
+
+**Decision.** GET goes in chunks of `max_per_request` (10); on tooBig the chunk is halved and the limit kept per device (as the BACnet and FINS drivers do). A v1 `noSuchName` is pinned to the object named by the error index and the rest is asked again. After a timeout or a reply that does not match, the socket is replaced, so a late answer cannot be taken for the next request. `connect()` sends one `sysUpTime.0` GET. `identity` returns `model` (sysDescr), `object_id`, `uptime_s`, `contact`, `name`, `location` and `snmp_version`.
