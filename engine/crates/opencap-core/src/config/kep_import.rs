@@ -74,6 +74,7 @@ const KEP_DNP3: [&str; 4] =
     ["DNP Client Ethernet", "DNP3 Client Ethernet", "DNP Master Ethernet", "DNP3 Master Ethernet"];
 const KEP_DNP3_SERIAL: [&str; 4] =
     ["DNP Client Serial", "DNP3 Client Serial", "DNP Master Serial", "DNP3 Master Serial"];
+const KEP_BACNET: &str = "BACnet/IP";
 const KEP_SIMULATOR: &str = "Simulator";
 const KEP_MQTT: &str = "MQTT Client";
 const KEP_UCON: &str = "U-CON (user-configurable)";
@@ -1325,6 +1326,39 @@ fn map_dnp3(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     Ok(Mapped { driver: "dnp3", host, port, params, source: Obj::new(), problems })
 }
 
+/// A KEPServerEX BACnet/IP device is named by its device object instance and found with Who-Is, so the export has no
+/// address: the device is mapped with `discover`. The BACnet properties' keys are not verified against a real export,
+/// so what concerns the port and a BBMD is kept in `source` for the operator, not guessed into settings.
+fn map_bacnet(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
+    let raw = dev.get(K_ID).map_or_else(String::new, pystr).trim().to_string();
+    let instance = raw.parse::<i64>().ok().filter(|i| is_digits(&raw) && (0..=4_194_302).contains(i));
+    let Some(instance) = instance else {
+        return Err(excl(format!(
+            "no usable BACnet device instance in DEVICE_ID_STRING ({}, expected 0-4194302)",
+            py_repr_str(&raw)
+        )));
+    };
+    let mut problems = vec![format!(
+        "{dev_id}: KEPServer finds BACnet device {instance} with Who-Is; mapped with discover=true and host 255.255.255.255: set the subnet's broadcast address, or the device's own address and discover=false"
+    )];
+    let mut kept = Obj::new();
+    for (key, value) in ch.iter().chain(dev.iter()) {
+        let upper = key.to_uppercase();
+        if ["BBMD", "FOREIGN", "UDP_PORT", "PORT_NUMBER", "NETWORK_NUMBER"].iter().any(|k| upper.contains(k)) {
+            kept.insert(key.clone(), value.clone());
+        }
+    }
+    let mut source = Obj::new();
+    if !kept.is_empty() {
+        problems.push(format!(
+            "{dev_id}: BACnet network settings of the export are not converted (see the device's source.kep_bacnet): set port, params.bbmd and params.network by hand"
+        ));
+        source.insert("kep_bacnet".into(), Json::Object(kept));
+    }
+    let params = obj(vec![("device_instance", json!(instance)), ("discover", json!(true))]);
+    Ok(Mapped { driver: "bacnet_ip", host: "255.255.255.255".into(), port: 47808, params, source, problems })
+}
+
 type Mapper = fn(&Obj, &Obj, &str) -> Result<Mapped, Exclude>;
 
 fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
@@ -1338,6 +1372,7 @@ fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
         KEP_DF1 => map_df1,
         KEP_FINS => map_fins,
         d if KEP_DNP3.contains(&d) => map_dnp3,
+        KEP_BACNET => map_bacnet,
         _ => return None,
     })
 }

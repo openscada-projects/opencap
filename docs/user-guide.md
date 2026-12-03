@@ -76,6 +76,7 @@ Each device in `devices.json` has a `driver` name, and each tag has an `address`
 | Siemens S7-300, 400, 1200, 1500 | `s7` | `MW10` | Rack and slot are set in `params`. |
 | Mitsubishi MELSEC Q, L, iQ-R | `melsec_mc` | `D100` | MC protocol 3E frame, TCP or UDP. |
 | Omron CS1, CJ1, CJ2 | `omron_fins` | `D100` | FINS over UDP or TCP. |
+| BACnet/IP | `bacnet_ip` | `AI:1`, `AV:3.PV` | Building controllers. Browse lists the device's objects. |
 | OPC UA server | `opcua_client` | `ns=2;s=Name` or `i=2259` | Polled reads of NodeIds. Security policy `None` is the tested path. |
 | Simulator | `simulator` | `SINE(60000, 20, 95)` | No network. Used for the quick start. |
 

@@ -1,0 +1,25 @@
+{
+ "format": 1,
+ "area": "bacnet_ip/quality",
+ "description": "StatusFlags (bits in-alarm, fault, overridden, out-of-service) and Reliability -> the quality of a present value (spike 5, ADR-0006).",
+ "generated_by": "written by hand from docs/spikes/bacnet.md 5",
+ "vectors": [
+  {"id":"no-flags","description":"nothing set","input":{"status_flags":"0000"},"expected":{"quality":"good"}},
+  {"id":"flags-absent","description":"an object without StatusFlags","input":{},"expected":{"quality":"good"}},
+  {"id":"in-alarm","description":"in alarm: the value is current","input":{"status_flags":"1000"},"expected":{"quality":"good"}},
+  {"id":"overridden","description":"overridden: the value is current","input":{"status_flags":"0010"},"expected":{"quality":"good"}},
+  {"id":"alarm-overridden","description":"both","input":{"status_flags":"1010","reliability":0},"expected":{"quality":"good"}},
+  {"id":"out-of-service","description":"disconnected from the field","input":{"status_flags":"0001"},"expected":{"quality":"stale"}},
+  {"id":"alarm-oos","description":"out of service wins over alarm","input":{"status_flags":"1001"},"expected":{"quality":"stale"}},
+  {"id":"fault","description":"fault without a reason","input":{"status_flags":"0100"},"expected":{"quality":"bad_decode"}},
+  {"id":"fault-no-fault-detected","description":"fault with reliability no-fault-detected","input":{"status_flags":"0100","reliability":0},"expected":{"quality":"bad_decode"}},
+  {"id":"fault-oos","description":"fault wins over out of service","input":{"status_flags":"0101"},"expected":{"quality":"bad_decode"}},
+  {"id":"no-sensor","description":"reliability 1","input":{"status_flags":"0100","reliability":1},"expected":{"quality":"bad_decode"}},
+  {"id":"over-range","description":"reliability 2","input":{"status_flags":"0100","reliability":2},"expected":{"quality":"bad_decode"}},
+  {"id":"unreliable-other","description":"reliability 7 without the fault flag","input":{"status_flags":"0000","reliability":7},"expected":{"quality":"bad_decode"}},
+  {"id":"communication-failure","description":"reliability 12","input":{"status_flags":"0100","reliability":12},"expected":{"quality":"bad_comm"}},
+  {"id":"communication-failure-oos","description":"12 wins","input":{"status_flags":"0101","reliability":12},"expected":{"quality":"bad_comm"}},
+  {"id":"configuration-error","description":"reliability 10","input":{"status_flags":"0100","reliability":10},"expected":{"quality":"bad_config"}},
+  {"id":"vendor-reliability","description":"a vendor value","input":{"status_flags":"0000","reliability":64},"expected":{"quality":"bad_decode"}}
+ ]
+}

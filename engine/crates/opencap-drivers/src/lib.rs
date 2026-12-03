@@ -80,6 +80,14 @@ pub static DRIVERS: &[DriverEntry] = &[
         create: None,
     },
     DriverEntry {
+        name: "bacnet_ip",
+        feature: "driver-bacnet-ip",
+        #[cfg(feature = "driver-bacnet-ip")]
+        create: Some(|d| Ok(Box::new(opencap_driver_bacnet_ip::BacnetDriver::new(d)?))),
+        #[cfg(not(feature = "driver-bacnet-ip"))]
+        create: None,
+    },
+    DriverEntry {
         name: "simulator",
         feature: "driver-simulator",
         #[cfg(feature = "driver-simulator")]

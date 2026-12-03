@@ -13,7 +13,7 @@ designed as an open alternative to KEPServerEX.
 ## Features
 
 - **One program, no runtime:** a single `opencap-engine` binary for Linux and Windows, a container image and a desktop app.
-- **Many protocols:** Modbus, Allen-Bradley, Siemens S7, Mitsubishi, Omron FINS and OPC UA (table below).
+- **Many protocols:** Modbus, Allen-Bradley, Siemens S7, Mitsubishi, Omron FINS, BACnet/IP and OPC UA (table below).
 - **MQTT with store-and-forward:** QoS 1 through a local SQLite outbox; messages are deleted only after the broker acknowledges
   them. Retained status topics and a last-will message. Sparkplug B and an IoT Gateway JSON format as options.
 - **OPC UA server** for SCADA and HMI clients, with KEPServerEX-style NodeIds (off by default, read-only).
@@ -36,6 +36,7 @@ designed as an open alternative to KEPServerEX.
 | `melsec_mc` | MC protocol, 3E frame | MELSEC Q, L, iQ-R | simulator only, **field-untested** |
 | `omron_fins` | FINS over UDP or TCP | CS1, CJ1, CJ2 | simulator only, **field-untested** |
 | `dnp3` | DNP3 master over TCP, read-only | RTUs, IEDs, relays, meters | simulator and opendnp3 only, **field-untested** |
+| `bacnet_ip` | BACnet/IP (reads, COV) | building controllers, gateways, routers | simulator and a second BACnet stack only, **field-untested** |
 | `opcua_client` | OPC UA, polled reads | any OPC UA server | simulator only, **field-untested**; no subscriptions yet, secure policies untested |
 | `simulator` | none (computed values) | demos and testing | built in |
 

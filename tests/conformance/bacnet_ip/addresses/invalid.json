@@ -1,0 +1,32 @@
+{
+ "format": 1,
+ "area": "bacnet_ip/addresses",
+ "description": "BACnet/IP tag addresses that are refused, with the reason class.",
+ "generated_by": "written by hand from ASHRAE 135 identifiers and PTC's address syntax (docs/spikes/bacnet.md 4.1)",
+ "vectors": [
+  {"id":"empty","description":"nothing","input":{"address":""},"expected":{"error":"syntax"}},
+  {"id":"no-instance","description":"a type alone","input":{"address":"AI"},"expected":{"error":"syntax"}},
+  {"id":"bad-type","description":"unknown object type","input":{"address":"XX:1"},"expected":{"error":"object_type"}},
+  {"id":"type-too-large","description":"object types have 10 bits","input":{"address":"1024:1"},"expected":{"error":"object_type"}},
+  {"id":"bad-instance","description":"not a number","input":{"address":"AI:one"},"expected":{"error":"instance"}},
+  {"id":"instance-too-large","description":"instances have 22 bits","input":{"address":"AI:4194304"},"expected":{"error":"instance"}},
+  {"id":"negative","description":"no sign","input":{"address":"AI:-1"},"expected":{"error":"instance"}},
+  {"id":"bad-property","description":"unknown property","input":{"address":"AI:1.Colour"},"expected":{"error":"property"}},
+  {"id":"property-too-large","description":"properties have 22 bits","input":{"address":"AI:1.4194304"},"expected":{"error":"property"}},
+  {"id":"member","description":"structured members are not supported","input":{"address":"AnalogValue.100.EventEnable.ToFault"},"expected":{"error":"syntax"}},
+  {"id":"index-text","description":"index not a number","input":{"address":"AO:1.PriorityArray[x]"},"expected":{"error":"index"}},
+  {"id":"index-open","description":"index not closed","input":{"address":"AO:1.PriorityArray[4"},"expected":{"error":"syntax"}},
+  {"id":"priority","description":"PRIORITY is a write modifier","input":{"address":"AnalogValue.100.PresentValue PRIORITY 8"},"expected":{"error":"read_only"}},
+  {"id":"relinquish","description":"RELINQUISH is a write modifier","input":{"address":"AO:1 RELINQUISH"},"expected":{"error":"read_only"}},
+  {"id":"modifier","description":"unknown modifier","input":{"address":"AI:1 FAST"},"expected":{"error":"modifier"}},
+  {"id":"cov-twice","description":"COV once","input":{"address":"AI:1 COV COV"},"expected":{"error":"modifier"}},
+  {"id":"cov-property","description":"COV only for present value and flags","input":{"address":"AI:1.Description COV"},"expected":{"error":"cov"}},
+  {"id":"cov-index","description":"COV not for an element","input":{"address":"AI:1.PresentValue[1] COV"},"expected":{"error":"cov"}},
+  {"id":"cov-device","description":"COV not for the device object","input":{"address":"DEV:1 COV"},"expected":{"error":"cov"}},
+  {"id":"analog-bool","description":"an analog value is not a bool","input":{"address":"AI:1","dtype":"bool"},"expected":{"error":"dtype"}},
+  {"id":"multistate-bool","description":"a state number is not a bool","input":{"address":"MV:1","dtype":"bool"},"expected":{"error":"dtype"}},
+  {"id":"name-number","description":"a name is text","input":{"address":"AI:1.ObjectName","dtype":"float32"},"expected":{"error":"dtype"}},
+  {"id":"flags-float","description":"a bit string is not a float","input":{"address":"AI:1.StatusFlags","dtype":"float32"},"expected":{"error":"dtype"}},
+  {"id":"units-bool","description":"units are not a bool","input":{"address":"AI:1.Units","dtype":"bool"},"expected":{"error":"dtype"}}
+ ]
+}

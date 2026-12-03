@@ -14,6 +14,7 @@ syntax. `opencap-engine drivers` prints the drivers your build includes.
 | `melsec_mc` | MC protocol, 3E frame | MELSEC Q, L, iQ-R | [Mitsubishi MC](melsec-mc/index.md) |
 | `omron_fins` | FINS over UDP or TCP | CS1, CJ1, CJ2 | [Omron FINS](omron-fins/index.md) |
 | `dnp3` | DNP3 (IEEE 1815) master over TCP | RTUs, IEDs, relays, meters | [DNP3](dnp3/index.md) |
+| `bacnet_ip` | BACnet/IP: reads and COV | building controllers, BACnet gateways and routers | [BACnet/IP](bacnet-ip/index.md) |
 | `opcua_client` | OPC UA, polled reads | any OPC UA server | [OPC UA client](opcua-client/index.md) |
 | `simulator` | none (computed values) | demos and testing | [Simulator](simulator/index.md) |
 
@@ -41,6 +42,6 @@ and `stale` (no good read for three scan periods).
 
 ## Ready for the field?
 
-Modbus TCP, Modbus RTU and the Allen-Bradley drivers are the best exercised. S7, MELSEC, FINS and
-OPC UA have been tested against simulators and still need a check against real equipment: compare
+Modbus TCP, Modbus RTU and the Allen-Bradley drivers are the best exercised. S7, MELSEC, FINS, BACnet/IP
+and OPC UA have been tested against simulators and still need a check against real equipment: compare
 one `read` with a value you know from the PLC before relying on the numbers.

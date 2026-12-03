@@ -320,3 +320,38 @@ fn the_v2_output_refuses_a_directory_that_has_a_config() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn a_bacnet_ip_channel_maps_to_bacnet_ip_devices_found_by_instance() {
+    let tag = |name: &str, address: &str, kind: i64| json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": address, "servermain.TAG_DATA_TYPE": kind});
+    let device = |name: &str, id: &str| {
+        json!({"common.ALLTYPES_NAME": name, "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "BACnet/IP",
+               "servermain.DEVICE_ID_STRING": id,
+               "tags": [tag("ZoneTemp", "AnalogInput.1.PresentValue", 8), tag("Fan", "BinaryValue.2.PresentValue COV", 1)]})
+    };
+    let project = json!({"project": {"channels": [{
+        "common.ALLTYPES_NAME": "BMS", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "BACnet/IP",
+        "bacnet.CHANNEL_REGISTER_FOREIGN_DEVICE_BBMD_ADDRESS": "192.0.2.1",
+        "devices": [device("AHU1", "1201"), device("Odd", "<192.0.2.9>.1")]}]}});
+    let r = import_text("bacnet", &project);
+    let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+    let d = &channels[0]["devices"][0];
+    assert_eq!(d["driver"], "bacnet_ip");
+    assert_eq!((&d["host"], &d["port"]), (&json!("255.255.255.255"), &json!(47808)));
+    assert_eq!(d["params"], json!({"device_instance": 1201, "discover": true}));
+    assert_eq!(d["source"]["kep_bacnet"]["bacnet.CHANNEL_REGISTER_FOREIGN_DEVICE_BBMD_ADDRESS"], "192.0.2.1");
+    let tags: Vec<(&str, &str, &str)> = d["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap(), t["address"].as_str().unwrap(), t["dtype"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        tags,
+        [("ZoneTemp", "AnalogInput.1.PresentValue", "float32"), ("Fan", "BinaryValue.2.PresentValue COV", "bool")]
+    );
+    assert_eq!(channels[0]["devices"].as_array().unwrap().len(), 1, "a device without an instance is left out");
+    assert!(r.problems.iter().any(|p| p.contains("BMS/AHU1") && p.contains("discover=true")), "{:?}", r.problems);
+    let excluded = serde_json::to_string(&r.summary).unwrap();
+    assert!(excluded.contains("no usable BACnet device instance"), "{excluded}");
+}

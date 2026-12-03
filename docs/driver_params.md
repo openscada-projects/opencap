@@ -114,6 +114,31 @@ Addresses `<type>:<index>[.<attribute>]` (`AI:12`, `BI:3`, `CNT:0`, `AI:4.FLAGS`
 
 dtypes: `bool`, the integer and float types; `string` only for `.TIME`.
 
+## bacnet_ip  (BACnet/IP client, read-only)
+Addresses are `AI:1`, `AV:3.PV`, or KEPServerEX's `AnalogValue.100.PresentValue [COV]`
+([driver page](drivers/bacnet-ip/index.md)). `host`/`port` are the device (47808).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `device_instance` | int 0-4194302 | the device at `host` | instance of the Device object; checked against what answers |
+| `max_apdu` | int 50-1476 | 1476 | largest APDU accepted and planned for, bytes; the device's own limit is learned when connecting |
+| `segmentation` | bool | true | accept segmented replies |
+| `max_per_request` | int 1-200 | 20 | properties per ReadPropertyMultiple |
+| `read_method` | `auto` \| `multiple` \| `single` | `auto` | `auto`: ReadPropertyMultiple, ReadProperty for a device without it |
+| `read_reliability` | bool | false | read Reliability with every present value, not only when FAULT is set |
+| `network` | int 1-65534 | none | network number of a device behind a router (`host` is the router) |
+| `mac` | hex text | learned with Who-Is | the device's address on that network, e.g. `0B` |
+| `discover` | bool | false | find the device with Who-Is: `host` is a broadcast address (not used with `bbmd`); needs `device_instance` |
+| `bbmd` | `host` or `host:port` | none | register with this BBMD as a foreign device |
+| `bbmd_ttl` | int 10-65535 | 600 | foreign device time-to-live, s; renewed at half |
+| `local_port` | int | 0 (any; `port` for a broadcast `discover`) | local UDP port; devices that name the same port share one socket |
+| `cov_lifetime` | int 10-86400 | 300 | SubscribeCOV lifetime of `COV` tags, s; renewed at half |
+| `cov_poll` | int 0-86400 | 60 | read a COV object anyway after this long without news, s; 0 = never |
+
+dtypes: `bool` (binary objects), `int16`/`uint16`, `int32`/`uint32`, `int64`/`uint64`, `float32`/`float64`,
+`string`. KEPServerEX import: `DEVICE_ID_STRING` is the device instance; mapped with `discover: true` and
+host `255.255.255.255`, to be confirmed.
+
 ## opcua_client
 | key | type | default | KEPServer source |
 |---|---|---|---|

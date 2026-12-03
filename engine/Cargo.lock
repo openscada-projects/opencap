@@ -1802,6 +1802,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencap-driver-bacnet-ip"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "opencap-bacnet",
+ "opencap-core",
+ "opencap-testkit",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "opencap-driver-dnp3"
 version = "0.1.0"
 dependencies = [
@@ -1920,6 +1934,7 @@ dependencies = [
  "opencap-driver-ab-df1",
  "opencap-driver-ab-logix",
  "opencap-driver-ab-pccc-eip",
+ "opencap-driver-bacnet-ip",
  "opencap-driver-dnp3",
  "opencap-driver-melsec-mc",
  "opencap-driver-modbus-rtu",
@@ -1944,6 +1959,7 @@ dependencies = [
  "indexmap",
  "opencap-alarms",
  "opencap-api",
+ "opencap-bacnet",
  "opencap-core",
  "opencap-drivers",
  "opencap-north",
@@ -2053,6 +2069,7 @@ dependencies = [
 name = "opencap-testkit"
 version = "0.1.0"
 dependencies = [
+ "opencap-bacnet",
  "tokio",
 ]
 
