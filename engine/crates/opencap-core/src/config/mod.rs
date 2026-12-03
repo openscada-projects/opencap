@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod derived;
 pub mod derived_edit;
+pub mod device_limits;
 pub mod generate;
 pub mod grants;
 pub mod import_stage;

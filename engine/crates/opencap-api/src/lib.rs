@@ -93,6 +93,11 @@ pub trait EngineView: Send + Sync + 'static {
     fn check_device_tags(&self, _device: &Value) -> Vec<(String, String)> {
         Vec::new()
     }
+    /// Why the driver of `device` (a device object as `devices.json` has it) refuses it, `None` when it accepts it or this
+    /// build has no such driver. Device writes answer 422 with it (field `params`).
+    fn check_device_config(&self, _device: &Value) -> Option<String> {
+        None
+    }
     /// `GET /api/v1/system/tags[?prefix=]`: `{"items": [{path, dtype, value, quality, source_ts}], "revision"}`.
     fn system_tags(&self, _prefix: &str) -> Value {
         serde_json::json!({"items": [], "revision": ""})

@@ -178,3 +178,34 @@ async fn browse_a_logix_controller_and_generate_its_tags_without_a_write_on_the_
     assert!(audit.contains("tag.generate"), "{audit}");
     node.stop();
 }
+
+/// Settings no device can run with are refused by the write routes of a real engine, field by field (D-243), and the
+/// driver's own refusal of a parameter comes back at `params`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn device_writes_refuse_what_no_device_can_run_with() {
+    let mut node = v1_node("limits-e2e", json!([{"name": "Plant", "devices": []}]));
+    node.start();
+    let post = |body: &Value| {
+        let (_, status) = node.http("GET", "/api/v1/project/status", "vera", None);
+        let rev = format!("\"{}\"", status["revision"].as_str().unwrap());
+        node.try_http("POST", "/api/v1/channels/Plant/devices", Some("ada"), &[("If-Match", rev)], Some(body)).unwrap()
+    };
+    let (st, e) =
+        post(&json!({"name": "A", "driver": "modbus_tcp", "host": "192.0.2.1", "port": 70000, "retries": -1}));
+    assert_eq!(st, 422, "{e}");
+    assert_eq!(e["detail"][0]["loc"], json!(["port"]), "{e}");
+    assert_eq!(e["detail"][1]["loc"], json!(["retries"]), "{e}");
+    let (st, e) = post(
+        &json!({"name": "A", "driver": "modbus_tcp", "host": "192.0.2.1", "port": 502, "params": {"zero_based": "maybe"}}),
+    );
+    assert_eq!(st, 422, "{e}");
+    assert_eq!(e["detail"][0]["loc"], json!(["params"]), "{e}");
+    assert!(e["detail"][0]["msg"].as_str().unwrap().contains("zero_based"), "{e}");
+    let (st, ok) = post(
+        &json!({"name": "A", "driver": "modbus_tcp", "host": "192.0.2.1", "port": 502, "params": {"zero_based": false}}),
+    );
+    assert_eq!(st, 201, "{ok}");
+    let (st, ok) = post(&json!({"name": "S", "driver": "simulator", "host": "sim", "port": 0}));
+    assert_eq!(st, 201, "{ok}");
+    node.stop();
+}

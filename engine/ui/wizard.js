@@ -94,13 +94,13 @@
           if (!String(f.host || "").trim()) errs.host = tr("ws.field_required");
           var all = {}, pv = this.dvValues(all);
           ["port", "params"].forEach(function (k) { if (all[k]) errs[k] = all[k]; });
-          if (!errs.port && (pv.port < 1 || pv.port > 65535)) errs.port = tr("wiz.bad_port");
+          if (!errs.port && (pv.port < 0 || pv.port > 65535)) errs.port = tr("wiz.bad_port");     // whether 0 works depends on the driver: the engine says
         }
         if (id === "timing") {
           var tv = {}, tvals = this.dvValues(tv);
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) {
             if (tv[k]) errs[k] = tv[k];
-            else if (tvals[k] !== undefined && tvals[k] < (k === "retries" || k === "demote_for_ms" ? 0 : 1)) errs[k] = tr("wiz.need_positive");
+            else if (tvals[k] !== undefined && tvals[k] < (k === "scan_ms" || k === "timeout_ms" ? 1 : 0)) errs[k] = tr("wiz.need_positive");
           });
         }
         if (id === "tags") this.wzTags(errs);

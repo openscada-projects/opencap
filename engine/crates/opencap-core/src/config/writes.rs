@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use serde_json::{json, Map, Value as Json};
 
 use super::audit::{Actor, AuditLog, Change};
+use super::device_limits;
 use super::loader::{from_json, is_v2, load_v1, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE, POLLER_FILE};
 use super::models::{DeviceMap, DeviceMapEntry, DeviceOverride, DevicesFile, Overrides};
 use super::writer::{check_if_match, write_files, WriteError};
@@ -115,11 +116,16 @@ pub struct ConfigWriter {
     pub(super) dir: PathBuf,
     pub(super) lock: Mutex<()>,
     tag_check: Option<TagCheck>,
+    device_check: Option<DeviceCheck>,
 }
 
 /// Asks the engine's driver to plan one device (given as JSON): `(tag name, reason)` for each tag it
 /// cannot read (an address the driver does not parse, a dtype it cannot serve).
 pub type TagCheck = std::sync::Arc<dyn Fn(&Json) -> Vec<(String, String)> + Send + Sync>;
+
+/// Asks the engine's driver whether it accepts a device (given as JSON) at all: `Some(reason)` for parameters it
+/// refuses. `None` also for a driver this build does not have.
+pub type DeviceCheck = std::sync::Arc<dyn Fn(&Json) -> Option<String> + Send + Sync>;
 
 /// `devices.json` text as the Python engine writes it: indent 2, one tag per line.
 pub fn devices_json_text(doc: &Json) -> String {
@@ -187,13 +193,65 @@ fn yaml_has_comments(text: &str) -> bool {
 
 impl ConfigWriter {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), lock: Mutex::new(()), tag_check: None }
+        Self { dir: dir.into(), lock: Mutex::new(()), tag_check: None, device_check: None }
     }
 
     /// Tag writes then run the device's driver planner on the tags they touch (422 with its reason).
     pub fn with_tag_check(mut self, check: TagCheck) -> Self {
         self.tag_check = Some(check);
         self
+    }
+
+    /// Device writes then refuse a device whose driver does not accept it (422, field `params`).
+    pub fn with_device_check(mut self, check: DeviceCheck) -> Self {
+        self.device_check = Some(check);
+        self
+    }
+
+    /// The settings of a device a write makes or changes (`old` = `None`: a new device) must be ones a device can run
+    /// with, and its driver must accept it. `at` is where the device is in the request body. Every fault is reported.
+    fn check_device(&self, new: &Json, old: Option<&Json>, channel: &str, at: &[String]) -> Result<(), WriteFailure> {
+        let mut faults: Vec<(&str, String)> = device_limits::setting_faults(new, old);
+        if old.is_none() {
+            if let Some(why) = new["name"].as_str().and_then(device_limits::name_fault) {
+                faults.insert(0, ("name", why));
+            }
+        }
+        let driver_input_changed =
+            old.is_none_or(|o| ["driver", "params", "host", "port"].iter().any(|k| o.get(k) != new.get(k)));
+        if faults.is_empty() && driver_input_changed {
+            if let Some(check) = &self.device_check {
+                let mut dev = new.clone();
+                if let Some(o) = dev.as_object_mut() {
+                    o.entry("channel").or_insert_with(|| json!(channel));
+                    o.entry("tags").or_insert_with(|| json!([]));
+                }
+                if let Some(why) = check(&dev) {
+                    faults.push(("params", why));
+                }
+            }
+        }
+        let old_tags = old.and_then(|o| o["tags"].as_array());
+        let mut tag_faults: Vec<(String, String)> = Vec::new();
+        for tag in new["tags"].as_array().into_iter().flatten() {
+            if old_tags.is_some_and(|t| t.contains(tag)) {
+                continue;
+            }
+            if let Some(why) = device_limits::tag_scan_fault(tag) {
+                tag_faults.push((tag["name"].as_str().unwrap_or_default().to_string(), why));
+            }
+        }
+        if faults.is_empty() && tag_faults.is_empty() {
+            return Ok(());
+        }
+        let loc =
+            |tail: &[&str]| -> Vec<String> { at.iter().cloned().chain(tail.iter().map(|s| s.to_string())).collect() };
+        let mut errors: Vec<Json> =
+            faults.iter().map(|(f, m)| json!({"loc": loc(&[f]), "msg": m, "type": "value_error"})).collect();
+        errors
+            .extend(tag_faults.iter().map(|(n, m)| json!({"loc": loc(&["tags", n]), "msg": m, "type": "value_error"})));
+        let message = errors.iter().filter_map(|e| e["msg"].as_str()).collect::<Vec<_>>().join("; ");
+        Err(WriteFailure { status: 422, message, errors })
     }
 
     /// `names` of `dev` (a device object of the new document) must plan without `bad_config`.
@@ -835,6 +893,7 @@ impl ConfigWriter {
                 ch["devices"] = json!([]);
             }
             ch["devices"].as_array_mut().expect("devices is an array").push(dev.clone());
+            self.check_device(&dev, None, channel, &[])?;
             // the tags it comes with go through the driver's planner, as a tag write's do (422, field `tags`)
             let names: Vec<String> = dev["tags"]
                 .as_array()
@@ -887,6 +946,8 @@ impl ConfigWriter {
             if !m.contains_key("tags") {
                 m.insert("tags".into(), json!([]));
             }
+            let channel = Self::channel_name(doc, ci);
+            self.check_device(&merged, Some(&old), &channel, &[])?;
             Self::channels(doc)[ci]["devices"][di] = merged.clone();
             Ok((old, merged.clone(), merged))
         })
@@ -929,6 +990,20 @@ impl ConfigWriter {
         Ok(())
     }
 
+    /// A tag's scan rate, when a write sets or changes it (`old` = `None`: a new tag), cannot be negative.
+    fn tag_rate_checked(new: &Json, old: Option<&Json>, at: &[String]) -> Result<(), WriteFailure> {
+        if old.is_some_and(|o| o.get("scan_ms") == new.get("scan_ms")) {
+            return Ok(());
+        }
+        match device_limits::tag_scan_fault(new) {
+            None => Ok(()),
+            Some(why) => {
+                let loc: Vec<&str> = at.iter().map(String::as_str).chain(["scan_ms"]).collect();
+                Err(WriteFailure::invalid(why, &loc))
+            }
+        }
+    }
+
     /// `POST /devices/{id}/tags`: one tag (an object) or several (a list). A name the device has is 409.
     pub fn create_tags(
         &self,
@@ -947,7 +1022,9 @@ impl ConfigWriter {
             return Err(WriteFailure::invalid("no tags in the request", &[]));
         }
         for (i, t) in tags.iter().enumerate() {
-            Self::tag_checked(t, &if many { vec![i.to_string()] } else { Vec::new() })?;
+            let at = if many { vec![i.to_string()] } else { Vec::new() };
+            Self::tag_checked(t, &at)?;
+            Self::tag_rate_checked(t, None, &at)?;
         }
         let names: Vec<String> = tags.iter().map(|t| t["name"].as_str().unwrap_or_default().to_string()).collect();
         let dupes: Vec<&String> = names.iter().filter(|n| names.iter().filter(|m| m == n).count() > 1).collect();
@@ -1009,6 +1086,7 @@ impl ConfigWriter {
                 Json::Object(b)
             };
             Self::tag_checked(&new, &[])?;
+            Self::tag_rate_checked(&new, Some(&old), &[])?;
             let new_name = new["name"].as_str().unwrap_or_default().to_string();
             if new_name != tag {
                 if tags.iter().any(|t| t["name"] == json!(new_name)) {
@@ -1155,6 +1233,7 @@ impl ConfigWriter {
                 body.remove("name");
                 let mut new = Self::merge_patch(&tags[pos], &Json::Object(body));
                 Self::tag_checked(&new, &[])?;
+                Self::tag_rate_checked(&new, Some(&tags[pos]), &[])?;
                 if let Some(o) = new.as_object_mut() {
                     o.retain(|_, v| !v.is_null());
                 }
@@ -1190,6 +1269,9 @@ impl ConfigWriter {
                 }
                 if let Err(e) = from_json::<super::models::Tag>(tag.clone()) {
                     return GeneratedRow { tag: tag.clone(), status: "invalid", reason: Some(e) };
+                }
+                if let Some(why) = device_limits::tag_scan_fault(tag) {
+                    return GeneratedRow { tag: tag.clone(), status: "invalid", reason: Some(why) };
                 }
                 let dup = existing.iter().any(|n| n == name);
                 let status = match (dup, on_duplicate) {
@@ -1385,7 +1467,8 @@ impl ConfigWriter {
                 return Err(WriteFailure::new(409, format!("channel {name:?} already exists")));
             }
             channels.push(channel.clone());
-            for dev in channel["devices"].as_array().into_iter().flatten() {
+            for (i, dev) in channel["devices"].as_array().into_iter().flatten().enumerate() {
+                self.check_device(dev, None, &name, &["devices".to_string(), i.to_string()])?;
                 let names: Vec<String> = dev["tags"]
                     .as_array()
                     .map(|a| a.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
@@ -2287,5 +2370,90 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), before, "nothing was written");
         let good = json!({"name": "C2", "devices": [dev(json!([{"name": "Good", "address": "1", "dtype": "int16"}]))]});
         assert!(w.create_channel(&audit, &actor(), &good, Some(&rev)).is_ok());
+    }
+
+    fn refusing_params(name: &str) -> (PathBuf, ConfigWriter, AuditLog) {
+        let (d, _w, audit) = setup(name);
+        // a driver that refuses the parameter `bad`
+        let check: DeviceCheck =
+            std::sync::Arc::new(|dev| dev["params"].get("bad").map(|_| "param bad: not one".to_string()));
+        (d.clone(), ConfigWriter::new(d).with_device_check(check), audit)
+    }
+
+    fn locs(e: &WriteFailure) -> Vec<Json> {
+        e.errors.iter().map(|x| x["loc"].clone()).collect()
+    }
+
+    #[test]
+    fn a_new_device_or_channel_with_settings_nothing_can_run_with_is_refused_field_by_field() {
+        let (d, w, audit) = refusing_params("limits");
+        let before = fs::read_to_string(d.join("devices.json")).unwrap();
+        let rev = config_revision(&d);
+        let dev = json!({"name": "NEW", "driver": "modbus_tcp", "host": "192.0.2.9", "port": 70000, "scan_ms": -5,
+                         "timeout_ms": 0, "retries": -1, "tags": [{"name": "T", "address": "400001", "dtype": "int16", "scan_ms": -1}]});
+        let e = w.create_device(&audit, &actor(), "Site 001", &dev, Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 422);
+        assert_eq!(
+            locs(&e),
+            [json!(["port"]), json!(["scan_ms"]), json!(["timeout_ms"]), json!(["retries"]), json!(["tags", "T"])]
+        );
+        let chan = json!({"name": "C2", "devices": [dev]});
+        let e = w.create_channel(&audit, &actor(), &chan, Some(&rev)).unwrap_err();
+        assert_eq!(e.errors[0]["loc"], json!(["devices", "0", "port"]));
+        // a name the REST paths use, and parameters the driver does not accept
+        let dev = json!({"name": "browse", "driver": "simulator", "host": "h", "port": 0});
+        let e = w.create_device(&audit, &actor(), "Site 001", &dev, Some(&rev)).unwrap_err();
+        assert_eq!(locs(&e), [json!(["name"])]);
+        let dev = json!({"name": "NEW", "driver": "simulator", "host": "h", "port": 0, "params": {"bad": 1}});
+        let e = w.create_device(&audit, &actor(), "Site 001", &dev, Some(&rev)).unwrap_err();
+        assert_eq!(locs(&e), [json!(["params"])]);
+        assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), before, "nothing was written");
+        let good =
+            json!({"name": "NEW", "driver": "simulator", "host": "h", "port": 0, "demote_after": 0, "min_scan_ms": 0});
+        assert!(w.create_device(&audit, &actor(), "Site 001", &good, Some(&rev)).is_ok());
+    }
+
+    #[test]
+    fn an_update_cannot_set_such_a_value_but_a_file_that_has_one_can_still_be_changed() {
+        let (d, w, audit) = refusing_params("limitsupd");
+        // a value already in the file (edited by hand, or imported)
+        let text = fs::read_to_string(d.join("devices.json"))
+            .unwrap()
+            .replace("\"port\": 502", "\"port\": 502, \"timeout_ms\": 0");
+        fs::write(d.join("devices.json"), text).unwrap();
+        let rev = config_revision(&d);
+        let patch = |body: Json, rev: &str| w.update_device(&audit, &actor(), "Site 001/PUMP", &body, true, Some(rev));
+        let e = patch(json!({"retries": -2}), &rev).unwrap_err();
+        assert_eq!(locs(&e), [json!(["retries"])]);
+        let e = patch(json!({"params": {"bad": true}}), &rev).unwrap_err();
+        assert_eq!(locs(&e), [json!(["params"])]);
+        let out =
+            patch(json!({"host": "192.0.2.77"}), &rev).expect("an unrelated change is not blocked by the old value");
+        let out = patch(json!({"timeout_ms": 1500}), &out.revision).expect("and it can be repaired");
+        let e = patch(json!({"timeout_ms": 0}), &out.revision).unwrap_err();
+        assert_eq!(locs(&e), [json!(["timeout_ms"])]);
+        // tag writes
+        let e = w
+            .update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &json!({"scan_ms": -1}), true, Some(&out.revision))
+            .unwrap_err();
+        assert_eq!(locs(&e), [json!(["scan_ms"])]);
+        let e = w
+            .create_tags(
+                &audit,
+                &actor(),
+                "Site 001/PUMP",
+                &json!({"name": "T2", "address": "2", "dtype": "int16", "scan_ms": -1}),
+                Some(&out.revision),
+            )
+            .unwrap_err();
+        assert_eq!(locs(&e), [json!(["scan_ms"])]);
+        let p = w
+            .preview_generated(
+                "Site 001/PUMP",
+                &[json!({"name": "T3", "address": "3", "dtype": "int16", "scan_ms": -1})],
+                OnDuplicate::Skip,
+            )
+            .unwrap();
+        assert_eq!(p.rows[0].status, "invalid");
     }
 }

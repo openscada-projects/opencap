@@ -310,8 +310,10 @@ pub struct Writes(pub Option<Arc<ConfigWriter>>);
 impl Writes {
     pub fn new(reader: &Reader, view: Arc<dyn crate::EngineView>) -> Self {
         Self(reader.as_ref().map(|r| {
-            let check: opencap_core::config::writes::TagCheck = Arc::new(move |dev| view.check_device_tags(dev));
-            Arc::new(ConfigWriter::new(r.dir().to_path_buf()).with_tag_check(check))
+            let (tags, whole) = (view.clone(), view);
+            let tags: opencap_core::config::writes::TagCheck = Arc::new(move |dev| tags.check_device_tags(dev));
+            let whole: opencap_core::config::writes::DeviceCheck = Arc::new(move |dev| whole.check_device_config(dev));
+            Arc::new(ConfigWriter::new(r.dir().to_path_buf()).with_tag_check(tags).with_device_check(whole))
         }))
     }
 }
