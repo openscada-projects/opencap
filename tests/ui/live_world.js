@@ -122,9 +122,15 @@ async function collectData(page) {
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { add(k); add(x); }
   };
   await page.route("**/api/v1/**", async (route) => {
-    const resp = await route.fetch();
-    try { add(JSON.parse(await resp.text())); } catch (e) { /* not JSON */ }
-    await route.fulfill({ response: resp });
+    try {
+      const resp = await route.fetch();
+      try { add(JSON.parse(await resp.text())); } catch (e) { /* not JSON */ }
+      await route.fulfill({ response: resp });
+    } catch (e) {
+      // a page that navigates, reloads or closes with a request in flight leaves nobody to answer it; that is not a failure of the UI.
+      // Anything else (the engine refusing the connection, say) is a problem and fails the run through `problems`.
+      if (!/has been closed|disposed|already handled|Target page/i.test(String(e && e.message))) problems.push("route " + route.request().url() + ": " + (e && e.message));
+    }
   });
   return data;
 }

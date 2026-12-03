@@ -60,6 +60,8 @@ async function scenario(pseudo) {
   await page.click("button[name=browse-add]");
   await page.waitForSelector("#browse-review tbody tr");
   check((await page.locator("#browse-review tbody tr").count()) === 4, "four tags are reviewed");
+  // the rows exist before the dry run of tags:generate has answered; "Add" is enabled only once it has (brCanApply), and only then do the rows carry a status
+  await page.waitForSelector("button[name=browse-apply]:not([disabled])", { timeout: 15000 });
   check((await page.locator("#browse-review .st-new").count()) === 4, "all four plan");
   await translated("#ws-brdlg", "browse review, BACnet");
   await shot(page, "04-browse-review");
@@ -72,6 +74,13 @@ async function scenario(pseudo) {
   check(saved.find((t) => t.address === "MV:4").dtype === "uint32", "a multistate value is a state number");
 
   // ---------------------------------------------------------------- address help
+  // adding tags makes the page drop what it knows of the configuration, twice: when it applies the change, and again when the project
+  // revision it reads next differs from the one it held (loadConfig). A dialog opened before the second drop is settled knows no driver.
+  // So wait for the page to hold the engine's current revision and the device's configuration read after that.
+  await waitFor(async () => {
+    const revision = (await http(port, "GET", "/api/v1/devices", ADMIN)).json.revision;
+    return page.evaluate((rev) => { const d = window.Alpine.$data(document.querySelector("#view-tree")), c = d.cfg["BMS/AHU1"]; return d.cfgRevision === rev && !!(c && c.driver); }, revision);
+  }, "the device's configuration at the project's current revision", 15000);
   await page.click("button[name=generate-many]");
   await page.click("button[name=gen-help]");
   await page.waitForSelector("#ws-ahdlg");
