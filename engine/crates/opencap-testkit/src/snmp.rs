@@ -434,7 +434,8 @@ impl SnmpSim {
         let task = tokio::spawn(async move {
             let mut buf = vec![0u8; 65_535];
             loop {
-                let Ok((n, from)) = socket.recv_from(&mut buf).await else { return };
+                // Windows reports an ICMP port-unreachable (a client that closed its socket) as a receive error: carry on
+                let Ok((n, from)) = socket.recv_from(&mut buf).await else { continue };
                 let answer = handle(&s, &c, &options, &buf[..n]);
                 h.fetch_add(1, Ordering::Relaxed);
                 if let Some(bytes) = answer {

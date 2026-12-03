@@ -251,6 +251,13 @@ impl Conn {
                 Ok(Err(e)) => {
                     if matches!(e, SnmpError::RequestIdMismatch | SnmpError::Send | SnmpError::Receive) {
                         self.session = None;
+                        // A one-off socket error (on Windows a late datagram for a closed socket comes back as a
+                        // connection reset on the next receive) is retried once on a fresh socket: reads are
+                        // idempotent, and a real outage fails the second attempt too.
+                        if attempt == 0 && matches!(e, SnmpError::Send | SnmpError::Receive) {
+                            self.rebuild().await?;
+                            continue;
+                        }
                     }
                     return Err(map_error(e));
                 }
