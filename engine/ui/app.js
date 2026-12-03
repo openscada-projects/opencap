@@ -485,6 +485,15 @@
     return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
   }
 
+  // dialogs that live in their own files (browse.js, derived.js): each registers `window.opencapMixins.<name>(ui)`, which returns
+  // the state and methods to merge into a page component; `ui` is the little of this file they need
+  function mixin(name, more) {
+    var make = window.opencapMixins && window.opencapMixins[name];
+    return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go,
+                                       poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow,
+                                       isAdmin: function () { return Alpine.store("app").role === "admin"; } }, more)) : {};
+  }
+
   document.addEventListener("alpine:init", function () {
     Alpine.store("i18n", Object.assign({}, I18N));
     Alpine.directive("rich", function (el, dir, utils) {
@@ -966,9 +975,7 @@
     var TREE_TAG_ROWS = 500;           // tag rows drawn per device; the filter narrows the rest
     var TREE_REFRESH_DEVICES = 25;     // expanded devices refreshed at once
     var TREE_LOAD_ALL = 60;            // devices loaded to search their tags
-    // the helpers a mixin of the tree view (derived.js) may use; the mixin returns state and methods that are merged in
-    var UI = { tr: tr, call: call, enc: enc, poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow, shellFlash: shellFlash };
-    var treeViewBase = function () {
+    Alpine.data("treeView", function () {
       var cfgInflight = {};                                            // device configs being fetched
       var chMemo = { data: null, devs: null, chs: null, value: [] };   // channelList() is called a lot per render
       return Object.assign({}, helpers, {
@@ -1090,6 +1097,7 @@
             var m = Object.assign({}, self.cfg), t = Object.assign({}, self.cfgTags);
             m[id] = d; t[id] = idx;
             self.cfg = m; self.cfgTags = t;
+            if (d && d.driver) self.ensureDriverInfo(d.driver);      // what the driver offers (browse, address help) is asked for once
           }).catch(function () {
             var m = Object.assign({}, self.cfg);
             m[id] = false;
@@ -2266,6 +2274,10 @@
               out.push({ key: "new_tags", label: tr("ws.new_tags_bulk"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tags") });
               out.push({ key: "import_tags", label: tr("ws.import_tags_csv"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("import_tags") });
               out.push({ key: "export_tags", label: tr("ws.export_tags_csv"), disabled: !this.selDeviceId() });
+              out.push({ key: "browse_tags", label: tr("browse.menu_browse"), disabled: !this.canEdit() || !this.brCanBrowse(), title: this.brBlocked() || this.brGenBlocked() });
+              out.push({ key: "auto_generate", label: tr("browse.menu_auto"), disabled: !this.canEdit() || !this.brCanBrowse(), title: this.brBlocked() || this.brGenBlocked() });
+              out.push({ key: "gen_tags", label: tr("gen.menu"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.brGenBlocked() });
+              out.push({ key: "address_help", label: tr("help.menu"), disabled: !this.selDeviceId() });
             }
           }
           return out;
@@ -2389,6 +2401,10 @@
           else if (kind === "import_tags") this.importTagsCsv();
           else if (kind === "export_tags") this.exportTagsCsv();
           else if (kind === "edit_tag") this.openEditTag();
+          else if (kind === "browse_tags") this.openBrowse(false);
+          else if (kind === "auto_generate") this.openBrowse(true);
+          else if (kind === "gen_tags") this.openGenerate();
+          else if (kind === "address_help") this.openAddressHelp("");
           else if (kind === "write_tag") this.openWrite();
           else if (kind === "writes_panel") this.openWrites();
           else if (kind === "delete") this.openDelete();
@@ -2879,9 +2895,8 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      });
-    };
-    Alpine.data("treeView", function () { return Object.assign(treeViewBase(), window.opencapMixins.derived(UI)); });
+      }, mixin("browse"), mixin("derived", { shellFlash: shellFlash }));
+    });
 
     // ------------------------------------------------------------ config overview
     Alpine.data("configView", function () {

@@ -138,7 +138,7 @@ Desktop interaction is needed only for DDE-type interfaces (manual p. 164).
 - **Decision:** Adapt: an address help panel per driver in the tag editor. It is generated from
   each driver's address grammar (documented in `docs/driver_params.md` and the driver modules),
   and has a "check address" action that runs the driver's `plan()` without saving.
-- **Status:** Not started
+- **Status:** Done (D-241: the address help dialog (syntax per driver, examples, data types, Check address through the dry run of `tags:generate`); the `address-help` and `tags/validate` routes are not built)
 - **Requirements:**
   - `GET /api/v1/drivers/{driver}/address-help` returns syntax forms, examples (192.0.2.x where
     hosts appear), and the default dtype per address area.
@@ -170,7 +170,7 @@ Desktop interaction is needed only for DDE-type interfaces (manual p. 164).
 - **Decision:** Adapt: `Driver.browse()` plus `opencap browse` (#11, starting with `ab_logix`). The
   UI then lists the device's symbols with the tag picker and adds the chosen ones through
   `POST …/tags` (FR-2 automatic tag generation).
-- **Status:** Planned (#11)
+- **Status:** Done (D-241: Browse tags and Auto-generate tags, over D-240)
 - **Requirements:**
   - Browse is read-only and uses the device's existing connection rules (no extra connection on
     devices with few connections).
@@ -188,7 +188,7 @@ Desktop interaction is needed only for DDE-type interfaces (manual p. 164).
   plan 06: its template format, `opencap tags generate` and
   `POST /api/v1/devices/{id}/tags:generate?dry_run=true`. This row is the UI flow only. CSV import
   (#10) is the bulk alternative.
-- **Status:** Not started
+- **Status:** Done (D-241: the Generate many tags dialog, over the TAG-09 generator)
 - **Requirements:**
   - The dialog edits a TAG-09 template: name prefix and counter, address parts (static text,
     numeric range with base and step, text sequence), dtype, scan rate and optional group.
@@ -339,10 +339,10 @@ Desktop interaction is needed only for DDE-type interfaces (manual p. 164).
 | UI-04 | New-channel wizard | Adapt | Planned (#26) | #26, #12 | — |
 | UI-05 | New-device wizard with a test step | Adapt | Planned (#26) | #26, #12 | — |
 | UI-06 | Add and edit user-defined tags | Adapt | Done | #63 | M1 |
-| UI-07 | Address help per driver | Adapt | Planned (#139) | #139 | — |
+| UI-07 | Address help per driver | Adapt | Done | #139 | — |
 | UI-08 | Pick tags from the project (tag picker) | Adapt | Planned (#139) | #139 | — |
-| UI-09 | Browse a device and add its tags | Adapt | Planned (#11) | #11 | — |
-| UI-10 | Generate many tags from a pattern (dialog) | Adapt | Not started | TAG-09, #12 | — |
+| UI-09 | Browse a device and add its tags | Adapt | Done | #11 | — |
+| UI-10 | Generate many tags from a pattern (dialog) | Adapt | Done | TAG-09, #12 | — |
 | UI-11 | Tag scaling in the editor (JSON) | Adapt | Done | #63 | M1 |
 | UI-12 | Scaling form with a live preview | Adapt | Not started | #3 | — |
 | UI-13 | Save, apply and export from the UI | Adapt | Done | #63 | M1 |

@@ -58,6 +58,15 @@ With an admin token you can create, change and delete channels, devices and tags
    device, with all its tags, for the same channel or another one: change the name and host and press **Create**. The
    device map entry (`SubDeviceId`) and overrides are not copied.
 
+**Tags from the PLC.** On a device with tags to add, **Browse tags…** (the table header, the Edit menu or right-click) opens the
+device's own tag list as a tree: an Allen-Bradley controller's programs, tags, structure members and array elements, or an OPC UA
+server's folders and variables. Tick what you want (a folder takes everything below it), press **Add selected tags**, check the
+names and the result and press **Add**. **Auto-generate tags…** reads the whole device and proposes every tag the project lacks.
+**Generate many tags…** builds tags from a pattern (`Reg{n}`, addresses 400001 to 400100) for devices with no tag list, such as
+Modbus and S7; **Preview** marks the addresses the driver cannot read. **Address help…** (also in the tag dialog) explains the
+driver's address syntax and checks one address. Browsing only reads and lists; nothing is written to the PLC, and nothing is saved
+until you press **Add**. A reload starts polling the new tags.
+
 **Several tags at once.** In a device's tag table, Ctrl-click (Cmd on a Mac) adds or removes a row, Shift-click takes a range,
 Shift+Up/Down extends it and Ctrl+A takes all rows; Esc lets go. **Delete**, **Enable selected tags** and **Disable selected
 tags** then act on every picked tag in one change (one revision, one audit entry), and either all of them are changed or none.
