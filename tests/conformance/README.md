@@ -30,6 +30,7 @@ tests/conformance/
   system_tags_catalogue.json  every system tag as data (level, name, dtype, update class, presence)
   quality/*.json       quality -> OPC UA StatusCode, OPC DA byte, Sparkplug, SubDevice JSON; worst-of (ADR-0006)
   omron_fins/addresses/*.json  KEPServerEX Omron FINS address parsing (#13, #166; no Python driver, see below)
+  dnp3/addresses/*.json    DNP3 point addresses, opencap and KEPServerEX forms (D-325); see dnp3/README.md
   melsec_mc/plan/*.json    MELSEC MC address parsing, block planning, params (D-054, D-055)
   melsec_mc/decode/*.json  MELSEC words to values
   melsec_mc/frame/*.json   MC 3E batch-read request bytes as pymcprotocol builds them (needs pymcprotocol)

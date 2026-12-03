@@ -55,7 +55,8 @@
             "modbus_rtu",
             "ab_df1",
             "simulator",
-            "omron_fins"
+            "omron_fins",
+            "dnp3"
           ],
           "title": "Driver",
           "type": "string"

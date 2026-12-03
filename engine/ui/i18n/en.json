@@ -349,6 +349,7 @@
  "help.addr_ab_df1": "Data table addresses of an SLC or MicroLogix over DF1: file type and number, then the element: N7:0, F8:3, B3:0/5, T4:0.ACC, ST10:0.",
  "help.addr_ab_logix": "A tag name of the controller, as in the project: Pump1_Speed, Program:MainProgram.Counter, a structure member Motor1.Status.Running, an array element Recipe[3], or a bit of an integer Flags.5. Browse tags lists what the controller has.",
  "help.addr_ab_pccc": "Data table addresses of an SLC, MicroLogix or PLC-5: file type and number, then the element: N7:0, F8:3, L9:2, B3:0/5, T4:0.ACC, ST10:0, I:0/3.",
+ "help.addr_dnp3": "A point type and index: AI:12 (analog input), BI:3 (binary input), DBI:1 (double bit), CNT:0 (counter), FCNT:2 (frozen counter), BO:0 and AO:4 (output status, read only). A flag or the event time: AI:4.FLAGS, BI:3.TIME, AI:4.OVER_RANGE. The KEPServerEX form 30.0.12.Value also works.",
  "help.addr_generic": "The address is written as the driver expects it; the examples show the forms it accepts. Check address asks the driver whether one is valid, without saving anything.",
  "help.addr_melsec_mc": "A device code and a number: D100 (data register), M10 (relay), X1F (input, hexadecimal), ZR500 (file register); a bit of a word is D100.05; a long form D0000002 is accepted.",
  "help.addr_modbus_rtu": "A five or six digit number: 4xxxxx holding registers, 3xxxxx input registers, 0xxxxx coils, 1xxxxx discrete inputs. A bit of a register is 400001.5, an array 400001[8], a string 400010.10H.",

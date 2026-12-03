@@ -111,6 +111,14 @@ pub static DRIVERS: &[DriverEntry] = &[
         #[cfg(not(feature = "driver-opcua-client"))]
         create: None,
     },
+    DriverEntry {
+        name: "dnp3",
+        feature: "driver-dnp3",
+        #[cfg(feature = "driver-dnp3")]
+        create: Some(|d| Ok(Box::new(opencap_driver_dnp3::DnpDriver::new(d)?))),
+        #[cfg(not(feature = "driver-dnp3"))]
+        create: None,
+    },
 ];
 
 /// Driver names this build can poll, in table order.

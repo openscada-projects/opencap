@@ -1,0 +1,379 @@
+//! DNP3 (IEEE 1815) master over TCP, a native Rust read subset (ADR-0015): integrity polls (classes 1, 2, 3 and 0),
+//! event polls of classes 1..3, unsolicited responses (accepted always, asked for only when the device setting
+//! `unsolicited` is on), binary, double-bit, counter, frozen counter, analog and output-status points with their
+//! flags and event times.
+//!
+//! Read-only (ADR-0008): the application layer can send READ, CONFIRM and ENABLE_UNSOLICITED only
+//! (`opencap_dnp3::app::Request` has no other variant). No control, no WRITE, so no time synchronisation and no
+//! clearing of the outstation's restart bit.
+//!
+//! A scan is one event poll; the driver keeps the latest report of every point and answers the tags from it. An
+//! integrity poll is made at connect, every `integrity_interval_s`, and when the outstation reports a restart or an
+//! event buffer overflow.
+//!
+//! Errors: TCP failures and a closed connection -> ConnectionLost; no response within `timeout_ms` or a response
+//! that cannot be decoded -> CommError (the second request in a row without a reply also closes the connection, so
+//! that a dead but open one is replaced); a tag whose point the outstation never reports -> `bad_config`.
+
+pub mod address;
+pub mod browse;
+pub mod conn;
+pub mod params;
+pub mod station;
+
+use std::any::Any;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{Map, Value as Json};
+use tokio::time::Instant;
+use tracing::{debug, info, warn};
+
+use opencap_core::config::{DType, Device, Tag};
+use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opencap_dnp3::app::{ReadItem, Request};
+use opencap_dnp3::response::Iin;
+
+pub use address::{parse_address, parse_point, AddressError, Attribute, PointAddress, PointKind, Reason};
+pub use params::{DeviceTime, DnpParams};
+pub use station::{quality_of, Notice, Station};
+
+use conn::{lock, ExchangeError, Session, Settings};
+
+/// Requests in a row without a reply after which the connection is given up.
+const SILENT_LIMIT: u32 = 2;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DnpTag {
+    pub name: String,
+    pub address: PointAddress,
+    pub dtype: DType,
+}
+
+/// One scan of the tags of a rate group: a poll of the outstation and their values from what it has reported.
+#[derive(Debug)]
+pub struct DnpBlock {
+    pub points: Vec<DnpTag>,
+    tags: Vec<String>,
+}
+
+impl Block for DnpBlock {
+    fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    fn describe(&self) -> String {
+        let n = self.points.len();
+        format!("event poll, integrity poll when due ({n} point tag{})", if n == 1 { "" } else { "s" })
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Parse every address. Class polls return everything the outstation has, so one block serves all of them.
+pub fn plan_tags<'a>(tags: impl IntoIterator<Item = &'a Tag>) -> Plan {
+    let mut points = Vec::new();
+    let mut invalid = BTreeMap::new();
+    for tag in tags {
+        if !tag.enabled {
+            continue;
+        }
+        match parse_address(&tag.address, tag.dtype) {
+            Ok(address) => points.push(DnpTag { name: tag.name.clone(), address, dtype: tag.dtype }),
+            Err(e) => {
+                invalid.insert(tag.name.clone(), e.message);
+            }
+        }
+    }
+    let blocks = if points.is_empty() {
+        Vec::new()
+    } else {
+        let mut tags: Vec<String> = points.iter().map(|p| p.name.clone()).collect();
+        tags.sort();
+        vec![Arc::new(DnpBlock { points, tags }) as BlockRef]
+    };
+    Plan { blocks, invalid }
+}
+
+pub struct DnpDriver {
+    device: Device,
+    pub params: DnpParams,
+    station: Arc<Mutex<Station>>,
+    session: Option<Session>,
+    /// When `connect()` ended, until the first read: that read needs no poll of its own if it comes at once.
+    fresh: Option<Instant>,
+    /// Requests in a row that got no reply.
+    silent: u32,
+    last_integrity: Option<Instant>,
+    /// The outstation refused the extra static analog variation.
+    variation_refused: bool,
+}
+
+impl DnpDriver {
+    /// Errors (bad params) are refused when the device is planned.
+    pub fn new(device: &Device) -> Result<Self, String> {
+        Ok(Self {
+            params: DnpParams::from_device(device)?,
+            device: device.clone(),
+            station: Arc::default(),
+            session: None,
+            fresh: None,
+            silent: 0,
+            last_integrity: None,
+            variation_refused: false,
+        })
+    }
+
+    /// What the master knows about the outstation (for tests and diagnostics).
+    pub fn station(&self) -> Arc<Mutex<Station>> {
+        self.station.clone()
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_millis(self.device.timeout_ms.max(1) as u64)
+    }
+
+    fn where_(&self) -> String {
+        format!(
+            "{} (dnp3 {}:{}, outstation {})",
+            self.device.id, self.device.host, self.device.port, self.params.outstation_address
+        )
+    }
+
+    fn live(&self) -> Option<&Session> {
+        self.session.as_ref().filter(|s| s.alive())
+    }
+
+    async fn exchange(&mut self, request: Request, what: &str) -> Result<Iin, DriverError> {
+        let w = self.where_();
+        let ms = self.device.timeout_ms;
+        let Some(session) = self.live() else {
+            return Err(DriverError::ConnectionLost(format!("{w}: not connected")));
+        };
+        let answer = session.exchange(request).await;
+        if !matches!(answer, Err(ExchangeError::Timeout)) {
+            self.silent = 0;
+        }
+        match answer {
+            Ok(reply) => Ok(reply.iin),
+            Err(ExchangeError::Timeout) => {
+                self.silent += 1;
+                if self.silent >= SILENT_LIMIT {
+                    self.session = None;
+                }
+                Err(DriverError::Comm(format!(
+                    "{w} {what}: no reply from the outstation within {ms} ms (check the master and outstation addresses)"
+                )))
+            }
+            Err(ExchangeError::Decode(e)) => Err(DriverError::Comm(format!("{w} {what}: bad reply: {e}"))),
+            Err(ExchangeError::Lost(e)) => {
+                self.session = None;
+                Err(DriverError::ConnectionLost(format!("{w} {what}: connection lost: {e}")))
+            }
+        }
+    }
+
+    /// The static reads of an integrity or static-only poll besides the classes.
+    fn extra_variation(&self) -> Option<ReadItem> {
+        (self.params.analog_variation > 0 && !self.variation_refused)
+            .then_some(ReadItem::All { group: 30, variation: self.params.analog_variation })
+    }
+
+    fn check_variation(&mut self, iin: Iin, asked: bool) {
+        if asked && (iin.object_unknown() || iin.parameter_error()) {
+            self.variation_refused = true;
+            warn!(device = %self.device.id, reason = "protocol_error", variation = self.params.analog_variation,
+                  error = %format!("the outstation refuses g30v{} (IIN {iin}): its default variation is used", self.params.analog_variation),
+                  "dnp3.variation_refused");
+        }
+    }
+
+    async fn integrity_poll(&mut self) -> Result<(), DriverError> {
+        let mut items = vec![ReadItem::Class(1), ReadItem::Class(2), ReadItem::Class(3), ReadItem::Class(0)];
+        let extra = self.extra_variation();
+        items.extend(extra);
+        // cleared first, so that a restart or overflow reported by this very poll calls for another
+        let wanted = std::mem::take(&mut lock(&self.station).need_integrity);
+        let started = Instant::now();
+        let iin = match self.exchange(Request::Read(items), "integrity poll").await {
+            Ok(iin) => iin,
+            Err(e) => {
+                lock(&self.station).need_integrity |= wanted;
+                return Err(e);
+            }
+        };
+        if iin.no_func_code() {
+            return Err(DriverError::Comm(format!("{}: the outstation refuses READ (IIN {iin})", self.where_())));
+        }
+        self.check_variation(iin, extra.is_some());
+        self.last_integrity = Some(started);
+        lock(&self.station).integrity_done();
+        Ok(())
+    }
+
+    fn integrity_due(&self) -> bool {
+        let station = lock(&self.station);
+        if !station.complete || station.need_integrity {
+            return true;
+        }
+        let every = u64::from(self.params.integrity_interval_s);
+        every > 0 && self.last_integrity.is_none_or(|t| t.elapsed() >= Duration::from_secs(every))
+    }
+
+    /// One poll: the integrity poll when it is due, else the event classes, else (no class selected) the static data.
+    async fn poll(&mut self) -> Result<(), DriverError> {
+        if self.integrity_due() {
+            return self.integrity_poll().await;
+        }
+        let classes = self.params.event_classes.numbers();
+        if classes.is_empty() {
+            let mut items = vec![ReadItem::Class(0)];
+            let extra = self.extra_variation();
+            items.extend(extra);
+            let iin = self.exchange(Request::Read(items), "static poll").await?;
+            self.check_variation(iin, extra.is_some());
+        } else {
+            let items = classes.into_iter().map(ReadItem::Class).collect();
+            self.exchange(Request::Read(items), "event poll").await?;
+        }
+        Ok(())
+    }
+
+    async fn enable_unsolicited(&mut self) {
+        let classes = self.params.event_classes;
+        if !self.params.unsolicited || !classes.any() {
+            return;
+        }
+        match self.exchange(Request::EnableUnsolicited(classes), "enable unsolicited").await {
+            Ok(iin) if iin.no_func_code() || iin.object_unknown() || iin.parameter_error() => {
+                warn!(device = %self.device.id, reason = "protocol_error",
+                      error = %format!("the outstation refuses unsolicited reporting (IIN {iin}); polling continues"),
+                      "dnp3.unsolicited_refused");
+            }
+            Ok(_) => info!(device = %self.device.id, "dnp3.unsolicited_enabled"),
+            Err(e) => {
+                warn!(device = %self.device.id, reason = "protocol_error", error = %e, "dnp3.unsolicited_refused");
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Driver for DnpDriver {
+    fn name(&self) -> &'static str {
+        "dnp3"
+    }
+
+    fn plan(&self, tags: &[&Tag]) -> Plan {
+        plan_tags(tags.iter().copied())
+    }
+
+    fn connected(&self) -> bool {
+        self.live().is_some()
+    }
+
+    fn reports_connection(&self) -> bool {
+        true
+    }
+
+    /// Event times come from the outstation, so freshness is counted from when a value was read.
+    fn stale_by_read_time(&self) -> bool {
+        true
+    }
+
+    /// TCP, then the integrity poll, then (when asked for) ENABLE_UNSOLICITED.
+    fn connect_timeout(&self) -> Option<Duration> {
+        Some(self.timeout() * 4 + Duration::from_secs(1))
+    }
+
+    /// Connected means the outstation answered an integrity poll: a wrong address fails here, not at the first scan.
+    async fn connect(&mut self) -> Result<(), DriverError> {
+        self.close().await;
+        lock(&self.station).reset();
+        self.last_integrity = None;
+        self.variation_refused = false;
+        self.silent = 0;
+        let w = self.where_();
+        let port = u16::try_from(self.device.port).unwrap_or(0);
+        let settings = Settings {
+            device: self.device.id.clone(),
+            master: self.params.master_address,
+            outstation: self.params.outstation_address,
+            device_time: self.params.device_time,
+            timeout: self.timeout(),
+        };
+        match Session::open(&self.device.host, port, settings, self.station.clone()).await {
+            Ok(session) => self.session = Some(session),
+            Err(e) => return Err(DriverError::ConnectionLost(format!("{w}: connect failed: {e}"))),
+        }
+        if let Err(e) = self.integrity_poll().await {
+            self.close().await;
+            return Err(DriverError::ConnectionLost(format!("{w}: connect failed: {e}")));
+        }
+        self.enable_unsolicited().await;
+        self.fresh = Some(Instant::now());
+        debug!(device = %self.device.id, points = lock(&self.station).len(), "dnp3 connect");
+        Ok(())
+    }
+
+    async fn close(&mut self) {
+        if self.session.take().is_some() {
+            debug!(device = %self.device.id, "dnp3 close");
+        }
+        self.fresh = None;
+    }
+
+    async fn read(&mut self, block: &dyn Block) -> ReadResult {
+        let Some(block) = block.as_any().downcast_ref::<DnpBlock>() else {
+            return Err(DriverError::Other("dnp3 cannot read a non-DNP3 block".into()));
+        };
+        if self.live().is_none() {
+            return Err(DriverError::ConnectionLost(format!("{}: not connected", self.where_())));
+        }
+        let connected_just_now = self.fresh.take().is_some_and(|t| t.elapsed() < self.timeout());
+        if !connected_just_now {
+            self.poll().await?;
+        }
+        let station = lock(&self.station);
+        let out: HashMap<_, _> =
+            block.points.iter().map(|p| (p.name.clone(), station.read(&p.address, p.dtype))).collect();
+        Ok(out)
+    }
+
+    /// The points of the last integrity poll (made now if one is due). READ only.
+    async fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
+        if self.live().is_none() {
+            return Err(DriverError::ConnectionLost(format!("{}: not connected", self.where_())));
+        }
+        if self.integrity_due() {
+            self.integrity_poll().await?;
+        }
+        let station = lock(&self.station);
+        browse::browse(&station, request).map_err(|e| DriverError::Other(format!("{}: {e}", self.where_())))
+    }
+
+    /// What the master has learnt about the outstation. Nothing is sent; empty when not connected.
+    async fn identity(&mut self) -> Map<String, Json> {
+        if self.live().is_none() {
+            return Map::new();
+        }
+        let station = lock(&self.station);
+        let c = station.counters;
+        let mut out = Map::new();
+        out.insert("master_address".into(), Json::from(self.params.master_address));
+        out.insert("outstation_address".into(), Json::from(self.params.outstation_address));
+        out.insert("points".into(), Json::from(station.len()));
+        out.insert("iin".into(), Json::from(station.iin.unwrap_or_default().to_string()));
+        out.insert("integrity_polls".into(), Json::from(c.integrity_polls));
+        out.insert("events".into(), Json::from(c.events));
+        out.insert("unsolicited_responses".into(), Json::from(c.unsolicited_responses));
+        out.insert("event_buffer_overflows".into(), Json::from(c.event_buffer_overflows));
+        out.insert("restarts".into(), Json::from(c.restarts));
+        out.insert("device_time_rejected".into(), Json::from(c.device_time_rejected));
+        out
+    }
+}

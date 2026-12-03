@@ -938,3 +938,13 @@ an open issue covers it; the unfiled rows are for the lead to file (#26 asks for
 The **Derived Tags** branch of the project tree and its dialog (`docs/spec/derived-tags.md`). Screenshots from `tests/ui/derived.js`:
 [tree and table](screenshots/derived-tree.png), [the tag dialog with the live preview](screenshots/derived-dialog.png),
 [an error in the editor and the error list](screenshots/derived-error.png), [the table after a save and a reload](screenshots/derived-table.png).
+
+## The DNP3 driver in the wizard (D-324)
+
+No new screen: the New Device wizard and the browse dialog serve `dnp3` as they are. Screenshots from
+`tests/ui/dnp3_wizard.js`: [the driver page](screenshots/dnp3/01-dnp3-wizard-driver.png),
+[communications and link addresses](screenshots/dnp3/02-dnp3-wizard-communications.png),
+[browsing an unsaved outstation](screenshots/dnp3/03-dnp3-wizard-browse.png),
+[the test page of a device without tags](screenshots/dnp3/04-dnp3-wizard-test.png),
+[a wrong outstation address](screenshots/dnp3/05-dnp3-wizard-browse-wrong-address.png),
+[the summary](screenshots/dnp3/06-dnp3-wizard-summary.png), [the polled tags](screenshots/dnp3/07-dnp3-device-tags.png).

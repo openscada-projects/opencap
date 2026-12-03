@@ -129,9 +129,12 @@ async function collectData(page) {
   return data;
 }
 
+// a fresh directory for the nodes of a world (stopWorld removes it)
+function makeTmp() { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "opencap-ui-")); return tmp; }
+
 // ---- the world: a Logix simulator, an OPC UA server, the engine under test (an ab_logix, an opcua_client and a modbus_tcp device)
 async function startWorld() {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "opencap-ui-"));
+  makeTmp();
   const sim = spawnLogged(simBin, [], {}, "logix");
   const logixPort = parseInt((await waitFor(() => /listening on 127\.0\.0\.1:(\d+)/.exec(sim.out), "the Logix simulator"))[1], 10);
   const uaApi = await freePort(), uaPort = await freePort();
@@ -188,5 +191,5 @@ function translator(page, data, pseudo) {
 function cleanup(code) { stopWorld(); process.exit(code); }
 function dump() { for (const c of children) console.error(`--- ${c.name}\n${c.out.slice(-1500)}`); }
 
-module.exports = { fs, os, path, net, shots, ADMIN, VIEWER, problems, check, freePort, spawnLogged, waitFor, http, nodeConfig, startEngine, setShooting, shot, watch,
-  pseudoContext, untranslated, collectData, startWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };
+module.exports = { fs, os, path, net, shots, simBin, ADMIN, VIEWER, problems, check, freePort, spawnLogged, waitFor, http, nodeConfig, startEngine, setShooting, shot, watch,
+  pseudoContext, untranslated, collectData, makeTmp, startWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };

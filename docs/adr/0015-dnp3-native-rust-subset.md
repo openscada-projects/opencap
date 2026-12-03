@@ -1,8 +1,15 @@
 # 0015. DNP3: native Rust master and outstation for the read subset; opendnp3 and dnp3py as test peers
 
-- Status: Proposed
+- Status: Accepted (2026-12-03), as amended below
 - Date: 2026-11-25
 - Deciders: technical lead
+
+## Amendments on acceptance (2026-12-03, D-320 to D-325)
+- Built: the codec crate (`engine/crates/opencap-dnp3`) and the master driver (`engine/drivers/dnp3`), after the
+  library check ADR-0018 asks for was repeated (D-320). The **outstation north plugin is a later step**.
+- §2: ENABLE_UNSOLICITED is sent only when the device setting `unsolicited` is on (default off). DISABLE is never sent.
+- §4: the Python test peers (yadnp3, dnp3py) and the Python simulator are not used: ADR-0018 ended new Python code.
+  The peer is a Rust outstation in `opencap-testkit`; opendnp3 as a second, independent peer follows (D-321).
 
 ## Context
 opencap needs DNP3 twice:
