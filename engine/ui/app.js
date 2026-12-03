@@ -514,7 +514,7 @@
           this.stopPending = poll(function () { self.loadPending(); }, 30000);
         },
         app: function () { return Alpine.store("app"); },
-        streamsPage: function () { var s = Alpine.store("app"); return s.streamsWritable && ["streams", "stream", "streamnew", "alarms", "logger"].indexOf(s.route.name) !== -1; },
+        streamsPage: function () { var s = Alpine.store("app"); return s.streamsWritable && ["streams", "stream", "streamnew", "alarms", "logger", "opcua"].indexOf(s.route.name) !== -1; },
         view: function (name) { return Alpine.store("app").ready && Alpine.store("app").route.name === name; },
         active: function (names) { return names.split(" ").indexOf(Alpine.store("app").route.name) !== -1; },
         whoami: function () {        // the caller, or null when a login is needed
