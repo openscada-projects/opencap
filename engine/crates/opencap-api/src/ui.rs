@@ -50,6 +50,8 @@ static FILES: &[File] = &[
     file!("alarms.js", "text/javascript; charset=utf-8"),
     // the Data Logger page: log groups, table mapping, destinations and their backlog (docs/spec/data-logger.md)
     file!("datalogger.js", "text/javascript; charset=utf-8"),
+    // the OPC UA Server page: status against the limits, the limits, security, Trusted Clients (docs/northbound/opcua-server)
+    file!("opcuaserver.js", "text/javascript; charset=utf-8"),
     // the browse, auto-generate, generate-many and address-help dialogs (D-241), a mixin of the project tree page
     file!("browse.js", "text/javascript; charset=utf-8"),
     // the New Channel and New Device wizards (D-242), a mixin of the project tree page

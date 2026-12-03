@@ -1381,6 +1381,7 @@
           this.drvTreeRows(out, row, searching);
           out.push(row("alarms", "alarms", 0, tr("alarms.nav"), { href: "#/alarms" }));
           out.push(row("logger", "logger", 0, tr("logger.nav"), { href: "#/logger" }));
+          out.push(row("opcua", "opcua", 0, tr("opcua.nav"), { href: "#/opcua" }));
           out.push(row("events", "events", 0, tr("ws.event_log"), { href: "#/tree/events", selected: s.kind === "events", hint: this.events.length ? String(this.events.length) : "" }));
         },
         finishRows: function (out) {
@@ -2912,6 +2913,11 @@
     // ------------------------------------------------------------ data logger (datalogger.js)
     Alpine.data("loggerView", function () {
       return Object.assign({}, helpers, mixin("logger", { routed: routed, unrouted: unrouted, shellFlash: shellFlash }));
+    });
+
+    // ------------------------------------------------------------ OPC UA server (opcuaserver.js)
+    Alpine.data("opcuaView", function () {
+      return Object.assign({}, helpers, mixin("opcua", { routed: routed, unrouted: unrouted, shellFlash: shellFlash }));
     });
 
     // ------------------------------------------------------------ config overview

@@ -74,9 +74,14 @@ opcua_server:                    # northbound OPC UA server for SCADA/HMI client
   x509_users: false              # accept X.509 user tokens for certificates in <pki_dir>/users/
   update_ms: 250                 # cache -> address space copy interval (also woken by every device cycle)
   allow_insecure_remote: false   # policy None is refused on a non-loopback endpoint unless true (plaintext)
-  max_sessions: 100              # limits (KEPServerEX "Max Connections" and friends)
-  max_subscriptions_per_session: 50
-  max_monitored_items: 100000    # server-wide
+  max_sessions: 100              # limits (KEPServerEX "Max Connections" and friends); a client over a limit gets
+  max_subscriptions_per_session: 50    #   BadTooManySessions / BadTooManySubscriptions / BadTooManyMonitoredItems
+  max_monitored_items: 100000    # server-wide, over every session
+  max_monitored_items_per_subscription: 100000
   min_publishing_interval_ms: 100   # faster requests are revised up
   min_sampling_interval_ms: 100
+  max_queue_size: 100            # most a client may ask for per item (1..100); larger requests are revised down
+  max_notifications_per_publish: 65536
+  max_queued_notifications: 20   # notifications kept per subscription while the client is slow
+  max_session_timeout_s: 60      # a client asking for a longer session timeout is revised down
   max_references_per_browse: 1000   # larger folders are returned in pages (BrowseNext)

@@ -17,6 +17,9 @@ use opcua::types::{
 use common::*;
 use opencap_core::value::Value;
 
+/// client handle -> (values seen, last value)
+type Seen = Arc<Mutex<HashMap<u32, (u32, Option<u16>)>>>;
+
 const ITEMS: usize = 3000;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -29,7 +32,7 @@ async fn three_thousand_items_follow_a_device_that_changes_all_of_them_every_cyc
     .await;
     let (s, _h) = connect(r.port).await;
     // client handle -> (values seen, last value)
-    let seen: Arc<Mutex<HashMap<u32, (u32, Option<u16>)>>> = Arc::default();
+    let seen: Seen = Arc::default();
     let sink = seen.clone();
     let sub = s
         .create_subscription(
@@ -96,9 +99,10 @@ async fn three_thousand_items_follow_a_device_that_changes_all_of_them_every_cyc
         assert!(Instant::now() < deadline, "items did not reach the last value: {} seen", seen.lock().unwrap().len());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let m = seen.lock().unwrap();
-    let total: u32 = m.values().map(|(n, _)| *n).sum();
-    let per_item_min = m.values().map(|(n, _)| *n).min().unwrap();
+    let (total, per_item_min) = {
+        let m = seen.lock().unwrap();
+        (m.values().map(|(n, _)| *n).sum::<u32>(), m.values().map(|(n, _)| *n).min().unwrap())
+    };
     // 12 cycles at 4 per second sampled every 100 ms: an item sees most of them (initial value + changes)
     assert!(per_item_min >= 6, "the slowest item saw only {per_item_min} values");
     assert!(total as usize >= ITEMS * 6);
@@ -108,6 +112,5 @@ async fn three_thousand_items_follow_a_device_that_changes_all_of_them_every_cyc
     let values = s.read(&ids, TimestampsToReturn::Neither, 0.0).await.unwrap();
     assert_eq!(values.len(), ITEMS);
     assert!(values.iter().all(|v| v.value == Some(Variant::from(cycles))));
-    drop(m);
     r.stop().await;
 }

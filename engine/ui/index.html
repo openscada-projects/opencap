@@ -11,6 +11,7 @@
 <script src="derived.js" defer></script>
 <script src="alarms.js" defer></script>
 <script src="datalogger.js" defer></script>
+<script src="opcuaserver.js" defer></script>
 <script src="app.js" defer></script>
 <script src="vendor/alpine-csp-3.17.5.min.js" defer></script>
 </head>
@@ -24,6 +25,7 @@
     <a href="#/streams" :aria-current="active('streams stream streamnew script') ? 'page' : null" x-text="t('streams.nav')"></a>
     <a href="#/alarms" :aria-current="active('alarms') ? 'page' : null" x-text="t('alarms.nav')"></a>
     <a href="#/logger" :aria-current="active('logger') ? 'page' : null" x-text="t('logger.nav')"></a>
+    <a href="#/opcua" :aria-current="active('opcua') ? 'page' : null" x-text="t('opcua.nav')"></a>
     <a href="#/config" :aria-current="active('config channel edit check') ? 'page' : null" x-text="t('common.config')"></a>
     <a href="#/import" :aria-current="active('import') ? 'page' : null" x-text="t('common.import')"></a>
     <a href="#/audit" :aria-current="active('audit') ? 'page' : null" x-text="t('shell.audit')"></a>
@@ -2087,6 +2089,106 @@
         <button type="button" @click="dlClose()" x-text="t('ws.cancel')"></button>
         <button type="button" class="primary" id="dl-save" x-show="dlMayEdit()" :disabled="!dlCanSave()" @click="dlSave()" x-text="dlSaveText()"></button>
       </div>
+    </div>
+  </div>
+</section>
+</template>
+
+<!-- ============================================================ OPC UA server (docs/northbound/opcua-server/index.md) -->
+<template x-if="view('opcua')">
+<section x-data="opcuaView" id="view-opcua">
+  <div class="toolbar">
+    <h1 x-text="t('opcua.title')"></h1>
+  </div>
+  <nav class="al-tabs" :aria-label="t('opcua.title')">
+    <a href="#/opcua" id="ua-tab-general" :aria-current="uaSelected('general')" x-text="t('opcua.tab_general')"></a>
+    <a href="#/opcua/security" id="ua-tab-security" :aria-current="uaSelected('security')" x-text="t('opcua.tab_security')"></a>
+    <a href="#/opcua/clients" id="ua-tab-clients" :aria-current="uaSelected('clients')" x-text="t('opcua.tab_clients')"></a>
+  </nav>
+  <p class="error" role="alert" id="ua-error" x-show="ua.error" x-text="ua.error"></p>
+  <p class="muted" id="ua-unsupported" x-show="!ua.supported" x-text="t('opcua.unsupported')"></p>
+
+  <div x-show="uaTab('general') && ua.supported" id="ua-general">
+    <h3 x-text="t('opcua.status_title')"></h3>
+    <table class="kv compact" id="ua-state"><tbody>
+      <tr><th x-text="t('common.state')"></th><td id="ua-running" x-text="uaState()"></td></tr>
+      <tr><th x-text="t('opcua.endpoint')"></th><td><code id="ua-endpoint" x-text="uaEndpoint()"></code></td></tr>
+      <tr x-show="uaLastError()"><th x-text="t('opcua.last_error')"></th><td class="error" id="ua-last-error" x-text="uaLastError()"></td></tr>
+    </tbody></table>
+    <div class="table-wrap">
+      <table class="grid" id="ua-counters">
+        <thead><tr><th x-text="t('opcua.col_what')"></th><th class="num" x-text="t('opcua.col_now')"></th><th class="num" x-text="t('opcua.col_limit')"></th></tr></thead>
+        <tbody><template x-for="c in uaCounters()" :key="c.id"><tr :data-id="c.id"><td x-text="c.label"></td><td class="num ua-now" x-text="c.now"></td><td class="num ua-max" x-text="c.max"></td></tr></template></tbody>
+      </table>
+    </div>
+    <div class="al-bar" id="ua-facts"><template x-for="f in uaFacts()" :key="f.id"><span class="al-count" :data-id="f.id"><strong x-text="f.value"></strong> <span x-text="f.label"></span></span></template></div>
+
+    <h3 x-text="t('opcua.limits_title')"></h3>
+    <div class="error-box" id="ua-errors" x-show="has(general)"><ul><template x-for="(e, i) in general" :key="i"><li x-text="e"></li></template></ul></div>
+    <form id="ua-limits" class="grid-form" @submit.prevent="uaSave()">
+      <fieldset>
+        <template x-for="r in rows" :key="r.key">
+          <label class="field"><span x-text="uaLabel(r)"></span>
+            <input type="text" inputmode="numeric" autocomplete="off" :name="r.key" x-model="r.value" @input="uaEdited()" :disabled="!uaMayEdit()">
+            <span class="muted small" x-text="uaRange(r) + ' ' + uaDefault(r)"></span>
+            <span class="error small" x-show="r.error" x-text="r.error"></span>
+          </label>
+        </template>
+      </fieldset>
+      <p class="muted small" id="ua-note" x-show="uaNoteText()" x-text="uaNoteText()"></p>
+      <div class="actions" x-show="uaMayEdit()">
+        <button type="submit" class="primary" id="ua-save" :disabled="busy" x-text="uaSaveText()"></button>
+        <button type="button" id="ua-revert" x-show="dirty" @click="uaRevert()" x-text="t('opcua.revert')"></button>
+      </div>
+      <p class="muted small" x-text="t('opcua.reload_note')"></p>
+    </form>
+  </div>
+
+  <div x-show="uaTab('security') && ua.supported" id="ua-security">
+    <p class="banner warn" id="ua-none-warning" x-show="uaNoneWarning()" x-text="t('opcua.none_warning')"></p>
+    <table class="kv compact" id="ua-security-table"><tbody>
+      <template x-for="r in uaSecurity()" :key="r.id"><tr :data-id="r.id"><th x-text="r.label"></th><td x-text="r.value"></td></tr></template>
+    </tbody></table>
+    <p class="muted small" x-text="t('opcua.security_note')"></p>
+  </div>
+
+  <div x-show="uaTab('clients') && ua.supported" id="ua-clients">
+    <p class="error" role="alert" id="ua-cert-error" x-show="cf.error" x-text="cf.error"></p>
+    <p class="muted small" id="ua-managed" x-show="uaManaged()" x-text="t('opcua.managed_note')"></p>
+    <p class="small" x-show="cf.pki"><span class="muted" x-text="t('opcua.pki_folder')"></span> <code id="ua-pki" x-text="cf.pki"></code></p>
+    <h3 x-text="t('opcua.own_title')"></h3>
+    <table class="kv compact" id="ua-own" x-show="cf.own"><tbody>
+      <tr><th x-text="t('opcua.col_name')"></th><td id="ua-own-name" x-text="cf.own ? uaCertName(cf.own) : ''"></td></tr>
+      <tr><th x-text="t('opcua.col_thumbprint')"></th><td><code id="ua-own-thumb" x-text="cf.own ? uaThumb(cf.own.thumbprint) : ''"></code></td></tr>
+      <tr><th x-text="t('opcua.col_until')"></th><td x-text="cf.own ? uaDay(cf.own.not_after) : ''"></td></tr>
+    </tbody></table>
+    <p class="muted small" x-show="!cf.own" id="ua-own-none" x-text="t('opcua.own_none')"></p>
+
+    <h3 x-text="t('opcua.rejected_title')"></h3>
+    <p class="muted small" x-text="t('opcua.rejected_note')"></p>
+    <p class="muted" id="ua-rejected-none" x-show="!cf.rejected.length" x-text="t('opcua.none_listed')"></p>
+    <div class="table-wrap" x-show="cf.rejected.length">
+      <table class="grid" id="ua-rejected">
+        <thead><tr><th x-text="t('opcua.col_name')"></th><th x-text="t('opcua.col_thumbprint')"></th><th x-text="t('opcua.col_until')"></th><th x-text="t('common.state')"></th><th></th></tr></thead>
+        <tbody><template x-for="c in uaCertRows('rejected')" :key="c.file">
+          <tr :data-thumb="c.thumbprint"><td x-text="uaCertName(c)"></td><td><code class="small" x-text="uaThumb(c.thumbprint)"></code></td><td x-text="uaDay(c.not_after)"></td><td x-text="uaCertState(c)"></td>
+            <td class="al-act"><button type="button" class="small ua-trust" x-show="uaMayTrust() && c.thumbprint" @click="uaCertAct(c, 'trust')" x-text="t('opcua.trust')"></button>
+              <button type="button" class="small ua-delete" x-show="uaMayTrust() && c.thumbprint" @click="uaCertAct(c, 'delete')" x-text="t('opcua.delete')"></button></td></tr>
+        </template></tbody>
+      </table>
+    </div>
+
+    <h3 x-text="t('opcua.trusted_title')"></h3>
+    <p class="muted" id="ua-trusted-none" x-show="!cf.trusted.length" x-text="t('opcua.none_listed')"></p>
+    <div class="table-wrap" x-show="cf.trusted.length">
+      <table class="grid" id="ua-trusted">
+        <thead><tr><th x-text="t('opcua.col_name')"></th><th x-text="t('opcua.col_thumbprint')"></th><th x-text="t('opcua.col_until')"></th><th x-text="t('common.state')"></th><th></th></tr></thead>
+        <tbody><template x-for="c in uaCertRows('trusted')" :key="c.file">
+          <tr :data-thumb="c.thumbprint"><td x-text="uaCertName(c)"></td><td><code class="small" x-text="uaThumb(c.thumbprint)"></code></td><td x-text="uaDay(c.not_after)"></td><td x-text="uaCertState(c)"></td>
+            <td class="al-act"><button type="button" class="small ua-reject" x-show="uaMayTrust() && c.thumbprint" @click="uaCertAct(c, 'reject')" x-text="t('opcua.reject')"></button>
+              <button type="button" class="small ua-delete" x-show="uaMayTrust() && c.thumbprint" @click="uaCertAct(c, 'delete')" x-text="t('opcua.delete')"></button></td></tr>
+        </template></tbody>
+      </table>
     </div>
   </div>
 </section>
