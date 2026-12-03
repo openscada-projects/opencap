@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 opencap-core.workspace = true
+opencap-alarms.workspace = true
 opencap-streams.workspace = true
 async-trait.workspace = true
 axum.workspace = true

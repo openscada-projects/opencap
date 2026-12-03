@@ -32,6 +32,7 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 
+pub mod alarms_api;
 pub mod config_api;
 pub mod events;
 pub mod live;
@@ -107,6 +108,10 @@ pub trait EngineView: Send + Sync + 'static {
     /// last_error}]}` of the derived tags this engine runs.
     fn derived_state(&self) -> Value {
         json!({"running": false, "problems": [], "tags": []})
+    }
+    /// The node's running alarms (`/api/v1/alarms`); `Err` says why there are none.
+    fn alarms(&self) -> Result<Arc<opencap_alarms::Service>, String> {
+        Err("alarms are not offered by this engine".into())
     }
     /// Err = the new config was rejected; the old one is kept.
     async fn reload(&self) -> Result<Value, String>;
@@ -337,11 +342,9 @@ impl Auth {
         #[cfg(feature = "writes")]
         let writes_route = role == Role::Operator && writes_api::is_write_path(path);
         #[cfg(not(feature = "writes"))]
-        let writes_route = {
-            let _ = path;
-            false
-        };
-        if !safe && role != Role::Admin && !writes_route {
+        let writes_route = false;
+        let ack_route = role == Role::Operator && alarms_api::is_ack_path(method, path);
+        if !safe && role != Role::Admin && !writes_route && !ack_route {
             return Err(Refused::new(
                 detail(
                     StatusCode::FORBIDDEN,
@@ -1231,7 +1234,8 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/ui/{*path}", get(|Path(path): Path<String>| async move { ui::serve(&path) }))
         .fallback(not_found)
         .with_state(state.clone())
-        .merge(config_api::routes(config.clone()));
+        .merge(config_api::routes(config.clone()))
+        .merge(alarms_api::routes(config.clone()));
     #[cfg(feature = "writes")]
     let router = match write_service {
         Some(svc) => router.merge(writes_api::routes(svc)),

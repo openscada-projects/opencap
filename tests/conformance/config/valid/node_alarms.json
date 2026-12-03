@@ -1,0 +1,11 @@
+{
+  "document": "node",
+  "data": {
+    "instance": "n1",
+    "alarms": {
+      "path": "data/alarms.sqlite",
+      "history_max_rows": 5000,
+      "mqtt": false
+    }
+  }
+}

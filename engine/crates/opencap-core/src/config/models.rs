@@ -605,6 +605,9 @@ pub struct ProjectV2 {
     /// Derived tags (docs/spec/derived-tags.md): left out of the serialized file while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<super::derived::DerivedSpec>,
+    /// Alarm definitions (docs/spec/alarms.md): left out of the serialized file while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alarms: Vec<super::alarms::AlarmSpec>,
 }
 
 impl ProjectV2 {
@@ -618,7 +621,8 @@ impl ProjectV2 {
         validate_channels(&self.channels)?;
         super::grants::validate_grants(&self.channels)?;
         super::streams::validate_streams(&self.streams)?;
-        super::derived::validate_derived(&self.derived)
+        super::derived::validate_derived(&self.derived)?;
+        super::alarms::validate_alarms(&self.alarms)
     }
 }
 
@@ -1369,6 +1373,9 @@ pub struct PollerConfig {
     /// RFC 0006: the master switch and limits of user streams.
     #[serde(default, skip_serializing_if = "super::streams::StreamsNodeCfg::is_default")]
     pub streams: super::streams::StreamsNodeCfg,
+    /// docs/spec/alarms.md: where alarm state is kept and whether alarms go to MQTT.
+    #[serde(default, skip_serializing_if = "super::alarms::AlarmsNodeCfg::is_default")]
+    pub alarms: super::alarms::AlarmsNodeCfg,
 }
 
 impl Default for PollerConfig {

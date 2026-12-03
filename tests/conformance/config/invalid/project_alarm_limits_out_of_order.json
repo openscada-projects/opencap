@@ -1,0 +1,51 @@
+{
+  "document": "project",
+  "expected_error": "must be below hi",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "LEVEL",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "TRIP",
+                "address": "000001",
+                "dtype": "bool"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "alarms": [
+      {
+        "id": "a",
+        "tag": "Plant A/PLC1/LEVEL",
+        "type": "limit",
+        "limits": {
+          "hi": {
+            "value": 10
+          },
+          "lo": {
+            "value": 20
+          }
+        }
+      }
+    ]
+  }
+}
