@@ -21,6 +21,8 @@ tracing.workspace = true
 opencap-north.workspace = true
 opencap-core.workspace = true
 opencap-north-opcua = { path = "../../north/opcua" }
+chrono.workspace = true
+indexmap.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
 tokio-util.workspace = true
 

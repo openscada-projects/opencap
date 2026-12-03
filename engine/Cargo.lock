@@ -1876,6 +1876,8 @@ version = "0.1.0"
 dependencies = [
  "async-opcua",
  "async-trait",
+ "chrono",
+ "indexmap",
  "opencap-core",
  "opencap-north",
  "opencap-north-opcua",

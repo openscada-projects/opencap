@@ -31,3 +31,7 @@ folder at a time) and each variable's built-in DataType; the web UI (device > **
 `opencap-engine browse "<channel>/<device>"` and `GET /api/v1/devices/{id}/browse` show it, and the chosen variables become
 tags whose address is the NodeId (D-240). Array variables and types other than booleans, integers, floats and strings are
 listed but not selectable.
+
+**Timestamps and staleness.** A tag's `source_ts` is the server's SourceTimestamp (the ServerTimestamp when the server sends
+none), so it is the time the value last changed at its source and can be much older than the last scan. A tag goes `stale`
+when it has had no good read within 3 x its scan rate, not because that time is old (D-326).
