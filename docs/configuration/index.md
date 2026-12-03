@@ -36,6 +36,13 @@ Every key is optional; a missing file means all defaults. `example-config/poller
 | `mqtt.topic_prefix` | `opencap` | first level(s) of every derived topic, e.g. `acme/plant-1` ([topics](../northbound/index.md)) |
 | `saf.path` | `data/saf.sqlite` | outbox file, relative to the working directory |
 | `saf.max_bytes` | 2 GiB | cap on queued topic + payload bytes; the oldest messages are dropped first |
+| `saf.dir` | `data/outbox` | directory of the outboxes that have no path of their own (Sparkplug: `<dir>/sparkplug.sqlite`) |
+| `saf.min_free_bytes` | 500 MiB | free disk to keep; below it an outbox stops growing |
+| `saf.disk_policy` | `drop_oldest` | below the reserve: `drop_oldest` or `refuse` |
+| `saf.memory_max_messages` | 10000 | messages held in memory while the outbox file cannot be used |
+| `check.outage_hours` | 24 | outage the outboxes are sized for in `opencap check` |
+
+The outbox settings are explained in [Northbound: store-and-forward](../northbound/index.md#store-and-forward).
 | `api.bind` / `port` | `127.0.0.1` / `8080` | admin API; bind to localhost or a VPN address only |
 | `api.token_env` | `OPENCAP_API_TOKEN` | **name** of the env var holding the bearer token |
 | `api.tokens` | `[]` | named tokens `{name, role: viewer\|admin, token_env}` ([tokens and roles](../web-ui.md#tokens-and-roles)) |

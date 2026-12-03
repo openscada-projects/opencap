@@ -14,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use opencap_core::value::iso_utc;
-use opencap_north::saf::{OutMsg, StoreAndForward};
+use opencap_north::plugin::Outbox;
+use opencap_north::saf::{OutMsg, SafOptions, StoreAndForward};
 
 use crate::record::Record;
 use crate::sink::{Entry, Sink, SinkError};
@@ -23,6 +24,7 @@ use crate::sink::{Entry, Sink, SinkError};
 const BATCH: usize = 100;
 const BATCH_ROWS: usize = 5000;
 const IDLE: Duration = Duration::from_secs(30);
+const RECHECK: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Backoff {
@@ -48,9 +50,11 @@ pub struct Destination {
     pub name: String,
     pub kind: &'static str,
     pub target: String,
-    outbox: Mutex<StoreAndForward>,
-    /// Names this outbox to the destination (its row ids mean nothing without it).
-    writer: String,
+    outbox: Outbox,
+    path: PathBuf,
+    /// Names this outbox to the destination (its row ids mean nothing without it): read from the file once it can be
+    /// opened.
+    writer: Mutex<Option<String>>,
     rejected_file: PathBuf,
     wake: Notify,
     health: Mutex<Health>,
@@ -77,38 +81,58 @@ fn writer_id(path: &Path) -> Result<String, rusqlite::Error> {
 }
 
 impl Destination {
-    /// Open (or create) `<dir>/<name>.sqlite`.
+    /// Open (or create) `<dir>/<name>.sqlite`. An outbox that cannot be opened does not fail the destination: it runs
+    /// degraded (`saf.open_failed`, SAF-04) and writes nothing until the file can be used.
     pub fn open(
         name: &str,
         kind: &'static str,
         target: String,
         dir: &Path,
         max_bytes: i64,
-    ) -> Result<Arc<Destination>, String> {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        opts: SafOptions,
+    ) -> Arc<Destination> {
         let path = dir.join(format!("{name}.sqlite"));
-        let fail = |e: String| format!("cannot open the outbox {}: {e}", path.display());
-        let outbox = StoreAndForward::open_unmetered(&path, max_bytes).map_err(|e| fail(e.to_string()))?;
-        let writer = writer_id(&path).map_err(|e| fail(e.to_string()))?;
-        Ok(Arc::new(Destination {
+        let outbox = StoreAndForward::open_or_degraded(&path, max_bytes, opts);
+        let writer = if outbox.available() { writer_id(&path).ok() } else { None };
+        Arc::new(Destination {
             name: name.into(),
             kind,
             target,
-            outbox: Mutex::new(outbox),
-            writer,
+            outbox: Arc::new(Mutex::new(outbox)),
+            path,
+            writer: Mutex::new(writer),
             rejected_file: dir.join(format!("{name}.rejected.jsonl")),
             wake: Notify::new(),
             health: Mutex::new(Health::default()),
             written_records: AtomicU64::new(0),
             written_rows: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
-        }))
+        })
+    }
+
+    /// The outbox, for the node's controls and status.
+    pub fn outbox(&self) -> Outbox {
+        self.outbox.clone()
+    }
+
+    /// The writer's name, once the outbox file can be read (`None`: it cannot yet).
+    fn writer(&self) -> Option<String> {
+        let mut w = lock(&self.writer);
+        if w.is_none() && lock(&self.outbox).available() {
+            match writer_id(&self.path) {
+                Ok(id) => *w = Some(id),
+                Err(e) => error!(destination = %self.name, error = %e, "logger.outbox_failed"),
+            }
+        }
+        w.clone()
     }
 
     /// Queue one firing. `false`: it could not be stored.
     pub fn put(&self, record: &Record) -> bool {
         let stored = lock(&self.outbox).put(&record.group, &record.encode(), 0, false);
         match stored {
+            // id 0: the disk reserve turned the firing away (counted by the outbox, `saf.disk_low`)
+            Ok(0) => false,
             Ok(_) => {
                 self.wake.notify_one();
                 true
@@ -134,11 +158,9 @@ impl Destination {
     }
 
     pub fn status(&self) -> Json {
-        let (queued, bytes, oldest, dropped, max_bytes) = {
-            let o = lock(&self.outbox);
-            (o.count(), o.size_bytes(), o.oldest_created(), o.dropped(), o.max_bytes)
-        };
-        let age = oldest.map(|t| (Utc::now().timestamp_millis() as f64 / 1000.0 - t).max(0.0));
+        let ob = lock(&self.outbox).status();
+        let (queued, bytes, age, dropped, max_bytes) =
+            (ob.messages as i64, ob.bytes, ob.oldest_age_s, ob.dropped, ob.max_bytes);
         let h = lock(&self.health).clone();
         json!({
             "name": self.name,
@@ -153,6 +175,7 @@ impl Destination {
             "written_rows": self.written_rows.load(Ordering::Relaxed),
             "rejected": self.rejected_total(),
             "dropped": dropped,
+            "outbox": ob.to_json(),
             "last_write": h.last_write,
             "last_error": h.last_error.map(|(time, message)| json!({"time": time, "message": message})),
         })
@@ -207,7 +230,13 @@ impl Destination {
     }
 
     fn peek(&self) -> Vec<OutMsg> {
-        match lock(&self.outbox).peek(BATCH) {
+        let mut ob = lock(&self.outbox);
+        // a file that cannot be read has no writer name: nothing is written from memory ahead of it
+        if !ob.available() {
+            ob.maintain();
+            return Vec::new();
+        }
+        match ob.peek_drain(BATCH) {
             Ok(m) => m,
             Err(e) => {
                 error!(destination = %self.name, error = %e, "logger.outbox_failed");
@@ -292,7 +321,8 @@ impl Destination {
     /// Write one batch. `Err`: the destination is unavailable.
     async fn drain_once(&self, sink: &mut dyn Sink, batch: Vec<(Entry, Vec<u8>)>) -> Result<(), String> {
         let entries: Vec<Entry> = batch.iter().map(|(e, _)| e.clone()).collect();
-        match sink.write(&self.writer, &entries).await {
+        let Some(writer) = self.writer() else { return Err("the outbox file cannot be read yet".into()) };
+        match sink.write(&writer, &entries).await {
             Ok(()) => {
                 self.remove(&entries.iter().map(|e| e.id).collect::<Vec<_>>());
                 self.succeeded(&entries);
@@ -303,7 +333,7 @@ impl Destination {
                 // one at a time, to find the ones it refuses
                 for (entry, payload) in batch {
                     let one = std::slice::from_ref(&entry);
-                    match sink.write(&self.writer, one).await {
+                    match sink.write(&writer, one).await {
                         Ok(()) => self.succeeded(one),
                         Err(SinkError::Rejected(m)) => self.reject(entry.id, &m, &payload),
                         Err(SinkError::Unavailable(m)) => return Err(m),
@@ -321,10 +351,15 @@ impl Destination {
         while !stop.is_cancelled() {
             let batch = self.next_batch();
             if batch.is_empty() {
+                // a paused or unavailable outbox has nothing to wake this loop: look again every second
+                let (nap, quiet) = if lock(&self.outbox).needs_attention() { (RECHECK, true) } else { (IDLE, false) };
                 tokio::select! {
                     () = stop.cancelled() => break,
                     () = self.wake.notified() => {}
-                    () = tokio::time::sleep(IDLE) => {
+                    () = tokio::time::sleep(nap) => {
+                        if quiet {
+                            continue;
+                        }
                         if let Err(e) = sink.idle().await {
                             self.failed(&e.to_string());
                         }

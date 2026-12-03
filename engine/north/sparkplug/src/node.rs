@@ -57,6 +57,19 @@ struct Metrics {
     rejected: IntCounterVec,
 }
 
+static CONNECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PUBLISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the edge node holds an MQTT session to the broker (for the `_System._North` tags).
+pub fn connected() -> bool {
+    CONNECTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Sparkplug messages the node has published since the process started.
+pub fn published() -> u64 {
+    PUBLISHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static M: LazyLock<Metrics> = LazyLock::new(|| {
     let counter = |name: &str, help: &str, labels: &[&str]| {
         let c = IntCounterVec::new(Opts::new(name, help), labels).expect("metric");
@@ -275,6 +288,7 @@ struct Runner {
 impl Runner {
     fn count(&self, kind: &str) {
         M.messages.with_label_values(&[&self.agent, kind]).inc();
+        PUBLISHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     async fn connect(&mut self) -> Result<Session, String> {
@@ -376,8 +390,8 @@ impl Runner {
     async fn drain(&mut self, s: &mut Session) -> Result<(), String> {
         loop {
             let batch = {
-                let ob = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
-                ob.peek(100).map_err(|e| e.to_string())?
+                let mut ob = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+                ob.peek_drain(100).map_err(|e| e.to_string())?
             };
             if batch.is_empty() {
                 return Ok(());
@@ -524,6 +538,8 @@ impl Runner {
         if !s.born {
             return Ok(());
         }
+        // a backlog that was held (paused, or the outbox file was away) goes out as soon as it may
+        self.drain(s).await?;
         for i in 0..self.cfg.devices.len() {
             let state = self.status.get(&self.cfg.devices[i].id).map(|h| h.state);
             let down = matches!(state, Some(State::Offline | State::Demoted));
@@ -590,6 +606,7 @@ impl NorthPlugin for SparkplugNode {
                             }
                         }
                         session = Some(s);
+                        CONNECTED.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                     Err(e) => {
                         warn!(agent = %r.agent, error = %e, retry_s = backoff.as_secs_f64(), "sparkplug.connect_failed");
@@ -601,6 +618,7 @@ impl NorthPlugin for SparkplugNode {
             let mut end: Option<End> = None;
             tokio::select! {
                 _ = shutdown.cancelled() => {
+                    CONNECTED.store(false, std::sync::atomic::Ordering::Relaxed);
                     if let Some(s) = session.take() {
                         r.close(s, true).await;
                     }
@@ -628,6 +646,7 @@ impl NorthPlugin for SparkplugNode {
             // only take the session when it ended (Option::zip would take it on every turn)
             if let Some(why) = end {
                 if let Some(s) = session.take() {
+                    CONNECTED.store(false, std::sync::atomic::Ordering::Relaxed);
                     match why {
                         End::HostOffline => {
                             r.close(s, true).await;

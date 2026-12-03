@@ -33,6 +33,76 @@ acknowledgement. If the broker is down, messages queue (up to `saf.max_bytes`; t
 `saf_dropped_total`) and are sent after the reconnect, oldest first. To test it, run opencap with a publishing device,
 stop the broker for 30 seconds, start it again, and watch the gap arrive.
 
+Every agent that sends data north has an outbox of its own, so one that is stuck never holds up another:
+
+| Agent | Outbox file |
+|---|---|
+| `mqtt` | `saf.path` (default `data/saf.sqlite`) |
+| `sparkplug` | `sparkplug.outbox`, else `<saf.dir>/sparkplug.sqlite` (`saf.dir` defaults to `data/outbox`). An outbox of an earlier version, `data/sparkplug-outbox.sqlite`, is moved there at the first start, without losing a message |
+| `logger-<destination>` | `<logger.outbox_dir>/<destination>.sqlite` |
+
+A node file in which two agents name one file is refused.
+
+### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `saf.path`, `saf.max_bytes` | `data/saf.sqlite`, 2 GiB | the MQTT outbox and its size cap |
+| `saf.dir` | `data/outbox` | where agents without a setting of their own keep their outbox |
+| `saf.min_free_bytes` | 500 MiB | free disk to keep: below it an outbox stops growing |
+| `saf.disk_policy` | `drop_oldest` | below the reserve: `drop_oldest` pushes out as much of the oldest as a new message adds; `refuse` does not queue the new message. Both are counted |
+| `saf.memory_max_messages` | 10000 | messages kept in memory while the outbox file cannot be used (the oldest are dropped and counted) |
+| `check.outage_hours` | 24 | the outage `opencap check` sizes the outboxes for |
+
+All of them need a restart.
+
+### When the outbox cannot be used
+
+If the outbox file cannot be opened (a directory that does not exist or is not writable, a corrupt file, a full disk),
+opencap does **not** stop. It keeps polling and serving the API, queues messages in memory (bounded by
+`saf.memory_max_messages`), tries again every 30 seconds, and moves them into the file, in order, when it opens. A
+corrupt file is moved aside (`<file>.corrupt-<time>`), never deleted. While it lasts, `/health` says `"status":
+"degraded"` with `saf_ok: false` and `saf_problem` (`unavailable` or `disk_low`), the event log has `saf.open_failed`
+(or `saf.disk_low`, `saf.write_failed`) with the agent and the reason, and `GET /api/v1/outboxes` shows
+`state: degraded` and the messages held in memory. When it is fixed, `saf.recovered` is logged and the state returns to `ok`.
+Messages that are only in memory are lost if the process dies in the meantime.
+
+`opencap check` reports an outbox location that cannot work (an error, exit code 1) and one that defeats durability (a
+warning: a network file system or a UNC path, a RAM disk). A Windows mapped drive and removable media are not detected.
+
+### How big, and for how long
+
+`opencap check` prints, for the MQTT agent and the Sparkplug node, the expected messages per second, bytes per message and
+the bytes a `check.outage_hours` outage would queue, against the size cap and the free disk, and warns when it does not
+fit. It is an estimate (a fixed size plus a share per tag; an on-change device is counted at one message per scan, the
+worst case). The running node's own figure is `outage_covered_s` in `GET /api/v1/outboxes`, from the last five minutes.
+
+### Looking at it
+
+- `GET /api/v1/outboxes` and `GET /api/v1/north/{agent}/outbox` (any token): `state` (`ok`, `paused`, `disk_low`,
+  `degraded`), `messages`, `bytes`, `oldest_age_s`, `capacity_bytes`, `disk_usable_bytes`, `dropped`, `dropped_disk`,
+  `memory_messages`, `last_error`, `outage_covered_s`.
+- `/metrics`, per agent: `north_backlog_messages`, `north_backlog_bytes`, `north_backlog_age_seconds`,
+  `north_backlog_capacity_bytes`, `saf_disk_free_bytes`, `saf_full`, `saf_available`, `saf_paused`, `saf_disk_low`, and
+  the counters `north_dropped_total`, `saf_dropped_disk_total`, `saf_dropped_memory_total`.
+- System tags `_System._North.<agent>._Outbox*` ([System tags](../system-tags.md)).
+- The **Store and forward** table on the Data Logger page, Status tab, with the same numbers.
+
+### Pause, resume, purge
+
+An admin token can hold an outbox back and let it go on, or delete what it holds:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/north/mqtt/outbox/pause
+curl -X POST -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/north/mqtt/outbox/resume
+# purge: say how many messages you saw (GET /api/v1/north/mqtt/outbox), or it is refused (412; 428 without If-Match)
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'If-Match: 1234' localhost:8080/api/v1/north/mqtt/outbox/purge
+```
+
+A paused outbox keeps queueing and sends nothing; the pause is **not** kept over a restart. Every action is in the audit
+log (`outbox.pause`, `outbox.resume`, `outbox.purge`); a purge whose audit record cannot be written deletes nothing.
+Operators and viewers get 403. The agent names are `mqtt`, `sparkplug` and `logger-<destination>`.
+
 ## When data is published
 
 Per device, in `devices_map.yaml` or the device's `publish` block: `mode: interval` publishes every `interval_ms`;
@@ -46,5 +116,5 @@ has never had a good read publishes only its status topic.
 - **Sparkplug B**: set `sparkplug.enabled: true` in `poller.yaml` to publish an edge node (`group_id`, optional
   `edge_node_id`, `primary_host_id`, and a `devices` map from opencap device id to Sparkplug device id; the default
   device id is `<channel>.<device>`). It uses its own connection to the same broker and its own outbox
-  (`sparkplug.outbox`, 64 MiB by default). Sparkplug messages follow the Eclipse Sparkplug 3.0 topic namespace
+  (`sparkplug.outbox`, else `<saf.dir>/sparkplug.sqlite`; `sparkplug.outbox_max_bytes`, 64 MiB by default). Sparkplug messages follow the Eclipse Sparkplug 3.0 topic namespace
   `spBv1.0/<group_id>/...`.

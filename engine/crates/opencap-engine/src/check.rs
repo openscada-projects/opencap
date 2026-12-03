@@ -12,6 +12,61 @@ use serde_json::{json, Value};
 
 const MAX_WARNINGS_SHOWN: usize = 15;
 
+/// What `check` says about the outboxes (SAF-03 location, SAF-12 sizing).
+struct OutboxCheck {
+    /// A location that cannot work: the check fails.
+    errors: Vec<String>,
+    warnings: Vec<String>,
+    /// One JSON object per estimated agent.
+    sizing: Vec<Value>,
+    /// The sizing table, for the text output.
+    lines: Vec<String>,
+}
+
+fn outbox_check(
+    loaded: &opencap_core::config::LoadedConfig,
+    channels: &[opencap_core::config::Channel],
+) -> OutboxCheck {
+    use opencap_core::config::outbox_layout::agent_files;
+    use opencap_core::config::outbox_sizing::{estimate, human};
+    let cfg = &loaded.poller;
+    let mut r = OutboxCheck { errors: Vec::new(), warnings: Vec::new(), sizing: Vec::new(), lines: Vec::new() };
+    let files = agent_files(cfg);
+    for (agent, path) in &files {
+        let rep = opencap_north::saf_check::check_location(agent, path);
+        r.errors.extend(rep.errors);
+        r.warnings.extend(rep.warnings);
+    }
+    let est = estimate(cfg, channels);
+    if est.iter().all(|e| e.messages_per_s == 0.0) {
+        return r;
+    }
+    r.lines.push(format!(
+        "store and forward: sized for a {} h outage (poller.yaml check.outage_hours); an estimate, on-change traffic at its worst case",
+        cfg.check.outage_hours
+    ));
+    r.lines.push(format!(
+        "  {:<10} {:>8} {:>9} {:>11} {:>11} {:>8}",
+        "AGENT", "MSG/S", "BYTES/MSG", "NEEDED", "CAPACITY", "COVERS"
+    ));
+    for e in &est {
+        let free = opencap_north::saf::disk_free(std::path::Path::new(&e.file))
+            .map(|f| f.saturating_sub(cfg.saf.min_free_bytes.max(0) as u64));
+        r.lines.push(format!(
+            "  {:<10} {:>8} {:>9} {:>11} {:>11} {:>8}",
+            e.agent,
+            py_fixed(e.messages_per_s, 2),
+            py_fixed(e.bytes_per_message, 0),
+            format!("{}{}", if e.upper_bound { "<= " } else { "" }, human(e.needed_bytes)),
+            human(e.capacity_bytes),
+            e.covered_s.map_or("-".to_string(), |s| format!("{} h", py_fixed(s / 3600.0, 1)))
+        ));
+        r.warnings.extend(e.warnings(free));
+        r.sizing.push(e.to_json(free));
+    }
+    r
+}
+
 fn fmt_rates(dp: &DevicePlan) -> String {
     let parts: Vec<String> = dp
         .groups
@@ -165,6 +220,19 @@ pub fn run_check(
     if !overloaded.is_empty() {
         out(format!("OVERLOAD (estimated load > 100%, cycles will overrun): {}", overloaded.join(", ")));
     }
+    let outboxes = outbox_check(&loaded, &channels);
+    if !outboxes.lines.is_empty() {
+        out(String::new());
+        for l in &outboxes.lines {
+            out(l.clone());
+        }
+    }
+    for w in &outboxes.warnings {
+        out(format!("WARNING: {w}"));
+    }
+    for e in &outboxes.errors {
+        err(format!("outbox error: {e}"));
+    }
     if !loaded.warnings.is_empty() {
         out(format!("\n{} config warning(s):", loaded.warnings.len()));
         for w in loaded.warnings.iter().take(MAX_WARNINGS_SHOWN) {
@@ -174,7 +242,7 @@ pub fn run_check(
             out(format!("  … {} more", loaded.warnings.len() - MAX_WARNINGS_SHOWN));
         }
     }
-    0
+    i32::from(!outboxes.errors.is_empty())
 }
 
 /// `GET /api/v1/project/validate`: the `check` numbers as JSON (Python `plan_report`/`check_report`).
@@ -233,6 +301,10 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
         out_channels.push(json!({"name": ch.name, "enabled": ch.enabled, "devices": devices, "wire_requests": req,
             "est_cycle_ms": round(req as f64 * rtt, 1), "load": round(load, 4), "overloaded": over}));
     }
+    let outboxes = outbox_check(&loaded, &channels);
+    errors.extend(outboxes.errors.iter().map(|e| format!("outbox: {e}")));
+    let mut warnings = loaded.warnings.clone();
+    warnings.extend(outboxes.warnings.iter().cloned());
     let plans: Vec<&DevicePlan> = registry.plans.values().map(|p| p.as_ref()).collect();
     let mut by_driver: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for dp in &plans {
@@ -250,7 +322,7 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
             "blocks": plans.iter().map(|d| d.blocks()).sum::<usize>(),
             "wire_requests": plans.iter().map(|d| d.wire_requests()).sum::<usize>(),
             "bad_config": plans.iter().map(|d| d.invalid().len()).sum::<usize>(), "by_driver": by_driver},
-        "overloaded": overloaded, "warnings": loaded.warnings,
+        "overloaded": overloaded, "warnings": warnings, "outboxes": outboxes.sizing,
     })
 }
 
@@ -279,6 +351,60 @@ mod report_tests {
         assert!(verbose["channels"][0]["devices"][0].get("block_plan").is_some());
         let bad = check_report(&dir, Some("Nope"), false, &factory);
         assert_eq!((bad["ok"].clone(), bad["error"].clone()), (json!(false), json!("no channel named 'Nope'")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn project(name: &str, poller: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("opencap-check-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("poller.yaml"), poller).unwrap();
+        std::fs::write(
+            dir.join("devices.json"),
+            r#"{"version":1,"channels":[{"name":"A","devices":[{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[{"name":"T","address":"1","dtype":"int16"}]}]}]}"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_outbox_that_cannot_be_created_fails_the_check_and_says_which() {
+        let dir = project("blocked", "instance: t\n");
+        // `data` is a file: the outbox directory under it cannot exist
+        let blocker = dir.join("data");
+        std::fs::write(&blocker, b"x").unwrap();
+        let yaml = format!("instance: t\nsaf: {{path: {}/saf.sqlite}}\n", blocker.display());
+        std::fs::write(dir.join("poller.yaml"), yaml).unwrap();
+        let factory = opencap_drivers::default_factory();
+        let r = check_report(&dir, None, false, &factory);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["errors"][0].as_str().unwrap().starts_with("outbox: the mqtt outbox directory "), "{r}");
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        let code = run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l));
+        assert_eq!(code, 1);
+        assert!(errs.iter().any(|l| l.starts_with("outbox error: the mqtt outbox directory ")), "{errs:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_outbox_too_small_for_the_outage_is_a_warning_with_the_numbers() {
+        let dir = project("small", "instance: t\nsaf: {max_bytes: 100000}\ncheck: {outage_hours: 24}\n");
+        let factory = opencap_drivers::default_factory();
+        let r = check_report(&dir, None, false, &factory);
+        assert_eq!(r["ok"], true, "{r}");
+        let o = &r["outboxes"][0];
+        assert_eq!(o["agent"], "mqtt");
+        assert_eq!(o["capacity_bytes"], 100000.0);
+        assert!(o["needed_bytes"].as_f64().unwrap() > 100000.0, "{o}");
+        assert!(
+            r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("the mqtt outbox holds ")),
+            "{r}"
+        );
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0);
+        assert!(out.iter().any(|l| l.starts_with("store and forward: sized for a 24 h outage")), "{out:?}");
+        assert!(out.iter().any(|l| l.starts_with("WARNING: the mqtt outbox holds ")), "{out:?}");
+        assert!(errs.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

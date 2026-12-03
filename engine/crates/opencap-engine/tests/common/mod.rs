@@ -72,7 +72,8 @@ impl Node {
                 .env("E2E_VERA", "t-vera")
                 .envs(self.env.iter().map(|(k, v)| (k, v)))
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                // OPENCAP_E2E_STDERR=1 shows the engine's log of a test that fails to start
+                .stderr(if std::env::var_os("OPENCAP_E2E_STDERR").is_some() { Stdio::inherit() } else { Stdio::null() })
                 .spawn()
                 .expect("start opencap-engine");
             let t0 = Instant::now();

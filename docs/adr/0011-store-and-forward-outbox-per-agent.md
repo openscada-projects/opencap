@@ -33,3 +33,6 @@ outbox (coupled failure domains); an embedded broker (extra component).
 
 ## Revisit when
 Sustained > 2,000 msg/s per agent: segmented append-only log.
+
+## Amendment (D-407, plan 11)
+Each durable agent has its outbox file: MQTT keeps `saf.path`, Sparkplug `<saf.dir>/sparkplug.sqlite`, a logger destination `<logger.outbox_dir>/<name>.sqlite`; two agents on one file are refused at load. The old Sparkplug file is moved, the MQTT file is not (compatibility with every site's `saf.path`). An outbox that cannot be used does not stop the node (degraded mode, memory queue, D-404).

@@ -344,10 +344,22 @@ impl MqttLink {
                 let _ = self.send(client, rx, &[offline], Duration::from_secs(2)).await;
                 return Ok(Ended::Stopped);
             }
-            let batch = lock(&self.saf).peek(self.opts.window).map_err(|e| e.to_string())?;
+            let (batch, attend) = {
+                let mut saf = lock(&self.saf);
+                (saf.peek_drain(self.opts.window).map_err(|e| e.to_string())?, saf.needs_attention())
+            };
             if batch.is_empty() {
+                // a paused or unavailable outbox has nothing to wake this loop: look again every second
+                let recheck = async {
+                    if attend {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
                 tokio::select! {
                     _ = self.wake.notified() => {}
+                    _ = recheck => {}
                     ev = rx.recv() => match ev {
                         Some(LinkEvent::Lost(e)) => return Err(e),
                         None => return Err("event loop ended".into()),

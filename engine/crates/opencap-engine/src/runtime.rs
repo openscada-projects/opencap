@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
@@ -27,9 +27,9 @@ use opencap_core::worker::{BrowseError, ChannelWorker, WorkerOptions};
 use opencap_core::FIRM_VERSION;
 use opencap_datalogger::LoggerPlugin;
 use opencap_north::mqtt::{LinkOptions, MqttLink};
-use opencap_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle};
+use opencap_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle, Outbox as SafOutbox};
 use opencap_north::publisher::{Publisher, PublisherOptions, Sink};
-use opencap_north::saf::StoreAndForward;
+use opencap_north::saf::{adopt_legacy, Adoption, PurgeError, SafOptions, SafStatus, StoreAndForward};
 
 use crate::systags::{Source, SystemTags};
 
@@ -71,6 +71,8 @@ pub struct Poller {
     north: tokio::sync::Mutex<Option<NorthHandle>>,
     /// What the Sparkplug edge node was started from, and the node (#51).
     sparkplug: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    /// The Sparkplug node's outbox, while it runs (the outbox status and controls reach it here).
+    sparkplug_outbox: StdMutex<Option<SafOutbox>>,
     /// The alarms of this node (docs/spec/alarms.md), opened at start; `Err` says why there are none.
     alarms: OnceLock<Result<Arc<Alarms>, String>>,
     /// The task that evaluates and publishes the alarms; restarted with every reload.
@@ -138,6 +140,7 @@ impl Poller {
             link_task: StdMutex::new(None),
             north: tokio::sync::Mutex::new(None),
             sparkplug: tokio::sync::Mutex::new((None, None)),
+            sparkplug_outbox: StdMutex::new(None),
             opcua: tokio::sync::Mutex::new((None, None)),
             alarms: OnceLock::new(),
             alarm_task: tokio::sync::Mutex::new(None),
@@ -179,13 +182,13 @@ impl Poller {
     pub async fn start(&self) -> Result<()> {
         let cfg = rlock(&self.loaded).poller.clone();
         let saf_path = PathBuf::from(&cfg.saf.path); // relative paths resolve from the working directory
-        if let Some(parent) = saf_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
-            }
-        }
-        let saf = StoreAndForward::open(&saf_path, cfg.saf.max_bytes)
-            .with_context(|| format!("cannot open the outbox {}", saf_path.display()))?;
+        self.report_outbox_location(MQTT_AGENT, &saf_path);
+        // an outbox that cannot be opened does not stop the node: it runs degraded and tries again (SAF-04)
+        let saf = StoreAndForward::open_or_degraded(
+            &saf_path,
+            cfg.saf.max_bytes,
+            SafOptions::from_cfg(MQTT_AGENT, &cfg.saf).metered(),
+        );
         let link = Arc::new(MqttLink::new(
             cfg.mqtt.clone(),
             &cfg.instance,
@@ -231,6 +234,7 @@ impl Poller {
         if let Some(h) = self.sparkplug.lock().await.1.take() {
             h.stop(NORTH_STOP_GRACE).await;
         }
+        *lock(&self.sparkplug_outbox) = None;
         if let Some(h) = self.opcua.lock().await.1.take() {
             h.stop(NORTH_STOP_GRACE).await;
         }
@@ -250,6 +254,56 @@ impl Poller {
             lock(link.saf()).close();
         }
         info!("poller_stopped");
+    }
+
+    /// What the engine says about an outbox file at start (SAF-03): the problems `opencap check` also reports, as
+    /// events. Nothing here stops the node; an unusable path shows again as `saf.open_failed` when it is opened.
+    fn report_outbox_location(&self, agent: &str, path: &std::path::Path) {
+        let report = opencap_north::saf_check::check_location(agent, path);
+        for e in &report.errors {
+            error!(agent, path = %path.display(), detail = %e, "saf.location_invalid");
+        }
+        for w in &report.warnings {
+            warn!(agent, path = %path.display(), detail = %w, "saf.location_warning");
+        }
+    }
+
+    /// Every durable agent's outbox: `(agent, kind, outbox)`.
+    fn outboxes(&self) -> Vec<(String, &'static str, SafOutbox)> {
+        let mut out: Vec<(String, &'static str, SafOutbox)> = Vec::new();
+        if let Some(link) = self.link() {
+            out.push((MQTT_AGENT.to_string(), "mqtt", link.saf().clone()));
+        }
+        if let Some(o) = lock(&self.sparkplug_outbox).clone() {
+            out.push(("sparkplug".to_string(), "sparkplug", o));
+        }
+        if let Ok(logger) = &*lock(&self.logger_status) {
+            out.extend(logger.outboxes().into_iter().map(|(agent, o)| (agent, "logger", o)));
+        }
+        out
+    }
+
+    /// One snapshot of every outbox: the API, `/metrics`, the system tags and `/health` all read these.
+    fn outbox_statuses(&self) -> Vec<(&'static str, SafStatus)> {
+        self.outboxes().into_iter().map(|(_, kind, o)| (kind, lock(&o).status())).collect()
+    }
+
+    /// Set the per-agent gauges of `/metrics` from one snapshot (SAF-14).
+    fn refresh_outbox_metrics(&self) {
+        let g = &opencap_core::metrics::METRICS.outbox;
+        g.reset();
+        for (_, st) in self.outbox_statuses() {
+            let a = [st.agent.as_str()];
+            g.messages.with_label_values(&a).set(st.messages as i64);
+            g.bytes.with_label_values(&a).set(st.bytes as i64);
+            g.age_s.with_label_values(&a).set(st.oldest_age_s.unwrap_or(0.0));
+            g.capacity_bytes.with_label_values(&a).set(st.capacity_bytes as i64);
+            g.disk_free_bytes.with_label_values(&a).set(st.disk_usable_bytes().unwrap_or(0) as i64);
+            g.full.with_label_values(&a).set(i64::from(st.full));
+            g.available.with_label_values(&a).set(i64::from(st.available));
+            g.paused.with_label_values(&a).set(i64::from(st.paused));
+            g.disk_low.with_label_values(&a).set(i64::from(st.disk_low));
+        }
     }
 
     // --- channels ---------------------------------------------------------------
@@ -479,13 +533,14 @@ impl Poller {
         if let Some(old) = task.take() {
             old.stop(NORTH_STOP_GRACE).await;
         }
-        let (node, directory, groups, derived) = {
+        let (node, directory, groups, derived, saf_cfg) = {
             let l = rlock(&self.loaded);
             (
                 l.poller.logger.clone(),
                 l.poller.logger.directory(&l.poller.saf.path),
                 l.log_groups.clone(),
                 opencap_core::config::derived::virtual_channels(&l.derived),
+                l.poller.saf.clone(),
             )
         };
         if node.destinations.is_empty() {
@@ -496,7 +551,10 @@ impl Poller {
         let mut channels = self.active_channels();
         channels.extend(derived);
         let env: opencap_datalogger::sink::Env = Arc::new(|name| std::env::var(name).ok());
-        let (logger, status) = LoggerPlugin::build(&node, &directory, &groups, &channels, env);
+        for name in node.destinations.keys() {
+            self.report_outbox_location(&format!("logger-{name}"), &directory.join(format!("{name}.sqlite")));
+        }
+        let (logger, status) = LoggerPlugin::build_with(&node, &directory, &groups, &channels, env, &saf_cfg);
         *lock(&self.logger_status) = Ok(status);
         let ctx = NorthContext::new(opencap_datalogger::engine::KIND, self.store.reader(), self.status_reader());
         *task = Some(plugin::spawn(Box::new(logger), ctx));
@@ -544,22 +602,45 @@ impl Poller {
             h.stop(NORTH_STOP_GRACE).await;
         }
         guard.0 = Some(fingerprint);
+        *lock(&self.sparkplug_outbox) = None;
         if !poller.sparkplug.enabled {
             return;
         }
-        let path = PathBuf::from(&poller.sparkplug.outbox); // relative paths resolve from the working directory
-        let started = (|| -> Result<NorthHandle, String> {
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        // the node's own outbox: `sparkplug.outbox`, else `<saf.dir>/sparkplug.sqlite` (SAF-19), taking over the file an
+        // earlier version kept in `data/` when there is one
+        let path = poller.sparkplug.outbox_path(&poller.saf);
+        *lock(&self.sparkplug_outbox) = None;
+        if poller.sparkplug.outbox.is_none() {
+            let old = PathBuf::from(opencap_core::config::SPARKPLUG_LEGACY_OUTBOX);
+            match adopt_legacy(&old, &path) {
+                Adoption::Moved => {
+                    info!(from = %old.display(), to = %path.display(), "saf.adopted");
+                }
+                // both files exist: the new one is used and the old one is left as it is
+                Adoption::BothExist => warn!(old = %old.display(), new = %path.display(), "saf.legacy_ignored"),
+                Adoption::Failed(e) => {
+                    warn!(old = %old.display(), new = %path.display(), error = %e, "saf.adopt_failed")
+                }
+                Adoption::Nothing => {}
             }
-            let saf = StoreAndForward::open(&path, poller.sparkplug.outbox_max_bytes)
-                .map_err(|e| format!("cannot open the Sparkplug outbox {}: {e}", path.display()))?;
+        }
+        self.report_outbox_location("sparkplug", &path);
+        let saf = StoreAndForward::open_or_degraded(
+            &path,
+            poller.sparkplug.outbox_max_bytes,
+            SafOptions::from_cfg("sparkplug", &poller.saf),
+        );
+        let outbox: SafOutbox = Arc::new(StdMutex::new(saf));
+        let started = (|| -> Result<NorthHandle, String> {
             let node = opencap_north_sparkplug::node::NodeConfig::build(&poller, &devices, FIRM_VERSION)?;
             let status = self.status_reader();
             let ctx = NorthContext::new(opencap_north_sparkplug::node::KIND, self.store.reader(), status)
-                .with_outbox(Arc::new(StdMutex::new(saf)));
+                .with_outbox(outbox.clone());
             Ok(plugin::spawn(Box::new(opencap_north_sparkplug::node::SparkplugNode::new(node)), ctx))
         })();
+        if started.is_ok() {
+            *lock(&self.sparkplug_outbox) = Some(outbox);
+        }
         match started {
             Ok(h) => guard.1 = Some(h),
             Err(e) => error!(error = %e, "sparkplug_start_failed"),
@@ -727,12 +808,22 @@ impl EngineView for Poller {
             }
         }
         let link = self.link();
+        // an outbox that is not fine does not stop the node; it says so (`degraded`, `saf_problem`)
+        let statuses = self.outbox_statuses();
+        let problems: Vec<&str> =
+            statuses.iter().filter(|(_, st)| st.problem_name().is_some()).map(|(_, st)| st.agent.as_str()).collect();
+        let problem = ["unavailable", "disk_low"]
+            .into_iter()
+            .find(|p| statuses.iter().any(|(_, st)| st.problem_name() == Some(*p)));
         json!({
-            "status": "ok",
+            "status": if problems.is_empty() { "ok" } else { "degraded" },
             "version": FIRM_VERSION,
             "instance": rlock(&self.loaded).poller.instance,
             "mqtt_connected": link.as_ref().is_some_and(|l| l.connected()),
             "saf_queue": link.as_ref().map(|l| lock(l.saf()).count()).unwrap_or(0),
+            "saf_ok": problems.is_empty(),
+            "saf_problem": problem,
+            "saf_problem_agents": problems,
             "channels": rlock(&self.state).workers.len(),
             "devices": states,
             "initial_scan_complete": self.ready_ms.get().is_some(),
@@ -1097,8 +1188,67 @@ impl EngineView for Poller {
     }
 
     fn metrics(&self) -> String {
+        self.refresh_outbox_metrics();
         opencap_core::metrics::render()
     }
+
+    fn outboxes(&self) -> Value {
+        let items: Vec<Value> = self.outbox_statuses().iter().map(|(kind, st)| outbox_json(kind, st)).collect();
+        json!({"items": items})
+    }
+
+    fn outbox(&self, agent: &str) -> Option<Value> {
+        self.outboxes().into_iter().find(|(a, ..)| a == agent).map(|(_, kind, o)| outbox_json(kind, &lock(&o).status()))
+    }
+
+    fn outbox_control(
+        &self,
+        agent: &str,
+        op: &opencap_api::OutboxOp,
+        audit: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, opencap_api::OutboxFailure> {
+        use opencap_api::{OutboxFailure as Fail, OutboxOp as Op};
+        let Some((_, kind, outbox)) = self.outboxes().into_iter().find(|(a, ..)| a == agent) else {
+            return Err(Fail::NotFound);
+        };
+        let mut ob = lock(&outbox);
+        let now = ob.status();
+        let what = |extra: Value| {
+            let mut v = json!({"agent": agent, "kind": kind, "action": op.name(), "messages": now.messages,
+                               "bytes": now.bytes, "paused": now.paused});
+            if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
+                m.extend(e);
+            }
+            v
+        };
+        match op {
+            Op::Pause => {
+                audit(&what(json!({}))).map_err(Fail::Audit)?;
+                ob.pause();
+            }
+            Op::Resume => {
+                audit(&what(json!({}))).map_err(Fail::Audit)?;
+                ob.resume();
+            }
+            Op::Purge { expect } => {
+                let expected = i64::try_from(*expect).unwrap_or(i64::MAX);
+                ob.purge(Some(expected), &mut |n| audit(&what(json!({"purged": n})))).map_err(|e| match e {
+                    PurgeError::Changed { current } => Fail::Changed { current: current.max(0) as u64 },
+                    PurgeError::Unavailable(why) => Fail::Unavailable(why),
+                    PurgeError::Refused(why) => Fail::Audit(why),
+                    PurgeError::Failed(why) => Fail::Failed(why),
+                })?;
+            }
+        }
+        Ok(outbox_json(kind, &ob.status()))
+    }
+}
+
+/// `SafStatus::to_json` and the agent's kind.
+fn outbox_json(kind: &str, st: &SafStatus) -> Value {
+    let mut v = st.to_json();
+    v["kind"] = json!(kind);
+    v
 }
 
 // --- system tags (#56) --------------------------------------------------------------------------
@@ -1108,6 +1258,13 @@ impl Source for Poller {
         let l = rlock(&self.loaded);
         let cfg = &l.poller;
         let mut north = vec![json!({"name": "mqtt", "kind": "mqtt", "enabled": true})];
+        // every durable agent has a folder (SAF-15); its outbox is filled in by `refresh_node`
+        if cfg.sparkplug.enabled {
+            north.push(json!({"name": "sparkplug", "kind": "sparkplug", "enabled": true}));
+        }
+        for name in cfg.logger.destinations.keys() {
+            north.push(json!({"name": format!("logger-{name}"), "kind": "logger", "enabled": true}));
+        }
         if cfg.opcua_server.enabled {
             let error = "the Rust engine has no OPC UA server yet (#46)";
             north.push(json!({"name": "opcua_server", "kind": "opcua_server", "enabled": true,
@@ -1184,28 +1341,48 @@ impl Source for Poller {
     }
 
     fn refresh_node(&self, _node: &mut NodeState, north: &mut Vec<NorthState>) {
-        for agent in north.iter_mut().filter(|a| a.kind == "mqtt") {
-            let Some(link) = self.link() else { continue };
-            agent.connected = link.connected();
-            agent.published = opencap_core::metrics::METRICS.mqtt_published.get();
-            let saf = lock(link.saf());
-            let (bytes, max_bytes) = (saf.size_bytes().max(0) as u64, saf.max_bytes.max(0) as u64);
-            let oldest = saf.oldest_created().and_then(|t| {
-                chrono::DateTime::from_timestamp_micros((t * 1e6) as i64).map(opencap_core::value::iso_utc)
-            });
-            agent.outbox = Some(Outbox {
-                messages: saf.count().max(0) as u64,
-                bytes,
-                oldest,
-                max_bytes,
-                full: !saf.closed() && bytes >= max_bytes,
-                disk_free_bytes: None,
-                disk_low: false,
-                available: !saf.closed(),
-                dropped: opencap_core::metrics::METRICS.saf_dropped.get(),
-                forward_mode: None,
-            });
+        let statuses: Vec<(&'static str, SafStatus)> = self.outbox_statuses();
+        for agent in north.iter_mut() {
+            match agent.kind.as_str() {
+                "mqtt" => {
+                    let Some(link) = self.link() else { continue };
+                    agent.connected = link.connected();
+                    agent.published = opencap_core::metrics::METRICS.mqtt_published.get();
+                }
+                "sparkplug" => {
+                    agent.connected = opencap_north_sparkplug::node::connected();
+                    agent.published = opencap_north_sparkplug::node::published();
+                }
+                _ => {}
+            }
+            if let Some((_, st)) = statuses.iter().find(|(_, st)| st.agent == agent.name) {
+                agent.outbox = Some(outbox_state(st));
+            }
         }
+    }
+}
+
+/// What the system tags say about one outbox.
+fn outbox_state(st: &SafStatus) -> Outbox {
+    let oldest = st.oldest_age_s.map(|age| {
+        let t = chrono::Utc::now() - chrono::Duration::milliseconds((age * 1000.0) as i64);
+        opencap_core::value::iso_utc(t)
+    });
+    Outbox {
+        messages: st.messages,
+        bytes: st.bytes,
+        oldest,
+        max_bytes: st.max_bytes,
+        full: st.full,
+        disk_free_bytes: st.disk_usable_bytes(),
+        disk_low: st.disk_low,
+        available: st.available,
+        dropped: st.dropped,
+        forward_mode: None,
+        capacity_bytes: Some(st.capacity_bytes),
+        paused: st.paused,
+        dropped_disk: st.dropped_disk,
+        memory_messages: st.memory_messages,
     }
 }
 

@@ -171,7 +171,7 @@ sparkplug:
   client_id: opencap-1-sparkplug   # default: "<mqtt.client_id or instance>-sparkplug"
   devices:                         # opencap device id -> Sparkplug device id
     "Plant A/PLC1": Line1-PLC1     # default "<channel>.<device>"
-  outbox: data/sparkplug-outbox.sqlite
+  outbox: data/outbox/sparkplug.sqlite   # default; an old data/sparkplug-outbox.sqlite is moved here at the first start
   outbox_max_bytes: 67108864
 ```
 
@@ -222,7 +222,7 @@ sparkplug:
 
 While there is no session with births (no broker connection, or the primary host offline), each
 change batch becomes a DDATA payload. Its metrics have `is_historical: true` and no `seq`, and it
-goes into the node's own outbox (`sparkplug.outbox`, SQLite). After the next births, the outbox is
+goes into the node's own outbox (`sparkplug.outbox`, default `<saf.dir>/sparkplug.sqlite`). After the next births, the outbox is
 replayed in order, each payload with the next `seq`, then deleted.
 
 The host gets the current state first, in the births, then the history it missed, in

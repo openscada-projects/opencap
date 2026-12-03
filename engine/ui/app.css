@@ -630,6 +630,10 @@ button.wz-drv.on { border-color: var(--accent); background: var(--info-bg); box-
 .dl-row.dl-disabled td, .dl-row.dl-stopped td { color: var(--muted); }
 .dl-dot::before { content: "\25CF"; }
 .dl-dot-yes::before { color: var(--ok); } .dl-dot-no::before { color: var(--bad); } .dl-dot-unknown::before { color: var(--muted); }
+.dl-dot-warn::before { color: var(--warn); }
+.dl-outbox .dl-ob-state, .dl-outbox code { overflow-wrap: anywhere; }
+.dl-outbox .dl-ask { display: inline-flex; gap: .4rem; align-items: center; }
+.dl-outbox tr.dl-ob-degraded td, .dl-outbox tr.dl-ob-disk_low td { background: var(--warn-bg); }
 .dl-heading { font-size: 14px; margin: 8px 0 4px; }
 .dl-backlog-panel { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--line); background: var(--panel); }
 .dl-backlog-head { display: flex; justify-content: space-between; align-items: baseline; }

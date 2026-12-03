@@ -230,15 +230,18 @@ One folder per configured north agent or data server, enabled or not.
 | `_OutboxMessages` | uint64 | tick | durable agents | queued messages | `saf_queue_messages`, later `north_backlog_messages{agent}` |
 | `_OutboxBytes` | uint64 | tick | durable agents | queued topic + payload bytes | `north_backlog_bytes{agent}` |
 | `_OutboxAgeS` | float64 | tick | durable agents | age of the oldest queued message in seconds, rounded to 3 decimals; `0.0` when empty | `north_backlog_age_seconds{agent}` |
-| `_OutboxCapacityBytes` | uint64 | tick | durable agents | `max(max_bytes − bytes, 0)` | `north_backlog_capacity_bytes{agent}` |
+| `_OutboxCapacityBytes` | uint64 | tick | durable agents | what the outbox may still take: the size cap less `bytes`, and less what the disk reserve takes away; `max(max_bytes − bytes, 0)` where the engine does not know the disk | `north_backlog_capacity_bytes{agent}` |
 | `_OutboxFull` | bool | tick | durable agents | the outbox reports itself full | `saf_full{agent}` |
-| `_OutboxDiskFreeBytes` | uint64 | tick | durable agents, once SAF-06 exists | free bytes above the reserve | `saf_disk_free_bytes{agent}` |
+| `_OutboxDiskFreeBytes` | uint64 | tick | durable agents | free bytes above the reserve | `saf_disk_free_bytes{agent}` |
 | `_OutboxDiskLow` | bool | tick | durable agents | free disk is below the reserve | `/health` `saf_problem == "disk_low"` |
 | `_OutboxAvailable` | bool | tick | durable agents | the outbox file is open (SAF-04) | `saf_available` |
 | `_OutboxDropped` | uint64 | tick | durable agents | messages dropped for the size cap or the disk reserve since start | `saf_dropped_total` + `saf_dropped_disk_total` |
+| `_OutboxPaused` | bool | tick | durable agents | forwarding is held back by an admin (`POST /api/v1/north/{agent}/outbox/pause`) | `saf_paused{agent}` |
+| `_OutboxDroppedDisk` | uint64 | tick | durable agents | of `_OutboxDropped`, the messages dropped or refused for the disk reserve | `saf_dropped_disk_total` |
+| `_OutboxMemoryMessages` | uint64 | tick | durable agents | messages held in memory because the outbox file cannot be used | `/api/v1/outboxes` `memory_messages` |
 | `_ForwardMode` | string | event | durable agents | `ordered` or `live_first` (SAF-08; `ordered` until then) | `saf_forward_mode{agent}` |
 
-A *client agent* connects to a peer (MQTT, Sparkplug, REST client); a *server* accepts clients
+The Rust engine builds a folder for `mqtt`, `sparkplug` and `logger-<destination>` (`_Kind` `logger`: no `_Connected` or `_Published`, the logger has no single peer). A *client agent* connects to a peer (MQTT, Sparkplug, REST client); a *server* accepts clients
 (OPC UA, Modbus TCP server); a *durable agent* has an outbox (ADR-0011). Tags whose source feature
 does not exist yet (SAF-06, SAF-14) take the placeholder of §4 until it does; the follow-up issue
 names them. KEPServerEX shows this information in its `_ThingWorx` folder under its own names

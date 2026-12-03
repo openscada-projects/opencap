@@ -220,6 +220,8 @@ This test shows that data survives a broker outage. Run it with a device that is
 3. Start the broker again: `sudo systemctl start mosquitto`.
 4. The messages from the gap arrive at the subscriber after the reconnect. Duplicates are possible with QoS 1.
 
+To see the queue while the broker is down, open the **Data Logger** page, **Status** tab: the **Store and forward** table shows the messages waiting, their size and the age of the oldest. An admin can pause, resume or purge an outbox there. If the outbox cannot be written (a bad directory, a full disk), opencap keeps running, `/health` says `degraded`, and the table says why; see [Northbound: store-and-forward](northbound/index.md#store-and-forward). `./opencap-engine check` warns when the outbox is too small for a 24 hour outage.
+
 ## 6. Troubleshooting
 
 Start with these commands, and run them from the folder that holds your config:

@@ -1969,6 +1969,39 @@
     </div>
     <p class="muted small" x-show="dlStatusRows().length" x-text="t('logger.destinations_note')"></p>
 
+    <div class="dl-outbox" id="dl-outbox" x-show="ob.loaded && ob.items.length">
+      <h2 class="dl-heading" x-text="t('logger.ob_title')"></h2>
+      <p class="muted small" x-text="t('logger.ob_note')"></p>
+      <p class="error" role="alert" id="dl-outbox-error" x-show="ob.error" x-text="ob.error"></p>
+      <div class="table-wrap">
+        <table class="grid dl-outbox-table" id="dl-outbox-table">
+          <thead><tr><th x-text="t('logger.ob_agent')"></th><th x-text="t('logger.ob_state')"></th><th x-text="t('logger.ob_messages')"></th><th x-text="t('logger.ob_bytes')"></th><th x-text="t('logger.col_oldest')"></th><th x-text="t('logger.ob_capacity')"></th><th x-text="t('logger.ob_disk')"></th><th x-text="t('logger.col_dropped')"></th><th></th></tr></thead>
+          <tbody>
+            <template x-for="o in dlOutboxRows()" :key="o.agent">
+              <tr :class="'dl-ob dl-ob-' + o.state" :data-agent="o.agent">
+                <td class="wrap" :title="o.path"><strong x-text="o.agent"></strong> <span class="muted small" x-text="o.kind"></span></td>
+                <td class="wrap dl-ob-state"><span :class="'dl-dot dl-dot-' + o.dot"></span> <span x-text="o.stateText"></span><div class="error small" x-show="o.problem" x-text="o.problem"></div><div class="muted small" x-show="o.memory" x-text="o.memory"></div></td>
+                <td class="num" x-text="o.messages"></td>
+                <td class="num" x-text="o.bytes"></td>
+                <td class="num" x-text="o.oldest"></td>
+                <td class="num" x-text="o.capacity"></td>
+                <td class="num"><span x-text="o.disk"></span><div class="muted small" x-show="o.reserve" x-text="o.reserve"></div></td>
+                <td class="num" x-text="o.dropped"></td>
+                <td class="al-act" x-show="dlMayControl()">
+                  <span class="dl-ask" x-show="ob.ask === o.agent"><span x-text="o.askText"></span> <button type="button" class="small danger dl-ob-confirm" @click="dlOutboxPurge(o)" x-text="t('logger.ob_purge_confirm')"></button> <button type="button" class="small dl-ob-cancel" @click="dlOutboxCancel()" x-text="t('ws.cancel')"></button></span>
+                  <span x-show="ob.ask !== o.agent">
+                    <button type="button" class="small dl-ob-pause" x-show="!o.paused" :disabled="ob.busy" @click="dlOutboxAct(o, 'pause')" x-text="t('logger.ob_pause')"></button>
+                    <button type="button" class="small dl-ob-resume" x-show="o.paused" :disabled="ob.busy" @click="dlOutboxAct(o, 'resume')" x-text="t('logger.ob_resume')"></button>
+                    <button type="button" class="small dl-ob-purge" :disabled="ob.busy || !o.count" @click="dlOutboxAsk(o)" x-text="t('logger.ob_purge')"></button>
+                  </span>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="dl-backlog-panel" id="dl-backlog" x-show="bk.open" x-cloak>
       <div class="dl-backlog-head"><h2 class="dl-heading" x-text="dlBacklogTitle()"></h2><button type="button" class="link" id="dl-backlog-close" @click="dlBacklogClose()" x-text="t('shell.close')"></button></div>
       <p class="error" role="alert" id="dl-backlog-error" x-show="bk.error" x-text="bk.error"></p>
