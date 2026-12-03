@@ -146,6 +146,8 @@ excluded.
 ## Limits
 
 - TCP only: no serial lines, UDP or TLS yet.
+- An integrity poll made during a scan has to finish within about 1.3 times `timeout_ms`, or the connection is
+  reopened (the poll at connect has about 4 times): raise `timeout_ms` for a slow outstation with many points.
 - No Secure Authentication (SAv5).
 - One TCP connection per device. A gateway that serves several outstations behind one port and accepts one
   connection only cannot be read yet.
