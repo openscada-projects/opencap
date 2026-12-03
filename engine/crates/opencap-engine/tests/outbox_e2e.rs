@@ -107,9 +107,10 @@ fn an_outbox_that_cannot_be_opened_degrades_the_node_and_recovers_when_the_direc
         "{listed}"
     );
     // the system tags say it too
-    let (_, tags) = n.http("GET", "/api/v1/system/tags", "vera", None);
-    let text = tags.to_string();
-    assert!(text.contains("_System._North.logger-db._OutboxMemoryMessages"), "the agent has a _System._North folder");
+    until("the agent's _System._North folder", || {
+        let (_, tags) = n.http("GET", "/api/v1/system/tags", "vera", None);
+        tags.to_string().contains("_System._North.logger-db._OutboxMemoryMessages")
+    });
     assert_eq!(written(&n), 0, "nothing is written while the outbox cannot be used");
 
     // fixed: the next housekeeping opens the file, the rows in memory move into it and are written
@@ -287,7 +288,7 @@ fn the_sparkplug_outbox_of_an_earlier_version_is_taken_over_without_losing_a_mes
     // the broker is not there: both messages are still queued, in the file of the agent's own
     // (a node that is offline may queue a message or two of its own meanwhile)
     assert!(o["messages"].as_u64().unwrap() >= 2 && o["kind"] == "sparkplug", "{o}");
-    assert!(o["path"].as_str().unwrap().ends_with("outbox/sparkplug.sqlite"), "{o}");
+    assert!(o["path"].as_str().unwrap().replace('\\', "/").ends_with("outbox/sparkplug.sqlite"), "{o}");
     assert!(!legacy.exists(), "the old file was moved, not copied");
     assert!(n.dir.join("data/outbox/sparkplug.sqlite").exists());
     // the MQTT agent keeps its own file, untouched
