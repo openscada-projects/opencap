@@ -79,6 +79,7 @@ nav:
   - Home: index.md
   - User guide: user-guide.md
   - Install and run: install.md
+  - Install on Windows: install-windows.md
   - Configuration: configuration/index.md
   - PLC writes (off by default): configuration/writes.md
   - Alarms: configuration/alarms.md

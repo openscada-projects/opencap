@@ -1,0 +1,104 @@
+# Install on Windows
+
+The engine runs on Windows (x64) as a service named `opencap-engine`: it starts with the machine, needs no
+logged-on user, restarts after a failure and stops cleanly when Windows stops it. CI installs it on the current
+`windows-latest` runner; no other Windows version has been tested, and the oldest supported one is still to be
+confirmed by the owner (plan RT-03). The installer is **not code signed yet**, so SmartScreen may warn: check
+the download against `SHA256SUMS` first.
+
+## Installer (MSI)
+
+Download `opencap-engine-X.Y.Z-windows-x86_64.msi` from the release page and run it, or install silently
+from an elevated prompt:
+
+```bat
+msiexec /i opencap-engine-X.Y.Z-windows-x86_64.msi /qn /l*v install.log
+```
+
+The wizard offers one optional feature, **Windows Firewall rules**, which is off by default (the API listens on
+`127.0.0.1` until you change `api.bind`). Silently, `ADDLOCAL=ALL` turns it on.
+
+| Property | Meaning |
+|---|---|
+| `ADDLOCAL=ALL` | also add inbound firewall rules for TCP 8080 (API and web UI) and 4840 (OPC UA server), from the local subnet |
+| `SERVICE_ACCOUNT=DOMAIN\user` `SERVICE_PASSWORD=...` | run the service as another account (default `NT AUTHORITY\LocalService`; a managed service account needs no password) |
+| `INSTALLFOLDER=D:\OpenCap` | the program folder (default `C:\Program Files\OpenCap`) |
+| `REMOVEDATA=1` (uninstall only) | also delete `C:\ProgramData\opencap` |
+
+What the installer does:
+
+- copies `opencap-engine.exe` to `C:\Program Files\OpenCap`;
+- registers the service: **automatic start**, **restart 5 s after each of the first three failures**, runs as
+  `NT AUTHORITY\LocalService`, and starts it (a configuration that does not load makes the install fail);
+- creates `C:\ProgramData\opencap` with `config`, `data` and `logs`, and a starter project (an empty one with the
+  API on `127.0.0.1:8080`) if there is none;
+- registers the Event Log source `opencap-engine` (Application log);
+- adds **Start menu > OpenCap > OpenCap Web UI**, which opens `http://127.0.0.1:8080/`.
+
+Open the web UI, add a channel and devices, or copy a project (for example from `example-config` in the zip)
+into `C:\ProgramData\opencap\config`. Config changes apply on `POST /reload` or after a service restart.
+
+**Upgrade:** run the newer MSI over the old one (silently or not). It stops the service, replaces the program and
+starts it again; `config`, `data` (the store-and-forward outbox) and `logs` are never touched. A newer version
+cannot be replaced by an older one: uninstall first.
+
+**Uninstall:** Settings > Apps, or `msiexec /x opencap-engine-X.Y.Z-windows-x86_64.msi /qn`. The service,
+the program, the Start menu entry, the firewall rules and the event source go; **`C:\ProgramData\opencap` stays**
+(your project, outbox and logs) unless you add `REMOVEDATA=1`.
+
+## Portable zip
+
+`opencap-engine-X.Y.Z-windows-x86_64.zip` holds `opencap-engine.exe`, the licence, `example-config\`, a README and
+two scripts. Extract it to a permanent folder (the service keeps using that copy), then from an elevated prompt:
+
+```bat
+install-service.cmd                  rem register (LocalService, automatic start) and start
+install-service.cmd --account NetworkService
+uninstall-service.cmd                rem stop and remove; C:\ProgramData\opencap stays
+```
+
+Without a service: `opencap-engine.exe run --config example-config` in a terminal (Ctrl+C stops it).
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Program | `C:\Program Files\OpenCap\opencap-engine.exe` |
+| Project and `poller.yaml` | `C:\ProgramData\opencap\config` |
+| Outbox, alarm store | `C:\ProgramData\opencap\data` |
+| Log (JSON lines; rotate or trim it yourself) | `C:\ProgramData\opencap\logs\opencap-engine.log` |
+| Secrets (`KEY=VALUE` lines) | `C:\ProgramData\opencap\opencap.env` |
+| Windows events | Event Viewer > Windows Logs > Application, source `opencap-engine` |
+
+**Permissions (RT-05).** `C:\ProgramData\opencap` and its three folders do not inherit from ProgramData:
+only Administrators, SYSTEM and the service account have access, ordinary users none. The service account may
+change `config`, `data` and `logs` (the API rewrites the project files, keeping `.bak` copies) but can only
+read the root, where `opencap.env` lives. Create that file as an administrator for secrets such as
+`OPENCAP_API_TOKEN=...` or `OPENCAP_MQTT_PASSWORD=...`; it is read when the service starts. Back up
+`config` (and `data`, with the service stopped).
+
+## Running the service
+
+```bat
+opencap-engine.exe service status        rem RUNNING; exit code 0 running, 3 not running, 4 not installed
+opencap-engine.exe service stop
+opencap-engine.exe service start
+```
+
+`Start-Service opencap-engine`, `sc.exe` and `services.msc` work as well; **Recovery** there shows the restart
+actions. Windows has no SIGHUP: reload with `POST /reload` or restart the service.
+
+To change the account later: `sc.exe config opencap-engine obj= "DOMAIN\user" password= "..."`, and give that
+account the same access as LocalService on the ProgramData folders (`icacls`), or reinstall with
+`SERVICE_ACCOUNT`. A config folder outside `C:\ProgramData\opencap` must be readable by the service account.
+
+## What CI checks
+
+Every change to the installer runs `windows-installer.yml` on a clean `windows-latest` runner: build the MSI and
+the zip; silent install; the service exists, is automatic, runs as LocalService and answers `/health`; the
+recovery actions, the Start menu entry, the event source and the ACLs; stop and start; killing the process
+(the service comes back); an upgrade over the install (data kept, firewall rules added); uninstall (data kept);
+reinstall and uninstall with `REMOVEDATA=1`; the zip's scripts. That is a real service control manager on a real
+Windows machine, but not a plant: it has not been tried on a clean Windows 11 VM by hand, on a domain-joined
+machine or with a managed service account, and the installer is unsigned. Please report what you find.
+Design: [ADR-0021](adr/0021-windows-service-and-msi.md).

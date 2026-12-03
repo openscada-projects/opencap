@@ -2,8 +2,8 @@ name: Release
 
 # A tagged release (docs/release.md): the Rust engine's checks (rust-engine.yml), the container
 # image for linux/amd64 and linux/arm64 (each smoke-tested, then pushed to GHCR), the engine
-# binaries for Linux and Windows, the desktop installers with the engine bundled (desktop.yml,
-# #58), SBOMs (syft), provenance attestations (GitHub's attestation action) and a GitHub
+# binaries for Linux and Windows, the engine's Windows service installer (windows-installer.yml, #34), the
+# desktop installers with the engine bundled (desktop.yml, #58), SBOMs (syft), provenance attestations (GitHub's attestation action) and a GitHub
 # Release with SHA256SUMS. No Python wheel, sdist or image: the Rust engine is the only
 # engine (ADR-0018).
 #
@@ -142,7 +142,8 @@ jobs:
           if [ "${{ matrix.pack }}" = tar ]; then
             tar -C pack -czf "out/$dir.tar.gz" "$dir"
           else
-            (cd pack && 7z a -tzip "../out/$dir.zip" "$dir" > /dev/null)
+            # the Windows zip also carries the service scripts and a README (deploy/windows/portable)
+            pwsh deploy/windows/package-portable.ps1 -Version "$VERSION" -EngineExe "engine/target/release/opencap-engine.exe" -OutDir out
           fi
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -276,9 +277,15 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.ci.result == 'success' }}
     uses: ./.github/workflows/desktop.yml
 
+  windows-installer:
+    name: Windows installer for the engine (MSI)
+    needs: [plan, ci]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.ci.result == 'success' }}
+    uses: ./.github/workflows/windows-installer.yml
+
   release:
     name: GitHub Release
-    needs: [plan, binaries, image-test, image-push, desktop]
+    needs: [plan, binaries, image-test, image-push, desktop, windows-installer]
     if: github.event_name != 'pull_request'      # it checks the complete asset set; a PR dry run builds a part
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -316,13 +323,15 @@ jobs:
           opencap-$VERSION-image-linux-arm64.spdx.json
           opencap-engine-$VERSION-linux-x86_64.tar.gz
           opencap-engine-$VERSION-windows-x86_64.zip"
-          # plus one installer of each kind (named by Tauri after the desktop app's own version)
+          # plus one installer of each kind (named by Tauri after the desktop app's own version), and the
+          # engine's own Windows installer (windows-installer.yml), which is checked by name
+          test -f "opencap-engine-$VERSION-windows-x86_64.msi" || { echo "::error::the engine MSI is missing"; ls -l; exit 1; }
           actual="$(find . -mindepth 1 -printf '%P\n' | grep -vE '\.(deb|AppImage|msi)$' | LC_ALL=C sort)"
           if [ "$actual" != "$(echo "$expected" | sed 's/^ *//' | LC_ALL=C sort)" ]; then
             echo "::error::unexpected release assets:"; ls -l; exit 1
           fi
           for ext in deb AppImage msi; do
-            if [ "$(find . -maxdepth 1 -name "*.$ext" | wc -l)" -ne 1 ]; then
+            if [ "$(find . -maxdepth 1 -name "*.$ext" ! -name 'opencap-engine-*' | wc -l)" -ne 1 ]; then
               echo "::error::expected exactly one .$ext installer"; ls -l; exit 1
             fi
           done

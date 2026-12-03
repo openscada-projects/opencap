@@ -165,7 +165,7 @@ once; the next line after a minute carries `suppressed` (how many repeats it sta
 |---|---|---|
 | systemd | journald | `SystemMaxUse=` / `MaxRetentionSec=` in `/etc/systemd/journald.conf` |
 | Docker | the container's log driver | default `json-file`: set `--log-opt max-size=10m --log-opt max-file=5`, or the same `log-opts` in `/etc/docker/daemon.json`; or use `--log-driver journald` |
-| Windows (WinSW) | `C:\ProgramData\opencap\logs\opencap.out.log` | `<log mode="roll-by-size">` in the service XML (10 MB × 8 files) |
+| Windows service | `C:\ProgramData\opencap\logs\opencap-engine.log`, and the Application event log | none: the engine appends; rotate or trim the file yourself |
 
 ```bash
 journalctl -u opencap -f -o cat                       # follow, JSON only
@@ -177,49 +177,11 @@ The INFO level logs only state changes, plus one `device.stats` line per device 
 `stats_interval_s` (default 300 s). Set `log_level: DEBUG` in `poller.yaml` only while
 investigating: it logs every request.
 
-## Windows service (WinSW)
+## Windows service
 
-opencap runs on Windows as a console process wrapped by
-[WinSW v2](https://github.com/winsw/winsw). The service definition is
-[`deploy/windows/opencap-service.xml`](../deploy/windows/opencap-service.xml).
-
-1. Install Python 3.12 or 3.13 (64-bit) for all users, then:
-   ```bat
-   py -3.12 -m venv C:\opencap\venv
-   C:\opencap\venv\Scripts\pip install "opencap[modbus,ab,north] @ git+https://github.com/openscada-projects/opencap"
-   mkdir C:\ProgramData\opencap\config C:\ProgramData\opencap\data C:\ProgramData\opencap\logs
-   ```
-2. Copy the config files into `C:\ProgramData\opencap\config`.
-3. Download the WinSW v2 x64 executable from its GitHub releases. Rename it to
-   `opencap-service.exe` and put it in a folder next to `opencap-service.xml` (for example
-   `C:\opencap\service\`). WinSW finds its XML by the executable's base name.
-4. Secrets: add `<env name="OPENCAP_MQTT_PASSWORD" value="..."/>` (and `OPENCAP_API_TOKEN`)
-   to the XML, then restrict the file to administrators and the service account:
-   ```bat
-   icacls C:\opencap\service\opencap-service.xml /inheritance:r /grant:r Administrators:F SYSTEM:R
-   ```
-   You can also set them as system environment variables, but every local user can read those.
-5. From an elevated prompt:
-   ```bat
-   C:\opencap\service\opencap-service.exe install
-   C:\opencap\service\opencap-service.exe start
-   C:\opencap\service\opencap-service.exe status
-   ```
-   `stop`, `restart` and `uninstall` work the same way.
-
-Notes:
-
-- The service runs `python.exe -m opencap run`, not the `opencap.exe` launcher. That keeps
-  one process, so WinSW's Ctrl+C on stop reaches opencap, which then shuts down cleanly.
-- Windows has no SIGHUP. Reload with `POST /reload` on the admin API, or restart the service.
-- On Windows, `opencap run` uses asyncio's selector event loop, because the MQTT client needs
-  `add_reader` (see `docs/decisions.md` D-031).
-- By default WinSW runs the service as LocalSystem. To run it as `NT AUTHORITY\LocalService`,
-  uncomment `<serviceaccount>` in the XML and grant that account modify rights on
-  `C:\ProgramData\opencap\data` and `\logs`.
-- CI runs the test suite and this WinSW setup (install, start, `/health`, stop with a clean
-  exit 0, uninstall) on windows-latest; see `docs/decisions.md` D-082. It has not been tried on
-  plant hardware yet. Please report what you find.
+The engine runs on Windows as the native service `opencap-engine`, installed by an MSI or by
+`opencap-engine.exe service install` (no WinSW, no Python). Install, upgrade, account, permissions, logs and
+recovery: [Install on Windows](install-windows.md); design: [ADR-0021](adr/0021-windows-service-and-msi.md).
 
 ## Rust engine (opencap-engine) as a service
 
@@ -249,39 +211,13 @@ journalctl -u opencapd -f -o cat
 CI checks the unit with `systemd-analyze verify`, and the readiness, reload and stop
 notifications against the real binary (`tests/integration/test_rust_engine_sdnotify.py`).
 
-### Windows: a native service (no WinSW)
+### Windows: a native service
 
-From an elevated prompt:
-
-```bat
-opencap-engine.exe service install --config C:\ProgramData\opencap\config
-sc start opencap-engine
-sc query opencap-engine
-sc stop opencap-engine
-opencap-engine.exe service uninstall
-```
-
-- **Install** registers `opencap-engine` to start automatically as LocalSystem, with
-  `service run --config <dir>` as its command line (the config path is stored absolute). The
-  config defaults to `C:\ProgramData\opencap\config`.
-- **Recovery:** restart after 5 s, 5 s, then 30 s; the count resets after a day, and a stop with
-  a non-zero exit counts as a failure too.
-- **Files:** `C:\ProgramData\opencap\` is the working directory, so a relative `saf.path`
-  (`data\saf.sqlite`) lands there. Logs are JSON lines in `logs\opencap-engine.log`. Rotate or
-  trim that file yourself; the engine only appends to it.
-- **Stop and shutdown** do the same clean stop as SIGTERM on Linux: the API stops, PLC
-  connections close, the outbox keeps whatever the broker has not acknowledged, and `offline`
-  is published.
-- **Event log:** source `opencap-engine` under Application (created at install with
-  `eventcreate`), with "started", "stopped" and, if a run fails, the error that ended it.
-- **Uninstall** stops the service and removes it and its event log source. The config, the
-  outbox and the logs stay.
-- There is no reload on Windows yet: change the config, then `sc stop` and `sc start`.
-
-CI installs, starts (against a simulator and the test broker), checks `/health`, stops
-(exit code 0, `poller_stopped` in the log, the event log entries) and uninstalls the service
-on windows-latest (`deploy/windows/engine_service_smoke.py`). It has not been tried on plant
-hardware yet. Please report what you find.
+An MSI and a portable zip install it as the service `opencap-engine` (automatic start, restart on failure,
+LocalService, config under `%ProgramData%\opencap` with restrictive ACLs): see
+[Install on Windows](install-windows.md). CI installs, upgrades and removes it on windows-latest
+(`.github/workflows/windows-installer.yml`) and runs the service smoke test
+(`engine/crates/opencap-engine/tests/windows_service.rs`). It has not been tried on plant hardware yet.
 
 ## Commissioning a Siemens S7 or Mitsubishi PLC
 

@@ -50,7 +50,7 @@ jobs:
           [ "$LABELLED" = true ] && why="the PR has the label windows"
           # the desktop app, Windows deploy files, workspace manifests, the workflows of this job, build scripts,
           # the serial and libplctag crates (platform code), and files named for Windows (winsvc, svcdiag, windows_*)
-          if [ -z "$why" ] && grep -Eq '^(desktop/|deploy/windows/|engine/Cargo\.(toml|lock)$|\.github/workflows/(rust-engine|desktop)\.yml$|engine/crates/(opencap-serial|opencap-plctag-sys|opencap-ab-server)/|.*/build\.rs$|.*/(winsvc|svcdiag|windows[a-z_]*)\.rs$)' <<< "$files"; then
+          if [ -z "$why" ] && grep -Eq '^(desktop/|deploy/windows/|engine/Cargo\.(toml|lock)$|\.github/workflows/(rust-engine|desktop)\.yml$|engine/crates/(opencap-serial|opencap-plctag-sys|opencap-ab-server)/|.*/build\.rs$|.*/(winsvc|svcdiag|svcplan|windows[a-z_]*)\.rs$)' <<< "$files"; then
             why="the PR touches the desktop app, Windows or platform code, a manifest, a build script or this workflow"
           fi
           # Rust files with Windows-specific code (cfg(windows), target_os = "windows", cfg(not(windows)))

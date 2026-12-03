@@ -22,7 +22,8 @@ Each release lists these files:
 | File | For |
 |---|---|
 | `opencap-engine-X.Y.Z-linux-x86_64.tar.gz` | Linux x86_64 |
-| `opencap-engine-X.Y.Z-windows-x86_64.zip` | Windows x86_64 |
+| `opencap-engine-X.Y.Z-windows-x86_64.msi` | Windows x86_64: installs the service, [Install on Windows](install-windows.md) |
+| `opencap-engine-X.Y.Z-windows-x86_64.zip` | Windows x86_64, portable (service scripts included) |
 | `opencap-desktop` installers (`.msi`, `.deb`, `.AppImage`) | the desktop app, see below |
 | `ghcr.io/openscada-projects/opencap:X.Y.Z` | container image |
 | `SHA256SUMS`, SBOMs | verification and inventory |
@@ -79,22 +80,12 @@ TimeoutStopSec=30
 
 ## Windows
 
-Unzip the archive and run it from a terminal, or install it as a service from an elevated prompt:
-
-```bat
-opencap-engine.exe service install --config C:\ProgramData\opencap\config
-sc start opencap-engine
-sc query opencap-engine
-sc stop opencap-engine
-opencap-engine.exe service uninstall
-```
-
-- The service starts automatically and restarts after a failure (5 s, 5 s, then 30 s).
-- `C:\ProgramData\opencap\` is the working directory: a relative `saf.path` lands there, and the
-  log is `logs\opencap-engine.log` (JSON lines; rotate it yourself).
-- The Windows Event Log (source `opencap-engine`, under Application) records start, stop and the
-  error that ended a failed run.
-- There is no reload on Windows: change the config, then `sc stop` and `sc start`.
+Run the MSI (`msiexec /i opencap-engine-X.Y.Z-windows-x86_64.msi /qn`): it installs the service
+`opencap-engine` (automatic start, restart on failure, LocalService), creates `C:\ProgramData\opencap` with
+restricted permissions and a Start menu entry for the web UI. The zip does the same with
+`install-service.cmd`. Upgrades keep the config and the outbox; an uninstall keeps `C:\ProgramData\opencap`
+unless you pass `REMOVEDATA=1`. Everything, including accounts, ACLs, logs, the firewall option and
+`opencap-engine.exe service start|stop|status`: [Install on Windows](install-windows.md).
 
 ## Docker
 

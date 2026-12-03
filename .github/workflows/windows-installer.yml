@@ -1,0 +1,117 @@
+name: windows-installer
+
+# The Windows installer for the Rust engine (#34, #57, ADR-0021): an MSI (WiX Toolset 5) that installs the
+# engine as the Windows service opencap-engine, plus the portable zip. The job builds both on windows-latest
+# and then does what a user does, on the runner (deploy/windows/smoke-msi.ps1): silent install, the service
+# exists, runs as LocalService and answers /health, ACLs, stop/start, a killed process comes back, upgrade over
+# the install, uninstall (data kept), uninstall with REMOVEDATA=1, and the portable zip's service scripts.
+# Any failure fails the job. Unsigned: code signing is an owner decision (docs/install.md).
+# The release workflow calls this one and attaches the MSI (release.yml); it publishes nothing itself.
+#
+# A pull request runs it only when it touches deploy/windows/, the service code or this file.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/windows/**"
+      - ".github/workflows/windows-installer.yml"
+      - "engine/crates/opencap-engine/src/winsvc.rs"
+      - "engine/crates/opencap-engine/src/svcplan.rs"
+      - "engine/crates/opencap-engine/src/svcdiag.rs"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/windows/**"
+      - ".github/workflows/windows-installer.yml"
+      - "engine/crates/opencap-engine/src/winsvc.rs"
+      - "engine/crates/opencap-engine/src/svcplan.rs"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  WIX_VERSION: 5.0.2
+
+jobs:
+  msi:
+    name: MSI and portable zip (build, install, upgrade, uninstall)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - name: Version (engine/Cargo.toml)
+        id: version
+        run: |
+          $m = Select-String -Path engine/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $v = $m.Matches[0].Groups[1].Value
+          $parts = ($v -split '[-+]')[0] -split '\.'
+          $next = "$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "upgrade=$next" >> $env:GITHUB_OUTPUT
+          Write-Host "building $v, upgrading from it to $next"
+      - name: Build the engine (release)
+        run: cargo build --release --locked --manifest-path engine/Cargo.toml -p opencap-engine
+      - name: WiX Toolset ${{ env.WIX_VERSION }} (build tool; MS-RL, not part of the MSI)
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          wix extension add --global "WixToolset.UI.wixext/$env:WIX_VERSION"
+          wix extension add --global "WixToolset.Util.wixext/$env:WIX_VERSION"
+          wix extension add --global "WixToolset.Firewall.wixext/$env:WIX_VERSION"
+          wix --version
+      - name: Build the MSI, the MSI the upgrade test installs over it, and the portable zip
+        run: |
+          $exe = "engine/target/release/opencap-engine.exe"
+          pwsh deploy/windows/build-msi.ps1 -Version "${{ steps.version.outputs.version }}" -EngineExe $exe -OutDir out
+          pwsh deploy/windows/build-msi.ps1 -Version "${{ steps.version.outputs.upgrade }}" -EngineExe $exe -OutDir upgrade
+          pwsh deploy/windows/package-portable.ps1 -Version "${{ steps.version.outputs.version }}" -EngineExe $exe -OutDir zip
+          Get-ChildItem out, upgrade, zip | Format-Table Name, Length
+      - name: Install, check, stop/start, kill, upgrade, uninstall (smoke test)
+        run: |
+          pwsh deploy/windows/smoke-msi.ps1 `
+            -Msi "$PWD\out\opencap-engine-${{ steps.version.outputs.version }}-windows-x86_64.msi" `
+            -UpgradeMsi "$PWD\upgrade\opencap-engine-${{ steps.version.outputs.upgrade }}-windows-x86_64.msi" `
+            -PortableZip "$PWD\zip\opencap-engine-${{ steps.version.outputs.version }}-windows-x86_64.zip" `
+            -LogDir "$PWD\smoke-logs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: State after a failed smoke test
+        if: failure()
+        run: |
+          sc.exe query opencap-engine
+          sc.exe qc opencap-engine
+          Get-ChildItem "$env:ProgramData\opencap" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40 FullName
+          Get-Content "$env:ProgramData\opencap\logs\opencap-engine.log" -Tail 40 -ErrorAction SilentlyContinue
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'opencap-engine' } -MaxEvents 10 -ErrorAction SilentlyContinue | Format-List TimeCreated, LevelDisplayName, Message
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-windows-msi        # the release attaches it with the other engine-* artifacts
+          path: out/*.msi
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portable-windows-zip      # the release builds its own zip (release.yml: binaries); this one is what was tested
+          path: zip/*.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: windows-installer-logs
+          path: smoke-logs/
+          if-no-files-found: ignore
