@@ -24,8 +24,8 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [13 iFIX](features/13-ifix.md) | 12 | 2 | 0 | 5 | 3 | 2 |
 | [14 UI and tools](features/14-ui-and-tools.md) | 20 | 12 | 0 | 5 | 1 | 2 |
 | [15 Event log messages](features/15-event-log-messages.md) | 54 | 15 | 0 | 26 | 4 | 9 |
-| [16 Alarms and events](features/16-alarms.md) | 14 | 11 | 0 | 1 | 2 | 0 |
-| **Total** | **312** | **127** | **0** | **131** | **20** | **34** |
+| [16 Alarms and events](features/16-alarms.md) | 14 | 12 | 0 | 0 | 2 | 0 |
+| **Total** | **312** | **128** | **0** | **130** | **20** | **34** |
 
 ## [01 Runtime and process modes](features/01-runtime-and-process-modes.md)
 
@@ -383,6 +383,6 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **ALM-09** Acknowledgements in the audit log (Adapt · Done · D-281)
 - [x] **ALM-10** Alarm events in the event log (Adopt · Done · D-282)
 - [x] **ALM-11** MQTT state and event topics (Adapt · Done · D-282)
-- [ ] **ALM-12** Alarms & Events page and per-tag alarm editor (Adopt · Planned)
+- [x] **ALM-12** Alarms & Events page and per-tag alarm editor (Adopt · Done · D-283)
 - [ ] **ALM-13** OPC AE, OPC UA Alarms & Conditions, Sparkplug alarms (Defer · Not started · IF-05)
 - [ ] **ALM-14** Deviation alarms, shelving, suppression, areas (Defer · Not started)

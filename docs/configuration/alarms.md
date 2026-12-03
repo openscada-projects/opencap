@@ -38,6 +38,12 @@ tag.
 | `on_delay_ms`, `off_delay_ms` | how long the condition must hold, or be gone. |
 | `on_bad_quality` | `hold` (default): a lost link neither raises nor clears. `raise`: an extra alarm while the quality is bad. |
 
+## In the web UI
+
+**Alarms & Events** (top menu, and a node of the project tree) shows the current alarms with an **Acknowledge** button,
+the event history, and the definitions. **New alarm…**, or the **Alarms…** button of a tag selected in the project tree,
+opens the alarm editor of that tag. Reload after saving.
+
 ## States and acknowledgement
 
 | State | Meaning |

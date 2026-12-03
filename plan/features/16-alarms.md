@@ -26,6 +26,6 @@ is deferred (IF-05).
 | ALM-09 | Acknowledgements in the audit log | Adapt | Done | D-281 | — |
 | ALM-10 | Alarm events in the event log | Adopt | Done | D-282 | — |
 | ALM-11 | MQTT state and event topics | Adapt | Done | D-282 | — |
-| ALM-12 | Alarms & Events page and per-tag alarm editor | Adopt | Planned | — | — |
+| ALM-12 | Alarms & Events page and per-tag alarm editor | Adopt | Done | D-283 | — |
 | ALM-13 | OPC AE, OPC UA Alarms & Conditions, Sparkplug alarms | Defer | Not started | IF-05 | — |
 | ALM-14 | Deviation alarms, shelving, suppression, areas | Defer | Not started | — | — |
