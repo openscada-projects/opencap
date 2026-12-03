@@ -155,11 +155,7 @@ fn parse_body(body: &Json, path_id: Option<&str>) -> Result<(StreamSpec, Json), 
 impl ConfigWriter {
     /// Load the directory as the engine would with `text` as `project.json`; returns the load's warnings.
     pub(crate) fn probe_project(&self, key: &str, text: &str, id: &str) -> Result<Vec<String>, WriteFailure> {
-        let probe = std::env::temp_dir().join(format!(
-            "opencap-probe-streams-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
-        ));
+        let probe = super::writer::scratch_dir("opencap-probe-streams");
         let result = (|| {
             fs::create_dir_all(&probe).map_err(|e| WriteFailure::new(500, e.to_string()))?;
             for name in [POLLER_FILE, NODE_FILE, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE] {

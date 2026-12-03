@@ -170,11 +170,7 @@ pub fn plan(dir: &Path) -> Result<Migration, MigrationError> {
         format!("{NODE_HEADER}{{}}\n")
     };
     // the two files as they would be written must load to what v1 loads to
-    let probe = std::env::temp_dir().join(format!(
-        "opencap-migrate-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
-    ));
+    let probe = super::writer::scratch_dir("opencap-migrate");
     let v2 = (|| {
         fs::create_dir_all(&probe).map_err(|e| refuse(500, e.to_string()))?;
         fs::write(probe.join(PROJECT_FILE), &project_text).map_err(|e| refuse(500, e.to_string()))?;

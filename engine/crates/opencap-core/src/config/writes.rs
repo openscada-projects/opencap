@@ -243,11 +243,7 @@ impl ConfigWriter {
 
     /// Load the directory as the engine would, with `texts` in place of those files; returns the load's warnings.
     pub(super) fn probe(&self, texts: &[(&str, &str)]) -> Result<Vec<String>, WriteFailure> {
-        let probe = std::env::temp_dir().join(format!(
-            "opencap-probe-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
-        ));
+        let probe = super::writer::scratch_dir("opencap-probe");
         let result = (|| {
             fs::create_dir_all(&probe).map_err(|e| WriteFailure::new(500, e.to_string()))?;
             for name in [POLLER_FILE, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE] {

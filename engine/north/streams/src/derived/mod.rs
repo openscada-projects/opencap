@@ -576,9 +576,9 @@ impl DerivedTask {
             })
             .collect();
         let mut readers: HashMap<String, Vec<usize>> = HashMap::new();
-        for i in 0..set.len() {
-            if set.tags[i].every.is_none() {
-                for p in &set.tags[i].paths {
+        for (i, tag) in set.tags.iter().enumerate() {
+            if tag.every.is_none() {
+                for p in &tag.paths {
                     readers.entry(p.clone()).or_default().push(i);
                 }
             }
