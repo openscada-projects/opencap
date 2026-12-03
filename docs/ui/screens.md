@@ -948,3 +948,22 @@ No new screen: the New Device wizard and the browse dialog serve `dnp3` as they 
 [the test page of a device without tags](screenshots/dnp3/04-dnp3-wizard-test.png),
 [a wrong outstation address](screenshots/dnp3/05-dnp3-wizard-browse-wrong-address.png),
 [the summary](screenshots/dnp3/06-dnp3-wizard-summary.png), [the polled tags](screenshots/dnp3/07-dnp3-device-tags.png).
+
+## Alarms & Events (D-283)
+
+**`#/alarms`**, in the manner of the KEPServerEX Alarms & Events plug-in (`docs/spec/alarms.md`); also a node of the project
+tree, and an **Alarms…** button for a selected tag. Three tabs:
+
+- **Current alarms** (`#/alarms`): counts by state; a source and severity filter; the summary table (active since,
+  source, condition, severity, message, value, state, acknowledged by and when) with an **Acknowledge** button per row and
+  **Acknowledge all shown** (operator or admin; an optional comment goes with it). It refreshes every 2 s.
+- **Event history** (`#/alarms/history`): every change, newest first, filtered by source and event, paged.
+- **Alarm definitions** (`#/alarms/definitions`) and the **alarm editor of one tag** (`#/alarms/tag/<channel>/<device>/<tag>`):
+  the tag's alarms as chips, a new one for the same tag, the four limits with their severities and messages, digital and
+  rate of change, deadband, delays and bad quality. Saving needs an admin and a project v2; the change takes effect at
+  the next reload.
+
+Screenshots from `tests/ui/alarms.js`: [current alarms](screenshots/alarms-current.png),
+[after acknowledging](screenshots/alarms-acknowledged.png), [event history](screenshots/alarms-history.png),
+[definitions](screenshots/alarms-definitions.png), [the editor](screenshots/alarms-editor.png),
+[a new alarm](screenshots/alarms-new.png), [opened from the tree](screenshots/alarms-from-tree.png).

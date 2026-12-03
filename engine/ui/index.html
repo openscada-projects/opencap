@@ -9,6 +9,7 @@
 <script src="browse.js" defer></script>
 <script src="wizard.js" defer></script>
 <script src="derived.js" defer></script>
+<script src="alarms.js" defer></script>
 <script src="app.js" defer></script>
 <script src="vendor/alpine-csp-3.17.5.min.js" defer></script>
 </head>
@@ -20,6 +21,7 @@
     <a href="#/dashboard" :aria-current="active('dashboard device') ? 'page' : null" x-text="t('common.dashboard')"></a>
     <a href="#/quick" :aria-current="active('quick') ? 'page' : null" x-text="t('common.quick_client')"></a>
     <a href="#/streams" :aria-current="active('streams stream streamnew script') ? 'page' : null" x-text="t('streams.nav')"></a>
+    <a href="#/alarms" :aria-current="active('alarms') ? 'page' : null" x-text="t('alarms.nav')"></a>
     <a href="#/config" :aria-current="active('config channel edit check') ? 'page' : null" x-text="t('common.config')"></a>
     <a href="#/import" :aria-current="active('import') ? 'page' : null" x-text="t('common.import')"></a>
     <a href="#/audit" :aria-current="active('audit') ? 'page' : null" x-text="t('shell.audit')"></a>
@@ -164,6 +166,7 @@
           <button type="button" class="small" name="auto-generate" :disabled="!canEdit() || !brCanBrowse()" :title="brBlocked() || brGenBlocked()" @click="openBrowse(true)" x-text="t('browse.menu_auto')"></button>
           <button type="button" class="small" name="generate-many" :disabled="!canEdit()" :title="brGenBlocked()" @click="openGenerate()" x-text="t('gen.menu')"></button>
         </span>
+        <a class="button small" id="ws-tag-alarms" x-show="alTagHref()" :href="alTagHref()" x-text="t('alarms.tag_button')"></a>
         <button type="button" class="primary small" id="drv-new" x-show="isPane('advanced') && drvMay() && drv.supported" @click="drvNew()" x-text="t('derived.new')"></button>
         <input type="search" class="ws-pane-filter" x-show="isPane('tags') || isPane('channels') || isPane('devices') || isPane('sys') || isPane('advanced')" :placeholder="t('ws.filter_items')" :aria-label="t('ws.filter_items')" x-model="paneFilter">
       </div>
@@ -1687,6 +1690,173 @@
         </div>
       </div>
     </template>
+  </div>
+</section>
+</template>
+
+<!-- ============================================================ alarms and events (docs/spec/alarms.md) -->
+<template x-if="view('alarms')">
+<section x-data="alarmsView" id="view-alarms">
+  <div class="toolbar">
+    <h1 x-text="t('alarms.title')"></h1>
+    <div class="actions"><button type="button" class="primary" id="al-new" x-show="alMayDefine()" @click="alNew()" x-text="t('alarms.new')"></button></div>
+  </div>
+  <nav class="al-tabs" :aria-label="t('alarms.title')">
+    <a href="#/alarms" id="al-tab-current" :aria-current="alSelected('current')" x-text="t('alarms.tab_current')"></a>
+    <a href="#/alarms/history" id="al-tab-history" :aria-current="alSelected('history')" x-text="t('alarms.tab_history')"></a>
+    <a href="#/alarms/definitions" id="al-tab-definitions" :aria-current="alSelected('defs')" x-text="t('alarms.tab_definitions')"></a>
+  </nav>
+
+  <div x-show="alTabCurrent()" id="al-current">
+    <div class="al-bar">
+      <span class="al-count al-count-active" id="al-count-active"><strong x-text="alCount('active')"></strong> <span x-text="t('alarms.state_active')"></span></span>
+      <span class="al-count al-count-acknowledged" id="al-count-acknowledged"><strong x-text="alCount('acknowledged')"></strong> <span x-text="t('alarms.state_acknowledged')"></span></span>
+      <span class="al-count al-count-unacked_cleared" id="al-count-unacked"><strong x-text="alCount('unacked_cleared')"></strong> <span x-text="t('alarms.state_unacked_cleared')"></span></span>
+      <label class="al-filter"><span x-text="t('alarms.filter_source')"></span> <input type="search" name="al-q" autocomplete="off" x-model="al.q" @input="alFilterChanged()"></label>
+      <label class="al-filter"><span x-text="t('alarms.filter_severity')"></span> <select name="al-min" x-model="al.min" @change="alFilterChanged()"><option value="" x-text="t('alarms.sev_all')"></option><option value="251" x-text="t('alarms.sev_medium')"></option><option value="501" x-text="t('alarms.sev_high')"></option><option value="751" x-text="t('alarms.sev_critical')"></option></select></label>
+      <label class="al-filter" x-show="alMayAck()"><span x-text="t('alarms.comment')"></span> <input type="text" name="al-comment" maxlength="500" autocomplete="off" x-model="al.comment"></label>
+      <button type="button" id="al-ack-all" x-show="alAckAllShown()" :disabled="al.busy" @click="alAckAll()" x-text="t('alarms.ack_all')"></button>
+    </div>
+    <p class="error" role="alert" id="al-error" x-show="al.error" x-text="al.error"></p>
+    <p class="muted" id="al-empty" x-show="alEmptyText()" x-text="alEmptyText()"></p>
+    <div class="table-wrap" x-show="alRows().length">
+      <table class="grid al-table" id="al-table">
+        <thead><tr><th class="c-ico"></th><th x-text="t('alarms.col_since')"></th><th x-text="t('alarms.col_source')"></th><th x-text="t('alarms.col_condition')"></th><th x-text="t('alarms.col_severity')"></th><th x-text="t('alarms.col_message')"></th><th x-text="t('common.value')"></th><th x-text="t('alarms.col_state')"></th><th x-text="t('alarms.col_ack')"></th><th></th></tr></thead>
+        <tbody>
+          <template x-for="r in alRows()" :key="r.key">
+            <tr :class="alRowClass(r)" :data-key="r.key">
+              <td><span :class="alIcon(r)"></span></td>
+              <td class="nowrap" x-text="r.since"></td>
+              <td class="wrap"><a :href="r.edit" x-text="r.tag"></a></td>
+              <td x-text="r.condition"></td>
+              <td class="nowrap"><span :class="alSevClass(r)" x-text="r.severity"></span></td>
+              <td class="wrap" x-text="r.message"></td>
+              <td class="num" x-text="r.value"></td>
+              <td class="nowrap al-state" x-text="r.state"></td>
+              <td class="small"><span x-text="r.ack"></span><div class="muted" x-show="r.comment" x-text="r.comment"></div></td>
+              <td class="al-act"><button type="button" class="small al-ack" x-show="r.canAck" :disabled="al.busy" @click="alAck(r)" x-text="t('alarms.ack')"></button></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted small" x-show="alMoreText()" x-text="alMoreText()"></p>
+  </div>
+
+  <div x-show="alTabHistory()" id="al-history">
+    <form class="al-bar" @submit.prevent="alHistory(null)">
+      <label class="al-filter"><span x-text="t('alarms.filter_source')"></span> <input type="search" name="al-hq" autocomplete="off" x-model="hs.q"></label>
+      <label class="al-filter"><span x-text="t('alarms.col_event')"></span> <select name="al-hevent" x-model="hs.event" @change="alHistory(null)"><option value="" x-text="t('alarms.event_all')"></option><template x-for="e in alEvents" :key="e"><option :value="e" x-text="alEvent(e)"></option></template></select></label>
+      <button type="submit" x-text="t('audit.filter')"></button>
+    </form>
+    <p class="error" role="alert" x-show="hs.error" x-text="hs.error"></p>
+    <p class="muted" x-show="alHistoryEmpty()" x-text="alHistoryEmpty()"></p>
+    <div class="table-wrap" x-show="alHistoryRows().length">
+      <table class="grid al-table" id="al-history-table">
+        <thead><tr><th x-text="t('alarms.col_time')"></th><th x-text="t('alarms.col_source')"></th><th x-text="t('alarms.col_condition')"></th><th x-text="t('alarms.col_event')"></th><th x-text="t('alarms.col_severity')"></th><th x-text="t('alarms.col_message')"></th><th x-text="t('common.value')"></th><th x-text="t('audit.who')"></th></tr></thead>
+        <tbody>
+          <template x-for="h in alHistoryRows()" :key="h.seq">
+            <tr :data-event="h.eventRaw">
+              <td class="nowrap" x-text="h.time"></td>
+              <td class="wrap" x-text="h.tag"></td>
+              <td x-text="h.condition"></td>
+              <td class="nowrap" x-text="h.event"></td>
+              <td><span :class="alSevClass(h)" x-text="h.severity"></span></td>
+              <td class="wrap" x-text="h.message"></td>
+              <td class="num" x-text="h.value"></td>
+              <td class="small"><span x-text="h.who"></span><div class="muted" x-show="h.comment" x-text="h.comment"></div></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+    <p class="pager"><button type="button" class="link" id="al-newer" x-show="alHasNewer()" @click="alNewer()" x-text="t('audit.newer')"></button><button type="button" class="link" id="al-older" x-show="alHasOlder()" @click="alOlder()" x-text="t('audit.older')"></button></p>
+  </div>
+
+  <div x-show="alTabDefs()" id="al-definitions">
+    <div class="al-bar"><label class="al-filter"><span x-text="t('alarms.filter_source')"></span> <input type="search" name="al-dq" autocomplete="off" x-model="df.q"></label><span class="muted small" x-text="t('alarms.defs_note')"></span></div>
+    <p class="error" role="alert" x-show="df.error" x-text="df.error"></p>
+    <p class="muted" id="al-defs-empty" x-show="alDefEmpty()" x-text="alDefEmpty()"></p>
+    <div class="table-wrap" x-show="alDefRows().length">
+      <table class="grid al-table" id="al-defs-table">
+        <thead><tr><th x-text="t('alarms.col_source')"></th><th x-text="t('alarms.col_id')"></th><th x-text="t('alarms.col_type')"></th><th x-text="t('alarms.col_limits')"></th><th x-text="t('common.enabled')"></th><th x-text="t('derived.col_error')"></th><th></th></tr></thead>
+        <tbody>
+          <template x-for="d in alDefRows()" :key="d.id">
+            <tr :data-id="d.id" :class="d.dim">
+              <td class="wrap" x-text="d.tag"></td>
+              <td><code x-text="d.id"></code></td>
+              <td x-text="d.type"></td>
+              <td x-text="d.summary"></td>
+              <td x-text="d.enabled"></td>
+              <td class="wrap error small" x-text="d.problem"></td>
+              <td class="al-act"><button type="button" class="small al-edit" @click="alEdit(d.id)" x-text="t(alMayDefine() ? 'derived.edit' : 'derived.view')"></button></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="ed.open" x-cloak @keydown.escape.window="ed.open && alClose()">
+    <div id="al-dlg" class="ws-dlg ws-ddlg al-dlg" role="dialog" aria-modal="true" :aria-label="alTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="alTitle()"></h2><button type="button" class="link close" @click="alClose()" :aria-label="t('shell.close')">×</button></div>
+      <div class="al-chips" id="al-chips" x-show="alSiblings().length">
+        <template x-for="s in alSiblings()" :key="s.id"><button type="button" :class="s.on" @click="alPickSibling(s.id)"><code x-text="s.id"></code> <span class="muted small" x-text="s.type"></span></button></template>
+        <button type="button" id="al-another" :class="alNewChip()" x-show="alMayDefine()" @click="alAnother()" x-text="t('alarms.another')"></button>
+      </div>
+      <form class="ws-dlg-body grid-form" @submit.prevent="alSave()">
+        <div class="error-box" id="al-errors" x-show="has(ed.general)"><ul><template x-for="(e, i) in ed.general" :key="i"><li x-text="e"></li></template></ul></div>
+        <fieldset x-show="alPicking()">
+          <label class="field"><span x-text="t('derived.pick_device')"></span> <select name="al-device" x-model="ed.device" @change="alPickDevice()"><option value="" x-text="t('derived.none')"></option><template x-for="d in ed.devices" :key="d"><option :value="d" x-text="d"></option></template></select></label>
+          <label class="field"><span x-text="t('derived.pick_tag')"></span> <select name="al-tag" x-model="ed.name" :disabled="!ed.tags.length" @change="alPickTag()"><option value="" x-text="t('derived.none')"></option><template x-for="n in ed.tags" :key="n"><option :value="n" x-text="n"></option></template></select></label>
+        </fieldset>
+        <h3 x-text="t('alarms.sec_general')"></h3>
+        <fieldset>
+          <label class="field"><span x-text="t('alarms.col_id')"></span> <input type="text" name="al-id" autocomplete="off" spellcheck="false" x-model="ed.f.id" :disabled="alIsEdit()"><span class="error small" x-show="alErr('id')" x-text="alErr('id')"></span></label>
+          <label class="field"><span x-text="t('alarms.col_type')"></span> <select name="al-type" x-model="ed.f.type"><template x-for="n in alTypes" :key="n"><option :value="n" x-text="alType(n)"></option></template></select></label>
+          <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="al-enabled" x-model="ed.f.enabled"></label>
+          <label class="field"><span x-text="t('alarms.col_severity')"></span> <input type="text" inputmode="numeric" name="al-severity" autocomplete="off" x-model="ed.f.severity" :placeholder="t('alarms.severity_hint')"><span class="error small" x-show="alErr('severity')" x-text="alErr('severity')"></span></label>
+          <label class="field wide"><span x-text="t('alarms.col_message')"></span> <input type="text" name="al-message" autocomplete="off" maxlength="200" x-model="ed.f.message"></label>
+          <label class="field wide"><span x-text="t('tree.description')"></span> <input type="text" name="al-description" autocomplete="off" maxlength="500" x-model="ed.f.description"></label>
+        </fieldset>
+        <h3 x-text="t('alarms.sec_condition')"></h3>
+        <div class="stack wide" x-show="alIsLimit()">
+          <p class="error small" x-show="alErr('limits')" x-text="alErr('limits')"></p>
+          <table class="grid al-limits" id="al-limits">
+            <thead><tr><th x-text="t('alarms.col_condition')"></th><th x-text="t('alarms.limit_value')"></th><th x-text="t('alarms.col_severity')"></th><th x-text="t('alarms.col_message')"></th></tr></thead>
+            <tbody>
+              <tr data-limit="hihi"><td><label><input type="checkbox" name="al-on-hihi" x-model="ed.f.limits.hihi.on"> <span x-text="t('alarms.cond_hihi')"></span></label></td><td><input type="text" inputmode="decimal" name="al-value-hihi" :aria-label="t('alarms.limit_value')" :disabled="!ed.f.limits.hihi.on" x-model="ed.f.limits.hihi.value"><div class="error small" x-show="alLimitErr('hihi')" x-text="alLimitErr('hihi')"></div></td><td><input type="text" inputmode="numeric" name="al-sev-hihi" :aria-label="t('alarms.col_severity')" :disabled="!ed.f.limits.hihi.on" x-model="ed.f.limits.hihi.severity" placeholder="900"></td><td><input type="text" name="al-msg-hihi" :aria-label="t('alarms.col_message')" :disabled="!ed.f.limits.hihi.on" x-model="ed.f.limits.hihi.message"></td></tr>
+              <tr data-limit="hi"><td><label><input type="checkbox" name="al-on-hi" x-model="ed.f.limits.hi.on"> <span x-text="t('alarms.cond_hi')"></span></label></td><td><input type="text" inputmode="decimal" name="al-value-hi" :aria-label="t('alarms.limit_value')" :disabled="!ed.f.limits.hi.on" x-model="ed.f.limits.hi.value"><div class="error small" x-show="alLimitErr('hi')" x-text="alLimitErr('hi')"></div></td><td><input type="text" inputmode="numeric" name="al-sev-hi" :aria-label="t('alarms.col_severity')" :disabled="!ed.f.limits.hi.on" x-model="ed.f.limits.hi.severity" placeholder="600"></td><td><input type="text" name="al-msg-hi" :aria-label="t('alarms.col_message')" :disabled="!ed.f.limits.hi.on" x-model="ed.f.limits.hi.message"></td></tr>
+              <tr data-limit="lo"><td><label><input type="checkbox" name="al-on-lo" x-model="ed.f.limits.lo.on"> <span x-text="t('alarms.cond_lo')"></span></label></td><td><input type="text" inputmode="decimal" name="al-value-lo" :aria-label="t('alarms.limit_value')" :disabled="!ed.f.limits.lo.on" x-model="ed.f.limits.lo.value"><div class="error small" x-show="alLimitErr('lo')" x-text="alLimitErr('lo')"></div></td><td><input type="text" inputmode="numeric" name="al-sev-lo" :aria-label="t('alarms.col_severity')" :disabled="!ed.f.limits.lo.on" x-model="ed.f.limits.lo.severity" placeholder="600"></td><td><input type="text" name="al-msg-lo" :aria-label="t('alarms.col_message')" :disabled="!ed.f.limits.lo.on" x-model="ed.f.limits.lo.message"></td></tr>
+              <tr data-limit="lolo"><td><label><input type="checkbox" name="al-on-lolo" x-model="ed.f.limits.lolo.on"> <span x-text="t('alarms.cond_lolo')"></span></label></td><td><input type="text" inputmode="decimal" name="al-value-lolo" :aria-label="t('alarms.limit_value')" :disabled="!ed.f.limits.lolo.on" x-model="ed.f.limits.lolo.value"><div class="error small" x-show="alLimitErr('lolo')" x-text="alLimitErr('lolo')"></div></td><td><input type="text" inputmode="numeric" name="al-sev-lolo" :aria-label="t('alarms.col_severity')" :disabled="!ed.f.limits.lolo.on" x-model="ed.f.limits.lolo.severity" placeholder="900"></td><td><input type="text" name="al-msg-lolo" :aria-label="t('alarms.col_message')" :disabled="!ed.f.limits.lolo.on" x-model="ed.f.limits.lolo.message"></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <fieldset x-show="alIsDigital()">
+          <label class="field"><span x-text="t('alarms.state_when')"></span> <select name="al-state-kind" x-model="ed.f.stateKind"><option value="true" x-text="t('alarms.state_true')"></option><option value="false" x-text="t('alarms.state_false')"></option><option value="number" x-text="t('alarms.state_number')"></option><option value="text" x-text="t('alarms.state_text')"></option></select></label>
+          <label class="field" x-show="alNeedsStateText()"><span x-text="t('alarms.state_equals')"></span> <input type="text" name="al-state-text" autocomplete="off" x-model="ed.f.stateText"><span class="error small" x-show="alErr('state')" x-text="alErr('state')"></span></label>
+        </fieldset>
+        <fieldset x-show="alIsRate()">
+          <label class="field"><span x-text="t('alarms.rate_limit')"></span> <input type="text" inputmode="decimal" name="al-rate" autocomplete="off" x-model="ed.f.rate"><span class="error small" x-show="alErr('rate')" x-text="alErr('rate')"></span></label>
+          <label class="field"><span x-text="t('alarms.rate_per')"></span> <select name="al-per" x-model="ed.f.per"><template x-for="p in alPers" :key="p"><option :value="p" x-text="t('alarms.per_' + p)"></option></template></select></label>
+          <label class="field"><span x-text="t('alarms.rate_direction')"></span> <select name="al-direction" x-model="ed.f.direction"><template x-for="p in alDirections" :key="p"><option :value="p" x-text="t('alarms.dir_' + p)"></option></template></select></label>
+          <label class="field"><span x-text="t('alarms.rate_window')"></span> <input type="text" inputmode="numeric" name="al-window" autocomplete="off" x-model="ed.f.window"><span class="error small" x-show="alErr('window_ms')" x-text="alErr('window_ms')"></span></label>
+        </fieldset>
+        <fieldset>
+          <label class="field" x-show="!alIsDigital()"><span x-text="t('alarms.deadband')"></span> <input type="text" inputmode="decimal" name="al-deadband" autocomplete="off" x-model="ed.f.deadband" placeholder="0"><span class="error small" x-show="alErr('deadband')" x-text="alErr('deadband')"></span></label>
+          <label class="field"><span x-text="t('alarms.on_delay')"></span> <input type="text" inputmode="numeric" name="al-on-delay" autocomplete="off" x-model="ed.f.onDelay" placeholder="0"><span class="error small" x-show="alErr('on_delay_ms')" x-text="alErr('on_delay_ms')"></span></label>
+          <label class="field"><span x-text="t('alarms.off_delay')"></span> <input type="text" inputmode="numeric" name="al-off-delay" autocomplete="off" x-model="ed.f.offDelay" placeholder="0"><span class="error small" x-show="alErr('off_delay_ms')" x-text="alErr('off_delay_ms')"></span></label>
+          <label class="field"><span x-text="t('alarms.bad_quality')"></span> <select name="al-bad" x-model="ed.f.bad"><option value="hold" x-text="t('alarms.bad_hold')"></option><option value="raise" x-text="t('alarms.bad_raise')"></option></select></label>
+          <label class="field" x-show="alRaises()"><span x-text="t('alarms.bad_severity_label')"></span> <input type="text" inputmode="numeric" name="al-bad-severity" autocomplete="off" x-model="ed.f.badSeverity" placeholder="500"><span class="error small" x-show="alErr('bad_severity')" x-text="alErr('bad_severity')"></span></label>
+        </fieldset>
+        <div class="error-box" id="al-delete-ask" x-show="ed.ask"><p x-text="alAskText()"></p><div class="buttons"><button type="button" class="danger" id="al-delete-yes" :disabled="ed.busy" @click="alDelete()" x-text="t('derived.delete')"></button> <button type="button" @click="alKeep()" x-text="t('ws.cancel')"></button></div></div>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" class="left danger" id="al-delete" x-show="alIsEdit() && alMayDefine()" :disabled="ed.busy" @click="alAsk()" x-text="t('derived.delete')"></button>
+        <button type="button" @click="alClose()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" id="al-save" x-show="alMayDefine()" :disabled="!alCanSave()" @click="alSave()" x-text="alSaveText()"></button>
+      </div>
+    </div>
   </div>
 </section>
 </template>

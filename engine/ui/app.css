@@ -576,6 +576,38 @@ button.wz-drv.on { border-color: var(--accent); background: var(--info-bg); box-
 .wz-test.ok { color: var(--ok); } .wz-test.error { color: var(--bad); } .wz-test.muted { color: var(--muted); }
 #wiz-summary th { width: 34%; text-align: left; }
 
+/* alarms and events (docs/spec/alarms.md) */
+.al-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 6px 0 10px; }
+.al-tabs a { padding: 5px 14px; color: var(--muted); text-decoration: none; border: 1px solid transparent; border-bottom: 0; border-radius: 4px 4px 0 0; }
+.al-tabs a[aria-current="page"] { color: var(--text); font-weight: 600; background: var(--panel); border-color: var(--line); }
+.al-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; }
+.al-filter { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; }
+.al-filter input, .al-filter select { width: auto; }
+.al-count { padding: 2px 10px; border: 1px solid var(--line); border-radius: 3px; background: var(--panel); }
+.al-count-active strong { color: var(--bad); } .al-count-acknowledged strong { color: var(--accent); } .al-count-unacked_cleared strong { color: var(--warn); }
+.al-table td { vertical-align: top; }
+.al-table td.al-act { white-space: nowrap; text-align: right; }
+.al-table tr.al-active.al-pri-critical td { background: var(--bad-bg); }
+.al-table tr.al-active.al-pri-high td { background: var(--warn-bg); }
+.al-table tr.al-unacked_cleared td { color: var(--muted); }
+.al-table tr.al-active .al-state { font-weight: 700; }
+.al-table tr.al-off td { color: var(--muted); }
+.al-icon::before { content: "\25CF"; }
+.al-icon-active::before { color: var(--bad); }
+.al-icon-acknowledged::before { content: "\2713"; color: var(--accent); }
+.al-icon-unacked_cleared::before { content: "\25CB"; color: var(--warn); }
+.badge.al-sev-critical { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad); }
+.badge.al-sev-high { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn); }
+.badge.al-sev-medium { background: var(--info-bg); color: var(--accent); }
+.badge.al-sev-low { background: var(--code-bg); color: var(--muted); }
+.ico-alarms::before { content: "\26A0"; color: var(--warn); }
+.al-dlg { width: min(860px, 96vw); }
+.al-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.al-chips button.on { border-color: var(--accent); background: var(--info-bg); }
+.al-dlg .grid-form .stack.wide { grid-column: 1 / -1; }
+.al-limits input[type=text] { width: 100%; min-width: 5em; }
+.al-limits label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
+
 /* derived tags: the dialog, the input rows and the editor frame */
 .drv-dlg { width: min(860px, 96vw); }
 .drv-inputs, .drv-pick { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }

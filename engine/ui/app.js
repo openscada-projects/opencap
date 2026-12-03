@@ -1379,6 +1379,7 @@
           if (searching) return;
           out.push(row("aliases", "aliases", 0, tr("ws.aliases"), { href: "#/tree/aliases", selected: s.kind === "aliases" }));
           this.drvTreeRows(out, row, searching);
+          out.push(row("alarms", "alarms", 0, tr("alarms.nav"), { href: "#/alarms" }));
           out.push(row("events", "events", 0, tr("ws.event_log"), { href: "#/tree/events", selected: s.kind === "events", hint: this.events.length ? String(this.events.length) : "" }));
         },
         finishRows: function (out) {
@@ -2899,7 +2900,12 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }));
+      }, mixin("browse"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }), mixin("alarmsTree"));
+    });
+
+    // ------------------------------------------------------------ alarms and events (alarms.js)
+    Alpine.data("alarmsView", function () {
+      return Object.assign({}, helpers, mixin("alarms", { routed: routed, unrouted: unrouted, shellFlash: shellFlash }));
     });
 
     // ------------------------------------------------------------ config overview
