@@ -1,11 +1,19 @@
 //! The engine as a native Windows service (#57), without a wrapper such as WinSW:
 //!
 //! ```text
-//! opencap-engine service install [--config DIR]   # register: automatic start, restart on failure
+//! opencap-engine service install [--config DIR] [--account A]  # register: automatic start, restart on failure
 //! opencap-engine service uninstall                # stop if running, then remove
+//! opencap-engine service start | stop | status    # wait for RUNNING / STOPPED; status exits 0 only when running
+//! opencap-engine service prepare [--account A]    # create the ProgramData layout, ACLs and a starter config
 //! opencap-engine service run [--config DIR]       # what the service control manager starts
 //! ```
 //!
+//! - **Account:** `LocalService` by default (no password, low privilege; RT-05, RT-08). `--account
+//!   NetworkService|LocalSystem|DOMAIN\user` (with `--password`, or `OPENCAP_SERVICE_PASSWORD`) change it.
+//! - **ACLs:** `%ProgramData%\opencap` and its `config`, `data` and `logs` folders do not inherit
+//!   from ProgramData; only Administrators, SYSTEM and the service account get access (`svcplan.rs`).
+//!   The service account may modify `config`, `data` and `logs` but only read the root, where the
+//!   secrets file `opencap.env` lives (`KEY=VALUE` lines, loaded before the engine starts).
 //! - **Layout:** `%ProgramData%\opencap\` is the working directory, so relative paths in
 //!   `poller.yaml` (the outbox `data/saf.sqlite`) land there; the config defaults to its
 //!   `config\` and the log goes to `logs\opencap-engine.log` (JSON lines, a service has no console).
@@ -22,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result};
+use anyhow::{bail, Context as _, Result};
 use clap::Subcommand;
 use windows_service::service::{
     ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept, ServiceErrorControl,
@@ -32,6 +40,8 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
+
+use crate::svcplan::{self, Account};
 
 pub const SERVICE_NAME: &str = "opencap-engine";
 const DISPLAY_NAME: &str = "opencap engine";
@@ -45,9 +55,27 @@ pub enum ServiceCmd {
         /// Config directory the service reads [default: %ProgramData%\opencap\config]
         #[arg(short, long)]
         config: Option<PathBuf>,
+        /// Account the service runs as: LocalService (default), NetworkService, LocalSystem or DOMAIN\user
+        #[arg(long, default_value = "LocalService")]
+        account: String,
+        /// Password of a DOMAIN\user account [env: OPENCAP_SERVICE_PASSWORD]
+        #[arg(long)]
+        password: Option<String>,
     },
-    /// Stop the service if it runs, then remove it and its event log source.
+    /// Stop the service if it runs, then remove it and its event log source (the data stays).
     Uninstall,
+    /// Start the service and wait until it runs.
+    Start,
+    /// Stop the service and wait until it has stopped.
+    Stop,
+    /// Print the service state; exit 0 if it runs, 3 if it is stopped or starting, 4 if it is not installed.
+    Status,
+    /// Create the ProgramData layout with its ACLs and a starter config if there is none (what the
+    /// installers run; `service install` does it too).
+    Prepare {
+        #[arg(long, default_value = "LocalService")]
+        account: String,
+    },
     /// Run as the service (the service control manager starts this; not for a console).
     Run {
         #[arg(short, long)]
@@ -71,8 +99,19 @@ fn config_or_default(config: Option<PathBuf>) -> Result<PathBuf> {
 
 pub fn dispatch(action: ServiceCmd) -> Result<i32> {
     match action {
-        ServiceCmd::Install { config } => install(&config_or_default(config)?).map(|()| 0),
+        ServiceCmd::Install { config, account, password } => {
+            let password = password.or_else(|| std::env::var("OPENCAP_SERVICE_PASSWORD").ok());
+            install(&config_or_default(config)?, &Account::parse(&account), password).map(|()| 0)
+        }
         ServiceCmd::Uninstall => uninstall().map(|()| 0),
+        ServiceCmd::Start => start().map(|()| 0),
+        ServiceCmd::Stop => stop().map(|()| 0),
+        ServiceCmd::Status => status(),
+        ServiceCmd::Prepare { account } => {
+            prepare_layout(&Account::parse(&account))?;
+            println!("prepared {}", program_data().display());
+            Ok(0)
+        }
         ServiceCmd::Run { config } => {
             let _ = CONFIG.set(config_or_default(config)?);
             service_dispatcher::start(SERVICE_NAME, ffi_service_main)
@@ -82,9 +121,58 @@ pub fn dispatch(action: ServiceCmd) -> Result<i32> {
     }
 }
 
-fn install(config: &Path) -> Result<()> {
-    if !config.join("poller.yaml").is_file() {
+/// Run a Windows tool and fail with its output if it exits non-zero.
+fn run_tool(program: &str, args: &[String]) -> Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .with_context(|| format!("run {program}"))?;
+    if !out.status.success() {
+        bail!(
+            "{program} {} exited {:?}: {}{}",
+            args.join(" "),
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// `%ProgramData%\opencap` with `config`, `data` and `logs`, the ACLs of RT-05 and, if the default config
+/// directory has no `poller.yaml`, a starter project. Idempotent: run again on an upgrade, it only
+/// re-applies the ACLs and never overwrites a file.
+fn prepare_layout(account: &Account) -> Result<()> {
+    let base = program_data();
+    for dir in ["config", "data", "logs"] {
+        std::fs::create_dir_all(base.join(dir))?;
+    }
+    for call in svcplan::icacls_calls(&base.to_string_lossy(), account) {
+        run_tool("icacls", &call).context("set the folder permissions")?;
+    }
+    let config = base.join("config");
+    if !config.join("poller.yaml").exists() && !config.join("devices.json").exists() {
+        std::fs::write(config.join("poller.yaml"), svcplan::STARTER_POLLER_YAML)?;
+        std::fs::write(config.join("devices.json"), svcplan::STARTER_DEVICES_JSON)?;
+    }
+    Ok(())
+}
+
+fn install(config: &Path, account: &Account, password: Option<String>) -> Result<()> {
+    if matches!(account, Account::Named(_)) && password.is_none() {
+        eprintln!("note: no --password for the account; fine for a managed service account, otherwise the service cannot start");
+    }
+    if !config.join("poller.yaml").is_file() && config != program_data().join("config") {
         eprintln!("note: {} has no poller.yaml yet; the service will fail to start until it does", config.display());
+    }
+    if config != program_data().join("config") && account.icacls_name().is_some() {
+        eprintln!(
+            "note: {} is outside {}: give the service account read access to it yourself (icacls)",
+            config.display(),
+            program_data().display()
+        );
     }
     let manager = ServiceManager::local_computer(
         None::<&str>,
@@ -100,8 +188,8 @@ fn install(config: &Path) -> Result<()> {
         executable_path: std::env::current_exe()?,
         launch_arguments: vec!["service".into(), "run".into(), "--config".into(), config.as_os_str().to_owned()],
         dependencies: vec![],
-        account_name: None, // LocalSystem
-        account_password: None,
+        account_name: account.scm_name().map(OsString::from),
+        account_password: password.map(OsString::from),
     };
     let service = manager
         .create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::START)
@@ -116,10 +204,13 @@ fn install(config: &Path) -> Result<()> {
     })?;
     service.set_failure_actions_on_non_crash_failures(true)?;
     eventlog::register().context("register the event log source")?;
-    for dir in ["config", "data", "logs"] {
-        std::fs::create_dir_all(program_data().join(dir))?;
-    }
-    println!("installed {SERVICE_NAME}: config {}, working directory {}", config.display(), program_data().display());
+    prepare_layout(account)?;
+    println!(
+        "installed {SERVICE_NAME} (account {}): config {}, working directory {}; start it with `service start`",
+        account.scm_name().unwrap_or_else(|| "LocalSystem".into()),
+        config.display(),
+        program_data().display()
+    );
     Ok(())
 }
 
@@ -141,6 +232,88 @@ fn uninstall() -> Result<()> {
     let _ = eventlog::unregister();
     println!("removed {SERVICE_NAME}; config, outbox and logs stay in {}", program_data().display());
     Ok(())
+}
+
+fn open(access: ServiceAccess) -> Result<windows_service::service::Service> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .context("open the service control manager")?;
+    manager
+        .open_service(SERVICE_NAME, access)
+        .with_context(|| format!("open the service {SERVICE_NAME} (is it installed? run as Administrator)"))
+}
+
+fn state_name(state: ServiceState) -> &'static str {
+    match state {
+        ServiceState::Stopped => "STOPPED",
+        ServiceState::StartPending => "START_PENDING",
+        ServiceState::StopPending => "STOP_PENDING",
+        ServiceState::Running => "RUNNING",
+        ServiceState::ContinuePending => "CONTINUE_PENDING",
+        ServiceState::PausePending => "PAUSE_PENDING",
+        ServiceState::Paused => "PAUSED",
+    }
+}
+
+/// Poll the state until `want` or the timeout; a start that falls back to STOPPED is reported at once.
+fn wait_state(service: &windows_service::service::Service, want: ServiceState, secs: u64) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let status = service.query_status()?;
+        if status.current_state == want {
+            return Ok(());
+        }
+        if want == ServiceState::Running && status.current_state == ServiceState::Stopped {
+            bail!("the service stopped while starting (exit code {:?}); see logs\\opencap-engine.log and the Application event log", status.exit_code);
+        }
+        if Instant::now() >= deadline {
+            bail!("timed out after {secs} s: the service is {}", state_name(status.current_state));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn start() -> Result<()> {
+    let service = open(ServiceAccess::QUERY_STATUS | ServiceAccess::START)?;
+    if service.query_status()?.current_state != ServiceState::Running {
+        service.start::<OsString>(&[]).context("start the service")?;
+    }
+    wait_state(&service, ServiceState::Running, 60)?;
+    println!("{SERVICE_NAME} is running");
+    Ok(())
+}
+
+fn stop() -> Result<()> {
+    let service = open(ServiceAccess::QUERY_STATUS | ServiceAccess::STOP)?;
+    if service.query_status()?.current_state != ServiceState::Stopped {
+        service.stop().context("stop the service")?;
+    }
+    wait_state(&service, ServiceState::Stopped, 60)?;
+    println!("{SERVICE_NAME} is stopped");
+    Ok(())
+}
+
+fn status() -> Result<i32> {
+    let service = match open(ServiceAccess::QUERY_STATUS) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("NOT_INSTALLED ({e:#})");
+            return Ok(4);
+        }
+    };
+    let state = service.query_status()?.current_state;
+    println!("{}", state_name(state));
+    Ok(if state == ServiceState::Running { 0 } else { 3 })
+}
+
+/// `opencap.env` in the ProgramData root, loaded into the process environment before the engine
+/// starts: the Windows twin of `EnvironmentFile=` (API tokens, MQTT password). Not writable by the
+/// service account (RT-05).
+fn load_env_file(base: &Path) {
+    if let Ok(text) = std::fs::read_to_string(base.join("opencap.env")) {
+        for (key, value) in svcplan::parse_env_file(&text) {
+            std::env::set_var(key, value);
+        }
+    }
 }
 
 static CONFIG: OnceLock<PathBuf> = OnceLock::new();
@@ -188,6 +361,7 @@ fn run_service() -> Result<i32> {
         std::fs::create_dir_all(base.join(dir))?;
     }
     std::env::set_current_dir(&base)?;
+    load_env_file(&base);
     let _ = crate::LOG_FILE.set(base.join("logs").join("opencap-engine.log"));
     let config = CONFIG.get().cloned().unwrap_or_else(|| base.join("config"));
 

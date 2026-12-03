@@ -23,6 +23,8 @@ mod sdnotify;
 mod support;
 #[cfg(any(windows, test))]
 mod svcdiag;
+#[cfg(any(windows, test))]
+mod svcplan;
 mod systags;
 #[cfg(windows)]
 mod winsvc;

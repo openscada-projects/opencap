@@ -3556,3 +3556,26 @@ The banner "Configuration editing is off" is hidden on the pages that edit throu
 ## D-389: ADS: what is not done
 
 **Not done.** Notifications (they put state in the PLC and need two commands the read-only rule forbids; ADR-0020 point 6); symbol handles and sum reads (ReadWrite); writes of any kind, WriteControl; ADS over UDP, the AMS router service on a PC (a client talks to the PLC's TCP port directly, the PLC needs a route for this NetId), secure ADS (TLS, PSK); TwinCAT 2 symbol tables are read like 3's but not tested; pointers, references and interface types (listed in browse, not readable), `REAL80`; `LTIME` is read as an unsigned 64-bit number of nanoseconds without a time type; a field check against a real PLC.
+## D-390: the engine's Windows service runs as LocalService; `service start|stop|status|prepare` (RT-05, RT-08; #57)
+
+**Decision.** `opencap-engine service install` registers the service as `NT AUTHORITY\LocalService` by default (`--account NetworkService|LocalSystem|DOMAIN\user`, `--password` or `OPENCAP_SERVICE_PASSWORD`); it was LocalSystem. New subcommands: `start` and `stop` (wait for RUNNING and STOPPED, fail with the exit code if the service stops while starting), `status` (prints the state; exit 0 running, 3 not running, 4 not installed) and `prepare` (the ProgramData layout, ACLs and a starter config). `opencap.env` in `%ProgramData%\opencap` is read into the environment before the engine starts (the twin of `EnvironmentFile=`; the service account cannot write it).
+
+**Why.** The owner's requirement is a low-privilege default (RT-05: "the engine never needs Administrator rights"); LocalService needs no password and reaches PLCs and brokers. The state commands make the portable install and the CI tests scriptable without `sc.exe` parsing. ADR-0021.
+
+## D-391: ACLs of `%ProgramData%\opencap` (RT-05)
+
+**Decision.** `service prepare` cuts inheritance on the root and on `config`, `data` and `logs` and grants Administrators and SYSTEM full control and the service account modify on the three subfolders, read and execute only on the root (secrets file). `icacls` with well-known SIDs sets them. Nobody else, including Users, has access. The pure part (`svcplan.rs`) is unit-tested on Linux, the real ACLs by `smoke-msi.ps1`. A `--config` outside ProgramData gets no ACL change, only a note.
+
+**Why.** RT-05 asks for the manual's "remove broad inherited read rights"; the root being read-only for the service keeps the token file out of reach of a compromised engine process, as on Linux.
+
+## D-392: the MSI: WiX 5, native service tables, `service prepare` as its one custom action (#34)
+
+**Decision.** `deploy/windows/opencap-engine.wxs`, built by `build-msi.ps1` with WiX 5.0.2 (extensions UI, Util, Firewall). Per-machine, `Program Files\OpenCap`, service installed and started by the MSI tables with restart-on-failure from the Util extension, event source in the registry, Start menu entry "OpenCap Web UI", firewall feature off by default (`ADDLOCAL=ALL`), a wizard with licence and feature tree (silent installs skip it), `SERVICE_ACCOUNT` / `SERVICE_PASSWORD` properties, `REMOVEDATA=1` on uninstall. Major upgrades stop the old service, replace the file and start the new one; data and config are never touched. Unsigned.
+
+**Why.** ADR-0021 has the alternatives. The custom action runs the engine's own code so the zip and the MSI cannot drift.
+
+## D-393: the Windows installer is built and installed in CI; the release attaches the MSI
+
+**Decision.** `windows-installer.yml` (windows-latest) builds the MSI, a second MSI one patch version higher and the portable zip, then `smoke-msi.ps1` installs, checks, restarts, kills, upgrades, uninstalls, reinstalls, purges and exercises the zip, failing on any error. Pull requests run it when `deploy/windows/`, the service code or the workflow change. `release.yml` calls it on tags and in the nightly dry run, attaches `opencap-engine-<version>-windows-x86_64.msi` and builds the Windows zip with `package-portable.ps1`, so it carries the service scripts and a README; the asset check was extended for the MSI.
+
+**Why.** "Installs" is only true if an installer was run. A real SCM, real ACLs and the real MSI on a clean runner are the nearest thing to the M4 clean-VM acceptance (RFC 0001 section 5) that CI has; plant hardware and a clean Windows 11 VM remain open.

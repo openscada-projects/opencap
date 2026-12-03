@@ -46,7 +46,7 @@ Parameters and address syntax for each driver are in the [driver pages](https://
 
 ## Install and quick start
 
-Download the Linux archive from the [releases page](https://github.com/openscada-projects/opencap/releases) (a Windows zip,
+Download the Linux archive from the [releases page](https://github.com/openscada-projects/opencap/releases) (a Windows MSI that installs the service, a Windows zip,
 desktop installers and the container image `ghcr.io/openscada-projects/opencap` are there too), and install an MQTT broker
 (for a test: `sudo apt install mosquitto mosquitto-clients`).
 

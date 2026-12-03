@@ -172,7 +172,9 @@ fn windows_service_installs_runs_stops_cleanly_and_uninstalls() {
     let (_, _) = run(engine(), &["service", "uninstall"]);
     let mut guard = Uninstall(false);
     let config_arg = config.to_str().expect("utf-8 path");
-    run_ok(engine(), &["service", "install", "--config", config_arg]);
+    // the config is in the runner's temp directory, which LocalService cannot read: run as LocalSystem here;
+    // the installers' tests (deploy/windows/smoke-msi.ps1) cover the LocalService default
+    run_ok(engine(), &["service", "install", "--config", config_arg, "--account", "LocalSystem"]);
     guard.0 = true;
 
     let qc = run_ok("sc", &["qc", SERVICE]);
@@ -184,14 +186,16 @@ fn windows_service_installs_runs_stops_cleanly_and_uninstalls() {
     let failure = run_ok("sc", &["qfailure", SERVICE]);
     assert!(failure.to_uppercase().matches("RESTART").count() >= 3, "recovery actions: {failure}");
 
-    run_ok("sc", &["start", SERVICE]);
+    run_ok(engine(), &["service", "start"]);
+    assert_eq!(run(engine(), &["service", "status"]).1, 0, "status exits 0 while running");
     wait_for("/health with the device ok", Duration::from_secs(90), || {
         health(api_port).is_some_and(|h| h.contains("\"ok\":1"))
     });
     assert_eq!(sc_state().0, "RUNNING");
 
-    run_ok("sc", &["stop", SERVICE]);
+    run_ok(engine(), &["service", "stop"]);
     wait_for("STOPPED", Duration::from_secs(60), || sc_state().0 == "STOPPED");
+    assert_eq!(run(engine(), &["service", "status"]).1, 3, "status exits 3 while stopped");
     let (state, exit_code) = sc_state();
     log(&format!("sc query: {state}, WIN32_EXIT_CODE {exit_code}"));
     assert_eq!(exit_code, "0", "the service stopped with exit code {exit_code}");

@@ -82,8 +82,9 @@ it confirms and whether it backs up project files (pp. 33–35).
 - **What:** Same platform list as RT-02, seen from the Windows side.
 - **Decision:** Adapt — Windows x64 as a native 64-bit process with the same config files and
   API as Linux. Windows-only COM interfaces live in a separate bridge (see 02-client-interfaces).
-- **Status:** Planned (#35 Windows CI, #57 native Windows service for the Rust engine). Today the
-  WinSW template exists and the Rust Windows build job is informational.
+- **Status:** Done for the service and the installers (D-390 to D-393, ADR-0021, #57, #34): native
+  Windows service, MSI and portable zip, installed and exercised in CI on windows-latest. Open: a clean
+  Windows 11 VM by hand, the oldest supported Windows version, code signing.
 - **Requirements:**
   - Windows CI runs the Python fast suite and `cargo test` as required checks (#35).
   - Reload on Windows is `POST /reload` (no SIGHUP), documented and tested (D-031).
@@ -183,8 +184,8 @@ it confirms and whether it backs up project files (pp. 33–35).
   interfaces require service mode.
 - **Decision:** Adopt — the service is the default and the production mode on every platform
   (ADR-0010 amendment, RFC 0001 §5).
-- **Status:** Done for Linux (systemd) and Docker; WinSW template untested (D-031); native
-  Windows service for Rust Planned (#57).
+- **Status:** Done for Linux (systemd), Docker and Windows (native service, D-390, ADR-0021: LocalService,
+  restart on failure, SCM stop and shutdown give the clean stop; installed, killed and restarted in CI).
 - **Requirements:**
   - systemd: start after `network-online.target`, restart 5 s after a failure with no start
     limit, reload on SIGHUP, clean stop on SIGTERM (LWT `offline`, PLC connections closed) (exists).
@@ -311,12 +312,12 @@ it confirms and whether it backs up project files (pp. 33–35).
 |---|---|---|---|---|---|
 | RT-01 | One runtime with pluggable drivers and interfaces | Adapt | Done (driver host Planned) | #49 | M3 |
 | RT-02 | Platforms: Linux and containers | Adapt | Done (arm64 Planned) | #34 | M1 |
-| RT-03 | Platforms: Windows x64 | Adapt | Planned (#35) | #35, #57 | M4 |
+| RT-03 | Platforms: Windows x64 | Adapt | Done (oldest Windows version, clean-VM check Open) | #35, #57, #34 | M4 |
 | RT-04 | Hardware requirements and footprint | Adapt | Planned (#7) | #7 | M2 |
-| RT-05 | Application data location and permissions | Adapt | Done (Windows ACLs Planned) | #34, #37 | M1/M4 |
+| RT-05 | Application data location and permissions | Adapt | Done | #34, #37 | M1/M4 |
 | RT-06 | Project backups and revision history | Adapt | Planned (#37) | #37 | M3 |
 | RT-07 | Components: runtime, clients, administration, event log | Adapt | Done | #63, #84, PR #87, #56 | M1 |
-| RT-08 | System service mode | Adopt | Done (Windows service Planned) | #57 | M1/M4 |
+| RT-08 | System service mode | Adopt | Done | #57 | M1/M4 |
 | RT-09 | Foreground and portable modes | Adapt | Done (sidecar Planned) | #27, #58 | M4 |
 | RT-10 | Process priority and CPU affinity | Adapt | Planned (#144) | #144 | M4 |
 | RT-11 | Network listeners and service ports | Adapt | Done | — | M1 |
