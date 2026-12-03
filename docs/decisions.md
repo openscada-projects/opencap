@@ -3282,3 +3282,16 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 **Where.** `opencap_core::config::device_limits` (pure) and a `DeviceCheck` hook of `ConfigWriter` that the engine fills with its driver factory (`EngineView::check_device_config`), as the tag check is. The wizard's own checks follow the same bounds and leave "can this driver use port 0" to the engine, whose answer opens the Communications page; the Edit device dialog shows the same answers at its fields. This closes the gap recorded in D-242.
 
 **Not done.** No load warning for a value that is already in a file; no upper bounds on rates, timeouts or retries; the KEPServerEX and CSV imports are not judged by these rules.
+## D-280: alarms: the spec, one state machine per condition, in a new crate `opencap-alarms` (ALM, step 1)
+
+**Decision.** `docs/spec/alarms.md` defines the alarm model; the definitions are `opencap-core::config::alarms` and the pure state machine and evaluation are the new crate `engine/north/alarms` (the pattern of `north/streams`: one crate per north feature, tied to no driver; `tests/no_write_path.rs` walks its dependency tree). Nothing is wired into the engine yet.
+
+**Choices the roadmap left open.**
+- **Each limit is its own condition** (`<id>:hi`, `<id>:hihi`, ...), so above HIHI both are active and each is acknowledged by itself (ISA-18.2 style separate alarms), rather than one condition with a moving sub-condition (OPC AE).
+- **Four states** (`cleared`, `active`, `acknowledged`, `unacked_cleared`) with an occurrence number, so an acknowledgement can name what the operator saw and a re-raised alarm is not acknowledged blind.
+- **Three answers per reading** (set, reset, hold): the deadband, bad quality and a rate alarm without enough history are all "hold", which also restarts a pending delay. A lost link therefore never clears and never raises a process alarm.
+- **Bad quality** is `hold` by default; `on_bad_quality: raise` adds a condition `bad` of its own instead of raising the process conditions. A tag never read since the start raises nothing.
+- **Rate of change** is measured against the newest sample at least `window_ms` old (a scan slower than the window is measured over the scan); when readings stop for two scans (a derived tag is written only when it changes) the value counts as unchanged, so the alarm clears.
+- **Severity** is 1 to 1000, the OPC AE scale.
+
+**Open source first.** A crates.io search found no crate that models process-alarm states over a tag store: `alarm` 0.0.5 (a type system after the EE191 standard) and `p7m-alarm` 0.3.0 (the client API of one company's service) are the closest by name, and neither has limits, delays or acknowledgement of this kind. The state machine is about 150 lines of our own. `proptest` (MIT OR Apache-2.0, https://github.com/proptest-rs/proptest/blob/main/LICENSE-APACHE) is a new dev-dependency for the property test, which runs the machine against a second model of the spec's table over random readings, bad periods, waits, acknowledgements and restarts.
