@@ -58,6 +58,13 @@ With an admin token you can create, change and delete channels, devices and tags
    device, with all its tags, for the same channel or another one: change the name and host and press **Create**. The
    device map entry (`SubDeviceId`) and overrides are not copied.
 
+**Wizards.** **New Channel…** and **New Device…** (the toolbar, the File and Edit menus, right-click) are wizards in the style of
+KEPServerEX: pages for the channel, the device's name, its driver, communications (address, port and the driver's settings), scan
+and timing, an optional **Test connection**, optional tags (typed, or **Browse tags** on the device as typed) and a summary. **Back**
+keeps what you typed and **Nothing is saved before Finish**. If the engine refuses something at Finish, the page that owns the field
+opens with the engine's reason. In opencap the driver belongs to the device, so the New Channel wizard also creates the channel's
+first device; a channel without a device is still made with **New empty channel…**. A new device is polled after **Reload**.
+
 **Tags from the PLC.** On a device with tags to add, **Browse tags…** (the table header, the Edit menu or right-click) opens the
 device's own tag list as a tree: an Allen-Bradley controller's programs, tags, structure members and array elements, or an OPC UA
 server's folders and variables. Tick what you want (a folder takes everything below it), press **Add selected tags**, check the

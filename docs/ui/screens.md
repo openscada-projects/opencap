@@ -203,8 +203,8 @@ At phone width the tree is a full-width list above the content, collapsed to cha
 
 **Purpose.** Edit a channel's own settings, and create a channel together with its first device.
 In opencap the driver belongs to the device, so the wizard always creates the first device too
-(UI-04; the plan's open question, answered here: an empty channel can still be made from the tree,
-but the wizard is the guided path).
+(UI-04; the plan's open question, answered here: an empty channel can still be made from the tree
+(**New empty channel…**), but the wizard is the guided path).
 
 **Plan.** CH-01, CH-02 (description, driver summary, #103), CH-05 (inter-device delay, #105), CH-14
 (communication serialization, #104), CH-08 (shared serial line, #68), CH-09 (flow control and RTS,
@@ -216,17 +216,27 @@ optimizations) is out of scope.
 1–99 (#104). Devices of the channel with driver, host and state. A "shared line" note when two
 channels use the same serial port (#68).
 
-**Wizard steps** (nothing is written before Finish; Back keeps the entered values):
-1. **Name** the channel (naming rules inline, PRJ-13).
-2. **Driver** from the driver catalogue (`GET /api/v1/drivers`, #129): name, protocol, read-only
-   note, Python/Rust availability.
-3. **Connection**: host and port, or for serial drivers the transport (gateway TCP, RFC 2217,
-   local port) with baud, bytesize, parity and stop bits (DEV-11, CH-07).
-4. **Parameters**: a form generated from the driver's params schema with defaults filled in;
-   unknown keys cannot be entered (ADR-0003).
-5. **Summary**: the JSON to be written, the `check` estimate for the device (blocks, requests per
-   pass, cycle time, load) and **Finish**. Finish sends one `POST /api/v1/channels` with the device
-   and `If-Match`. A 422 sends the user back to the step that owns the field.
+**Wizard steps** (done, D-242; nothing is written before Finish; Back keeps the entered values). The pages are listed
+on the left, the current one marked and a page with an engine error marked red:
+1. **Channel**: the channel's name (the naming rules inline, PRJ-13) and enabled.
+2. **Identification**: the first device's name and enabled.
+3. **Driver** from the driver catalogue (`GET /api/v1/drivers`): name, protocol, and whether it can list its tags.
+4. **Communications**: host, port and the driver's own settings as a form generated from its params schema, with the
+   JSON behind "All settings as JSON".
+5. **Scan and timing**: scan rate, minimum scan rate, timeout, retries, demotion, each showing its default.
+6. **Test connection** (optional): `POST /api/v1/devices/test` with the device as typed; the answer says whether the
+   device was reached, how many tags read and why not.
+7. **Tags** (optional): one tag per line, or **Browse tags** on the device as typed (`POST /api/v1/devices/browse`)
+   for the drivers that can list their tags; what is ticked comes back as lines.
+8. **Summary** and **Finish**: the channel, device, driver, address, settings, timing, tag count and the test result.
+   Finish sends one `POST /api/v1/channels` with the device and `If-Match`. A refusal of the engine is shown at the page
+   that owns the field (a tag the driver cannot read at Tags with the driver's reason, a name that exists at
+   Identification or Channel), and that page opens.
+
+![New Channel: the communications page](screenshots/browse/23-wizard-communications.png)
+![New Channel: the test page](screenshots/browse/25-wizard-test.png)
+![New Channel: the tags page, after browsing the device](screenshots/browse/27-wizard-tags.png)
+![New Channel: the summary](screenshots/browse/28-wizard-summary.png)
 
 **Actions (editor).** Save (PATCH name and enabled; the override separately); delete with a
 confirmation that lists devices, map entries and overrides; discover devices (CH-16, #110: an
@@ -239,8 +249,9 @@ engineer starts it, it sends read-only identity requests, then lists candidates 
 - ✓ `GET /api/v1/drivers`, `GET /api/v1/drivers/{name}` (API-16, #129).
 - ✗ `description`, `inter_device_delay_ms`, serialization fields in the channel model (#103,
   #104, #105).
-- ✗ `POST /api/v1/project/validate` on a draft change, so the summary step can show the plan of an
-  unsaved channel. Today `GET /project/validate` checks only the files on disk.
+- ✗ `POST /api/v1/project/validate` on a draft change, so the summary step can show the plan (blocks, cycle estimate) of
+  an unsaved channel. Today `GET /project/validate` checks only the files on disk, so the summary shows what will be
+  written and the test result, not the estimate.
 - ✗ `POST /api/v1/channels/{c}/discover` (CH-16, #110).
 
 **Roles.** viewer (see); engineer (edit, wizard, discover).
@@ -291,19 +302,19 @@ sync) is out of scope.
 7. **Override** (`overrides.yaml`): the fields it changes, as a diff against the device.
 8. **Tags:** the tag table (screen 4).
 
-**Wizard steps.** Identity → driver and connection → parameters → scan and timing → **Test**
-(optional) → summary. Test calls `POST /api/v1/devices/test` with the unsaved device: one
-connection, one identity request (or one block read), close. It is rate-limited per host and says
-which read it sends. The summary shows the plan and the pending-reload note ("the device is polled
-after Reload").
+**Wizard steps** (done, D-242). Identification → driver → communications → scan and timing → **Test
+connection** (optional) → tags (optional, with Browse tags) → summary: the pages of screen 2 without the channel page,
+for the channel selected in the tree (New Device in Plant). Test calls `POST /api/v1/devices/test` with the unsaved
+device: one connection, one read of its tags. The summary carries the pending-reload note ("the device is polled after
+Reload"). Not built: the per-host rate limit of the test and the plan estimate in the summary.
 
 **API.**
 - ✓ `GET/PUT/PATCH/DELETE /api/v1/devices/{id}`, `POST /api/v1/channels/{c}/devices`,
   `PUT/PATCH/DELETE /api/v1/map/devices/{id}`, `PUT/PATCH/DELETE /api/v1/overrides/devices/{id}`;
   request bodies are typed in the contract (#89).
 - ✓ Driver catalogue `GET /api/v1/drivers[/{name}]` (#129).
-- ✗ `POST /api/v1/devices/test` (UI-05): unfiled.
-- ✗ `POST /api/v1/devices/{id}/browse` (API-29, #11).
+- ✓ `POST /api/v1/devices/test` (UI-05), `GET|POST /api/v1/devices/{id}/browse` and `POST /api/v1/devices/browse` (API-29,
+  D-240).
 - ✗ The new device fields above (#103, #105, #106, #111, #112, #113, #118).
 
 **Roles.** viewer (see); engineer (edit, wizard, test, browse).

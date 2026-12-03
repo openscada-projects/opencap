@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="app.css">
 <!-- app.js registers the components on alpine:init, so it loads first; both are deferred. -->
 <script src="browse.js" defer></script>
+<script src="wizard.js" defer></script>
 <script src="derived.js" defer></script>
 <script src="app.js" defer></script>
 <script src="vendor/alpine-csp-3.17.5.min.js" defer></script>
@@ -492,6 +493,120 @@
       <div class="ws-dlg-foot">
         <button type="button" @click="closeTg()" x-text="t('ws.cancel')"></button>
         <button type="button" class="primary" :disabled="!tgCanSubmit()" @click="submitTg()" x-text="tgOk()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="wz.open" x-cloak @keydown.escape.window="wz.open && !br.open && !ah.open && closeWizard()">
+    <div id="ws-wzdlg" class="ws-dlg ws-wiz" role="dialog" aria-modal="true" :aria-label="wzTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="wzTitle()"></h2><button type="button" class="link close" @click="closeWizard()" :aria-label="t('shell.close')">×</button></div>
+      <div class="ws-wiz-body">
+        <ol class="wz-steps" :aria-label="t('wiz.steps')">
+          <template x-for="(st, i) in wzSteps()" :key="st.id">
+            <li :class="st.cls" :aria-current="wzIs(st.id) ? 'step' : null"><button type="button" class="link" :disabled="i > wz.step" @click="wzGo(i)"><span class="wz-n" x-text="st.n"></span> <span x-text="st.label"></span></button></li>
+          </template>
+        </ol>
+        <form class="wz-page" @submit.prevent="wzNext()">
+          <div x-show="wzIs('channel')" class="stack">
+            <h3 x-text="t('wiz.h_channel')"></h3>
+            <p class="muted small" x-text="t('wiz.p_channel')"></p>
+            <label class="field"><span x-text="t('wiz.channel_name')"></span> <input type="text" name="wiz-channel-name" autocomplete="off" x-model="wz.channelName" @input="wzClear('channel.name')"><span class="error small" x-show="wzErr('channel.name')" x-text="wzErr('channel.name')"></span></label>
+            <label class="field check"><input type="checkbox" name="wiz-channel-enabled" x-model="wz.channelEnabled"> <span x-text="t('common.enabled')"></span></label>
+          </div>
+          <div x-show="wzIs('device')" class="stack">
+            <h3 x-text="t('wiz.h_device')"></h3>
+            <p class="muted small" x-text="t('wiz.p_device')"></p>
+            <label class="field"><span x-text="t('wiz.device_name')"></span> <input type="text" name="wiz-device-name" autocomplete="off" x-model="devDlg.f.name" @input="wzClear('name')"><span class="error small" x-show="wzErr('name')" x-text="wzErr('name')"></span></label>
+            <label class="field check"><input type="checkbox" name="wiz-device-enabled" x-model="devDlg.f.enabled"> <span x-text="t('common.enabled')"></span></label>
+          </div>
+          <div x-show="wzIs('driver')" class="stack">
+            <h3 x-text="t('wiz.h_driver')"></h3>
+            <p class="muted small" x-text="t('wiz.p_driver')"></p>
+            <div class="wz-drivers" role="radiogroup" :aria-label="t('common.driver')">
+              <template x-for="d in wzDrivers()" :key="d.name">
+                <button type="button" role="radio" :class="d.cls" :aria-checked="wzOn(d)" :name="'wiz-driver-' + d.name" @click="wzPickDriver(d.name)"><strong x-text="d.name"></strong> <span class="muted small" x-text="d.transport"></span></button>
+              </template>
+            </div>
+            <p class="muted small" x-text="wzDriverNote()"></p>
+            <span class="error small" x-show="wzErr('driver')" x-text="wzErr('driver')"></span>
+          </div>
+          <div x-show="wzIs('comm')" class="stack">
+            <h3 x-text="t('wiz.h_comm')"></h3>
+            <p class="muted small" x-text="t('wiz.p_comm')"></p>
+            <div class="grid-form">
+              <label class="field"><span x-text="t('common.host')"></span> <input type="text" name="wiz-host" autocomplete="off" x-model="devDlg.f.host" @input="wzClear('host')"><span class="error small" x-show="wzErr('host')" x-text="wzErr('host')"></span></label>
+              <label class="field"><span x-text="t('common.port')"></span> <input type="text" inputmode="numeric" name="wiz-port" x-model="devDlg.f.port" @input="wzClear('port')"><span class="error small" x-show="wzErr('port')" x-text="wzErr('port')"></span></label>
+            </div>
+            <fieldset class="wide drv-settings" x-show="pvFields().length">
+              <legend x-text="t('ws.drv_settings')"></legend>
+              <div class="drv-grid">
+                <template x-for="p in pvFields()" :key="p.key">
+                  <label class="field" :title="p.desc">
+                    <span x-text="p.key"></span>
+                    <template x-if="p.kind === 'num' || p.kind === 'text'">
+                      <input type="text" autocomplete="off" :name="'wiz-drv-' + p.key" :value="pvGet(p)" :placeholder="p.def" @change="pvSet(p, $event)">
+                    </template>
+                    <template x-if="p.kind === 'bool' || p.kind === 'enum'">
+                      <select :name="'wiz-drv-' + p.key" @change="pvSet(p, $event)">
+                        <template x-for="o in pvOptions(p)" :key="o.v"><option :value="o.v" :selected="pvSelected(p, o)" x-text="o.label"></option></template>
+                      </select>
+                    </template>
+                    <span class="muted small drv-desc" x-text="p.desc"></span>
+                  </label>
+                </template>
+              </div>
+            </fieldset>
+            <details class="wide drv-json">
+              <summary x-text="t('ws.drv_json')"></summary>
+              <label class="field wide"><span x-text="t('tree.params')"></span> <textarea name="wiz-params" rows="4" spellcheck="false" x-model="devDlg.f.params" @input="wzClear('params')"></textarea></label>
+            </details>
+            <span class="error small" x-show="wzErr('params')" x-text="wzErr('params')"></span>
+          </div>
+          <div x-show="wzIs('timing')" class="stack">
+            <h3 x-text="t('wiz.h_timing')"></h3>
+            <p class="muted small" x-text="t('wiz.p_timing')"></p>
+            <div class="grid-form">
+              <label class="field"><span x-text="t('tree.scan')"></span> <input type="text" inputmode="numeric" name="wiz-scan" :placeholder="dvDefault('scan_ms')" x-model="devDlg.f.scan_ms" @input="wzClear('scan_ms')"><span class="error small" x-show="wzErr('scan_ms')" x-text="wzErr('scan_ms')"></span></label>
+              <label class="field"><span x-text="t('tree.min_scan')"></span> <input type="text" inputmode="numeric" name="wiz-min-scan" :placeholder="dvDefault('min_scan_ms')" x-model="devDlg.f.min_scan_ms" @input="wzClear('min_scan_ms')"><span class="error small" x-show="wzErr('min_scan_ms')" x-text="wzErr('min_scan_ms')"></span></label>
+              <label class="field"><span x-text="t('tree.timeout')"></span> <input type="text" inputmode="numeric" name="wiz-timeout" :placeholder="dvDefault('timeout_ms')" x-model="devDlg.f.timeout_ms" @input="wzClear('timeout_ms')"><span class="error small" x-show="wzErr('timeout_ms')" x-text="wzErr('timeout_ms')"></span></label>
+              <label class="field"><span x-text="t('tree.retries')"></span> <input type="text" inputmode="numeric" name="wiz-retries" :placeholder="dvDefault('retries')" x-model="devDlg.f.retries" @input="wzClear('retries')"><span class="error small" x-show="wzErr('retries')" x-text="wzErr('retries')"></span></label>
+              <label class="field"><span x-text="t('ws.demote_after')"></span> <input type="text" inputmode="numeric" name="wiz-demote-after" :placeholder="dvDefault('demote_after')" x-model="devDlg.f.demote_after" @input="wzClear('demote_after')"><span class="error small" x-show="wzErr('demote_after')" x-text="wzErr('demote_after')"></span></label>
+              <label class="field"><span x-text="t('ws.demote_for')"></span> <input type="text" inputmode="numeric" name="wiz-demote-for" :placeholder="dvDefault('demote_for_ms')" x-model="devDlg.f.demote_for_ms" @input="wzClear('demote_for_ms')"><span class="error small" x-show="wzErr('demote_for_ms')" x-text="wzErr('demote_for_ms')"></span></label>
+            </div>
+          </div>
+          <div x-show="wzIs('test')" class="stack">
+            <h3 x-text="t('wiz.h_test')"></h3>
+            <p class="muted small" x-text="t('wiz.p_test')"></p>
+            <p><button type="button" name="wiz-test" @click="wzTest()" x-text="t('ws.test_connection')"></button></p>
+            <p :class="wzTestClass()" x-show="wzTestText()" x-text="wzTestText()"></p>
+            <span class="error small" x-show="wzErr('params')" x-text="wzErr('params')"></span>
+          </div>
+          <div x-show="wzIs('tags')" class="stack">
+            <h3 x-text="t('wiz.h_tags')"></h3>
+            <p class="muted small" x-text="t('wiz.p_tags')"></p>
+            <p>
+              <button type="button" name="wiz-browse" x-show="wzCanBrowse()" @click="wzBrowse()" x-text="t('browse.menu_browse')"></button>
+              <span class="muted small" x-show="!wzCanBrowse()" x-text="wzDriverNote()"></span>
+            </p>
+            <label class="field wide"><span x-text="t('ws.bulk_tags')"></span> <textarea name="wiz-tags" rows="8" spellcheck="false" x-model="wz.tagsText" @input="wzClear('tags')"></textarea><span class="error small" x-show="wzErr('tags')" x-text="wzErr('tags')"></span></label>
+            <label class="field"><span x-text="t('ws.bulk_default_type')"></span> <select name="wiz-tag-dtype" x-model="wz.tagDtype"><template x-for="n in wzTagDtypes()" :key="n"><option :value="n" x-text="n"></option></template></select></label>
+            <p class="muted small" x-text="wzTagsText()"></p>
+          </div>
+          <div x-show="wzIs('summary')" class="stack">
+            <h3 x-text="t('wiz.h_summary')"></h3>
+            <table class="kv compact" id="wiz-summary"><tbody>
+              <template x-for="r in wzRows()" :key="r.k"><tr><th x-text="r.k"></th><td x-text="r.v"></td></tr></template>
+            </tbody></table>
+            <p class="muted small" x-text="wzSummaryNote()"></p>
+          </div>
+          <p class="error" role="alert" x-show="wz.error" x-text="wz.error"></p>
+        </form>
+      </div>
+      <div class="ws-dlg-foot">
+        <button type="button" name="wiz-back" :disabled="wzFirst() || wz.busy" @click="wzBack()" x-text="t('wiz.back')"></button>
+        <button type="button" name="wiz-next" class="primary" x-show="wzNextVisible()" @click="wzNext()" x-text="t('wiz.next')"></button>
+        <button type="button" name="wiz-finish" class="primary" x-show="wzFinishVisible()" :disabled="wz.busy" @click="wzFinish()" x-text="t('wiz.finish')"></button>
+        <button type="button" name="wiz-cancel" @click="closeWizard()" x-text="t('ws.cancel')"></button>
       </div>
     </div>
   </div>

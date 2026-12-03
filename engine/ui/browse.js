@@ -14,7 +14,7 @@
     function blankBr() {
       return { open: false, mode: "browse", step: "pick", device: "", driver: "", loading: false, error: "", kids: {}, nodes: {}, opened: {},
                checked: {}, busy: {}, q: "", notes: [], truncated: false, unsupported: false, group: "", onDup: "skip", send: [], rows: [],
-               summary: null, revision: "", working: false, names: {} };
+               summary: null, revision: "", working: false, names: {}, unsaved: null, onPick: null };
     }
     function blankGn() {
       return { open: false, device: "", driver: "", f: { name: "Tag{n}", start: "1", increment: "1", dtype: "int16", scan_ms: "", group: "", count: "", unit_bits: "", description: "" },
@@ -57,7 +57,21 @@
         this.ensureDriverInfo(b.driver);
         if (auto) this.brScan(); else this.brLoad("");
       },
+      // the wizards browse a device that is not saved yet; what is ticked goes back to them, nothing is reviewed or written here
+      openBrowseUnsaved: function (device, onPick) {
+        if (!this.isAdmin()) return;
+        var b = blankBr();
+        b.open = true; b.mode = "browse"; b.device = device.id; b.driver = device.driver; b.unsaved = device; b.onPick = onPick;
+        this.br = b;
+        this.ensureDriverInfo(b.driver);
+        this.brLoad("");
+      },
       closeBrowse: function () { this.br = blankBr(); },
+      brFetch: function (parent, depth, limit) {
+        var b = this.br;
+        if (b.unsaved) return call("POST", "/api/v1/devices/browse", { body: { device: b.unsaved, parent: parent || undefined, depth: depth, limit: limit } });
+        return call("GET", this.brUrl(parent, depth, limit));
+      },
       brUrl: function (parent, depth, limit) {
         var q = ["depth=" + depth, "limit=" + limit];
         if (parent) q.push("parent=" + encodeURIComponent(parent));
@@ -88,7 +102,7 @@
         var self = this, b = this.br;
         if (parent) { var busy = Object.assign({}, b.busy); busy[parent] = true; b.busy = busy; } else b.loading = true;
         b.error = "";
-        return call("GET", this.brUrl(parent, 1, 5000)).then(function (r) {
+        return this.brFetch(parent, 1, 5000).then(function (r) {
           if (self.br !== b) return;
           self.brTake(r, parent);
         }).catch(function (e) { if (self.br === b) self.brFail(e); }).then(function () {
@@ -100,7 +114,7 @@
       brScan: function () {
         var self = this, b = this.br;
         b.loading = true; b.error = "";
-        return call("GET", this.brUrl("", SCAN_DEPTH, SCAN_LIMIT)).then(function (r) {
+        return this.brFetch("", SCAN_DEPTH, SCAN_LIMIT).then(function (r) {
           if (self.br !== b) return;
           self.brTake(r, "");
           var checked = {};
@@ -171,7 +185,7 @@
         // a folder whose children are not loaded yet: load the branch, then take it whole
         if (n.kind === "folder" && n.has_children && !b.kids[id]) {
           var busy = Object.assign({}, b.busy); busy[id] = true; b.busy = busy;
-          call("GET", this.brUrl(id, SCAN_DEPTH, SCAN_LIMIT)).then(function (r) {
+          this.brFetch(id, SCAN_DEPTH, SCAN_LIMIT).then(function (r) {
             if (self.br !== b) return;
             self.brTake(r, id);
             var o = Object.assign({}, b.opened); o[id] = true; b.opened = o;
@@ -223,6 +237,13 @@
       brReview: function () {
         var self = this, b = this.br, ids = this.brCheckedIds();
         if (!ids.length) return;
+        if (b.unsaved) {      // a wizard asked: hand the tags back (it checks them with the whole device on Finish)
+          var picked = ids.map(function (i) { var n = b.nodes[i]; return { name: self.brSuggest(i), address: n.address, dtype: n.dtype }; });
+          var back = b.onPick;
+          this.closeBrowse();
+          if (back) back(picked);
+          return;
+        }
         b.send = ids.map(function (i) { var n = b.nodes[i]; return { id: i, name: self.brNameOf(i), address: n.address, dtype: n.dtype }; });
         b.step = "review"; b.error = "";
         return this.brPreview();
@@ -276,8 +297,8 @@
           if (e.status === 412 || e.status === 428) { self.refreshAll(); self.brPreview(); }
         });
       },
-      brTitle: function () { return tr(this.br.mode === "auto" ? "browse.auto_title" : "browse.title", { device: this.br.device }); },
-      brIntro: function () { return tr(this.br.mode === "auto" ? "browse.auto_intro" : "browse.intro"); },
+      brTitle: function () { return tr(this.br.unsaved ? "browse.title_unsaved" : (this.br.mode === "auto" ? "browse.auto_title" : "browse.title"), { device: this.br.device }); },
+      brIntro: function () { return tr(this.br.unsaved ? "browse.intro_unsaved" : (this.br.mode === "auto" ? "browse.auto_intro" : "browse.intro")); },
       brPicking: function () { return this.br.step === "pick" && !this.br.unsupported; },
       brReviewing: function () { return this.br.step === "review"; },
       brNotes: function () { return this.br.notes.concat(this.br.truncated ? [tr("browse.truncated")] : []); },

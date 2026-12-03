@@ -989,6 +989,7 @@
         wp: { open: false, items: [], loading: false, error: "", sel: "", busy: false, kill: false, reason: "", note: "" },
         tagDlg: { open: false, mode: "", device: "", name: "", orig: null, f: {}, bulk: "", errors: {}, error: "", busy: false },
         dtypeNames: DTYPES,
+        driverCat: [],
         driverNames: DRIVER_NAMES, drvInfo: {}, drvLoading: {}, theme: "", paneFilter: "",
         marks: [], marksDev: "", anchor: "",                                      // tags picked together in the table (ctrl/shift-click)
         edit: { open: false, dev: "", name: "", col: "", text: "", busy: false },  // the table cell being edited in place
@@ -1477,7 +1478,7 @@
           var tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
           var typing = tag === "input" || tag === "select" || tag === "textarea";
           if (e.key === "F5") { e.preventDefault(); this.refreshAll(); this.say(tr("ws.refreshed")); return; }
-          if (typing || this.dlg.open || this.wr.open || this.devDlg.open || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (typing || this.dlg.open || this.wr.open || this.devDlg.open || this.wz.open || this.br.open || this.gn.open || this.ah.open || e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.key === "F2" && this.hasProps()) { e.preventDefault(); this.openProps("general"); }
           else if (e.key === "Delete" && this.hasProps()) { e.preventDefault(); if (this.canDeleteHere()) this.openDelete(); else this.say(this.writeBlocked("delete")); }
         },
@@ -1608,6 +1609,7 @@
           call("GET", "/api/v1/drivers").then(function (r) {
             var names = (r.drivers || []).map(function (d) { return d.name; });
             if (names.length) self.driverNames = names;
+            self.driverCat = r.drivers || [];
           }).catch(function () { self.driversLoaded = false; });
         },
         ensureDriverInfo: function (name) {
@@ -2268,6 +2270,7 @@
           var wip = tr("ws.needs_config_api"), out = [];
           if (kind === "root" || kind === "channel" || kind === "device" || kind === "tag" || kind === "group") {
             if (kind === "root") out.push({ key: "new_channel", label: tr("ws.new_channel"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") });
+            if (kind === "root") out.push({ key: "new_channel_empty", label: tr("wiz.menu_empty"), disabled: !this.canEdit(), title: this.writeBlocked("new_channel") });
             if (kind === "channel") out.push(this.newDeviceItem());
             if (kind === "device" || kind === "tag" || kind === "group") {
               out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tag") });
@@ -2390,8 +2393,9 @@
           else if (kind === "toggle_log") { this.logOpen = !this.logOpen; var self = this; setTimeout(function () { self.fit(); }, 0); }
           else if (kind === "toggle_theme") this.toggleTheme();
           else if (kind === "quick_window") this.openQuickWindow();
-          else if (kind === "new_channel") this.openNewChannel();
-          else if (kind === "new_device") this.openNewDevice();
+          else if (kind === "new_channel") this.openWizard("channel");
+          else if (kind === "new_channel_empty") this.openNewChannel();
+          else if (kind === "new_device") this.openWizard("device");
           else if (kind === "edit_device") this.openEditDevice();
           else if (kind === "duplicate_device") this.openDuplicateDevice();
           else if (kind === "enable_tags") this.setTagsEnabled(true);
@@ -2895,7 +2899,7 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse"), mixin("derived", { shellFlash: shellFlash }));
+      }, mixin("browse"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }));
     });
 
     // ------------------------------------------------------------ config overview

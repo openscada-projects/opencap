@@ -835,6 +835,12 @@ impl ConfigWriter {
                 ch["devices"] = json!([]);
             }
             ch["devices"].as_array_mut().expect("devices is an array").push(dev.clone());
+            // the tags it comes with go through the driver's planner, as a tag write's do (422, field `tags`)
+            let names: Vec<String> = dev["tags"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            self.check_tags(&dev, channel, &names)?;
             Ok((Json::Null, dev.clone(), dev.clone()))
         })
     }
@@ -1379,6 +1385,13 @@ impl ConfigWriter {
                 return Err(WriteFailure::new(409, format!("channel {name:?} already exists")));
             }
             channels.push(channel.clone());
+            for dev in channel["devices"].as_array().into_iter().flatten() {
+                let names: Vec<String> = dev["tags"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                self.check_tags(dev, &name, &names)?;
+            }
             Ok((Json::Null, channel.clone(), channel.clone()))
         })
     }
@@ -2256,5 +2269,23 @@ mod tests {
         let twice = vec![proposed()[1].clone(), proposed()[1].clone()];
         let e = w.generate_tags(&audit, &actor(), "Site 001/PUMP", &twice, OnDuplicate::Skip, Some(&rev)).unwrap_err();
         assert_eq!(e.status, 422);
+    }
+
+    #[test]
+    fn a_new_device_or_channel_with_a_tag_the_driver_cannot_plan_is_refused_and_nothing_is_stored() {
+        let (d, w, audit) = checked("createplan");
+        let before = fs::read_to_string(d.join("devices.json")).unwrap();
+        let dev =
+            |tags: Json| json!({"name": "NEW", "driver": "simulator", "host": "192.0.2.9", "port": 1, "tags": tags});
+        let rev = config_revision(&d);
+        let bad = json!([{"name": "Good", "address": "1", "dtype": "int16"}, {"name": "Bad", "address": "bad9", "dtype": "int16"}]);
+        let e = w.create_device(&audit, &actor(), "Site 001", &dev(bad.clone()), Some(&rev)).unwrap_err();
+        assert_eq!(e.status, 422);
+        assert_eq!(e.errors[0]["loc"], json!(["tags", "Bad"]), "{:?}", e.errors);
+        let chan = json!({"name": "C2", "devices": [dev(bad)]});
+        assert_eq!(w.create_channel(&audit, &actor(), &chan, Some(&rev)).unwrap_err().status, 422);
+        assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), before, "nothing was written");
+        let good = json!({"name": "C2", "devices": [dev(json!([{"name": "Good", "address": "1", "dtype": "int16"}]))]});
+        assert!(w.create_channel(&audit, &actor(), &good, Some(&rev)).is_ok());
     }
 }
