@@ -18,7 +18,7 @@
     var DEVICE_FIELDS = ["name", "enabled", "driver", "host", "port", "params", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "tags"];
 
     function blankWz() {
-      return { open: false, kind: "", step: 0, channelName: "", channelEnabled: true, tagsText: "", tagDtype: "float32", busy: false, error: "", errors: {}, tested: false };
+      return { open: false, kind: "", step: 0, channelName: "", channelEnabled: true, tagsText: "", tagDtype: "float32", described: {}, busy: false, error: "", errors: {}, tested: false };
     }
     function failText(e) { return e && e.message ? e.message : String(e); }
 
@@ -151,7 +151,9 @@
           else if (seen[parts[0]]) bad = tr("ws.bulk_line_dup", { n: i + 1, name: parts[0] });
           if (bad) { errs.tags = (errs.tags ? errs.tags + " " : "") + bad; return; }
           seen[parts[0]] = true;
-          out.push({ name: parts[0], address: parts[1], dtype: parts[2] || w.tagDtype });
+          var tag = { name: parts[0], address: parts[1], dtype: parts[2] || w.tagDtype };
+          if (w.described[parts[1]]) tag.description = w.described[parts[1]];      // what browse said of this address
+          out.push(tag);
         });
         return out;
       },
@@ -171,7 +173,10 @@
         this.openBrowseUnsaved(vals, function (tags) {
           var have = {};
           String(self.wz.tagsText || "").split(/\r?\n/).forEach(function (l) { var n = l.split(/[,;\t]/)[0].trim(); if (n) have[n] = true; });
-          var add = tags.filter(function (t) { return !have[t.name]; }).map(function (t) { return t.name + ", " + t.address + ", " + t.dtype; });
+          var add = tags.filter(function (t) { return !have[t.name]; }).map(function (t) {
+            if (t.description) self.wz.described[t.address] = t.description;
+            return t.name + ", " + t.address + ", " + t.dtype;
+          });
           if (add.length) self.wz.tagsText = (self.wz.tagsText.trim() ? self.wz.tagsText.replace(/\s+$/, "") + "\n" : "") + add.join("\n") + "\n";
         });
       },

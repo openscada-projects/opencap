@@ -3465,3 +3465,10 @@ The banner "Configuration editing is off" is hidden on the pages that edit throu
 
 **Tested.** `ui_strings` (every key used, none missing, no literal text or placeholder) and `tests/ui/datalogger.js` against a real engine with simulator devices, a SQLite, a CSV and a SQLite destination that cannot be opened: groups logging and waiting, the mapping of a narrow and a wide group (names, types), the status with the reason a destination is down, its backlog, the editor (the page's refusal of an interval, a change, a new wide group with a column name, a reload, the group logging, its deletion), a viewer without New, Save or Delete, English and pseudo language, no console error or CSP violation. Screenshots in `docs/ui/screenshots/logger-*.png`. Not tested: a PostgreSQL destination in the browser (the page shows the same fields for every destination type), the table mapping against a table that already exists in the database (the page shows what the logger creates, not what the database has).
 
+## D-305: browse descriptions reach the generated tags in the web UI
+
+**Decision.** The browse dialog shows a node's `description` and sends it with `tags:generate`; the New Device wizard keeps it for the lines it adds from a browse (kept by address; the lines themselves stay `name, address, type`). This is for every driver; a node without a description is unchanged. `tests/ui/bacnet.js` runs both paths against a live engine and the testkit's BACnet device (`bacnet_sim` example), in English and the pseudo language.
+
+**Why.** BACnet object names and units (D-304) are lost if only name, address and type are generated.
+
+**Not done.** The wizard's **Test connection** on a new device sends no tags (the test page comes before the tags page, for every driver since D-242), so it checks the configuration and reads nothing; browsing the unsaved device is what contacts it.

@@ -528,6 +528,7 @@ table.grid td[data-col] { cursor: cell; }
 .br-chk:disabled { visibility: hidden; }
 .br-name { cursor: default; font-weight: 600; }
 .br-addr { background: none; padding: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+.br-desc { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ws-ind { display: inline-block; height: 1px; }
 .ws-ind-0 { width: 0; } .ws-ind-1 { width: 16px; } .ws-ind-2 { width: 32px; } .ws-ind-3 { width: 48px; } .ws-ind-4 { width: 64px; }
 .ws-ind-5 { width: 80px; } .ws-ind-6 { width: 96px; } .ws-ind-7 { width: 112px; } .ws-ind-8 { width: 128px; }

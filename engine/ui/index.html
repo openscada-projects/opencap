@@ -640,6 +640,7 @@
                 <span class="br-name" x-text="r.node.name" @click="brToggleOpen(r.id)"></span>
                 <span class="badge small" x-show="r.node.dtype" x-text="r.node.dtype"></span>
                 <code class="br-addr" x-show="r.node.address" x-text="r.node.address"></code>
+                <span class="muted small br-desc" x-show="r.node.description" x-text="r.node.description"></span>
                 <span class="badge small st-duplicate" x-show="r.node.present" x-text="t('browse.present')"></span>
                 <span class="muted small" x-show="r.node.note" x-text="r.node.note"></span>
                 <span class="muted small" x-show="brBusy(r)" x-text="t('browse.loading')"></span>
