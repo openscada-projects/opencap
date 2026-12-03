@@ -190,7 +190,7 @@ plug-in (manual p. 86–95).
 - **Decision:** Adapt — generation is an operator action that produces a reviewed tag list, never an
   automatic rewrite of the project on start: `Driver.browse()` and `opencap browse` (#11), merged
   into the project through the audited API. Duplicate handling becomes explicit merge options.
-- **Status:** Done (D-240: `Driver::browse()` for ab_logix and opcua_client, `opencap-engine browse`, `tags:generate` with `on_duplicate`)
+- **Status:** Done (D-240: `Driver::browse()` for ab_logix and opcua_client, `opencap-engine browse`, `tags:generate` with `on_duplicate`; D-324: dnp3, from the points of the integrity poll)
 - **Requirements:**
   - `Driver.browse()` (read/list services only) for `ab_logix` first (#11), then `opcua_client` and
     others; `opencap browse <device-id> --out tags.json|tags.csv`.
@@ -205,7 +205,7 @@ plug-in (manual p. 86–95).
   to UTC.
 - **Decision:** Defer — M5, with the first driver that delivers device timestamps in local time
   (DNP3, IEC 104 or a flow-computer driver). Internally all timestamps stay UTC (ADR-0006).
-- **Status:** Not started
+- **Status:** Not started (DNP3 event times are taken as UTC, as the standard says; KEPServerEX's "DNP Server Uses UTC = No" has no equivalent yet, D-323)
 - **Requirements:**
   - `params.device_timezone` (IANA name or fixed offset) used only to convert device-supplied
     timestamps into `source_ts`; absent means the device reports UTC.
@@ -215,7 +215,8 @@ plug-in (manual p. 86–95).
 - **What:** The server sets the device clock: at a time of day, at an interval or after a poll, when
   the drift exceeds a threshold.
 - **Decision:** Out of scope — setting a PLC clock is a write to the device (ADR-0008); any such
-  feature goes through RFC 0002 write safety (#19).
+  feature goes through RFC 0002 write safety (#19). The `dnp3` driver therefore never synchronises an
+  outstation's clock (D-322); it reports NEED_TIME and uses arrival times (D-323).
 - **Status:** Out of scope
 
 ### DEV-15 Timing: request timeout and attempts (manual p. 93–94)

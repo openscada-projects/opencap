@@ -69,6 +69,11 @@ const KEP_MELSEC: &str = "Mitsubishi Ethernet";
 const KEP_OPCUA: &str = "OPC UA Client";
 const KEP_DF1: &str = "Allen-Bradley DF1";
 const KEP_FINS: &str = "Omron FINS Ethernet";
+// the DNP3 master over Ethernet under its current and older product names (PTC / Kepware driver help)
+const KEP_DNP3: [&str; 4] =
+    ["DNP Client Ethernet", "DNP3 Client Ethernet", "DNP Master Ethernet", "DNP3 Master Ethernet"];
+const KEP_DNP3_SERIAL: [&str; 4] =
+    ["DNP Client Serial", "DNP3 Client Serial", "DNP Master Serial", "DNP3 Master Serial"];
 const KEP_SIMULATOR: &str = "Simulator";
 const KEP_MQTT: &str = "MQTT Client";
 const KEP_UCON: &str = "U-CON (user-configurable)";
@@ -83,6 +88,10 @@ const REASON_UCON: &str = "U-CON user-configurable driver: not supported";
 const REASON_DISABLED: &str = "data collection disabled in KEPServer";
 const REASON_ADVANCED: &str = "KEPServerEX Advanced Tags are not imported yet: recreate each as a derived tag (docs/spec/derived-tags.md); this entry stays in the report";
 const REASON_NO_HOST: &str = "no usable host in DEVICE_ID_STRING";
+const REASON_DNP3_SERIAL: &str = "DNP3 over serial lines is not supported yet (opencap reads DNP3 over TCP)";
+const REASON_DNP3_UDP: &str = "DNP3 over UDP is not supported yet (opencap reads DNP3 over TCP)";
+const REASON_DNP3_NO_HOST: &str =
+    "no destination host found among the channel and device properties of the DNP3 driver";
 const REASON_RESERVED_NAME: &str = "device name is reserved for system tags";
 
 fn excluded_driver_reason(driver: &str) -> Option<&'static str> {
@@ -90,10 +99,52 @@ fn excluded_driver_reason(driver: &str) -> Option<&'static str> {
         KEP_SIMULATOR => Some(REASON_SIMULATOR),
         KEP_MQTT => Some(REASON_MQTT),
         KEP_UCON => Some(REASON_UCON),
+        d if KEP_DNP3_SERIAL.contains(&d) => Some(REASON_DNP3_SERIAL),
         // the plug-in's property names are not mapped (no exported project to read them from): the entry is kept in the
         // report, with the reason, instead of the generic "unsupported driver"
         d if d.to_ascii_lowercase().contains("advanced tags") => Some(REASON_ADVANCED),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod dnp3_import_tests {
+    use super::*;
+
+    fn object(v: Json) -> Obj {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn an_ethernet_master_maps_with_the_channel_destination_and_the_link_addresses() {
+        assert!(driver_mapper("DNP Client Ethernet").is_some() && driver_mapper("DNP Master Ethernet").is_some());
+        let ch = object(json!({"dnp.CHANNEL_DESTINATION_HOST": "192.0.2.40", "dnp.CHANNEL_DESTINATION_PORT": 20001}));
+        let dev = object(json!({
+            "dnp.DEVICE_SERVER_ADDRESS": 10,
+            "tags": [{"common.ALLTYPES_NAME": "A", "servermain.TAG_ADDRESS": "30.0.1.Explicit"},
+                     {"common.ALLTYPES_NAME": "B", "servermain.TAG_ADDRESS": "10.0.0.Operate"}],
+        }));
+        let m = map_dnp3(&ch, &dev, "C/D").ok().unwrap();
+        assert_eq!((m.driver, m.host.as_str(), m.port), ("dnp3", "192.0.2.40", 20001));
+        assert_eq!(
+            Json::Object(m.params),
+            json!({"master_address": 3, "outstation_address": 10, "integrity_interval_s": 3600})
+        );
+        assert!(m.problems.iter().any(|p| p.contains("not verified")));
+        assert!(m.problems.iter().any(|p| p.contains("1 DNP3 tags use .Explicit")));
+        assert!(m.problems.iter().any(|p| p.contains("1 DNP3 tags operate outputs")));
+    }
+
+    #[test]
+    fn serial_udp_and_a_missing_host_are_excluded_with_the_reason() {
+        assert_eq!(excluded_driver_reason("DNP Client Serial"), Some(REASON_DNP3_SERIAL));
+        let reason = |ch: Json| match map_dnp3(&object(ch), &Obj::new(), "C/D") {
+            Err(e) => e.0,
+            Ok(_) => panic!("mapped"),
+        };
+        assert!(reason(json!({"x.CHANNEL_PROTOCOL": "UDP", "x.CHANNEL_DESTINATION_HOST": "192.0.2.1"})).contains("UDP"));
+        assert!(reason(json!({})).contains("no destination host"));
+        assert!(reason(json!({"x.CHANNEL_DESTINATION_HOST": "255.255.255.255"})).contains("no destination host"));
     }
 }
 
@@ -1218,6 +1269,62 @@ fn map_fins(_ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     Ok(Mapped { driver: "omron_fins", host, port, params, source: Obj::new(), problems })
 }
 
+/// A DNP3 property by the end of its key, on the device first, then on its channel (the prefix of the driver's keys
+/// in project.json is not verified).
+fn dnp_prop<'a>(ch: &'a Obj, dev: &'a Obj, suffixes: &[&str]) -> Option<&'a Json> {
+    [dev, ch].into_iter().find_map(|o| {
+        suffixes.iter().find_map(|s| o.iter().find(|(k, _)| k.to_uppercase().ends_with(s)).map(|(_, v)| v))
+    })
+}
+
+fn map_dnp3(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
+    let mut problems = Vec::new();
+    if dnp_prop(ch, dev, &["_PROTOCOL"]).is_some_and(|v| pystr(v).to_uppercase().contains("UDP")) {
+        return Err(excl(REASON_DNP3_UDP));
+    }
+    let host = dnp_prop(ch, dev, &["DESTINATION_HOST", "DESTINATION_IP_ADDRESS", "_HOST_NAME"])
+        .map(|v| pystr(v).trim().to_string())
+        .filter(|h| !h.is_empty() && h != "255.255.255.255" && h != "None")
+        .ok_or_else(|| excl(REASON_DNP3_NO_HOST))?;
+    let port =
+        int(dnp_prop(ch, dev, &["DESTINATION_PORT", "PORT_NUMBER"]), Some(20000)).filter(|p| *p != 0).unwrap_or(20000);
+    let mut params = Obj::new();
+    // KEPServerEX defaults: client (master) 3, server (outstation) 4, integrity poll every 3600 s
+    for (key, suffixes, default) in [
+        ("master_address", &["CLIENT_ADDRESS", "MASTER_ADDRESS"][..], 3),
+        ("outstation_address", &["SERVER_ADDRESS", "SLAVE_ADDRESS", "OUTSTATION_ADDRESS"][..], 4),
+        ("integrity_interval_s", &["INTEGRITY_POLL_INTERVAL", "INTEGRITY_POLL_INTERVAL_SECONDS"][..], 3600),
+    ] {
+        params.insert(key.into(), json!(int(dnp_prop(ch, dev, suffixes), Some(default))));
+    }
+    problems.push(format!(
+        "{dev_id}: DNP3 properties read by key suffix (not verified against a real export); check host, port, master_address and outstation_address before go-live"
+    ));
+    problems.push(format!(
+        "{dev_id}: DNP3: event poll rates come from the tag scan rates; unsolicited reporting is off (params.unsolicited); no time synchronisation and no controls"
+    ));
+    let addresses: Vec<String> = tags_of(dev)
+        .into_iter()
+        .filter_map(|(_, raw)| raw.get(K_TAG_ADDR).map(|a| pystr(a).to_ascii_lowercase()))
+        .collect();
+    let explicit = addresses.iter().filter(|a| a.ends_with(".explicit")).count();
+    if explicit > 0 {
+        problems.push(format!(
+            "{dev_id}: {explicit} DNP3 tags use .Explicit: opencap reads them from class polls like .Value, so the points must be in the outstation's integrity poll"
+        ));
+    }
+    let writes = addresses
+        .iter()
+        .filter(|a| a.starts_with("41.") || [".operate", ".do", ".so"].iter().any(|s| a.ends_with(s)))
+        .count();
+    if writes > 0 {
+        problems.push(format!(
+            "{dev_id}: {writes} DNP3 tags operate outputs (41.x, .Operate, .DO, .SO): opencap is read-only, they read bad_config"
+        ));
+    }
+    Ok(Mapped { driver: "dnp3", host, port, params, source: Obj::new(), problems })
+}
+
 type Mapper = fn(&Obj, &Obj, &str) -> Result<Mapped, Exclude>;
 
 fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
@@ -1230,6 +1337,7 @@ fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
         KEP_OPCUA => map_opcua,
         KEP_DF1 => map_df1,
         KEP_FINS => map_fins,
+        d if KEP_DNP3.contains(&d) => map_dnp3,
         _ => return None,
     })
 }

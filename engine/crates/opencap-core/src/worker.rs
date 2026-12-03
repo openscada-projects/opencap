@@ -288,6 +288,30 @@ struct Runner {
 struct Registered {
     writer: DeviceWriter,
     max_age: Vec<(TagIndex, f64)>,
+    /// When each tag (by index) was last read good, kept only for a driver whose `source_ts` is the device's own
+    /// time ([`Driver::stale_by_read_time`]); empty otherwise.
+    read_at: StdMutex<Vec<Option<DateTime<Utc>>>>,
+}
+
+impl Registered {
+    fn note_read(&self, values: &IndexMap<String, TagValue>, now: DateTime<Utc>) {
+        let mut read_at = lock(&self.read_at);
+        for (name, v) in values {
+            let Some(i) = self.writer.index_of(name).map(|i| i as usize) else { continue };
+            if v.quality != Quality::Good {
+                continue;
+            }
+            if read_at.len() <= i {
+                read_at.resize(i + 1, None);
+            }
+            read_at[i] = Some(now);
+        }
+    }
+
+    fn expire(&self, now: DateTime<Utc>) {
+        let read_at = lock(&self.read_at);
+        self.writer.expire_indexed(now, &self.max_age, (!read_at.is_empty()).then_some(read_at.as_slice()));
+    }
 }
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -429,9 +453,11 @@ impl Runner {
     }
 
     fn ensure_registered(&self, w: &Shared) -> &DeviceWriter {
-        &self
-            .writer
-            .get_or_init(|| {
+        &self.registered(w).writer
+    }
+
+    fn registered(&self, w: &Shared) -> &Registered {
+        self.writer.get_or_init(|| {
                 let writer = w.store.register(&self.device);
                 let max_age =
                     self.max_age_s.iter().filter_map(|(n, a)| writer.index_of(n).map(|i| (i, *a))).collect();
@@ -442,9 +468,8 @@ impl Runner {
                     let first: Vec<&String> = invalid.keys().take(20).collect();
                     info!(channel = %w.channel, device = %self.id, count = invalid.len(), tags = ?first, "device.invalid_tags");
                 }
-                Registered { writer, max_age }
-            })
-            .writer
+                Registered { writer, max_age, read_at: StdMutex::default() }
+        })
     }
 
     fn disable_block(st: &mut RunnerState, block: &BlockRef) {
@@ -742,7 +767,12 @@ impl Runner {
             }
         }
         if !values.is_empty() {
-            self.ensure_registered(w).update(&values);
+            let registered = self.registered(w);
+            if st.driver.as_ref().is_some_and(|d| d.stale_by_read_time()) {
+                // before the update, so that expiry never sees the new value without its read time
+                registered.note_read(&values, w.clock());
+            }
+            registered.writer.update(&values);
         }
         let now = mono();
         let (outcome, event) = if any_ok {
@@ -1228,7 +1258,7 @@ async fn housekeeping(w: Arc<Shared>, runners: Vec<Arc<Runner>>) {
         let now = w.clock();
         for r in &runners {
             if let Some(reg) = r.writer.get() {
-                reg.writer.expire_indexed(now, &reg.max_age, None);
+                reg.expire(now);
             }
         }
         if w.opts.stats_interval_s > 0.0 && mono() >= next_stats {

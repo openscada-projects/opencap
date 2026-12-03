@@ -1802,6 +1802,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencap-driver-dnp3"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "opencap-core",
+ "opencap-dnp3",
+ "opencap-testkit",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "opencap-driver-melsec-mc"
 version = "0.1.0"
 dependencies = [
@@ -1904,6 +1918,7 @@ dependencies = [
  "opencap-driver-ab-df1",
  "opencap-driver-ab-logix",
  "opencap-driver-ab-pccc-eip",
+ "opencap-driver-dnp3",
  "opencap-driver-melsec-mc",
  "opencap-driver-modbus-rtu",
  "opencap-driver-modbus-tcp",

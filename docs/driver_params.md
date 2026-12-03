@@ -98,6 +98,22 @@ There is no Python FINS driver (ADR-0002, Rust-first): the Python engine reports
 dtypes: `bool` (bits and flags), `int16`/`uint16`, `int32`/`uint32`/`float32` (two words), 64-bit types (four words),
 `string`. KEPServerEX BCD and LBCD are `uint16`/`uint32` with the `D` suffix (Short/Long with `D` = signed BCD).
 
+## dnp3  (DNP3 / IEEE 1815 master over TCP; read-only)
+Addresses `<type>:<index>[.<attribute>]` (`AI:12`, `BI:3`, `CNT:0`, `AI:4.FLAGS`) or KEPServerEX `OBJ.VAR.IDX.SUB`
+(`30.0.12.Value`). Port normally 20000. See docs/drivers/dnp3/index.md.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `master_address` | int 0-65519 | 3 | data link address of opencap (KEPServerEX "DNP Client Address") |
+| `outstation_address` | int 0-65519 | 4 | data link address of the outstation (KEPServerEX "DNP Server Address") |
+| `integrity_interval_s` | int | 3600 | seconds between integrity polls; 0: only at connect, restart and overflow |
+| `class1_events`, `class2_events`, `class3_events` | bool | true | classes of the event poll; all false: every scan reads class 0 |
+| `unsolicited` | bool | false | send ENABLE_UNSOLICITED for the selected classes |
+| `analog_variation` | int 0-6 | 0 | also read g30 in this variation (5 float, 6 double); 0: the outstation's default |
+| `device_time` | `auto` \| `always` \| `never` | `auto` | time stamp of events: the outstation's or the arrival time |
+
+dtypes: `bool`, the integer and float types; `string` only for `.TIME`.
+
 ## opcua_client
 | key | type | default | KEPServer source |
 |---|---|---|---|

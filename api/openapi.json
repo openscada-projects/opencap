@@ -495,7 +495,8 @@
               "modbus_rtu",
               "ab_df1",
               "simulator",
-              "omron_fins"
+              "omron_fins",
+              "dnp3"
             ],
             "title": "Driver",
             "type": "string"
@@ -616,7 +617,8 @@
               "modbus_rtu",
               "ab_df1",
               "simulator",
-              "omron_fins"
+              "omron_fins",
+              "dnp3"
             ],
             "title": "Driver",
             "type": "string"
@@ -1248,7 +1250,8 @@
                   "modbus_rtu",
                   "ab_df1",
                   "simulator",
-                  "omron_fins"
+                  "omron_fins",
+                  "dnp3"
                 ],
                 "title": "Driver",
                 "type": "string"
@@ -1462,7 +1465,8 @@
               "modbus_rtu",
               "ab_df1",
               "simulator",
-              "omron_fins"
+              "omron_fins",
+              "dnp3"
             ],
             "title": "Driver",
             "type": "string"
@@ -6444,7 +6448,7 @@
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.12.0"
+    "version": "1.13.0"
   },
   "openapi": "3.1.0",
   "paths": {

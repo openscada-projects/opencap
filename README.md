@@ -35,6 +35,7 @@ designed as an open alternative to KEPServerEX.
 | `s7` | S7comm (ISO-on-TCP) | S7-300, 400, 1200, 1500 | simulator only, **field-untested** |
 | `melsec_mc` | MC protocol, 3E frame | MELSEC Q, L, iQ-R | simulator only, **field-untested** |
 | `omron_fins` | FINS over UDP or TCP | CS1, CJ1, CJ2 | simulator only, **field-untested** |
+| `dnp3` | DNP3 master over TCP, read-only | RTUs, IEDs, relays, meters | simulator only, **field-untested** |
 | `opcua_client` | OPC UA, polled reads | any OPC UA server | simulator only, **field-untested**; no subscriptions yet, secure policies untested |
 | `simulator` | none (computed values) | demos and testing | built in |
 

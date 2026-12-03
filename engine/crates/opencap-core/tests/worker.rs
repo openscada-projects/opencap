@@ -49,6 +49,8 @@ struct Script {
     constant: HashMap<String, Value>,
     /// the driver packs blocks: `supports_batch` and `read_many`
     batch: bool,
+    /// values carry a device time an hour old, and the driver says so (`stale_by_read_time`)
+    old_device_time: bool,
     // records
     connect_attempts: Vec<f64>,
     connects_ok: usize,
@@ -165,6 +167,10 @@ impl Driver for FakeDriver {
         self.script.lock().unwrap().batch
     }
 
+    fn stale_by_read_time(&self) -> bool {
+        self.script.lock().unwrap().old_device_time
+    }
+
     async fn read_many(&mut self, blocks: &[&dyn Block]) -> Vec<ReadResult> {
         self.script.lock().unwrap().batch_calls += 1;
         let mut out = Vec::new();
@@ -215,7 +221,8 @@ impl Driver for FakeDriver {
             *c += 1;
             *c
         };
-        let ts = now_utc();
+        let age = if s.old_device_time { 3600 } else { 0 };
+        let ts = now_utc() - chrono::Duration::seconds(age);
         Ok(b.tags
             .iter()
             .map(|t| (t.clone(), TagValue::good(s.constant.get(t).cloned().unwrap_or(Value::Int(n)), ts)))
@@ -575,6 +582,30 @@ async fn stale_after_three_times_the_rate() {
     wait_for("good", 2.0, || s.store.get("S/D", "X").unwrap().quality == Quality::Good).await;
     s.rig.script("S/D").hang = true; // reads stop completing; nothing new arrives
     wait_for("stale", 2.0, || s.store.get("S/D", "X").unwrap().quality == Quality::Stale).await;
+    w.stop().await;
+}
+
+/// ADR-0006 with a device's own event time as `source_ts` (DNP3): a value read again and again is fresh however old
+/// the event is, and goes stale only when the reads stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_time_does_not_make_a_value_that_is_still_read_stale() {
+    let s = setup(vec![device("S/D", &[("X", "a.0")])]);
+    s.rig.script("S/D").old_device_time = true;
+    let w = &s.workers[0];
+    let mut events = s.store.subscribe("test");
+    w.start();
+    wait_for("good", 2.0, || s.store.get("S/D", "X").unwrap().quality == Quality::Good).await;
+    // well past three times the 50 ms rate, and past several rounds of the expiry task
+    wait_for("many reads", 5.0, || s.rig.script("S/D").reads.len() >= 12).await;
+    assert_eq!(s.store.get("S/D", "X").unwrap().quality, Quality::Good);
+    while let Ok(change) = events.try_recv() {
+        if let Change::Batch(batch) = change {
+            assert!(batch.changes.iter().all(|c| c.1.quality != Quality::Stale), "{:?}", batch.changes);
+        }
+    }
+    assert!(now_utc() - s.store.get("S/D", "X").unwrap().source_ts.unwrap() > chrono::Duration::minutes(59));
+    s.rig.script("S/D").hang = true;
+    wait_for("stale", 3.0, || s.store.get("S/D", "X").unwrap().quality == Quality::Stale).await;
     w.stop().await;
 }
 
