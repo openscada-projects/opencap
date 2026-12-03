@@ -38,6 +38,7 @@ pub mod events;
 pub mod live;
 pub mod logger_api;
 pub mod outbox_api;
+pub mod opcua_api;
 pub mod ui;
 #[cfg(feature = "writes")]
 pub mod writes_api;
@@ -102,6 +103,30 @@ pub enum OutboxFailure {
     Unavailable(String),
     /// 503: the audit record could not be written, so nothing was done.
     Audit(String),
+    /// 500
+    Failed(String),
+}
+
+/// What a certificate action does to the OPC UA server's trust list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertAction {
+    /// rejected -> trusted
+    Trust,
+    /// trusted -> rejected
+    Reject,
+    /// remove from either
+    Delete,
+}
+
+/// Why a certificate action was not done.
+#[derive(Debug)]
+pub enum CertFailure {
+    /// 404
+    NotFound,
+    /// 422
+    BadThumbprint,
+    /// 409: the server is not running, or its trust list is managed elsewhere (the text says why)
+    Conflict(String),
     /// 500
     Failed(String),
 }
@@ -180,6 +205,20 @@ pub trait EngineView: Send + Sync + 'static {
     /// The node's running alarms (`/api/v1/alarms`); `Err` says why there are none.
     fn alarms(&self) -> Result<Arc<opencap_alarms::Service>, String> {
         Err("alarms are not offered by this engine".into())
+    }
+    /// `GET /api/v1/opcua-server/status`: the OPC UA server's live numbers (`enabled`, `running`, `last_error`, sessions,
+    /// subscriptions, monitored items with their limits, refusals, the limits and the security settings in force).
+    fn opcua_server(&self) -> Value {
+        json!({"enabled": false, "running": false, "last_error": null})
+    }
+    /// `GET /api/v1/opcua-server/certificates`: `{pki_dir, own, trusted, rejected}`; `Err` says why there is no list
+    /// (the server is off, or has no PKI folder).
+    fn opcua_certificates(&self) -> Result<Value, String> {
+        Err("this engine has no OPC UA server".into())
+    }
+    /// Trust, reject or delete one client certificate by its thumbprint; the answer is the certificate as listed.
+    fn opcua_certificate_action(&self, _thumbprint: &str, _action: CertAction) -> Result<Value, CertFailure> {
+        Err(CertFailure::Conflict("this engine has no OPC UA server".into()))
     }
     /// Err = the new config was rejected; the old one is kept.
     async fn reload(&self) -> Result<Value, String>;
@@ -1305,7 +1344,8 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .merge(config_api::routes(config.clone()))
         .merge(alarms_api::routes(config.clone()))
         .merge(logger_api::routes(config.clone()))
-        .merge(outbox_api::routes());
+        .merge(outbox_api::routes())
+        .merge(opcua_api::routes(config.clone()));
     #[cfg(feature = "writes")]
     let router = match write_service {
         Some(svc) => router.merge(writes_api::routes(svc)),

@@ -63,11 +63,17 @@ async fn three_thousand_items_follow_a_device_that_changes_all_of_them_every_cyc
     };
     let started = Instant::now();
     for chunk in (0..ITEMS).collect::<Vec<_>>().chunks(500) {
-        let res = s.create_monitored_items(sub, TimestampsToReturn::Both, chunk.iter().map(|&i| make(i)).collect()).await.unwrap();
+        let res = s
+            .create_monitored_items(sub, TimestampsToReturn::Both, chunk.iter().map(|&i| make(i)).collect())
+            .await
+            .unwrap();
         assert!(res.iter().all(|x| x.result.status_code.is_good()));
     }
     let snap = r.status.snapshot();
-    assert_eq!((snap["monitored_items"]["current"].as_u64(), snap["monitored_items"]["refused"].as_u64()), (Some(ITEMS as u64), Some(0)));
+    assert_eq!(
+        (snap["monitored_items"]["current"].as_u64(), snap["monitored_items"]["refused"].as_u64()),
+        (Some(ITEMS as u64), Some(0))
+    );
     // the device changes every tag each cycle (250 ms) for 12 cycles
     let names: Vec<String> = (0..ITEMS).map(|i| format!("G.T{i:04}")).collect();
     let cycles = 12u16;

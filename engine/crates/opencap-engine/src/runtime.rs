@@ -82,6 +82,8 @@ pub struct Poller {
     /// What the running logger shows (`/api/v1/logger/status`); `None` while there is none, with the reason.
     logger_status: StdMutex<Result<Arc<opencap_datalogger::LoggerStatus>, String>>,
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
+    opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
     reload_lock: tokio::sync::Mutex<()>,
     /// Revision of the files `loaded` came from (`pending_reload` compares the disk with it).
     revision: StdMutex<String>,
@@ -142,6 +144,7 @@ impl Poller {
             sparkplug: tokio::sync::Mutex::new((None, None)),
             sparkplug_outbox: StdMutex::new(None),
             opcua: tokio::sync::Mutex::new((None, None)),
+            opcua_status: StdMutex::new(None),
             alarms: OnceLock::new(),
             alarm_task: tokio::sync::Mutex::new(None),
             logger_task: tokio::sync::Mutex::new(None),
@@ -660,17 +663,23 @@ impl Poller {
             h.stop(NORTH_STOP_GRACE).await;
         }
         guard.0 = Some(fingerprint);
+        *lock(&self.opcua_status) = None;
         if !cfg.enabled {
             return;
         }
         let endpoint = cfg.endpoint.clone();
+        let failed = opencap_north_opcua::OpcUaStatus::new(&cfg);
         let north = match opencap_north_opcua::OpcUaNorth::new(cfg, devices, &|name| std::env::var(name).ok()) {
             Ok(n) => n,
             Err(e) => {
                 error!(endpoint = %endpoint, error = %e, "opcua_server_start_failed");
+                // the status page says why instead of showing nothing
+                failed.set_error(e.clone());
+                *lock(&self.opcua_status) = Some(failed);
                 return;
             }
         };
+        *lock(&self.opcua_status) = Some(north.status());
         let status = self.status_reader();
         let ctx = NorthContext::new(opencap_north_opcua::KIND, self.store.reader(), status);
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
@@ -792,6 +801,56 @@ impl Poller {
 
 #[async_trait]
 impl EngineView for Poller {
+    fn opcua_server(&self) -> Value {
+        let cfg = rlock(&self.loaded).poller.opcua_server.clone();
+        match lock(&self.opcua_status).clone() {
+            Some(s) => s.snapshot(),
+            // disabled, or the status of a server that was never started: the configured limits, nothing running
+            None => {
+                let mut d = opencap_north_opcua::status::describe(&cfg);
+                d["running"] = json!(false);
+                d["last_error"] = Value::Null;
+                d
+            }
+        }
+    }
+
+    fn opcua_certificates(&self) -> Result<Value, String> {
+        let cfg = rlock(&self.loaded).poller.opcua_server.clone();
+        if !cfg.security_policies.iter().any(|p| p != "None") {
+            return Err(
+                "the OPC UA server offers no secure policy, so it has no certificates (security_policies)".into()
+            );
+        }
+        Ok(opencap_north_opcua::trust::list(&opencap_north_opcua::trust::pki_root(&cfg)))
+    }
+
+    fn opcua_certificate_action(
+        &self,
+        thumbprint: &str,
+        action: opencap_api::CertAction,
+    ) -> Result<Value, opencap_api::CertFailure> {
+        use opencap_api::{CertAction, CertFailure};
+        use opencap_north_opcua::trust::{self, TrustError};
+        let cfg = rlock(&self.loaded).poller.opcua_server.clone();
+        if cfg.trusted_certs_dir.as_deref().is_some_and(|d| !d.is_empty()) && action != CertAction::Delete {
+            return Err(CertFailure::Conflict(
+                "the trust list is the folder trusted_certs_dir: put the certificate in it or remove it there".into(),
+            ));
+        }
+        let pki = trust::pki_root(&cfg);
+        let done = match action {
+            CertAction::Trust => trust::trust(&pki, thumbprint),
+            CertAction::Reject => trust::reject(&pki, thumbprint),
+            CertAction::Delete => trust::remove(&pki, thumbprint).map(|()| serde_json::Value::Null),
+        };
+        done.map_err(|e| match e {
+            TrustError::NotFound => CertFailure::NotFound,
+            TrustError::BadThumbprint => CertFailure::BadThumbprint,
+            TrustError::Io(m) => CertFailure::Failed(m),
+        })
+    }
+
     fn alarms(&self) -> Result<Arc<Alarms>, String> {
         self.alarms.get().cloned().unwrap_or_else(|| Err("the engine has not started its alarms yet".into()))
     }
@@ -1266,9 +1325,12 @@ impl Source for Poller {
             north.push(json!({"name": format!("logger-{name}"), "kind": "logger", "enabled": true}));
         }
         if cfg.opcua_server.enabled {
-            let error = "the Rust engine has no OPC UA server yet (#46)";
+            // the live server's state (a server that has not been started yet is not running, with no error)
+            let live = lock(&self.opcua_status).clone();
             north.push(json!({"name": "opcua_server", "kind": "opcua_server", "enabled": true,
-                              "running": false, "last_error": error}));
+                              "running": live.as_ref().is_some_and(|s| s.running()),
+                              "clients": live.as_ref().map_or(0, |s| s.sessions()),
+                              "last_error": live.as_ref().and_then(|s| s.last_error())}));
         }
         let channels: Vec<Value> = l
             .channels

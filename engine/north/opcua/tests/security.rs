@@ -69,7 +69,10 @@ async fn read_raw(
         };
         match up {
             None => {
-                let out = read_attr(&session, &nid("SITE.PLC.Raw"), AttributeId::Value).await.value.ok_or(StatusCode::BadNoData);
+                let out = read_attr(&session, &nid("SITE.PLC.Raw"), AttributeId::Value)
+                    .await
+                    .value
+                    .ok_or(StatusCode::BadNoData);
                 handle.abort();
                 out
             }
@@ -133,7 +136,8 @@ async fn the_trust_list_decides_without_a_restart_and_a_refused_certificate_wait
         c.security_policies = vec!["Basic256Sha256_SignAndEncrypt".into()];
     })
     .await;
-    let read = || read_raw(r.port, &cpki, "Basic256Sha256", MessageSecurityMode::SignAndEncrypt, IdentityToken::Anonymous);
+    let read =
+        || read_raw(r.port, &cpki, "Basic256Sha256", MessageSecurityMode::SignAndEncrypt, IdentityToken::Anonymous);
     // 1. unknown: refused, and kept in rejected/ for the administrator
     let first = read().await;
     assert!(first.is_err(), "an unknown client certificate must be refused: {first:?}");
@@ -179,11 +183,13 @@ async fn a_trusted_certs_dir_without_a_pki_dir_is_honoured() {
         c.security_policies = vec!["Basic256Sha256_SignAndEncrypt".into()];
     })
     .await;
-    let v = read_raw(r.port, &cpki, "Basic256Sha256", MessageSecurityMode::SignAndEncrypt, IdentityToken::Anonymous).await;
+    let v =
+        read_raw(r.port, &cpki, "Basic256Sha256", MessageSecurityMode::SignAndEncrypt, IdentityToken::Anonymous).await;
     assert_eq!(v, Ok(Variant::from(-4i16)));
     // a second client that is not in the folder is refused
     let other = scratch("tdir-other");
-    let v = read_raw(r.port, &other, "Basic256Sha256", MessageSecurityMode::SignAndEncrypt, IdentityToken::Anonymous).await;
+    let v =
+        read_raw(r.port, &other, "Basic256Sha256", MessageSecurityMode::SignAndEncrypt, IdentityToken::Anonymous).await;
     assert!(v.is_err(), "{v:?}");
     r.stop().await;
     for d in [tdir, cpki, own, other] {
@@ -241,6 +247,7 @@ async fn a_user_whose_environment_variable_is_missing_stops_the_start() {
         password_env: Some("OPC_P".into()),
         ..Default::default()
     };
-    let e = opencap_north_opcua::OpcUaNorth::new(cfg, vec![], &|_| None).err().expect("must not start without its user");
+    let e =
+        opencap_north_opcua::OpcUaNorth::new(cfg, vec![], &|_| None).err().expect("must not start without its user");
     assert!(e.contains("OPC_U"), "{e}");
 }

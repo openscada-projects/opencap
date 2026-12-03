@@ -35,7 +35,8 @@ impl Rig {
 /// A device with `n` Uint16 tags `T0000`.. in group `G`, a scaled tag `Level` (0..1000 raw to 0..100 `%`, with a
 /// description) and a plain `Raw`.
 pub fn device(n: usize) -> Device {
-    let mut tags: Vec<Tag> = (0..n).map(|i| Tag::new(&format!("G.T{i:04}"), &format!("{}", 40001 + i), DType::Uint16)).collect();
+    let mut tags: Vec<Tag> =
+        (0..n).map(|i| Tag::new(&format!("G.T{i:04}"), &format!("{}", 40001 + i), DType::Uint16)).collect();
     let mut level = Tag::new("Level", "30001", DType::Uint16);
     level.scale = Some(Scale { raw_hi: 1000.0, eng_hi: 100.0, units: Some("%".into()), ..Scale::default() });
     level.description = Some("Tank level".into());

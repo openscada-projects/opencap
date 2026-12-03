@@ -201,10 +201,7 @@ pub fn mirror_trusted(source: &Path, pki: &Path) -> usize {
     let _ = std::fs::create_dir_all(&dest);
     let wanted = read_dir(source);
     let mut changed = 0;
-    let keep: Vec<String> = wanted
-        .iter()
-        .filter_map(|f| f.cert.as_ref().map(thumbprint))
-        .collect();
+    let keep: Vec<String> = wanted.iter().filter_map(|f| f.cert.as_ref().map(thumbprint)).collect();
     for f in &wanted {
         let Some(c) = &f.cert else { continue };
         if find(&dest, &thumbprint(c)).is_none() {
@@ -295,7 +292,8 @@ mod tests {
         std::fs::remove_file(src.join("a.der")).unwrap();
         assert_eq!(mirror_trusted(&src, &pki), 2);
         let l = list(&pki);
-        let thumbs: Vec<&str> = l["trusted"].as_array().unwrap().iter().map(|c| c["thumbprint"].as_str().unwrap()).collect();
+        let thumbs: Vec<&str> =
+            l["trusted"].as_array().unwrap().iter().map(|c| c["thumbprint"].as_str().unwrap()).collect();
         assert_eq!(thumbs, [tb.as_str()]);
         assert_ne!(ta, tb);
         let _ = std::fs::remove_dir_all(&src);

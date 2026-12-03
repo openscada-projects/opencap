@@ -2,12 +2,12 @@
 
 mod common;
 
+use opcua::client::DataChangeCallback;
 use opcua::types::{
     AttributeId, BrowseDescription, BrowseDirection, BrowseResultMask, DataChangeFilter, DataChangeTrigger,
     DeadbandType, EUInformation, ExtensionObject, MonitoredItemCreateRequest, MonitoringMode, MonitoringParameters,
     NodeClass, NodeId, ObjectId, Range, ReferenceTypeId, StatusCode, TimestampsToReturn, Variant, WriteValue,
 };
-use opcua::client::DataChangeCallback;
 use std::time::Duration;
 
 use common::*;
@@ -25,13 +25,8 @@ fn browse_desc(id: &NodeId) -> BrowseDescription {
 
 async fn children(s: &opcua::client::Session, id: &NodeId) -> Vec<String> {
     let r = s.browse(&[browse_desc(id)], 0, None).await.unwrap();
-    let mut names: Vec<String> = r[0]
-        .references
-        .clone()
-        .unwrap_or_default()
-        .iter()
-        .map(|x| x.browse_name.name.to_string())
-        .collect();
+    let mut names: Vec<String> =
+        r[0].references.clone().unwrap_or_default().iter().map(|x| x.browse_name.name.to_string()).collect();
     names.sort();
     names
 }

@@ -10,9 +10,7 @@ use async_trait::async_trait;
 use opcua::server::address_space::AddressSpace;
 use opcua::server::diagnostics::NamespaceMetadata;
 use opcua::server::node_manager::memory::{InMemoryNodeManager, InMemoryNodeManagerBuilder, InMemoryNodeManagerImpl};
-use opcua::server::node_manager::{
-    MonitoredItemRef, NodeManagerBuilder, RequestContext, ServerContext, WriteNode,
-};
+use opcua::server::node_manager::{MonitoredItemRef, NodeManagerBuilder, RequestContext, ServerContext, WriteNode};
 use opcua::server::{CreateMonitoredItem, MonitoredItemHandle};
 use opcua::sync::RwLock;
 use opcua::types::StatusCode;
@@ -86,9 +84,8 @@ impl InMemoryNodeManagerImpl for TagNodes {
         items: &mut [&mut &mut CreateMonitoredItem],
     ) {
         let to_read: Vec<_> = items.iter().map(|r| r.item_to_monitor()).collect();
-        let values = self
-            .read_values(context, address_space, &to_read, 0.0, opcua::types::TimestampsToReturn::Both)
-            .await;
+        let values =
+            self.read_values(context, address_space, &to_read, 0.0, opcua::types::TimestampsToReturn::Both).await;
         for (value, item) in values.into_iter().zip(items.iter_mut()) {
             if value.status() == StatusCode::BadAttributeIdInvalid {
                 item.set_status(StatusCode::BadAttributeIdInvalid);

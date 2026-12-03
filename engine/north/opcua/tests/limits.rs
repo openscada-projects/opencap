@@ -90,12 +90,19 @@ async fn the_monitored_item_cap_is_server_wide_and_refuses_item_by_item() {
     let codes: Vec<StatusCode> = b.iter().map(|i| i.result.status_code).collect();
     assert_eq!(codes, [StatusCode::Good, StatusCode::Good, StatusCode::BadTooManyMonitoredItems]);
     let snap = r.status.snapshot();
-    assert_eq!((snap["monitored_items"]["current"].as_u64(), snap["monitored_items"]["refused"].as_u64()), (Some(5), Some(1)));
+    assert_eq!(
+        (snap["monitored_items"]["current"].as_u64(), snap["monitored_items"]["refused"].as_u64()),
+        (Some(5), Some(1))
+    );
     // deleting items frees room
     let ids: Vec<u32> = a.iter().map(|i| i.result.monitored_item_id).collect();
     s1.delete_monitored_items(sub1, &ids[..2]).await.unwrap();
     let again = s2.create_monitored_items(sub2, TimestampsToReturn::Both, req(6, 2)).await.unwrap();
-    assert!(again.iter().all(|i| i.result.status_code.is_good()), "{:?}", again.iter().map(|i| i.result.status_code).collect::<Vec<_>>());
+    assert!(
+        again.iter().all(|i| i.result.status_code.is_good()),
+        "{:?}",
+        again.iter().map(|i| i.result.status_code).collect::<Vec<_>>()
+    );
     // closing a session returns what it held
     s2.disconnect().await.unwrap();
     eventually("the closed session's items are gone", || r.status.snapshot()["monitored_items"]["current"] == 1).await;
@@ -117,7 +124,8 @@ async fn queue_size_and_publishing_interval_are_revised_to_the_limits() {
     let sub = subscribe(&s, 50).await.unwrap();
     let revised = s.subscription_state().lock().get(sub).map(|x| x.publishing_interval());
     assert_eq!(revised, Some(Duration::from_millis(500)), "50 ms asked, the minimum is 500 ms");
-    let res = s.create_monitored_items(sub, TimestampsToReturn::Both, vec![item("SITE.PLC.G.T0000", 1, 50)]).await.unwrap();
+    let res =
+        s.create_monitored_items(sub, TimestampsToReturn::Both, vec![item("SITE.PLC.G.T0000", 1, 50)]).await.unwrap();
     assert_eq!(res[0].result.revised_queue_size, 3);
     r.stop().await;
 }

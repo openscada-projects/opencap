@@ -9,7 +9,7 @@ use opcua::server::address_space::{AccessLevel, VariableBuilder};
 use opcua::server::{diagnostics::NamespaceMetadata, ServerBuilder, ServerEndpoint, ServerUserToken};
 use opcua::types::{
     DataTypeId, EUInformation, ExtensionObject, LocalizedText, NodeId, ObjectId, QualifiedName, Range, UAString,
-    Variant, VariableId, VariableTypeId,
+    VariableId, VariableTypeId, Variant,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -122,7 +122,8 @@ impl OpcUaNorth {
             l.subscriptions.min_sampling_interval_ms = cfg.min_sampling_interval_ms.max(0) as f64;
             l.subscriptions.max_monitored_items_per_sub = usz(cfg.max_monitored_items_per_subscription);
             l.subscriptions.max_monitored_item_queue_size = usz(cfg.max_queue_size);
-            l.subscriptions.max_notifications_per_publish = u64::try_from(cfg.max_notifications_per_publish).unwrap_or(0);
+            l.subscriptions.max_notifications_per_publish =
+                u64::try_from(cfg.max_notifications_per_publish).unwrap_or(0);
             l.subscriptions.max_queued_notifications = usz(cfg.max_queued_notifications);
             l.operational.max_references_per_browse_node = usz(cfg.max_references_per_browse);
         }

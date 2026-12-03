@@ -175,7 +175,7 @@ pub fn devices_json_text(doc: &Json) -> String {
 }
 
 /// Does this YAML text have a comment (a `#` that starts a line or follows a space, outside quotes)?
-fn yaml_has_comments(text: &str) -> bool {
+pub(super) fn yaml_has_comments(text: &str) -> bool {
     text.lines().any(|line| {
         let (mut quote, mut prev) = (None::<char>, ' ');
         for c in line.chars() {
