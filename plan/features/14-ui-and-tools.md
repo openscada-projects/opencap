@@ -88,7 +88,7 @@ Desktop interaction is needed only for DDE-type interfaces (manual p. 164).
   drivers: gateway, RFC 2217 or local port), driver parameters from the driver's params schema
   (`schema/drivers/<driver>.schema.json`, ADR-0003), and a summary with the JSON to be written and
   the `check` estimate.
-- **Status:** Planned (#26)
+- **Status:** Done (D-242: pages channel, identification, driver, communications, timing, test, tags, summary; the summary shows what will be written and the test, not the `check` estimate)
 - **Requirements:**
   - Steps are name → driver → connection → parameters → summary. Back keeps the entered values,
     and nothing is written before Finish.
@@ -107,7 +107,7 @@ Desktop interaction is needed only for DDE-type interfaces (manual p. 164).
   parameters, scan settings `scan_ms`/`min_scan_ms`, timing `timeout_ms`/`retries`, demotion),
   and an optional **Test** step that reads the device's identity once, read-only. In opencap a new
   device is saved to the files but polled only after Reload, which the UI states.
-- **Status:** Planned (#26)
+- **Status:** Done (D-242: the same pages for a device of the selected channel, with Test connection; the per-host rate limit of the test route is not built)
 - **Requirements:**
   - The Test step uses a new admin route, `POST /api/v1/devices/test` with an unsaved device. It
     connects once, asks for identity (or reads one block), closes, and is rate-limited per host.
@@ -336,8 +336,8 @@ Desktop interaction is needed only for DDE-type interfaces (manual p. 164).
 | UI-01 | Engine as a service, UI as a client | Adapt | Done | D-030, D-031, #57 | M1 |
 | UI-02 | Desktop app with connection profiles | Adapt | Done (#87); sidecar Planned (#58) | #87, #27, #58 | M4 |
 | UI-03 | Navigate channels → devices → tags | Adapt | Done | #63 | M1 |
-| UI-04 | New-channel wizard | Adapt | Planned (#26) | #26, #12 | — |
-| UI-05 | New-device wizard with a test step | Adapt | Planned (#26) | #26, #12 | — |
+| UI-04 | New-channel wizard | Adapt | Done | #26, #12 | — |
+| UI-05 | New-device wizard with a test step | Adapt | Done | #26, #12 | — |
 | UI-06 | Add and edit user-defined tags | Adapt | Done | #63 | M1 |
 | UI-07 | Address help per driver | Adapt | Done | #139 | — |
 | UI-08 | Pick tags from the project (tag picker) | Adapt | Planned (#139) | #139 | — |

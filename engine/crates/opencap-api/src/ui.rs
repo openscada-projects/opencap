@@ -49,6 +49,8 @@ static FILES: &[File] = &[
     file!("app.js", "text/javascript; charset=utf-8"),
     // the browse, auto-generate, generate-many and address-help dialogs (D-241), a mixin of the project tree page
     file!("browse.js", "text/javascript; charset=utf-8"),
+    // the New Channel and New Device wizards (D-242), a mixin of the project tree page
+    file!("wizard.js", "text/javascript; charset=utf-8"),
     file!("app.css", "text/css; charset=utf-8"),
     file!("i18n/en.json", "application/json"),
     file!("i18n/languages.json", "application/json"),
