@@ -3663,3 +3663,28 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 **Decision.** A scaled tag has `EURange` (`Range` from `eng_lo` and `eng_hi`) and `EngineeringUnits` (`EUInformation`, UNECE Recommendation 20 id where `units` is a known unit, the text always) as `PropertyType` variables; the tag's description is the node's `Description`. A percent deadband filter works on a tag with a range and is `BadDeadbandFilterInvalid` on one without, which is the specification's answer. Arrays and structures are not served (the tag types have none), the per-device `_System` nodes are not built, and OPC UA Alarms and Conditions are not built; `docs/northbound/opcua-server/gaps.md` lists them with the reason.
 
 **Why.** Half-built conditions or arrays would mislead a SCADA engineer into trusting what is not there.
+
+## D-408: KEPServerEX import: say what is not imported; a real-shape fixture
+
+**Decision.** `import_summary.json` gets a `not_imported` section, and the console a `not imported:` line, whenever the export holds aliases, Advanced Tags, Custom Alarms or a Data Logger (alias names and count, Advanced Tag groups and opaque blobs, alarm areas and opaque blobs, log groups and items). Nothing is converted from them. `problems` is unchanged (the 29 problems of the real export stay 29), the section is absent when the export has none (the golden of the old sample is untouched). `scripts/sanitize_kep_export.py` turns a real export into a reduced anonymous fixture (words become synthetic words made of letters only, so the same-address heuristics still see "same signal" and "different signal"; hosts become 10.77.x.y; secrets become `CANARY_*` strings); the committed `tests/fixtures/kep_real_shape.json` is its output, pinned by `tests/kep_real_shape.rs` (counts, exclusions, the problem list, a second import changes nothing, no canary in any output).
+
+**Why.** The first real export (141 channels, 22,412 tags) imported without a bug, but its alias, data logger and Advanced Tag containers were dropped without a word, and a SCADA engineer moving over would find out at cut-over. The Advanced Tag and Custom Alarm containers of that export are opaque `*_HASHED_LEGACY_BLOB` byte arrays with no property names, so no converter can be written from it; `docs/import/index.md` says what an export would need to carry.
+
+## D-409: Test peers: start-up is retried, never skipped
+
+**Decision.** The opendnp3 peer test helper and the `opencap-ab-server` test start the process on a probed port; a process that exits or says nothing within 20 s is killed and started again on a new port (up to 8 and 5 times), with its stderr (the simulator's output) in the panic message. `peer.cpp` catches the bind failure of `AddTCPServer`, prints it and exits 3. A test with a script as the peer proves the retry.
+
+**Why.** `free_port()` closes the port it probed, so a parallel test can take it before the peer binds; opendnp3 then throws and the process dies with nothing on stdout (the "empty output instead of `ready`" of `opendnp3_unsolicited_reports_when_asked_for`), and the simulator's 5 s wait for a listener is short on a loaded Windows runner. Not run against the real peer in this environment (no route to the sources it builds from); the retry itself is tested.
+
+## D-410: OPC UA client: the configured client certificate is generated when both files are missing
+
+**Decision.** `certificate` and `private_key` params naming two files that do not exist make the driver generate a self-signed pair there (application URI as the first alternative name, the key mode 0600); one of the two missing is an error that names it, never a new key for an old certificate.
+
+**Why.** `docs/drivers/opcua-client` and `docs/driver_params.md` promised it; the code passed the paths to the stack, which only generates a pair in its own `pki/own/`, so the device failed with "Cannot read cert". Found by the cross-feature run (two engines over a secure policy).
+
+## D-411: A repeatable cross-feature end-to-end run
+
+**Decision.** `tests/e2e/cross_feature.py` runs a real `opencap-engine run` against a real mosquitto: the simulator, a derived tag, limit and rate alarms, the MQTT data, state and event topics, acknowledge over REST; the logger to SQLite and CSV with an unwritable destination, pause, resume and drain; five `kill -9` cycles; a CSV directory and an outbox on a full 2 MB tmpfs; clock jumps (libfaketime, wall clock only); two engines over OPC UA with an untrusted client certificate that an admin then trusts; project export, validation errors and API roles. CI runs it as its own workflow (`e2e-cross-feature.yml`), where a SKIP fails it.
+
+**Why.** The new features were each tested alone. Fault injection and the broker were not.
+

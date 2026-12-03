@@ -9,6 +9,7 @@
 //! sources name `write`, `call`, `history_update` or a node-management service.
 
 pub mod browse;
+pub mod keys;
 pub mod params;
 pub mod values;
 
@@ -199,7 +200,15 @@ impl Driver for OpcUaClientDriver {
             .session_retry_limit(0)
             .session_timeout(p.session_timeout_ms);
         match (&p.certificate, &p.private_key) {
-            (Some(c), Some(k)) => b = b.certificate_path(c.clone()).private_key_path(k.clone()),
+            (Some(c), Some(k)) => {
+                // documented: a self-signed pair is made at both paths when both files are missing
+                let (c2, k2, uri) = (c.clone(), k.clone(), p.application_uri.clone());
+                tokio::task::spawn_blocking(move || keys::ensure_keypair(&c2, &k2, &uri))
+                    .await
+                    .map_err(|e| lost(self, e.to_string()))?
+                    .map_err(|e| lost(self, e))?;
+                b = b.certificate_path(c.clone()).private_key_path(k.clone());
+            }
             _ => b = b.create_sample_keypair(p.policy != opcua::crypto::SecurityPolicy::None),
         }
         let mut client = b.client().map_err(|e| lost(self, e.join("; ")))?;
