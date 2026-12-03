@@ -75,7 +75,8 @@ policy-level summary, reconciled with it after #64.
 | IEC 60870-5-104 | igs-iec104 | Apache-2.0 ([c586279](https://github.com/aklira/igs-iec104/blob/c586279f0634ecebb411079c23e316f63af892c0/LICENSE)) | yes (#16) | Test-only peer (igs104-server/-client); revisit as a dependency at 1.0 |
 | IEC 61850 MMS | libiec61850 | GPL-3.0 or commercial | no | Isolated only |
 | BACnet/IP | bacnet-stack | mixed: core `GPL-2.0-or-later WITH GCC-exception-2.0`, 2 plain GPL-2.0 files, rest MIT/BSD/Apache ([1.7.0](https://github.com/bacnet-stack/bacnet-stack/blob/bacnet-stack-1.7.0/license/readme.txt)) | yes (#15) | **Avoid** in the default build (no client segmentation either); demo apps Test-only. Build: native Rust read subset ([ADR-0016](../adr/0016-bacnet-native-rust-client.md)) |
-| BACnet/IP | rusty-bacnet | MIT ([v0.15.0](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/LICENSE)) | yes (#15) | Test-only peer; revisit as a dependency at 1.0 (single maintainer, MSRV 1.95) |
+| BACnet/IP | rusty-bacnet | MIT ([v0.15.0](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/LICENSE)) | yes (#15; cargo-deny 2026-12-03) | Test-only second peer (`engine/peers/bacnet`, its server crate); revisit as a dependency at 1.0 (single main author, MSRV 1.95; D-300) |
+| BACnet/IP | rustbac 0.4.1, bacnet-rs 0.3.2 | MIT OR Apache-2.0 | yes (cargo-deny 2026-12-03) | Not adopted: rustbac has had no commit since 2026-05, bacnet-rs needs Rust 1.88 and lacks segmentation (D-300) |
 | SNMP | csnmp / snmp2 crates | *verify* | no | Evaluate |
 | Expression engine | own grammar (Pratt parser) or rhai | — ; MIT or Apache-2.0 | no | Decide in the derived-tags spec; **Avoid evalexpr** until its current licence is verified (reported to have moved to AGPL) |
 | Password hashing | argon2 | MIT or Apache-2.0 | no | Adopt (security RFC) |
@@ -97,7 +98,8 @@ policy-level summary, reconciled with it after #64.
 | OPC UA client, L1 SCADA suite | asyncua 2.1 (the `opcua` extra) | LGPL-3.0-or-later | Test-only use of a dependency already adopted above (#29) |
 | Sparkplug conformance | Eclipse Sparkplug TCK, Eclipse Tahu | EPL-2.0 | Test-only |
 | MQTT broker with persistence | Eclipse Mosquitto | EPL-2.0 or EDL-1.0 | Test-only (and recommended in production) |
-| BACnet device simulator | bacpypes3 0.1.0 | MIT declared in [pyproject@v0.1.0](https://github.com/JoelBender/BACpypes3/blob/v0.1.0/pyproject.toml); **no licence file shipped** (classifier says BSD) | Test-only; the lead accepted the declared MIT in its pyproject metadata for a test-only dependency (#15, spike §6 Q1) |
+| BACnet golden frames | bacpypes3 0.1.0 | MIT declared in [pyproject@v0.1.0](https://github.com/JoelBender/BACpypes3/blob/v0.1.0/pyproject.toml); **no licence file shipped** (classifier says BSD) | Not run in CI and not a dependency: its encoders produced the frame vectors once (D-301); the lead accepted the declared MIT for test use (#15, spike §6 Q1) |
+| BACnet units table | `bacnet-types` 0.15.0 (rusty-bacnet) | MIT | The unit numbers and names in `opencap-bacnet::units` were taken from it (D-300) |
 | ADS test server | pyads (testserver) | MIT (*verify*) | Test-only |
 | SNMP agent simulator | snmpsim | BSD-2-Clause (*verify*) | Test-only |
 | IEC 104 test peer | c104 2.2.1 (Python, wraps lib60870) | GPL-3.0 ([v2.2.1](https://github.com/Fraunhofer-FIT-DIEN/iec104-python/blob/v2.2.1/LICENSE), verified #16) | Test-only: installed by a separate CI job, never in the `dev` extra, never vendored or shipped |

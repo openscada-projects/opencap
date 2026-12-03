@@ -1,0 +1,14 @@
+{
+ "format": 1,
+ "area": "bacnet_ip/frames",
+ "description": "What a client sends: the service data another implementation builds for the same request (the APDU header differs only in the max-segments code).",
+ "generated_by": "captured from bacpypes3 0.1.0 on 127.0.0.1 (scratch scripts, not in the repository); expected values are the inputs given to that device and client",
+ "vectors": [
+  {"id":"read-property","description":"ReadProperty AI:1 present-value","input":{"request":{"type":"read_property","object":"AI:1","property":85},"datagram":"810a001101040245000c0c000000011955"},"expected":{"service":12,"data":"0c000000011955"}},
+  {"id":"read-property-index","description":"ReadProperty element 1 of the device's object-list","input":{"request":{"type":"read_property","object":"DEV:1234","property":76,"index":1},"datagram":"810a001301040245010c0c020004d2194c2901"},"expected":{"service":12,"data":"0c020004d2194c2901"}},
+  {"id":"read-property-multiple","description":"ReadPropertyMultiple of two objects, present-value and status-flags","input":{"request":{"type":"read_property_multiple","specs":[{"object":"AI:1","properties":[85,111]},{"object":"MV:4","properties":[85,111]}]},"datagram":"810a002001040245020e0c000000011e0955096f1f0c04c000041e0955096f1f"},"expected":{"service":14,"data":"0c000000011e0955096f1f0c04c000041e0955096f1f"}},
+  {"id":"who-is-range","description":"Who-Is for one device instance","input":{"request":{"type":"who_is","low":1234,"high":1234},"datagram":"810a000e010010080a04d21a04d2"},"expected":{"service":8,"data":"0a04d21a04d2"}},
+  {"id":"who-is-all","description":"Who-Is without limits","input":{"request":{"type":"who_is"},"datagram":"810a000801001008"},"expected":{"service":8,"data":""}},
+  {"id":"subscribe-cov","description":"SubscribeCOV, unconfirmed notifications for 60 s","input":{"request":{"type":"subscribe_cov","process":18,"object":"AI:1","lifetime":60},"datagram":"810a001501040245030509121c000000012900393c"},"expected":{"service":5,"data":"09121c000000012900393c"}}
+ ]
+}

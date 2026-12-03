@@ -1697,6 +1697,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencap-bacnet"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "opencap-conformance"
 version = "0.1.0"
 dependencies = [
