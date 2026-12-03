@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use opcua::crypto::X509;
+use opcua::crypto::{CertificateStore, X509};
 use serde_json::{json, Value as Json};
 
 use opencap_core::config::OpcUaServerCfg;
@@ -136,8 +136,9 @@ fn relocate(pki: &Path, thumbprint: &str, from: &str, to: &str) -> Result<Json, 
     let found = find(&pki.join(from), &thumb).ok_or(TrustError::NotFound)?;
     let dest_dir = pki.join(to);
     std::fs::create_dir_all(&dest_dir).map_err(io)?;
-    let name = found.path.file_name().map(|n| n.to_owned()).unwrap_or_default();
-    let dest = dest_dir.join(&name);
+    // the stack looks a certificate up by this exact file name: a file moved under another name is not trusted
+    let cert = found.cert.as_ref().ok_or(TrustError::NotFound)?;
+    let dest = dest_dir.join(CertificateStore::cert_file_name(cert));
     // the same certificate under another file name would be a second copy
     if let Some(dup) = find(&dest_dir, &thumb) {
         if dup.path != dest {
@@ -172,6 +173,26 @@ pub fn remove(pki: &Path, thumbprint: &str) -> Result<(), TrustError> {
     Err(TrustError::NotFound)
 }
 
+/// Give every certificate in `<pki>/trusted` the file name the stack looks for (`<CN> [<thumbprint>].der`). An
+/// administrator who copies a client certificate in by hand under any other name would otherwise be refused with
+/// `BadCertificateUntrusted` and no hint why. Returns the number of files renamed.
+pub fn normalize_trusted(pki: &Path) -> usize {
+    let dir = pki.join("trusted");
+    let mut renamed = 0;
+    for f in read_dir(&dir) {
+        let Some(c) = &f.cert else { continue };
+        let want = dir.join(CertificateStore::cert_file_name(c));
+        if want == f.path {
+            continue;
+        }
+        let Ok(der) = c.to_der() else { continue };
+        if (want.exists() || std::fs::write(&want, der).is_ok()) && std::fs::remove_file(&f.path).is_ok() {
+            renamed += 1;
+        }
+    }
+    renamed
+}
+
 /// Make `<pki>/trusted` hold exactly the certificates of `source` (`trusted_certs_dir`): copy the new ones, delete
 /// those that are gone. The stack has a fixed PKI layout, so a separate trusted folder is mirrored into it. Returns
 /// the number of files changed.
@@ -187,9 +208,8 @@ pub fn mirror_trusted(source: &Path, pki: &Path) -> usize {
     for f in &wanted {
         let Some(c) = &f.cert else { continue };
         if find(&dest, &thumbprint(c)).is_none() {
-            let name = format!("{} [{}].der", common_name(c).unwrap_or_default().replace('/', ""), thumbprint(c));
             if let Ok(der) = c.to_der() {
-                if std::fs::write(dest.join(name.trim_start()), der).is_ok() {
+                if std::fs::write(dest.join(CertificateStore::cert_file_name(c)), der).is_ok() {
                     changed += 1;
                 }
             }
@@ -237,12 +257,29 @@ mod tests {
         assert_eq!(trust(&pki, "00").unwrap_err(), TrustError::BadThumbprint);
         assert_eq!(trust(&pki, &"0".repeat(40)).unwrap_err(), TrustError::NotFound);
         assert_eq!(trust(&pki, &t.to_uppercase()).unwrap()["state"], "trusted");
+        // the file now has the name the stack looks for, whatever it was called before
+        let name = CertificateStore::cert_file_name(&c);
+        assert!(pki.join("trusted").join(&name).exists(), "{name}");
+        assert!(!pki.join("rejected").join("whatever.der").exists());
         let l = list(&pki);
         assert_eq!((l["trusted"].as_array().unwrap().len(), l["rejected"].as_array().unwrap().len()), (1, 0));
         assert_eq!(reject(&pki, &t).unwrap()["state"], "rejected");
         assert_eq!(list(&pki)["trusted"].as_array().unwrap().len(), 0);
         remove(&pki, &t).unwrap();
         assert_eq!(remove(&pki, &t).unwrap_err(), TrustError::NotFound);
+        let _ = std::fs::remove_dir_all(&pki);
+    }
+
+    #[test]
+    fn a_certificate_copied_in_by_hand_gets_the_name_the_stack_looks_for() {
+        let pki = scratch("normalize");
+        let (c, _) = cert("hand");
+        std::fs::create_dir_all(pki.join("trusted")).unwrap();
+        std::fs::write(pki.join("trusted").join("hand copied.pem.der"), c.to_der().unwrap()).unwrap();
+        assert_eq!(normalize_trusted(&pki), 1);
+        assert_eq!(normalize_trusted(&pki), 0);
+        assert!(pki.join("trusted").join(CertificateStore::cert_file_name(&c)).exists());
+        assert_eq!(list(&pki)["trusted"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&pki);
     }
 

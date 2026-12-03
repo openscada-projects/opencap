@@ -52,6 +52,8 @@ struct Inner {
     subscriptions: AtomicU32,
     items: AtomicUsize,
     refused_items: AtomicU64,
+    rejected_requests: AtomicU32,
+    security_rejected: AtomicU32,
     auth_failures: AtomicU64,
     last_error: Mutex<Option<String>>,
     /// The configuration the numbers are read against: limits and security, never a secret.
@@ -88,6 +90,11 @@ impl OpcUaStatus {
         self.0.subscriptions.store(subscriptions, Relaxed);
         G.sessions.set(i64::from(sessions));
         G.subscriptions.set(i64::from(subscriptions));
+    }
+
+    pub(crate) fn set_rejected(&self, rejected: u32, security_rejected: u32) {
+        self.0.rejected_requests.store(rejected, Relaxed);
+        self.0.security_rejected.store(security_rejected, Relaxed);
     }
 
     pub(crate) fn set_items(&self, items: usize) {
@@ -133,6 +140,8 @@ impl OpcUaStatus {
                                 "max_per_subscription": lim("max_monitored_items_per_subscription"),
                                 "refused": self.0.refused_items.load(Relaxed)},
             "auth_failures": self.0.auth_failures.load(Relaxed),
+            "rejected_requests": self.0.rejected_requests.load(Relaxed),
+            "security_rejected_requests": self.0.security_rejected.load(Relaxed),
             "limits": c["limits"],
             "security": c["security"],
         })

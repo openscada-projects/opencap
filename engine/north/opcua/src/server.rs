@@ -26,6 +26,11 @@ use crate::manager::{tag_node_manager, TagNodeManager};
 use crate::status::OpcUaStatus;
 use crate::values::{data_value, default_variant, unece_unit_id};
 
+/// Largest array in a request (a Read, CreateMonitoredItems or TranslateBrowsePaths of many nodes).
+const MAX_ARRAY_LENGTH: usize = 100_000;
+/// Largest request or response message: 16 MiB.
+const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+
 /// Where a tag's variable lives.
 #[derive(Debug, Clone)]
 struct Var {
@@ -90,6 +95,7 @@ impl OpcUaNorth {
             .host(host)
             .discovery_urls(vec![cfg.advertised_endpoint.clone().unwrap_or_else(|| cfg.endpoint.clone())])
             .port(port)
+            .diagnostics_enabled(true) // the counters behind the status; the Server/ServerDiagnostics nodes stay for users who may read them (none is given that right)
             .max_sessions(usize::try_from(cfg.max_sessions).unwrap_or(100))
             .max_session_timeout_ms(u64::try_from(cfg.max_session_timeout_s).unwrap_or(60).saturating_mul(1000))
             .with_node_manager(tag_node_manager(
@@ -104,6 +110,13 @@ impl OpcUaNorth {
             // not what a SCADA site configured (D-395)
             let usz = |v: i64| usize::try_from(v).unwrap_or(usize::MAX);
             let l = b.limits_mut();
+            // The stack decodes a request into at most 1000 array elements and 5 chunks of 64 KiB, which refuses
+            // a Read of 5000 nodes, a CreateMonitoredItems of 2000 items or a TranslateBrowsePaths on 100k nodes
+            // with BadDecodingError although its own per-call limits allow them (found by the 3000-item test, D-397)
+            l.max_array_length = MAX_ARRAY_LENGTH;
+            l.max_message_size = MAX_MESSAGE_SIZE;
+            l.max_chunk_count = MAX_MESSAGE_SIZE / 65_535 + 1;
+            l.operational.max_nodes_per_translate_browse_paths_to_node_ids = MAX_ARRAY_LENGTH;
             l.subscriptions.max_subscriptions_per_session = usz(cfg.max_subscriptions_per_session);
             l.subscriptions.min_publishing_interval_ms = cfg.min_publishing_interval_ms.max(0) as f64;
             l.subscriptions.min_sampling_interval_ms = cfg.min_sampling_interval_ms.max(0) as f64;
@@ -120,6 +133,7 @@ impl OpcUaNorth {
             let n = crate::trust::mirror_trusted(std::path::Path::new(dir), &pki);
             info!(dir, changed = n, "opcua_server.trusted_certs_dir");
         }
+        crate::trust::normalize_trusted(&pki);
         b = b.pki_dir(pki);
         if let (Some(cert), Some(key)) = (&cfg.certificate, &cfg.private_key) {
             b = b.certificate_path(cert.clone()).private_key_path(key.clone());
@@ -344,8 +358,16 @@ impl OpcUaNorth {
                         n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_CurrentSessionCount),
                         n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_CurrentSubscriptionCount),
                     );
+                    status.set_rejected(
+                        n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_RejectedRequestsCount),
+                        n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_SecurityRejectedRequestsCount),
+                    );
                 }
                 _ = mirror_tick.tick() => {
+                    let n = crate::trust::normalize_trusted(&pki);
+                    if n > 0 {
+                        info!(renamed = n, "opcua_server.trusted_certificates_renamed");
+                    }
                     if let Some(src) = &trusted_src {
                         let n = crate::trust::mirror_trusted(std::path::Path::new(src), &pki);
                         if n > 0 {

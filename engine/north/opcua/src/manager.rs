@@ -135,9 +135,11 @@ impl InMemoryNodeManagerImpl for TagNodes {
         let mut space = address_space.write();
         let tree = context.type_tree.read();
         for write in nodes_to_write {
+            // The stack checks the user's access level first and answers BadUserAccessDenied; here the node's own
+            // AccessLevel lacks CurrentWrite for everybody, which Part 4 5.10.4 answers with BadNotWritable.
             let status = match space.validate_node_write(context, write.value(), &*tree) {
+                Err(StatusCode::BadUserAccessDenied) | Ok(_) => StatusCode::BadNotWritable,
                 Err(e) => e,
-                Ok(_) => StatusCode::BadNotWritable,
             };
             write.set_status(status);
         }
