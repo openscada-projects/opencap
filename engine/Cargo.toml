@@ -32,6 +32,7 @@ opencap-drivers = { path = "crates/opencap-drivers", default-features = false } 
 opencap-north = { path = "crates/opencap-north" }
 opencap-streams = { path = "north/streams" }
 opencap-alarms = { path = "north/alarms" }
+opencap-datalogger = { path = "north/datalogger" }
 opencap-api = { path = "crates/opencap-api" }
 opencap-serial = { path = "crates/opencap-serial" }
 opencap-bacnet = { path = "crates/opencap-bacnet" }

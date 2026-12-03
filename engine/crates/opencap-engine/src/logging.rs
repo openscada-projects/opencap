@@ -30,8 +30,9 @@ pub const FLOOD_INTERVAL_S: f64 = 60.0;
 const PRUNE_AT: usize = 1024;
 
 /// Warnings and errors that mark a state change: written every time.
-const STATE_CHANGES: [&str; 7] = [
+const STATE_CHANGES: [&str; 8] = [
     "alarm.activated",
+    "logger.disconnected",
     "mqtt_disconnected",
     "mqtt_connected",
     "device.offline",

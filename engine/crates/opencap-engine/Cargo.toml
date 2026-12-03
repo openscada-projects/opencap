@@ -45,6 +45,7 @@ opencap-north-sparkplug = { path = "../../north/sparkplug" }
 opencap-north-opcua = { path = "../../north/opcua" }
 opencap-api.workspace = true
 opencap-alarms.workspace = true
+opencap-datalogger.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true

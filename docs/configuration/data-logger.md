@@ -1,0 +1,86 @@
+# Data logger (SQL and CSV)
+
+opencap can log tag values to **CSV files**, a **SQLite** file or **PostgreSQL**, on an interval or on change. It is the
+counterpart of the KEPServerEX DataLogger plug-in. ODBC and other databases are not offered.
+
+**No row is lost while a database is down**: rows wait in an outbox on the node and are written in order when it is
+back, each exactly once. The wait is limited by the outbox size (512 MiB per destination by default); beyond it the
+oldest rows are dropped and counted.
+
+The logger only reads tags. It needs a project v2.
+
+## 1. Say where data may go (`node.yaml`)
+
+```yaml
+logger:
+  destinations:
+    historian:
+      type: postgres
+      host: 192.0.2.20
+      database: plant
+      user_env: OPENCAP_PG_USER          # names of environment variables
+      password_env: OPENCAP_PG_PASSWORD
+      tls: true                          # the default; ca_file: /etc/opencap/ca.pem for a private CA
+    local:
+      type: sqlite
+      path: data/log.sqlite
+    files:
+      type: csv
+      directory: data/logs
+      max_bytes: 10485760                # a new file at 10 MiB ...
+      max_age_s: 86400                   # ... or after a day
+      keep_files: 30                     # 0: keep all
+```
+
+User names and passwords come from environment variables only; the file has no field for them. Set them where the
+service gets its environment (for the systemd unit, an `EnvironmentFile`).
+
+## 2. Say what is logged (`project.json`)
+
+```json
+{"log_groups": [
+  {"id": "tanks-1s", "select": {"include": ["Plant A/PLC1/*"]},
+   "trigger": {"kind": "interval", "every_ms": 1000},
+   "destination": "historian", "table": "tanks"},
+  {"id": "pumps", "select": {"include": ["Plant A/PLC1/RUN", "Plant A/PLC1/SPEED"]},
+   "trigger": {"kind": "on_change", "deadband": 0.5},
+   "destination": "files", "table": "pumps", "layout": "wide",
+   "columns": {"Plant A/PLC1/RUN": "running", "Plant A/PLC1/SPEED": "speed_rpm"}}
+]}
+```
+
+Then reload.
+
+| Layout | Table |
+|---|---|
+| `narrow` (default) | one row per tag: `time`, `tag`, `value` (number), `text`, `quality` |
+| `wide` | one row per firing: `time` and one column per tag; list the tags exactly |
+
+A table is created when it is missing (`"create_table": false` to require an existing one). A database user needs
+`SELECT`, `INSERT` and `UPDATE` on the logger's own table `opencap_logger_state`, `INSERT` on the logged tables, and
+`CREATE` if opencap should make them.
+
+Example query on a narrow table:
+
+```sql
+SELECT time, value FROM tanks WHERE tag = 'Plant A/PLC1/LEVEL' AND quality = 'good' ORDER BY time;
+```
+
+## 3. When something is wrong
+
+- The database cannot be reached, the login fails, a table or a right is missing: the rows wait; the log says
+  `logger.disconnected` once with the reason, and `logger.connected` when it works again.
+- The database refuses a row for what it is (a constraint, a type): that firing is moved to
+  `<destination>.rejected.jsonl` in the outbox directory and logged as `logger.rows_rejected`; the others go on.
+- The outbox directory is `logger/` next to the MQTT outbox (`saf.path`); `logger.outbox_dir` moves it. Include it in
+  backups only if you need the rows that are still waiting.
+
+## 4. CSV files
+
+`<directory>/<table>.csv` is being written; `<table>-<UTC start>.csv` files are finished and never change again, so
+they are safe to copy or move away.
+
+## Not available yet
+
+ODBC, MySQL, SQL Server, Oracle; start and stop triggers and triggers on a condition; pruning old database rows;
+importing KEPServerEX DataLogger log groups.

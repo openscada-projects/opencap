@@ -230,6 +230,151 @@
       "title": "DeviceDefaults",
       "type": "object"
     },
+    "LogDestination": {
+      "title": "LogDestination",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "postgres",
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "default": 5432
+            },
+            "database": {
+              "type": "string"
+            },
+            "user_env": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tls": {
+              "type": "boolean",
+              "default": true
+            },
+            "ca_file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "host",
+            "database",
+            "user_env"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "sqlite",
+              "type": "string"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "path"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "csv",
+              "type": "string"
+            },
+            "directory": {
+              "type": "string",
+              "minLength": 1
+            },
+            "max_bytes": {
+              "type": "integer",
+              "minimum": 1024,
+              "default": 10485760
+            },
+            "max_age_s": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 86400
+            },
+            "keep_files": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          "required": [
+            "type",
+            "directory"
+          ]
+        }
+      ]
+    },
+    "LoggerNodeCfg": {
+      "additionalProperties": false,
+      "title": "LoggerNodeCfg",
+      "type": "object",
+      "properties": {
+        "outbox_dir": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "outbox_max_bytes": {
+          "type": "integer",
+          "minimum": 1048576,
+          "default": 536870912
+        },
+        "destinations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/LogDestination"
+          }
+        }
+      }
+    },
     "MqttCfg": {
       "additionalProperties": false,
       "properties": {
@@ -835,6 +980,9 @@
       "default": "INFO",
       "title": "Log Level",
       "type": "string"
+    },
+    "logger": {
+      "$ref": "#/$defs/LoggerNodeCfg"
     },
     "mqtt": {
       "$ref": "#/$defs/MqttCfg"

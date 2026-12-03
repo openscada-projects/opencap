@@ -1,0 +1,598 @@
+//! Data logger configuration (`docs/spec/data-logger.md`): the node's `logger` section (where data may go) and the
+//! `log_groups` of a project v2 (what is logged). Schema and validation only; the engine and the sinks are in
+//! `engine/north/datalogger`.
+//!
+//! Rules that need only the groups are in [`validate_log_groups`] (run with the project); rules that need the node (the
+//! destination exists, a schema only for PostgreSQL) are in [`check_log_groups`] (run in `finalize_project`).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::alarms::split_tag_path;
+use super::streams::{check_pattern, is_env_name, SelectSpec};
+
+pub const MAX_GROUPS: usize = 200;
+const MAX_ID: usize = 40;
+const MAX_IDENT: usize = 63;
+const MIN_PERIOD_MS: i64 = 100;
+const MIN_HEARTBEAT_MS: i64 = 1000;
+const MAX_PERIOD_MS: i64 = 86_400_000;
+pub const DEFAULT_OUTBOX_BYTES: i64 = 512 * 1024 * 1024;
+pub const DEFAULT_CSV_BYTES: i64 = 10 * 1024 * 1024;
+const DEFAULT_CSV_AGE_S: i64 = 86_400;
+/// The columns of a narrow table besides the time.
+pub const NARROW_COLUMNS: [&str; 4] = ["tag", "value", "text", "quality"];
+/// The table in which a database destination keeps the last outbox row it wrote.
+pub const STATE_TABLE: &str = "opencap_logger_state";
+
+fn d_true() -> bool {
+    true
+}
+fn is_true(b: &bool) -> bool {
+    *b
+}
+fn d_port() -> u16 {
+    5432
+}
+fn d_outbox_bytes() -> i64 {
+    DEFAULT_OUTBOX_BYTES
+}
+fn d_csv_bytes() -> i64 {
+    DEFAULT_CSV_BYTES
+}
+fn d_csv_age() -> i64 {
+    DEFAULT_CSV_AGE_S
+}
+fn is_zero_f(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// One place data may be written to (spec section 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum DestinationCfg {
+    Postgres {
+        host: String,
+        #[serde(default = "d_port")]
+        port: u16,
+        database: String,
+        /// The NAME of the environment variable that holds the user name.
+        user_env: String,
+        /// The NAME of the environment variable that holds the password; unset: none is sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        #[serde(default = "d_true")]
+        tls: bool,
+        /// A PEM file with the certificate authority of the server; unset: the system's roots.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_file: Option<String>,
+    },
+    Sqlite {
+        path: String,
+    },
+    Csv {
+        directory: String,
+        #[serde(default = "d_csv_bytes")]
+        max_bytes: i64,
+        #[serde(default = "d_csv_age")]
+        max_age_s: i64,
+        #[serde(default)]
+        keep_files: i64,
+    },
+}
+
+impl DestinationCfg {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            DestinationCfg::Postgres { .. } => "postgres",
+            DestinationCfg::Sqlite { .. } => "sqlite",
+            DestinationCfg::Csv { .. } => "csv",
+        }
+    }
+
+    /// What may be shown to a client: no environment values, only where and what kind.
+    pub fn target(&self) -> String {
+        match self {
+            DestinationCfg::Postgres { host, port, database, .. } => format!("{host}:{port}/{database}"),
+            DestinationCfg::Sqlite { path } => path.clone(),
+            DestinationCfg::Csv { directory, .. } => directory.clone(),
+        }
+    }
+
+    fn validate(&self, at: &str) -> Result<(), String> {
+        let path = |field: &str, v: &str| {
+            if v.trim().is_empty() || v.contains('\0') {
+                Err(format!("{at}.{field}: must be a path"))
+            } else {
+                Ok(())
+            }
+        };
+        match self {
+            DestinationCfg::Postgres { host, port, database, user_env, password_env, tls, ca_file } => {
+                if host.trim().is_empty()
+                    || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/' || c == '@')
+                {
+                    return Err(format!("{at}.host: must be a host name or an address, without scheme, user or path"));
+                }
+                if *port == 0 {
+                    return Err(format!("{at}.port: must be 1 to 65535"));
+                }
+                if database.trim().is_empty() || database.chars().any(char::is_control) {
+                    return Err(format!("{at}.database: must be a database name"));
+                }
+                for (field, name) in
+                    std::iter::once(("user_env", user_env)).chain(password_env.iter().map(|p| ("password_env", p)))
+                {
+                    if !is_env_name(name) {
+                        return Err(format!(
+                            "{at}.{field}: must be the NAME of an environment variable (letters, digits, '_'), never the value itself"
+                        ));
+                    }
+                }
+                if let Some(f) = ca_file {
+                    if !*tls {
+                        return Err(format!("{at}.ca_file: only with tls: true"));
+                    }
+                    path("ca_file", f)?;
+                }
+                Ok(())
+            }
+            DestinationCfg::Sqlite { path: p } => path("path", p),
+            DestinationCfg::Csv { directory, max_bytes, max_age_s, keep_files } => {
+                path("directory", directory)?;
+                if !(1024..=(1 << 40)).contains(max_bytes) {
+                    return Err(format!("{at}.max_bytes: {max_bytes} is not between 1024 and 1 TiB"));
+                }
+                if !(0..=366 * 86_400).contains(max_age_s) {
+                    return Err(format!("{at}.max_age_s: {max_age_s} is not between 0 and a year"));
+                }
+                if !(0..=1_000_000).contains(keep_files) {
+                    return Err(format!("{at}.keep_files: {keep_files} is not between 0 and 1000000"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The `logger` section of the node settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoggerNodeCfg {
+    /// Unset: `logger/` in the directory of `saf.path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox_dir: Option<String>,
+    #[serde(default = "d_outbox_bytes")]
+    pub outbox_max_bytes: i64,
+    #[serde(default)]
+    pub destinations: BTreeMap<String, DestinationCfg>,
+}
+
+impl Default for LoggerNodeCfg {
+    fn default() -> Self {
+        Self { outbox_dir: None, outbox_max_bytes: DEFAULT_OUTBOX_BYTES, destinations: BTreeMap::new() }
+    }
+}
+
+impl LoggerNodeCfg {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn directory(&self, saf_path: &str) -> PathBuf {
+        match &self.outbox_dir {
+            Some(d) => d.into(),
+            None => Path::new(saf_path).with_file_name("logger"),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.outbox_dir.as_deref().is_some_and(|d| d.trim().is_empty() || d.contains('\0')) {
+            return Err("logger.outbox_dir: must be a directory path".into());
+        }
+        if !((1 << 20)..=(1 << 40)).contains(&self.outbox_max_bytes) {
+            return Err(format!("logger.outbox_max_bytes: {} is not between 1 MiB and 1 TiB", self.outbox_max_bytes));
+        }
+        for (name, d) in &self.destinations {
+            if !is_slug(name) {
+                return Err(format!(
+                    "logger.destinations.{name}: the name must be a slug of 1 to 40 characters [a-z0-9-]"
+                ));
+            }
+            d.validate(&format!("logger.destinations.{name}"))?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LogTrigger {
+    Interval {
+        every_ms: i64,
+    },
+    OnChange {
+        #[serde(default, skip_serializing_if = "is_zero_f")]
+        deadband: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat_ms: Option<i64>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    #[default]
+    Narrow,
+    Wide,
+}
+
+impl Layout {
+    fn is_narrow(&self) -> bool {
+        *self == Layout::Narrow
+    }
+}
+
+/// One log group (spec section 2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogGroup {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default = "d_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    pub select: SelectSpec,
+    pub trigger: LogTrigger,
+    pub destination: String,
+    pub table: String,
+    #[serde(default, skip_serializing_if = "Layout::is_narrow")]
+    pub layout: Layout,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_column: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns: BTreeMap<String, String>,
+    #[serde(default = "d_true", skip_serializing_if = "is_true")]
+    pub create_table: bool,
+}
+
+impl LogGroup {
+    pub fn time_column(&self) -> &str {
+        self.time_column.as_deref().unwrap_or("time")
+    }
+
+    /// The column names of a narrow group: time, tag, value, text, quality.
+    pub fn narrow_columns(&self) -> [String; 5] {
+        let name = |k: &str| self.columns.get(k).cloned().unwrap_or_else(|| k.to_string());
+        [self.time_column().to_string(), name("tag"), name("value"), name("text"), name("quality")]
+    }
+
+    /// The column of one tag of a wide group.
+    pub fn wide_column(&self, path: &str) -> String {
+        self.columns.get(path).cloned().unwrap_or_else(|| default_column(path))
+    }
+
+    pub fn validate(&self, at: &str) -> Result<(), String> {
+        if !is_slug(&self.id) {
+            return Err(format!("{at}.id: {:?} must be a slug of 1 to {MAX_ID} characters [a-z0-9-]", self.id));
+        }
+        let at = &format!("{at} ({})", self.id);
+        let printable = |field: &str, v: &str, max: usize| {
+            if v.chars().count() > max || v.chars().any(|c| c.is_control() && c != '\n') {
+                Err(format!("{at}.{field}: at most {max} printable characters"))
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(n) = &self.name {
+            printable("name", n, 120)?;
+        }
+        printable("description", &self.description, 500)?;
+        if self.select.include.is_empty() {
+            return Err(format!("{at}.select.include: name at least one tag or pattern"));
+        }
+        for (list, patterns) in [("include", &self.select.include), ("exclude", &self.select.exclude)] {
+            if patterns.len() > 1000 {
+                return Err(format!("{at}.select.{list}: at most 1000 patterns"));
+            }
+            for (i, p) in patterns.iter().enumerate() {
+                if p.starts_with("event:") {
+                    return Err(format!("{at}.select.{list}[{i}]: events cannot be logged"));
+                }
+                check_pattern(p).map_err(|e| format!("{at}.select.{list}[{i}]: {e}"))?;
+            }
+        }
+        match &self.trigger {
+            LogTrigger::Interval { every_ms } => {
+                if !(MIN_PERIOD_MS..=MAX_PERIOD_MS).contains(every_ms) {
+                    return Err(format!(
+                        "{at}.trigger.every_ms: {every_ms} is not between {MIN_PERIOD_MS} and {MAX_PERIOD_MS}"
+                    ));
+                }
+            }
+            LogTrigger::OnChange { deadband, heartbeat_ms } => {
+                if !deadband.is_finite() || *deadband < 0.0 {
+                    return Err(format!("{at}.trigger.deadband: must be a number of 0 or more"));
+                }
+                if let Some(h) = heartbeat_ms {
+                    if !(MIN_HEARTBEAT_MS..=MAX_PERIOD_MS).contains(h) {
+                        return Err(format!(
+                            "{at}.trigger.heartbeat_ms: {h} is not between {MIN_HEARTBEAT_MS} and {MAX_PERIOD_MS}"
+                        ));
+                    }
+                }
+            }
+        }
+        if !is_slug(&self.destination) {
+            return Err(format!("{at}.destination: {:?} is not the name of a destination", self.destination));
+        }
+        let parts: Vec<&str> = self.table.split('.').collect();
+        if parts.len() > 2 || !parts.iter().all(|p| is_ident(p)) {
+            return Err(format!(
+                "{at}.table: {:?} must be table or schema.table, each [A-Za-z_][A-Za-z0-9_]{{0,62}}",
+                self.table
+            ));
+        }
+        if parts.last().is_some_and(|t| t.eq_ignore_ascii_case(STATE_TABLE)) {
+            return Err(format!("{at}.table: {STATE_TABLE} is the logger's own table"));
+        }
+        self.validate_columns(at)
+    }
+
+    fn validate_columns(&self, at: &str) -> Result<(), String> {
+        for (key, column) in &self.columns {
+            if !is_ident(column) {
+                return Err(format!(
+                    "{at}.columns.{key}: {column:?} is not a column name [A-Za-z_][A-Za-z0-9_]{{0,62}}"
+                ));
+            }
+        }
+        if !is_ident(self.time_column()) {
+            return Err(format!("{at}.time_column: {:?} is not a column name", self.time_column()));
+        }
+        let mut names: Vec<(String, String)> = vec![("time_column".into(), self.time_column().into())];
+        match self.layout {
+            Layout::Narrow => {
+                if let Some(k) = self.columns.keys().find(|k| !NARROW_COLUMNS.contains(&k.as_str())) {
+                    return Err(format!(
+                        "{at}.columns.{k}: a narrow table has the columns {}",
+                        NARROW_COLUMNS.join(", ")
+                    ));
+                }
+                let all = self.narrow_columns();
+                names.extend(NARROW_COLUMNS.iter().zip(all.iter().skip(1)).map(|(k, v)| (k.to_string(), v.clone())));
+            }
+            Layout::Wide => {
+                for (i, p) in self.select.include.iter().enumerate() {
+                    if p.contains('*') || p.starts_with("group:") || split_tag_path(p).is_none() {
+                        return Err(format!(
+                            "{at}.select.include[{i}]: a wide table needs exact tag paths Channel/Device/Tag, got {p:?}"
+                        ));
+                    }
+                }
+                if !self.select.exclude.is_empty() || self.select.system {
+                    return Err(format!("{at}.select: a wide table lists its tags in include only"));
+                }
+                if let Some(k) = self.columns.keys().find(|k| !self.select.include.contains(k)) {
+                    return Err(format!("{at}.columns.{k}: not one of the tags in select.include"));
+                }
+                names.extend(self.select.include.iter().map(|p| (p.clone(), self.wide_column(p))));
+            }
+        }
+        let mut seen: HashMap<String, &str> = HashMap::new();
+        for (key, column) in &names {
+            // SQL treats unquoted and, in SQLite, quoted names without regard to case
+            if let Some(other) = seen.insert(column.to_ascii_lowercase(), key) {
+                return Err(format!(
+                    "{at}.columns: {key} and {other} would both be the column {column:?}; rename one in columns"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The default column of a tag in a wide table: the tag name in lower case, other characters as `_`.
+pub fn default_column(path: &str) -> String {
+    let tag = split_tag_path(path).map_or(path, |(_, t)| t);
+    let mut out: String =
+        tag.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) {
+        out.insert_str(0, "t_");
+    }
+    out.truncate(MAX_IDENT);
+    out
+}
+
+pub fn is_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    s.len() <= MAX_IDENT
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_ID
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+}
+
+/// The `log_groups` of a project: each group, unique ids, and groups that share a table agree on its columns.
+pub fn validate_log_groups(groups: &[LogGroup]) -> Result<(), String> {
+    if groups.len() > MAX_GROUPS {
+        return Err(format!("log_groups: {} groups, more than {MAX_GROUPS}", groups.len()));
+    }
+    let mut ids = HashSet::new();
+    let mut tables: HashMap<(String, String), &LogGroup> = HashMap::new();
+    for (i, g) in groups.iter().enumerate() {
+        g.validate(&format!("log_groups[{i}]"))?;
+        if !ids.insert(g.id.as_str()) {
+            return Err(format!("log_groups[{i}].id: {:?} is used by another log group", g.id));
+        }
+        let key = (g.destination.clone(), g.table.to_ascii_lowercase());
+        if let Some(other) = tables.insert(key, g) {
+            let same = g.layout == other.layout
+                && g.time_column() == other.time_column()
+                && g.columns == other.columns
+                && (g.layout == Layout::Narrow || g.select == other.select);
+            if !same {
+                return Err(format!(
+                    "log_groups[{i}] ({}).table: {:?} is also written by {} with other columns",
+                    g.id, g.table, other.id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The rules that need the node: each destination exists, and only PostgreSQL has schemas.
+pub fn check_log_groups(groups: &[LogGroup], node: &LoggerNodeCfg) -> Result<(), String> {
+    for (i, g) in groups.iter().enumerate() {
+        let at = format!("log_groups[{i}] ({})", g.id);
+        let Some(d) = node.destinations.get(&g.destination) else {
+            let known: Vec<&str> = node.destinations.keys().map(String::as_str).collect();
+            let known =
+                if known.is_empty() { "the node has none".into() } else { format!("known: {}", known.join(", ")) };
+            return Err(format!(
+                "{at}.destination: no destination named {:?} in node.yaml logger.destinations ({known})",
+                g.destination
+            ));
+        };
+        if g.table.contains('.') && d.kind() != "postgres" {
+            return Err(format!("{at}.table: schema.table is for PostgreSQL; {:?} is {}", g.destination, d.kind()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn group(extra: Value) -> Result<LogGroup, String> {
+        let mut v = json!({"id": "g1", "select": {"include": ["P/D/*"]}, "trigger": {"kind": "interval", "every_ms": 1000},
+                           "destination": "db", "table": "t"});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        let g: LogGroup = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        g.validate("log_groups[0]")?;
+        Ok(g)
+    }
+
+    #[test]
+    fn groups_parse_with_defaults_and_stay_quiet_when_written_back() {
+        let g = group(json!({})).unwrap();
+        assert!(g.enabled && g.create_table && g.layout == Layout::Narrow);
+        assert_eq!(g.narrow_columns(), ["time", "tag", "value", "text", "quality"].map(String::from));
+        let text = serde_json::to_string(&g).unwrap();
+        for absent in ["enabled", "create_table", "layout", "columns", "time_column", "description"] {
+            assert!(!text.contains(absent), "{absent} in {text}");
+        }
+        let w = group(json!({"layout": "wide", "select": {"include": ["P/D/RUN", "P/D/Pump.Speed", "P/D/1st"]},
+                             "columns": {"P/D/RUN": "running"}, "time_column": "ts",
+                             "trigger": {"kind": "on_change", "deadband": 0.5}}))
+        .unwrap();
+        assert_eq!(
+            ["P/D/RUN", "P/D/Pump.Speed", "P/D/1st"].map(|p| w.wide_column(p)),
+            ["running", "pump_speed", "t_1st"].map(String::from)
+        );
+        assert_eq!(group(json!({"table": "plant.tanks"})).unwrap().table, "plant.tanks");
+    }
+
+    #[test]
+    fn bad_groups_are_refused_with_the_field() {
+        let wide = |extra: Value| {
+            let mut v = json!({"layout": "wide", "select": {"include": ["P/D/A", "P/E/A"]}});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            group(v)
+        };
+        let cases: Vec<(Result<LogGroup, String>, &str)> = vec![
+            (group(json!({"id": "A b"})), ".id"),
+            (group(json!({"select": {"include": []}})), "at least one"),
+            (group(json!({"select": {"include": ["event:device_status_changed"]}})), "events cannot be logged"),
+            (group(json!({"trigger": {"kind": "interval", "every_ms": 99}})), "every_ms"),
+            (group(json!({"trigger": {"kind": "on_change", "deadband": -1}})), "deadband"),
+            (group(json!({"trigger": {"kind": "on_change", "heartbeat_ms": 10}})), "heartbeat_ms"),
+            (group(json!({"trigger": {"kind": "daily"}})), "unknown variant"),
+            (group(json!({"table": "a.b.c"})), ".table"),
+            (group(json!({"table": "t; drop table x"})), ".table"),
+            (group(json!({"table": "OPENCAP_LOGGER_STATE"})), "own table"),
+            (group(json!({"columns": {"value": "a b"}})), "not a column name"),
+            (group(json!({"columns": {"speed": "s"}})), "a narrow table has"),
+            (group(json!({"columns": {"value": "TAG"}})), "would both be"),
+            (group(json!({"time_column": "quality"})), "would both be"),
+            (group(json!({"layout": "wide"})), "exact tag paths"),
+            (wide(json!({})), "would both be"),
+            (wide(json!({"columns": {"P/D/Z": "z", "P/E/A": "b"}})), "not one of the tags"),
+            (group(json!({"extra": 1})), "unknown field"),
+        ];
+        for (r, want) in cases {
+            let e = r.unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        wide(json!({"columns": {"P/E/A": "a_of_e"}})).unwrap();
+    }
+
+    #[test]
+    fn groups_that_share_a_table_agree_on_its_columns_and_the_node_knows_the_destination() {
+        let a = group(json!({})).unwrap();
+        let b = LogGroup { id: "g2".into(), ..a.clone() };
+        validate_log_groups(&[a.clone(), b.clone()]).unwrap();
+        let other = LogGroup { time_column: Some("ts".into()), ..b.clone() };
+        assert!(validate_log_groups(&[a.clone(), other]).unwrap_err().contains("other columns"));
+        assert!(validate_log_groups(&[a.clone(), a.clone()]).unwrap_err().contains("used by another"));
+        let node: LoggerNodeCfg =
+            serde_json::from_value(json!({"destinations": {"db": {"type": "sqlite", "path": "x"}}})).unwrap();
+        check_log_groups(std::slice::from_ref(&a), &node).unwrap();
+        assert!(check_log_groups(std::slice::from_ref(&a), &LoggerNodeCfg::default())
+            .unwrap_err()
+            .contains("the node has none"));
+        let schema = LogGroup { table: "s.t".into(), ..a };
+        assert!(check_log_groups(&[schema], &node).unwrap_err().contains("PostgreSQL"));
+    }
+
+    #[test]
+    fn destinations_take_environment_variable_names_only() {
+        let node = |d: Value| -> Result<(), String> {
+            let n: LoggerNodeCfg =
+                serde_json::from_value(json!({"destinations": {"db": d}})).map_err(|e| e.to_string())?;
+            n.validate()
+        };
+        let pg = |extra: Value| {
+            let mut v = json!({"type": "postgres", "host": "192.0.2.20", "database": "plant", "user_env": "PG_USER"});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            node(v)
+        };
+        pg(json!({"password_env": "PG_PASSWORD"})).unwrap();
+        pg(json!({"tls": false})).unwrap();
+        for (r, want) in [
+            (pg(json!({"password": "hunter2"})), "unknown field"),
+            (pg(json!({"user": "admin"})), "unknown field"),
+            (pg(json!({"password_env": "p@ss word!"})), "NAME of an environment variable"),
+            (pg(json!({"user_env": ""})), "NAME of an environment variable"),
+            (pg(json!({"host": "postgres://u:p@h"})), ".host"),
+            (pg(json!({"port": 0})), ".port"),
+            (pg(json!({"tls": false, "ca_file": "ca.pem"})), "only with tls"),
+            (node(json!({"type": "sqlite", "path": " "})), ".path"),
+            (node(json!({"type": "csv", "directory": "d", "max_bytes": 10})), "max_bytes"),
+            (node(json!({"type": "oracle"})), "unknown variant"),
+        ] {
+            let e = r.unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        let n = LoggerNodeCfg::default();
+        assert_eq!(n.directory("data/saf.sqlite"), PathBuf::from("data/logger"));
+    }
+}

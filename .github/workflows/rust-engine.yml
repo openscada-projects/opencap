@@ -155,3 +155,45 @@ jobs:
           reg query "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\opencap-engine"
           sc query opencap-engine
           exit 0
+
+  logger-postgres:
+    name: data logger against PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A real server in a service container; the tests stop and start it with docker to prove that the data logger loses
+    # no row across a database outage (docs/spec/data-logger.md). The password below belongs to this throwaway
+    # container only.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: opencap-ci-only
+          POSTGRES_DB: opencap_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    defaults:
+      run:
+        working-directory: engine
+    env:
+      OPENCAP_TEST_PG_HOST: 127.0.0.1
+      OPENCAP_TEST_PG_PORT: "5432"
+      OPENCAP_TEST_PG_USER: postgres
+      OPENCAP_TEST_PG_PASSWORD: opencap-ci-only
+      OPENCAP_TEST_PG_DB: opencap_test
+      OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}
+      OPENCAP_TEST_PG_START: docker start ${{ job.services.postgres.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          shared-key: engine
+          save-if: false        # the build-test job writes the shared cache
+      - name: The PostgreSQL sink (types, refused rows, a stopped server, TLS)
+        run: cargo test --locked -p opencap-datalogger --test postgres -- --ignored --test-threads=1
+      - name: Acceptance, no row lost across a database outage and a killed engine
+        run: cargo test --locked -p opencap-engine --test logger_pg_e2e -- --ignored --nocapture
