@@ -16,6 +16,7 @@ pub mod logger;
 pub mod logger_edit;
 pub mod migrate;
 pub mod models;
+pub mod opcua_edit;
 pub mod outbox_layout;
 pub mod outbox_sizing;
 pub mod reader;

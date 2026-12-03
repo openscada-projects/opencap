@@ -7111,6 +7111,18 @@
             }
           }
         }
+      },
+      "OpcUaServerStatus": {
+        "type": "object",
+        "title": "OpcUaServerStatus",
+        "description": "The OPC UA server's live numbers: enabled, running, last_error, endpoint, sessions {current, max}, subscriptions {current, max_per_session}, monitored_items {current, max, max_per_subscription, refused}, auth_failures, rejected_requests, security_rejected_requests, limits and security (policies, none_offered, anonymous, users, x509_users, pki_dir, trust_required). No secret is in it.",
+        "additionalProperties": true
+      },
+      "OpcUaCertificates": {
+        "type": "object",
+        "title": "OpcUaCertificates",
+        "description": "{pki_dir, own, trusted: [...], rejected: [...]}: each certificate has thumbprint, subject, common_name, not_before, not_after, expired, not_yet_valid, file and state.",
+        "additionalProperties": true
       }
     }
   },
@@ -19781,6 +19793,442 @@
           },
           "503": {
             "description": "the outbox cannot be opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/opcua-server": {
+      "get": {
+        "operationId": "opcua_server_api_v1_opcua_server_get",
+        "summary": "Opcua Server",
+        "description": "The OPC UA server's settings as loaded (no secret: users are environment variable names), the defaults, the limits the API may change (`editable`), the revision to send as `If-Match`, and the live status. Any token.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the configuration API needs a config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/opcua-server/status": {
+      "get": {
+        "operationId": "opcua_server_status_api_v1_opcua_server_status_get",
+        "summary": "Opcua Server Status",
+        "description": "Sessions, subscriptions and monitored items against their limits, refusals, failed logins, the last error. Any token. Also `opcua_sessions`, `opcua_subscriptions`, `opcua_monitored_items`, `opcua_refused_total{reason}` and `opcua_auth_failures_total` in `/metrics`.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpcUaServerStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/opcua-server/limits": {
+      "put": {
+        "operationId": "put_opcua_limits_api_v1_opcua_server_limits_put",
+        "summary": "Put Opcua Limits",
+        "description": "Set some limits (`max_sessions`, `max_subscriptions_per_session`, `max_monitored_items`, `max_monitored_items_per_subscription`, `min_publishing_interval_ms`, `min_sampling_interval_ms`, `max_queue_size`, `max_notifications_per_publish`, `max_queued_notifications`, `max_session_timeout_s`, `max_references_per_browse`) as whole numbers. Admin; audited as `opcua_server.limits.update`; takes effect at the next reload. The security settings are node settings and cannot be changed here (422). Rewriting the YAML loses its comments (`comments_lost`, the old text in `<file>.bak`).",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "the revision of your last read (a missing one is 428, a stale one 412)",
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (the OPC UA server settings need admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "stale `If-Match`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "a key that is not a limit, or a value out of range; nothing written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/opcua-server/certificates": {
+      "get": {
+        "operationId": "opcua_certificates_api_v1_opcua_server_certificates_get",
+        "summary": "Opcua Certificates",
+        "description": "The server's own certificate, the trusted client certificates and the rejected ones (a client that was refused is kept in `rejected` for review). Any token.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpcUaCertificates"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the server offers no secure policy, so it has no certificates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/opcua-server/certificates/{thumbprint}": {
+      "delete": {
+        "operationId": "delete_opcua_certificate_api_v1_opcua_server_certificates__thumbprint__delete",
+        "summary": "Delete Opcua Certificate",
+        "description": "Remove a client certificate from the trusted or the rejected list. Admin; audited as `opcua_server.certificate.delete`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thumbprint",
+            "required": true,
+            "description": "SHA-1 thumbprint of the certificate, 40 hexadecimal digits",
+            "schema": {
+              "type": "string",
+              "title": "Thumbprint"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (the OPC UA server settings need admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such certificate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "not a thumbprint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/opcua-server/certificates/{thumbprint}/trust": {
+      "post": {
+        "operationId": "trust_opcua_certificate_api_v1_opcua_server_certificates__thumbprint__trust_post",
+        "summary": "Trust Opcua Certificate",
+        "description": "Trust a refused client certificate (rejected to trusted). No restart: the next session with it is served. Admin; audited as `opcua_server.certificate.trust`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thumbprint",
+            "required": true,
+            "description": "SHA-1 thumbprint of the certificate, 40 hexadecimal digits",
+            "schema": {
+              "type": "string",
+              "title": "Thumbprint"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (the OPC UA server settings need admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such certificate among the rejected ones",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the trust list is the folder `trusted_certs_dir`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "not a thumbprint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/opcua-server/certificates/{thumbprint}/reject": {
+      "post": {
+        "operationId": "reject_opcua_certificate_api_v1_opcua_server_certificates__thumbprint__reject_post",
+        "summary": "Reject Opcua Certificate",
+        "description": "Stop trusting a client certificate (trusted to rejected): its next session is refused. Admin; audited as `opcua_server.certificate.reject`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thumbprint",
+            "required": true,
+            "description": "SHA-1 thumbprint of the certificate, 40 hexadecimal digits",
+            "schema": {
+              "type": "string",
+              "title": "Thumbprint"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (the OPC UA server settings need admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such certificate among the trusted ones",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the trust list is the folder `trusted_certs_dir`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "not a thumbprint",
             "content": {
               "application/json": {
                 "schema": {

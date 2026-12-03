@@ -26,8 +26,11 @@ pub struct VarPlan {
     pub parent: String,
     pub data_type: DataTypeId,
     pub description: Option<String>,
-    /// scaled tags are AnalogItemType in Python; kept as a flag for the server
+    /// scaled tags are AnalogItemType: `EURange` and `EngineeringUnits` are their properties
     pub analog: bool,
+    /// `(low, high)` of the engineering range of a scaled tag, sorted (`eng_lo` may be above `eng_hi`)
+    pub eu_range: Option<(f64, f64)>,
+    pub units: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -90,7 +93,28 @@ pub fn plan_device(dev: &Device) -> DevicePlan {
             data_type: data_type_id(tag),
             description: tag.description.clone().filter(|d| !d.is_empty()),
             analog: tag.scale.is_some(),
+            eu_range: tag.scale.as_ref().map(|s| (s.eng_lo.min(s.eng_hi), s.eng_lo.max(s.eng_hi))),
+            units: tag.scale.as_ref().and_then(|s| s.units.clone()).filter(|u| !u.is_empty()),
         });
     }
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opencap_core::config::{DType, Scale};
+
+    #[test]
+    fn a_scaled_tag_carries_its_range_and_units_sorted() {
+        let mut level = Tag::new("Level", "40001", DType::Uint16);
+        level.scale = Some(Scale { eng_lo: 100.0, eng_hi: 0.0, units: Some("%".into()), ..Scale::default() });
+        let plain = Tag::new("Raw", "40002", DType::Uint16);
+        let dev = Device::new("S/P", "S", "P", "modbus_tcp", "192.0.2.1", 502, vec![level, plain]);
+        let plan = plan_device(&dev);
+        let by = |n: &str| plan.vars.iter().find(|v| v.tag == n).unwrap().clone();
+        let (l, r) = (by("Level"), by("Raw"));
+        assert_eq!((l.analog, l.eu_range, l.units.as_deref()), (true, Some((0.0, 100.0)), Some("%")));
+        assert_eq!((r.analog, r.eu_range, r.units), (false, None, None));
+    }
 }

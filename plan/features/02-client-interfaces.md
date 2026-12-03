@@ -190,9 +190,9 @@ tags (pp. 49–55), which are planned in [11-store-and-forward.md](11-store-and-
   sense, plus a monitored-item cap for NFR-1 scale; no tag cache timeout (reads come from the tag
   store, nothing is created per read); exported as metrics `opcua_sessions` and
   `opcua_monitored_items` (04 §4.5).
-- **Status:** Planned (#50) — not in PR #61.
+- **Status:** Done in Rust (D-395, D-396, D-399): 11 `opcua_server` keys, enforced, in status, metrics, schema and the OPC UA Server page. Not done: a minimum session timeout, a separate retransmit queue, counting refused sessions (the stack has no hook; `docs/northbound/opcua-server/gaps.md`).
 - **Requirements:**
-  - Keys (proposed) under `opcua_server.limits`: `max_sessions` (128), `session_timeout_min_s`
+  - Keys (proposed; as built they are flat under `opcua_server`, see D-395) `limits`: `max_sessions` (128), `session_timeout_min_s`
     (15), `session_timeout_max_s` (60), `max_queue_size` (1–100, 2), `max_retransmit_queue`
     (0–100, 10), `max_notifications_per_publish` (1–65536, 65536), `max_monitored_items`.
   - Session n+1 is refused with BadTooManySessions and counted (proposed
@@ -208,7 +208,7 @@ tags (pp. 49–55), which are planned in [11-store-and-forward.md](11-store-and-
 - **Decision:** Adapt — tag metadata appears as standard UA properties (EngineeringUnits, EURange
   from scaling, Description), always on (FR-2); address hints are not offered, since clients cannot
   create tags by address until dynamic tags (FR-2, M5, off by default).
-- **Status:** Not started.
+- **Status:** Done in Rust except arrays and structures (D-402): EURange, EngineeringUnits and Description are served; tag arrays do not exist in the tag model yet.
 - **Requirements:**
   - Scaled tags expose EURange (`eng_lo`, `eng_hi`) and EngineeringUnits (`units`).
   - A tag description is the node's Description.
@@ -365,9 +365,9 @@ tags (pp. 49–55), which are planned in [11-store-and-forward.md](11-store-and-
 | IF-04 | OPC DA compliance options | Defer | Planned (#18) | #18 | M5 |
 | IF-05 | OPC AE server and its settings | Defer | Planned (#145) | #145 | M5 |
 | IF-06 | OPC UA server: transport, profiles, address space | Adapt | Done (Python; Rust Planned #50) | #61, #74, #50 | M1/M3 |
-| IF-07 | OPC UA security policies and user authentication | Adapt | Done (Python; users Planned #21) | #61, #74, #21 | M1/M3 |
-| IF-08 | OPC UA session, subscription and queue limits | Adapt | Planned (#50) | #50 | M3 |
-| IF-09 | OPC UA browse options: properties and hints | Adapt | Planned (#28) | #28, #50 | M3 |
+| IF-07 | OPC UA security policies and user authentication | Adapt | Done in Rust (D-398; X.509 user tokens not) | #61, #74, #21 | M1/M3 |
+| IF-08 | OPC UA session, subscription and queue limits | Adapt | Done (Rust, D-395) | #50 | M3 |
+| IF-09 | OPC UA browse options: properties and hints | Adapt | Done (Rust, D-402; arrays not) | #28, #50 | M3 |
 | IF-10 | OPC .NET (Xi) | Out of scope | Out of scope | — | — |
 | IF-11 | OPC HDA server | Out of scope | Out of scope | — | — |
 | IF-12 | DDE and its settings | Out of scope | Out of scope | — | — |

@@ -993,3 +993,24 @@ Screenshots from `tests/ui/datalogger.js`: [log groups](screenshots/logger-group
 
 Below the destinations, one row per durable agent (`mqtt`, `sparkplug`, `logger-<destination>`): the state (running, paused, disk low, degraded with the reason and the number of messages held in memory), messages, backlog in bytes, age of the oldest message, capacity left, free disk and the reserve, and drops. An admin has **Pause** / **Resume** and **Purge** (which asks, and sends the count it saw; a queue that has grown since is not deleted unseen). Others see the table and no buttons. Screenshots from `tests/ui/outbox.js`: [degraded](screenshots/outbox/outbox-degraded.png), [paused](screenshots/outbox/outbox-paused.png), [purge asks first](screenshots/outbox/outbox-purge.png), [running again](screenshots/outbox/outbox-running.png).
 
+
+## OPC UA Server (D-399)
+
+**`#/opcua`**, in the manner of the KEPServerEX Project Properties "OPC UA" group; a tab of the top bar and a node of the project
+tree. Three tabs:
+
+- **General** (`#/opcua`): whether the server runs (or why it does not), its endpoint, the client sessions, subscriptions and
+  monitored items now against their limits, and the counters of what was refused (items over the limit, logins, requests,
+  security rejections). Below, the **limits** as a form (max sessions, subscriptions per session, monitored items for the server
+  and per subscription, minimum publishing and sampling interval, queue size, notifications per publish, queued notifications,
+  session timeout, references per browse), each with its range and its default. **Save** writes `node.yaml` (an admin, with
+  `If-Match`); the limits apply at the next reload, and the counters keep showing the running server's limits until then.
+- **Security** (`#/opcua/security`): the policies, whether policy None is offered (with a warning), anonymous users, the number of
+  user accounts (never their names or passwords), X.509 user tokens, whether clients must be trusted, and the certificate
+  folder. Read only: security is a node setting (D-399).
+- **Trusted Clients** (`#/opcua/clients`): the server's own certificate, the rejected client certificates and the trusted ones,
+  with **Trust**, **Reject** and **Delete** for an admin (each is audited). When the node keeps its trusted certificates in
+  `trusted_certs_dir` the lists are shown and the buttons are not.
+
+Screenshots from `tests/ui/opcua_server.js`: [general](screenshots/opcua-general.png), [security](screenshots/opcua-security.png),
+[trusted clients](screenshots/opcua-clients.png), [after trusting a client](screenshots/opcua-trusted.png).

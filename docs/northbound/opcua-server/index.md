@@ -1,10 +1,10 @@
 # OPC UA server
 
-opencap can serve its values to SCADA and other OPC UA clients. In `poller.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders), plus
-`<channel>.<device>._System._Error`, `_State`, `_LastGood`, ... per device. An existing SCADA
+opencap can serve its values to SCADA and other OPC UA clients. In `poller.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
 client changes only its endpoint URL. Every write is answered `Bad_NotWritable`; method calls
-and node changes are refused. Scaled tags carry `EURange` and `EngineeringUnits`,
-arrays their `ArrayDimensions`. Secure by default:
+and node changes are refused. Scaled tags carry `EURange` and `EngineeringUnits` as properties (D-402), and a tag
+description is the node's `Description`. Arrays and structures are not served (the tag types have none); what is and is not
+done is in [gaps.md](gaps.md). Secure by default:
 
 - anonymous clients are refused unless `anonymous: true`; set users with
   `username_env` / `password_env` and `users: [{username_env, password_env}]` (environment
@@ -14,13 +14,39 @@ arrays their `ArrayDimensions`. Secure by default:
   `Basic256Sha256_SignAndEncrypt` (and the `Aes*` policies) with a `pki_dir`: the server
   certificate is generated in `own/`, client certificates are trusted by copying them into
   `trusted/` (CA certificates there, intermediates in `issuers/`), and a refused client's
-  certificate is saved in `rejected/` to be moved to `trusted/`; no restart needed;
+  certificate is saved in `rejected/`. Trust it from the **OPC UA Server, Trusted Clients** page or with
+  `POST /api/v1/opcua-server/certificates/{thumbprint}/trust` (reject and delete likewise); no restart needed. The stack finds
+  a trusted certificate by the file name `CN=<name> [<thumbprint>].der`; the page and the server name files that way, and a
+  certificate copied in by hand under another name is renamed within five seconds (D-400). A client certificate must always
+  be trusted; there is no switch that accepts every certificate. `trusted_certs_dir` (without `pki_dir`) is a folder that is
+  mirrored into the trust list and is changed there, not through the API;
 - behind NAT or a container port mapping, `advertised_endpoint` is the URL clients are given;
-- `max_sessions`, `max_subscriptions_per_session`, `max_monitored_items`, the minimum
-  publishing/sampling intervals and `max_references_per_browse` protect the server
-  (the annotated `poller.yaml` template lists the defaults);
-- if the server cannot start, polling and MQTT carry on, and `/health` reports
-  `opcua_server.running: false` with the error.
+- limits (D-395), all keys of `opcua_server`, defaults in the annotated `poller.yaml` template: `max_sessions`,
+  `max_subscriptions_per_session`, `max_monitored_items` (server-wide, over every session),
+  `max_monitored_items_per_subscription`, `min_publishing_interval_ms`, `min_sampling_interval_ms`, `max_queue_size`
+  (1 to 100), `max_notifications_per_publish`, `max_queued_notifications`, `max_session_timeout_s` and
+  `max_references_per_browse`. A client over a limit gets `BadTooManySessions`, `BadTooManySubscriptions` or, per item,
+  `BadTooManyMonitoredItems`; a request for a faster interval, a longer queue or a longer session timeout is revised to the
+  limit, as the specification allows. They are shown, with the live counts, on the status page and in
+  `GET /api/v1/opcua-server/status`, and as `opcua_sessions`, `opcua_subscriptions`, `opcua_monitored_items`,
+  `opcua_refused_total{reason}` and `opcua_auth_failures_total` on `/metrics`. An admin changes them on the page or with
+  `PUT /api/v1/opcua-server/limits` (`If-Match`); they apply at the next reload. Security settings are not changed through the
+  API (D-399);
+- if the server cannot start, polling and MQTT carry on, and the status page, `/health` and
+  `GET /api/v1/opcua-server/status` report `running: false` with the error.
+
+## Writes
+
+Every variable is `AccessLevel = CurrentRead` for every user and every write is answered `BadNotWritable` (ADR-0008). A tag
+becomes writable through the write path of RFC 0002 (a tag's `write` grant), not through a switch on this server, and that path
+does not serve OPC UA yet; until it does, no setting can make a tag writable from an OPC UA client (D-401). A refused login
+is counted and logged as `opcua_server.login_refused` with the user name's source, never a password.
+
+## Browse options
+
+`EURange` (a `Range` of `eng_lo` and `eng_hi`) and `EngineeringUnits` (an `EUInformation` with the UNECE Recommendation 20
+code of `units` where the unit is known, the text always) are properties of a scaled tag, and a percent deadband filter works
+on a tag that has a range (without one the stack answers `BadDeadbandFilterInvalid`). No address hint nodes are offered.
 
 ## Enabling it
 

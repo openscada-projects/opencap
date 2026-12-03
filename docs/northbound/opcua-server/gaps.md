@@ -1,0 +1,40 @@
+# OPC UA server: where it stands against KEPServerEX (IF-06 to IF-09)
+
+Written honestly, from the code and its tests (`engine/north/opcua/`), after the work of D-395 to D-402. The server is built on
+async-opcua 0.19 (MPL-2.0, already a dependency); no other stack was considered (D-396).
+
+## Done
+
+| Row | What | How it is checked |
+|---|---|---|
+| IF-08 (#50) | Session, subscription, monitored-item and queue limits: configurable (11 keys), enforced with the OPC UA status codes, revised where the specification says revise, shown in status, metrics, the project config schema and on the settings page. | `engine/north/opcua/tests/limits.rs` (session n+1, subscription n+1, items over the server-wide cap, revised intervals and queue sizes, unknown nodes), `many_items.rs` (3000 items sampled at 100 ms), `tests/ui/opcua_server.js`, config conformance vectors. |
+| IF-07 | Policies None (only when listed), Basic256Sha256 and the Aes policies the stack offers; anonymous and user name toggles; credentials from environment variables; a client certificate must be trusted; the trust list is managed from the API and the page. | `tests/security.rs` (a trusted and an untrusted certificate, wrong password, anonymous refused, None not offered), `trust.rs` unit tests, the API tests. |
+| IF-06 | Writes are refused with `BadNotWritable`, unknown nodes with `BadNodeIdUnknown`, for every user. | `tests/limits.rs`, `tests/security.rs`, `tests/server.rs`. |
+| IF-09 (#28) | `EURange`, `EngineeringUnits` and `Description`; percent deadband on a ranged tag. | `tests/props.rs`. |
+
+## Not done, and why
+
+| Gap | Why | Where it goes |
+|---|---|---|
+| Writes from OPC UA clients, write-back from alarms or the logger | ADR-0008 and RFC 0002: a tag is writable only through the write path, which serves `rest` only. All variables stay `CurrentRead`. | RFC 0002 phase 2. |
+| OPC UA Alarms and Conditions | The stack has no cheap support for conditions; half a build would be worse than none. The alarm MQTT and state paths stay. | A feature row of its own. |
+| X.509 user tokens (`x509_users: true`) | The setting is accepted, but the user token is not served; the server logs a warning at start and the status page shows the setting. | A follow-up of IF-07. |
+| `_System` nodes per device and the `_OpcClientNames` style diagnostics | Not built; the same values are available as system tags and on `/metrics`. | IF-18. |
+| Arrays and structures | The tag types (`DType`) have no arrays or structures, so there is nothing to serve; `ArrayDimensions` is not set. | When the tag model gets arrays. |
+| A minimum session timeout | The stack has a maximum (`max_session_timeout_s`) and no minimum hook. | Upstream. |
+| Counting refused sessions and subscriptions | The stack refuses them with the right code but does not count; only refused items and refused logins are counted. | Upstream, or a hook in the session manager. |
+| A separate retransmit queue limit | async-opcua derives it from the publish requests (twice the count); `max_queued_notifications` bounds what is queued while a client is slow. | Upstream. |
+| Basic128Rsa15 and Basic256 | Deprecated policies, not offered (IF-07 allows leaving them out). | By request only. |
+| Editing security settings from the page or API | Security is a node setting kept out of API reach, like the stream connections and logger destinations (D-399). | Not planned. |
+| An independent non-Rust client in CI | The tests use the async-opcua client (and the repo's `opcua_client` driver is separate). The Python asyncua suite was removed earlier (`tests/scada/README.md`) and is not brought back here. | IF-06 acceptance names Milo, open62541 and asyncua; still open. |
+| The default policy | `security_policies` still defaults to `[None]`, loopback only: a non-loopback endpoint is refused unless `allow_insecure_remote` (D-398). Changing the default would break every existing loopback setup. | Revisit with the first-run wizard. |
+
+## Bugs found in the server code on the way
+
+1. A monitored item on a node that does not exist was created Good and never reported a value (the stack default); it is now `BadNodeIdUnknown`.
+2. The only item cap was per subscription; nothing bounded the server (a client could open 20 subscriptions of 100000 items). Added the server-wide cap.
+3. A write to a read-only variable answered `BadUserAccessDenied`; the specification asks `BadNotWritable` when the node itself is not writable.
+4. `running` in the status and `/health` was a fixed `false` with the text "no OPC UA server yet (#46)", although the server runs.
+5. A certificate placed by hand in `trusted/` under any name was not trusted: the stack looks for `CN=<name> [<thumbprint>].der`. They are now renamed, and the file name the page writes is the one the stack reads.
+6. The stack's defaults decode at most 1000 array elements and 5 chunks of 64 KiB, so a CreateMonitoredItems or Read of about 600 nodes was refused with "Array length exceeds decoding limit". Raised (D-397).
+7. Refused logins were invisible: now counted (`opcua_auth_failures_total`) and logged without the password.

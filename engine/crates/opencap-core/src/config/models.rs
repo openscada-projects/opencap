@@ -1141,6 +1141,18 @@ fn d_ua_min_interval() -> i64 {
 fn d_ua_max_refs() -> i64 {
     1000
 }
+fn d_ua_max_queue() -> i64 {
+    100
+}
+fn d_ua_max_notifs() -> i64 {
+    65_536
+}
+fn d_ua_max_queued() -> i64 {
+    20
+}
+fn d_ua_session_timeout() -> i64 {
+    60
+}
 
 /// One OPC UA user (Python `OpcUaUserCfg`): both names are environment variables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1205,6 +1217,22 @@ pub struct OpcUaServerCfg {
     pub min_sampling_interval_ms: i64,
     #[serde(default = "d_ua_max_refs")]
     pub max_references_per_browse: i64,
+    /// Monitored items one subscription may hold (`BadTooManyMonitoredItems` for the whole request that would
+    /// exceed it); `max_monitored_items` is the cap over every session (D-395).
+    #[serde(default = "d_ua_max_items")]
+    pub max_monitored_items_per_subscription: i64,
+    /// The longest data queue a client may ask a monitored item for; larger requests are revised down.
+    #[serde(default = "d_ua_max_queue")]
+    pub max_queue_size: i64,
+    /// Values per publish response (1 to 65536); the rest waits for the next publish.
+    #[serde(default = "d_ua_max_notifs")]
+    pub max_notifications_per_publish: i64,
+    /// Notification messages a subscription keeps while no publish request is waiting (the oldest is dropped).
+    #[serde(default = "d_ua_max_queued")]
+    pub max_queued_notifications: i64,
+    /// A client's session timeout is revised down to this many seconds.
+    #[serde(default = "d_ua_session_timeout")]
+    pub max_session_timeout_s: i64,
 }
 
 impl Default for OpcUaServerCfg {
@@ -1267,9 +1295,20 @@ impl OpcUaServerCfg {
             ("max_subscriptions_per_session", self.max_subscriptions_per_session),
             ("max_monitored_items", self.max_monitored_items),
             ("max_references_per_browse", self.max_references_per_browse),
+            ("max_monitored_items_per_subscription", self.max_monitored_items_per_subscription),
+            ("max_queued_notifications", self.max_queued_notifications),
+            ("max_session_timeout_s", self.max_session_timeout_s),
         ] {
             if value < 1 {
                 return Err(format!("opcua_server.{name} must be >= 1"));
+            }
+        }
+        for (name, value, hi) in [
+            ("max_queue_size", self.max_queue_size, 100),
+            ("max_notifications_per_publish", self.max_notifications_per_publish, 65_536),
+        ] {
+            if !(1..=hi).contains(&value) {
+                return Err(format!("opcua_server.{name} must be between 1 and {hi}"));
             }
         }
         for (name, value) in [

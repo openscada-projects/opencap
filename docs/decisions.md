@@ -3611,3 +3611,55 @@ The banner "Configuration editing is off" is hidden on the pages that edit throu
 Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, `logger-<destination>`) with the outbox tags of the catalogue, one source for the metrics, the API and the tags; new tags `_OutboxPaused`, `_OutboxDroppedDisk` and `_OutboxMemoryMessages` and the real capacity (`_OutboxCapacityBytes` is what the size cap and the reserve leave) and usable disk. A logger folder has no `_Connected` and `_Published` (the logger has no one peer).
 
 **Said plainly.** The Streams (`opencap-streams`) outbox is not wired in the runtime, so a stream has no outbox file yet; its place is `<saf.dir>/<stream-id>.sqlite` when it is. The REST client has no outbox. The Sparkplug TCK was not run for this change.
+
+## D-395: OPC UA server limits: the keys, the ranges and what the stack does with them
+
+**Decision.** `opcua_server` gets `max_monitored_items_per_subscription` (100000), `max_queue_size` (1 to 100, 100), `max_notifications_per_publish` (1 to 65536, 65536), `max_queued_notifications` (20) and `max_session_timeout_s` (60) beside the existing `max_sessions`, `max_subscriptions_per_session`, `max_monitored_items`, `min_publishing_interval_ms`, `min_sampling_interval_ms` and `max_references_per_browse`; ranges are checked at load (`must be >= 1`, `must be between 1 and N`), in `node.schema.json` and `poller.schema.json`, and by conformance vectors. A client over a limit gets `BadTooManySessions`, `BadTooManySubscriptions` or `BadTooManyMonitoredItems` (per item); a faster publishing or sampling interval, a longer queue or a longer session timeout is revised to the limit, as Part 4 allows.
+
+**Why.** IF-08 asks for the manual's limits as keys with the manual's defaults where they make sense. KEPServerEX's 'minimum session timeout' and 'retransmit queue' have no counterpart: async-opcua has no minimum hook and derives the retransmit queue from the publish requests.
+
+**Not done.** Counting refused sessions and subscriptions (the stack refuses them without a hook; items and logins are counted).
+
+## D-396: OPC UA server: our own node manager instead of the stack's simple one
+
+**Decision.** `engine/north/opcua/src/manager.rs` implements `InMemoryNodeManagerImpl` for the tag namespace. The stack's simple node manager caps monitored items per subscription only and starts a sampler thread for read callbacks this server never registers; ours keeps the set of handles it accepted, refuses an item over `max_monitored_items` with `BadTooManyMonitoredItems`, reports `BadNodeIdUnknown` for a node that does not exist (the stack default made such an item Good and silent), and feeds the live counters (`opcua_monitored_items`, the status). `diagnostics_enabled(true)` gives the session and subscription counters, read once a second.
+
+**Why.** A server-wide cap is the only protection against a client that opens many subscriptions of many items. The stack stays async-opcua 0.19 (MPL-2.0, already a dependency, `cargo deny` clean); no new crate was added except `prometheus` (already in the workspace) for the node's metrics.
+
+## D-397: OPC UA server: request decode limits
+
+**Decision.** The stack decodes a request into at most 1000 array elements and 5 chunks of 64 KiB, so a Read or CreateMonitoredItems of about 600 nodes failed with 'Array length exceeds decoding limit'. The server raises `max_array_length` (100000), `max_message_size` (16 MiB) and the chunk count, and bounds `TranslateBrowsePaths` and Browse by `max_references_per_browse`. `tests/many_items.rs` subscribes 3000 items at a 100 ms sampling rate and reads all of them in one request.
+
+**Why.** KEPServerEX clients send thousands of items in one call; the default would have made the server unusable at the 100k-node scale NFR-1 names.
+
+## D-398: OPC UA server security: policies, the trust list and the default policy
+
+**Decision.** Policy None is offered only when `security_policies` lists it; secure policies need `pki_dir` (or an explicit certificate and key), the server certificate is generated in `own/`, and a client certificate must always be trusted (`trust_required` is not a switch). The stack looks up a trusted certificate by the file name `CN=<name> [<thumbprint>].der` and checks `rejected/` before `trusted/`; `trust.rs` lists, trusts, rejects and deletes by SHA-1 thumbprint and writes files under that name, and `normalize_trusted` renames a certificate copied in by hand within five seconds. `trusted_certs_dir` without `pki_dir` is mirrored into the trust list and is changed there (the API answers 409 for trust and reject). Logins come from environment variables only; a refused login is counted (`opcua_auth_failures_total`) and logged as `opcua_server.login_refused` without a password.
+
+**Default.** `security_policies` stays `[None]` on loopback; validation refuses None on a non-loopback endpoint unless `allow_insecure_remote`. Changing the default would break every loopback setup; the status page warns when None is offered.
+
+**Not done.** `x509_users` is accepted and logged as unsupported at start; Basic128Rsa15 and Basic256 are not offered.
+
+## D-399: OPC UA server settings API and page: only limits are editable
+
+**Decision.** `GET /api/v1/opcua-server` (settings, defaults, revision, live status), `GET .../status`, `PUT .../limits` (an admin, `If-Match`, the 11 limit keys only, probe-validated by loading the result, written with the `.bak` and audit line `opcua_server.limits.update`, applies at the next reload) and `GET/POST/DELETE .../certificates[/{thumbprint}[/trust|reject]]` (an admin, each audited as `opcua_server.certificate.*`). The page `#/opcua` (`opcuaserver.js`, D-399 in `docs/ui/screens.md`) has General (status against the limits, the limits form), Security (read only) and Trusted Clients. Security settings (policies, users, anonymous, paths) stay file-only, as the stream connections and logger destinations do (RFC 0006, D-284): a project edited through the API cannot widen who may connect.
+
+**Why.** The limits protect the node and are safe to change remotely; security is the one thing an attacker who stole an API token would change first.
+
+## D-400: OPC UA server: reading and writing the PKI folder
+
+**Decision.** The listing reads `own/`, `trusted/` and `rejected/` on every request (no cache, so a certificate dropped in by hand shows at once); an unreadable file is listed with its error; moving a certificate copies then deletes (a rename fails across devices); an equal certificate under another file name is replaced, not duplicated. The stack re-reads the folders on every session, so no restart is needed. Windows: file names contain `[`, `]` and `=` and are built with `Path::join`, never by string concatenation with `/`.
+
+**Tested.** Unit tests in `trust.rs` and the end-to-end cases in `tests/security.rs` (a trusted client connects, an untrusted one is refused and appears in `rejected/`, trusting it lets it in without a restart).
+
+## D-401: OPC UA server: writes stay refused
+
+**Decision.** Every variable is `AccessLevel = CurrentRead` for every user and `Write` answers `BadNotWritable` (the address space refuses before any value is touched; our `write` maps the stack's `BadUserAccessDenied` to `BadNotWritable` because the node itself is not writable, Part 4 5.10.4). No setting makes a tag writable from OPC UA: ADR-0008 and RFC 0002 make a tag writable only through the write path (`Tag.write`, `rest` only today), and OPC UA is a later phase of it. `tests/props.rs` writes the value, a property and an attribute as every kind of user.
+
+**Why.** The request asked that writes be permitted only through tag access rules; the access rule that exists says no tag is writable over OPC UA yet, and the tests prove the rule rather than a switch. Alarm and logger write-back are out of scope for the same reason.
+
+## D-402: OPC UA server: tag properties and what is not served
+
+**Decision.** A scaled tag has `EURange` (`Range` from `eng_lo` and `eng_hi`) and `EngineeringUnits` (`EUInformation`, UNECE Recommendation 20 id where `units` is a known unit, the text always) as `PropertyType` variables; the tag's description is the node's `Description`. A percent deadband filter works on a tag with a range and is `BadDeadbandFilterInvalid` on one without, which is the specification's answer. Arrays and structures are not served (the tag types have none), the per-device `_System` nodes are not built, and OPC UA Alarms and Conditions are not built; `docs/northbound/opcua-server/gaps.md` lists them with the reason.
+
+**Why.** Half-built conditions or arrays would mislead a SCADA engineer into trusting what is not there.

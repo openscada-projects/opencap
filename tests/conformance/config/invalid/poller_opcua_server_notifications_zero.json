@@ -1,0 +1,8 @@
+{
+  "document": "poller",
+  "expected_error": "max_notifications_per_publish must be between 1 and 65536",
+  "semantic": true,
+  "data": {
+    "opcua_server": {"enabled": true, "anonymous": true, "max_notifications_per_publish": 0}
+  }
+}
