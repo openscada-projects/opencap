@@ -842,7 +842,7 @@ fn d_saf_memory() -> i64 {
     10_000
 }
 
-/// What the outbox does when the disk it lives on is nearly full (`saf.min_free_bytes`, SAF-06, D-390).
+/// What the outbox does when the disk it lives on is nearly full (`saf.min_free_bytes`, SAF-06, D-403).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskPolicy {
@@ -865,7 +865,7 @@ impl DiskPolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafCfg {
-    /// The `mqtt` agent's outbox file (it keeps this setting, D-393).
+    /// The `mqtt` agent's outbox file (it keeps this setting, D-406).
     #[serde(default = "d_saf_path")]
     pub path: String,
     #[serde(default = "d_saf_max")]
@@ -1353,7 +1353,7 @@ pub fn sparkplug_id_error(what: &str, ident: &str) -> Option<String> {
 fn d_group_id() -> String {
     "opencap".into()
 }
-/// The file of Sparkplug's outbox before SAF-19; adopted when `sparkplug.outbox` is not set (D-394).
+/// The file of Sparkplug's outbox before SAF-19; adopted when `sparkplug.outbox` is not set (D-407).
 pub const SPARKPLUG_LEGACY_OUTBOX: &str = "data/sparkplug-outbox.sqlite";
 fn d_sp_outbox_max() -> i64 {
     64 * 1024 * 1024

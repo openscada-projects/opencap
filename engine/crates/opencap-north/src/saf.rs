@@ -6,7 +6,7 @@
 //! WAL journal with `synchronous=NORMAL`. `max_bytes` caps `len(topic) + len(payload)` of
 //! the queued messages; the oldest rows are dropped first and counted.
 //!
-//! Three more rules keep an outbox from taking the node down with it (plan 11, D-390 to D-392):
+//! Three more rules keep an outbox from taking the node down with it (plan 11, D-403 to D-405):
 //!
 //! - **Degraded mode (SAF-04).** When the file cannot be opened, or a write fails, the outbox does not fail the
 //!   agent: new messages wait in a bounded memory queue (`memory_max`, the oldest dropped and counted), the open

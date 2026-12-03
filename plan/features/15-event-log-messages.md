@@ -691,7 +691,7 @@ repeated.
 - **Decision:** Adapt. opencap's outbox is one SQLite file per durable agent (D-016,
   ADR-0011). It drops the oldest messages at the size cap and logs that once a minute. The
   gaps: disk-full and corruption, which today surface only as generic publish errors.
-- **Status:** Done for the outbox events (PR #402, D-391); the reasons are in `reasons.rs`.
+- **Status:** Done for the outbox events (PR #402, D-404); the reasons are in `reasons.rs`.
 - **Implemented:** `saf.open_failed` (ERROR, reason `io`), `saf.write_failed` (ERROR, `io`), `saf.recovered` (INFO),
   `saf.corrupt` (ERROR, `corrupt`; the file is moved aside), `saf.disk_low` (WARNING, `disk_full`) and `saf.disk_ok` (INFO),
   `saf.memory_full` (WARNING, `disk_full`), `saf.paused`, `saf.resumed`, `saf.purged` (INFO), `saf.legacy_ignored`

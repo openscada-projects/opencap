@@ -29,7 +29,7 @@ separate Windows service provides the datastore to the components that need it (
   `/health`, the outbox size on the web UI dashboard (#63). Log events `saf_reopened`,
   `saf_dropped_oldest` (at most once a minute) and `saf_not_wal`.
 - `saf.*` is a restart-only setting: `GET /api/v1/project/pending` reports it (D-039).
-- One outbox per durable agent (D-394): MQTT `saf.path`, Sparkplug `<saf.dir>/sparkplug.sqlite`, each logger destination its own file. Degraded mode, disk reserve, controls and sizing: D-390 to D-394. The "outage covered" formula is in `docs/architecture/04-scale-reliability.md` §4.1,
+- One outbox per durable agent (D-407): MQTT `saf.path`, Sparkplug `<saf.dir>/sparkplug.sqlite`, each logger destination its own file. Degraded mode, disk reserve, controls and sizing: D-403 to D-407. The "outage covered" formula is in `docs/architecture/04-scale-reliability.md` §4.1,
   and the per-agent backlog metric names are in §4.5. The ThingWorx native interface is out of
   scope (FR-8, ADR-0009).
 
@@ -84,7 +84,7 @@ separate Windows service provides the datastore to the components that need it (
     `GET /api/v1/project/pending` names the old path and its message count.
 - **Acceptance:** Unit tests with fake mount tables and a read-only temp directory. A
   conformance fixture of the warning text, run by both engines.
-- **Implemented:** `opencap-north/src/saf_check.rs` (D-390): errors for a directory that cannot be created or written, warnings for network file systems, RAM disks and UNC paths; reported by `opencap check`, `GET /api/v1/project/validate` and the engine start (`saf.location_invalid`). **Not done:** Windows mapped drives and removable media (they need a system call; `unsafe_code` is forbidden), the old path and count in `GET /api/v1/project/pending`, a shared conformance fixture (one engine only now, ADR-0018; unit tests pin the texts).
+- **Implemented:** `opencap-north/src/saf_check.rs` (D-403): errors for a directory that cannot be created or written, warnings for network file systems, RAM disks and UNC paths; reported by `opencap check`, `GET /api/v1/project/validate` and the engine start (`saf.location_invalid`). **Not done:** Windows mapped drives and removable media (they need a system call; `unsafe_code` is forbidden), the old path and count in `GET /api/v1/project/pending`, a shared conformance fixture (one engine only now, ADR-0018; unit tests pin the texts).
 
 
 ### SAF-04 Outbox cannot be opened (manual p. 50)
@@ -105,7 +105,7 @@ separate Windows service provides the datastore to the components that need it (
     and `saf_ok` returns to true.
 - **Acceptance:** Integration test with an unwritable directory that later becomes writable: no
   message lost below the memory cap, order kept, events and gauge as specified. Both engines.
-- **Implemented:** D-391. `open_or_degraded` for every durable agent; memory queue `saf.memory_max_messages` (10,000), retry every 30 s, `saf.open_failed`, `saf.recovered`, `saf.corrupt` (file moved aside), `/health` `status: degraded`, `saf_ok`, `saf_problem`, `saf_problem_agents`, gauge `saf_available{agent}`. Tested through the real engine (`opencap-engine/tests/outbox_e2e.rs`: a file where the directory should be, then fixed).
+- **Implemented:** D-404. `open_or_degraded` for every durable agent; memory queue `saf.memory_max_messages` (10,000), retry every 30 s, `saf.open_failed`, `saf.recovered`, `saf.corrupt` (file moved aside), `/health` `status: degraded`, `saf_ok`, `saf_problem`, `saf_problem_agents`, gauge `saf_available{agent}`. Tested through the real engine (`opencap-engine/tests/outbox_e2e.rs`: a file where the directory should be, then fixed).
 
 
 ### SAF-05 Size cap and what gets dropped (manual p. 49–51)
@@ -139,7 +139,7 @@ separate Windows service provides the datastore to the components that need it (
     `saf.write_failed` (LOG-36).
 - **Acceptance:** Unit test with an injected free-space function. Dual-engine unit tests share
   the vectors (free space, sizes → kept/dropped ids).
-- **Implemented:** D-391. `saf.min_free_bytes` and `saf.disk_policy` (`drop_oldest` default, or `refuse`, which resolves the open question below), `saf_dropped_disk_total`, `saf.disk_low`, `state: disk_low`. A write that fails anyway is `saf.write_failed`. Unit tests with an injected free-space function; engine test with a reserve no disk has.
+- **Implemented:** D-404. `saf.min_free_bytes` and `saf.disk_policy` (`drop_oldest` default, or `refuse`, which resolves the open question below), `saf_dropped_disk_total`, `saf.disk_low`, `state: disk_low`. A write that fails anyway is `saf.write_failed`. Unit tests with an injected free-space function; engine test with a reserve no disk has.
 
 
 ### SAF-07 Ordered forwarding after a reconnect (manual p. 50, Active mode)
@@ -225,7 +225,7 @@ separate Windows service provides the datastore to the components that need it (
     interval rate as the ceiling).
 - **Acceptance:** Conformance vectors (config → estimate) in `tests/conformance/check/`, checked
   by both engines' `check` output parity test.
-- **Implemented:** D-393. `check.outage_hours`, a table and warnings in `opencap check`, `outboxes` and `warnings` in `GET /api/v1/project/validate`. MQTT and Sparkplug only; sizes are constants; on-change is sized for its worst case. **Not done:** the logger, and `tests/conformance/check/` vectors.
+- **Implemented:** D-406. `check.outage_hours`, a table and warnings in `opencap check`, `outboxes` and `warnings` in `GET /api/v1/project/validate`. MQTT and Sparkplug only; sizes are constants; on-change is sized for its worst case. **Not done:** the logger, and `tests/conformance/check/` vectors.
 
 
 ### SAF-13 Backlog count and drops (manual p. 51, 53–55)
@@ -274,7 +274,7 @@ separate Windows service provides the datastore to the components that need it (
   - The values equal the metrics at the same instant (one source).
   - The tags are browsable through every north server, read-only (ADR-0008).
 - **Acceptance:** Spec #22 vectors. An OPC UA L1 test reads the tags (#29). Both engines.
-- **Implemented:** D-394. `_System._North.<agent>` for `mqtt`, `sparkplug` and `logger-<destination>`, from the one snapshot the API and metrics read; new tags `_OutboxPaused`, `_OutboxDroppedDisk`, `_OutboxMemoryMessages`; `_OutboxCapacityBytes` and `_OutboxDiskFreeBytes` are real (what the cap and reserve leave). Conformance vectors `system_tags/north_outbox.json`. **Not done:** an OPC UA read of the new folders (#29).
+- **Implemented:** D-407. `_System._North.<agent>` for `mqtt`, `sparkplug` and `logger-<destination>`, from the one snapshot the API and metrics read; new tags `_OutboxPaused`, `_OutboxDroppedDisk`, `_OutboxMemoryMessages`; `_OutboxCapacityBytes` and `_OutboxDiskFreeBytes` are real (what the cap and reserve leave). Conformance vectors `system_tags/north_outbox.json`. **Not done:** an OPC UA read of the new folders (#29).
 
 
 ### SAF-16 Store-and-forward controls (manual p. 53–55)
@@ -292,7 +292,7 @@ separate Windows service provides the datastore to the components that need it (
   - Writes to the corresponding system tags are refused by every north server.
 - **Acceptance:** API tests for roles (viewer gets 403), audit entries and the 412 race. A north
   write-refusal test (#29 for OPC UA).
-- **Implemented:** D-392. `pause`, `resume` and `purge` (admin, audited, purge guarded by the count in `If-Match`), tested for roles, 428, 422, 412 and the audit chain through the real engine, and in the browser. **Not done:** `PUT /api/v1/north/{agent}/forward-mode` (SAF-08, on hold). A pause is not kept over a restart.
+- **Implemented:** D-405. `pause`, `resume` and `purge` (admin, audited, purge guarded by the count in `If-Match`), tested for roles, 428, 422, 412 and the audit chain through the real engine, and in the browser. **Not done:** `PUT /api/v1/north/{agent}/forward-mode` (SAF-08, on hold). A pause is not kept over a restart.
 
 
 ### SAF-17 Store-and-forward events (manual p. 51)
@@ -330,7 +330,7 @@ separate Windows service provides the datastore to the components that need it (
   - Sparkplug publishes a new BIRTH before draining its outbox.
 - **Acceptance:** Sparkplug TCK and an outage test with two agents, one of them blocked (#51).
   Data logger sink outage test (spec #25).
-- **Implemented:** D-394. Files per agent, `outbox_layout` refuses two agents on one file, the Sparkplug outbox is moved from `data/sparkplug-outbox.sqlite` without losing a message, the MQTT outbox stays where `saf.path` says. Tested: migration, both files present, isolation (the logger blocked, MQTT fine). **Not done:** the REST client and Streams have no outbox to move (Streams is not wired in the runtime); the Sparkplug TCK was not run.
+- **Implemented:** D-407. Files per agent, `outbox_layout` refuses two agents on one file, the Sparkplug outbox is moved from `data/sparkplug-outbox.sqlite` without losing a message, the MQTT outbox stays where `saf.path` says. Tested: migration, both files present, isolation (the logger blocked, MQTT fine). **Not done:** the REST client and Streams have no outbox to move (Streams is not wired in the runtime); the Sparkplug TCK was not run.
 
 
 ### SAF-20 ThingWorx-specific store-and-forward parts (manual p. 47–51)
@@ -345,18 +345,18 @@ separate Windows service provides the datastore to the components that need it (
 - **Disk-low policy (SAF-06 vs LOG-36):** SAF-06 proposes dropping the oldest rows when free disk
   falls below the reserve, which keeps the file from growing. Plan 15 LOG-36 says no queued
   message may be deleted beyond the configured cap when the disk is full, so new messages would be
-  lost instead. One rule should be picked. **Answered (D-391):** both, as `saf.disk_policy`
+  lost instead. One rule should be picked. **Answered (D-404):** both, as `saf.disk_policy`
   (`drop_oldest` default, `refuse`).
 - **Drop policy:** opencap drops the oldest data when full, and KEPServerEX drops the newest.
   Should `saf.full_policy: drop_oldest | drop_newest` be offered per agent, for consumers that
   need the oldest data (e.g. billing)?
 - **Outbox unavailable (SAF-04):** is a degraded mode with a memory queue right, or should the
-  engine refuse to start (fail fast, with the supervisor restarting it)? **Answered (D-391):**
+  engine refuse to start (fail fast, with the supervisor restarting it)? **Answered (D-404):**
   degraded mode; the node runs and says so.
 - **Live-first mode (SAF-08):** is there a site that needs it? If not, it can stay deferred past
   M5.
 - **Purge (SAF-16):** is purging an outbox an operation operators should have at all, or only
-  through a CLI on the node? **Answered (D-392):** an admin API action with the count seen in
+  through a CLI on the node? **Answered (D-405):** an admin API action with the count seen in
   `If-Match`, audited, and a button on the Data Logger status page.
 - **Milestones:** SAF-03/04/06/12/14 fit M2 (both engines, small). Confirm, or keep them unplanned
   until an issue exists.
@@ -366,21 +366,21 @@ separate Windows service provides the datastore to the components that need it (
 |---|---|---|---|---|---|
 | SAF-01 | Keep every update until the peer confirms it | Adapt | Done | D-016, #64 | M1 |
 | SAF-02 | Outbox location setting | Adapt | Done | — | M1 |
-| SAF-03 | Validate the outbox location | Adapt | Done | #142, D-390, #402 | — |
-| SAF-04 | Outbox cannot be opened: degraded mode | Adapt | Done | #142, D-391, #402 | — |
+| SAF-03 | Validate the outbox location | Adapt | Done | #142, D-403, #402 | — |
+| SAF-04 | Outbox cannot be opened: degraded mode | Adapt | Done | #142, D-404, #402 | — |
 | SAF-05 | Size cap with oldest-first drop | Adapt | Done | D-016 | M1 |
-| SAF-06 | Free-disk reserve | Adapt | Done | #142, D-391, #402 | — |
+| SAF-06 | Free-disk reserve | Adapt | Done | #142, D-404, #402 | — |
 | SAF-07 | Ordered forwarding after a reconnect | Adopt | Done | D-016 | M1 |
 | SAF-08 | Live-first forwarding (On Hold) | Defer | Planned (#143) | #143 | M5 |
 | SAF-09 | Survive restarts | Adopt | Done | D-016 | M1 |
 | SAF-10 | Survive upgrades and the engine cut-over | Adapt | Done | #64 | M2 |
 | SAF-11 | Changing store-and-forward settings | Adapt | Done | #63 | M1 |
-| SAF-12 | Sizing estimate in `opencap check` | Adapt | Done | #121, D-393, #402 | — |
+| SAF-12 | Sizing estimate in `opencap check` | Adapt | Done | #121, D-406, #402 | — |
 | SAF-13 | Backlog count and drops | Adapt | Done | #63, #64 | M1 |
 | SAF-14 | Backlog bytes, age and capacity | Adapt | Done | #143, #402 | — |
-| SAF-15 | Status as system tags | Adapt | Done | #22, #56, D-394, #402 | M5 |
-| SAF-16 | Controls as admin API actions | Adapt | Done | #143, D-392, #402 | — |
+| SAF-15 | Status as system tags | Adapt | Done | #22, #56, D-407, #402 | M5 |
+| SAF-16 | Controls as admin API actions | Adapt | Done | #143, D-405, #402 | — |
 | SAF-17 | Store-and-forward events | Adapt | Done | — | M1 |
 | SAF-18 | No separate store-and-forward service | Adapt | Done | ADR-0011 | M1 |
-| SAF-19 | One outbox per durable agent | Adapt | Done | #51, D-394, #402 | M3 |
+| SAF-19 | One outbox per durable agent | Adapt | Done | #51, D-407, #402 | M3 |
 | SAF-20 | ThingWorx-specific parts | Out of scope | Out of scope | ADR-0009 | — |

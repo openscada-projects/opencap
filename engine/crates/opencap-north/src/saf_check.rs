@@ -1,4 +1,4 @@
-//! Where an outbox lives: what `opencap check` and the engine's start say about the path (SAF-03, D-390).
+//! Where an outbox lives: what `opencap check` and the engine's start say about the path (SAF-03, D-403).
 //!
 //! The manual of the product we replace refuses a network share or removable media outright. We refuse only what
 //! cannot work (a directory that cannot be created or written) and warn about what defeats durability: a network

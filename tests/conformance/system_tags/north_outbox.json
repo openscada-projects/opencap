@@ -2,7 +2,7 @@
  "format": 1,
  "area": "system_tags",
  "description": "The outbox tags of a durable agent that is paused, low on disk, or running from memory (SAF-04, SAF-06, SAF-16).",
- "generated_by": "hand-written (plan 11, D-394)",
+ "generated_by": "hand-written (plan 11, D-407)",
  "vectors": [
   {
    "id": "logger_agent_paused_and_low_on_disk",

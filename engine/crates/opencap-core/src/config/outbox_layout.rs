@@ -1,4 +1,4 @@
-//! Where each durable agent's outbox lives (SAF-19, D-394) and the rule that no two share a file.
+//! Where each durable agent's outbox lives (SAF-19, D-407) and the rule that no two share a file.
 //!
 //! | agent | file |
 //! |---|---|

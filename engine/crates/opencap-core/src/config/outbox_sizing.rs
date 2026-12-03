@@ -1,4 +1,4 @@
-//! How big an outbox must be (SAF-12, D-393): `opencap check` multiplies the message rate by the message size by the
+//! How big an outbox must be (SAF-12, D-406): `opencap check` multiplies the message rate by the message size by the
 //! outage it should ride out, and says when the product is more than the outbox may hold or the disk has.
 //!
 //! The numbers are an estimate and say so: the message size is a fixed overhead plus a share per tag (the JSON or

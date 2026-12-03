@@ -26,7 +26,7 @@ pub struct Metrics {
     pub driver_panics: IntCounterVec,
     /// Change batches a north agent skipped because it lagged behind the bus (ADR-0005).
     pub north_lagged: IntCounterVec,
-    /// Per outbox (`agent`), set when `/metrics` is read (D-391).
+    /// Per outbox (`agent`), set when `/metrics` is read (D-404).
     pub outbox: OutboxGauges,
     /// Messages an outbox dropped, whatever the cause (size cap, disk reserve, full memory queue).
     pub north_dropped: IntCounterVec,
