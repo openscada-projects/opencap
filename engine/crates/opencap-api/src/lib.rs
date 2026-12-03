@@ -37,8 +37,8 @@ pub mod config_api;
 pub mod events;
 pub mod live;
 pub mod logger_api;
-pub mod outbox_api;
 pub mod opcua_api;
+pub mod outbox_api;
 pub mod ui;
 #[cfg(feature = "writes")]
 pub mod writes_api;
