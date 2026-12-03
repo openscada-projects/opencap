@@ -36,7 +36,7 @@
 
     <!-- The account the service runs as. The default is the built-in low-privilege LocalService (RT-05, RT-08). -->
     <Property Id="SERVICE_ACCOUNT" Value="NT AUTHORITY\LocalService" Secure="yes" />
-    <Property Id="SERVICE_PASSWORD" Value="" Hidden="yes" Secure="yes" />
+    <Property Id="SERVICE_PASSWORD" Hidden="yes" Secure="yes" />
     <!-- REMOVEDATA=1 on uninstall also deletes %ProgramData%\opencap (project, outbox, logs). -->
     <Property Id="REMOVEDATA" Secure="yes" />
 
@@ -87,7 +87,7 @@
       <RemoveFolder Id="RemoveMenuFolder" On="uninstall" />
     </Component>
 
-    <Component Id="FirewallRulesC" Directory="INSTALLFOLDER" Bitness="always64">
+    <Component Id="FirewallRulesC" Directory="INSTALLFOLDER" Bitness="always64" Guid="fb7606d1-7162-49dc-a289-e25145ba40eb">
       <CreateFolder />
       <fw:FirewallException Id="FwApi" Name="opencap API and web UI (TCP 8080)" Port="8080" Protocol="tcp"
                             Scope="localSubnet" Profile="all" IgnoreFailure="yes" />

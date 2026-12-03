@@ -79,8 +79,11 @@ jobs:
         run: |
           $exe = "engine/target/release/opencap-engine.exe"
           pwsh deploy/windows/build-msi.ps1 -Version "${{ steps.version.outputs.version }}" -EngineExe $exe -OutDir out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh deploy/windows/build-msi.ps1 -Version "${{ steps.version.outputs.upgrade }}" -EngineExe $exe -OutDir upgrade
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh deploy/windows/package-portable.ps1 -Version "${{ steps.version.outputs.version }}" -EngineExe $exe -OutDir zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem out, upgrade, zip | Format-Table Name, Length
       - name: Install, check, stop/start, kill, upgrade, uninstall (smoke test)
         run: |
