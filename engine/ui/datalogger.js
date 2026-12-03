@@ -50,7 +50,8 @@
     if (n === null || n === undefined) return "—";
     if (n < 1024) return tr("logger.size_b", { n: n });
     if (n < 1048576) return tr("logger.size_kib", { n: (n / 1024).toFixed(1) });
-    return tr("logger.size_mib", { n: (n / 1048576).toFixed(1) });
+    if (n < 1073741824) return tr("logger.size_mib", { n: (n / 1048576).toFixed(1) });
+    return tr("logger.size_gib", { n: (n / 1073741824).toFixed(1) });
   }
 
   function blank() {
@@ -164,6 +165,7 @@
       st: { loaded: false, running: false, reason: "", destinations: [], groups: [], error: "" },
       mp: { id: "", types: {}, note: "" },
       bk: { open: false, name: "", busy: false, status: null, items: [], rejected: [], error: "" },
+      ob: { loaded: false, items: [], error: "", ask: "", busy: false },
       ed: { open: false, mode: "new", orig: "", f: blank(), errors: {}, general: [], busy: false, ask: false, device: "", name: "", devices: [], tags: [] },
       dlQualities: QUALITIES, dlKinds: KINDS, dlLayouts: LAYOUTS, dlNarrow: NARROW,
 
@@ -217,7 +219,7 @@
         return call("GET", "/api/v1/logger/status").then(function (r) {
           self.st.running = !!r.running; self.st.reason = r.reason || ""; self.st.destinations = r.destinations || []; self.st.groups = r.groups || []; self.st.error = ""; self.st.loaded = true;
         }).catch(function (e) { self.st.loaded = true; self.st.error = e.status === 404 ? tr("logger.not_available") : e.message; })
-          .then(function () { inflight = false; if (self.bk.open) self.dlBacklog(self.bk.name, true); });
+          .then(function () { inflight = false; if (self.bk.open) self.dlBacklog(self.bk.name, true); return self.dlOutboxes(); });
       },
       dlNote: function () {
         if (!this.st.loaded || this.st.error) return "";
@@ -369,6 +371,49 @@
         var more = (s.queued || 0) - this.bk.items.length;
         if (!(s.queued || 0)) return tr("logger.backlog_empty");
         return more > 0 ? tr("logger.backlog_more", { shown: this.bk.items.length, n: s.queued }) : tr("logger.backlog_all", { n: s.queued });
+      },
+
+      // ---- store and forward: the outbox of every agent that sends data north (docs/northbound, plan 11)
+      dlOutboxes: function () {
+        var self = this;
+        return call("GET", "/api/v1/outboxes").then(function (r) { self.ob.items = r.items || []; self.ob.loaded = true; })
+          .catch(function (e) { self.ob.loaded = true; if (e.status !== 404) self.ob.error = e.message; });
+      },
+      dlMayControl: function () { return Alpine.store("app").role === "admin"; },
+      dlOutboxRows: function () {
+        return this.ob.items.map(function (o) {
+          var dot = { ok: "yes", paused: "unknown", disk_low: "warn", degraded: "no" }[o.state] || "unknown";
+          var problem = o.state === "degraded" ? (o.last_error || "") : (o.state === "disk_low" ? tr("logger.ob_disk_low") : "");
+          return { agent: o.agent, kind: o.kind, path: o.path || "", state: o.state, dot: dot, stateText: tr("logger.ob_state_" + o.state), problem: problem,
+                   memory: o.memory_messages ? tr("logger.ob_memory", { n: o.memory_messages }) : "", paused: !!o.paused, count: o.messages || 0,
+                   messages: String(o.messages || 0), bytes: bytes(o.bytes, tr), oldest: age(o.oldest_age_s), capacity: bytes(o.capacity_bytes, tr),
+                   disk: o.disk_usable_bytes === null || o.disk_usable_bytes === undefined ? "—" : bytes(o.disk_usable_bytes, tr),
+                   reserve: o.min_free_bytes ? tr("logger.ob_reserve", { size: bytes(o.min_free_bytes, tr), policy: tr("logger.ob_policy_" + o.disk_policy) }) : "",
+                   dropped: String(o.dropped || 0), askText: tr("logger.ob_purge_ask", { n: o.messages || 0 }) };
+        });
+      },
+      dlOutboxAct: function (o, action) {
+        var self = this, ob = this.ob;
+        ob.busy = true; ob.error = "";
+        return call("POST", "/api/v1/north/" + encId(o.agent) + "/outbox/" + action).then(function () {
+          ui.shellFlash(tr(action === "pause" ? "logger.ob_paused_done" : "logger.ob_resumed_done", { agent: o.agent }));
+          return self.dlOutboxes();
+        }).catch(function (e) { ob.error = e.message; }).then(function () { ob.busy = false; });
+      },
+      dlOutboxAsk: function (o) { this.ob.ask = o.agent; this.ob.error = ""; },
+      dlOutboxCancel: function () { this.ob.ask = ""; },
+      // the count the operator saw goes with the purge: a queue that has grown since is not deleted unseen
+      dlOutboxPurge: function (o) {
+        var self = this, ob = this.ob;
+        ob.busy = true; ob.error = "";
+        return call("POST", "/api/v1/north/" + encId(o.agent) + "/outbox/purge", { headers: { "If-Match": String(o.count) } }).then(function () {
+          ui.shellFlash(tr("logger.ob_purged_done", { agent: o.agent, n: o.count }));
+          ob.ask = "";
+          return self.dlOutboxes();
+        }).catch(function (e) {
+          if (e.status === 412) { ob.ask = ""; ob.error = tr("logger.ob_changed", { n: (e.data && e.data.messages) === undefined ? "?" : e.data.messages }); return self.dlOutboxes(); }
+          ob.error = e.message;
+        }).then(function () { ob.busy = false; });
       },
 
       // ---- the log group editor
