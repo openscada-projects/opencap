@@ -71,7 +71,7 @@ mod tests {
         let c = cfg("sparkplug: {enabled: true, outbox: ./data/saf.sqlite}");
         let e = validate_distinct(&c).unwrap_err();
         assert!(e.contains("mqtt and sparkplug"), "{e}");
-        let c = cfg("saf: {path: data/logger/db.sqlite}\nlogger: {destinations: {db: {type: sqlite, path: x.db}}}");
+        let c = cfg("saf: {path: data/logger/db.sqlite}\nlogger: {outbox_dir: data/logger, destinations: {db: {type: sqlite, path: x.db}}}");
         assert!(validate_distinct(&c).unwrap_err().contains("mqtt and logger-db"));
         // a Sparkplug node that is off owns no file
         assert!(validate_distinct(&cfg("sparkplug: {outbox: data/saf.sqlite}")).is_ok());

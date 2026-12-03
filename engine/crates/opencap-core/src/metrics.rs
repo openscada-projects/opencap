@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use prometheus::{
-    Encoder, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
-    TextEncoder,
+    Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    Registry, TextEncoder,
 };
 
 pub struct Metrics {
@@ -26,6 +26,40 @@ pub struct Metrics {
     pub driver_panics: IntCounterVec,
     /// Change batches a north agent skipped because it lagged behind the bus (ADR-0005).
     pub north_lagged: IntCounterVec,
+    /// Per outbox (`agent`), set when `/metrics` is read (D-391).
+    pub outbox: OutboxGauges,
+    /// Messages an outbox dropped, whatever the cause (size cap, disk reserve, full memory queue).
+    pub north_dropped: IntCounterVec,
+    pub saf_dropped_disk: IntCounterVec,
+    pub saf_dropped_memory: IntCounterVec,
+}
+
+/// The gauges of one outbox (`north_backlog_*`, `saf_*`), labelled by agent.
+pub struct OutboxGauges {
+    pub messages: IntGaugeVec,
+    pub bytes: IntGaugeVec,
+    pub age_s: GaugeVec,
+    pub capacity_bytes: IntGaugeVec,
+    pub disk_free_bytes: IntGaugeVec,
+    pub full: IntGaugeVec,
+    pub available: IntGaugeVec,
+    pub paused: IntGaugeVec,
+    pub disk_low: IntGaugeVec,
+}
+
+impl OutboxGauges {
+    /// Forget every agent (before the outboxes that exist now are set again).
+    pub fn reset(&self) {
+        self.messages.reset();
+        self.bytes.reset();
+        self.age_s.reset();
+        self.capacity_bytes.reset();
+        self.disk_free_bytes.reset();
+        self.full.reset();
+        self.available.reset();
+        self.paused.reset();
+        self.disk_low.reset();
+    }
 }
 
 pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
@@ -71,6 +105,49 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         &["agent"],
     )
     .expect("metric");
+    let gauge = |name: &str, help: &str| IntGaugeVec::new(Opts::new(name, help), &["agent"]).expect("metric");
+    let counter = |name: &str, help: &str| IntCounterVec::new(Opts::new(name, help), &["agent"]).expect("metric");
+    let outbox = OutboxGauges {
+        messages: gauge("north_backlog_messages", "Messages waiting in an agent's outbox"),
+        bytes: gauge("north_backlog_bytes", "Topic and payload bytes waiting in an agent's outbox"),
+        age_s: GaugeVec::new(
+            Opts::new("north_backlog_age_seconds", "Age of the oldest message in an agent's outbox"),
+            &["agent"],
+        )
+        .expect("metric"),
+        capacity_bytes: gauge(
+            "north_backlog_capacity_bytes",
+            "Bytes an agent's outbox may still take (max_bytes minus bytes)",
+        ),
+        disk_free_bytes: gauge("saf_disk_free_bytes", "Free space of the disk an agent's outbox is on"),
+        full: gauge("saf_full", "1 when an agent's outbox is at its size cap"),
+        available: gauge("saf_available", "0 while an agent's outbox file cannot be used (degraded mode)"),
+        paused: gauge("saf_paused", "1 while forwarding from an agent's outbox is paused"),
+        disk_low: gauge("saf_disk_low", "1 while an agent's outbox disk is below the free-space reserve"),
+    };
+    let north_dropped = counter("north_dropped_total", "Messages an agent's outbox dropped, whatever the cause");
+    let saf_dropped_disk =
+        counter("saf_dropped_disk_total", "Messages dropped because the outbox disk was below its reserve");
+    let saf_dropped_memory = counter(
+        "saf_dropped_memory_total",
+        "Messages dropped from the memory queue while the outbox file was unavailable",
+    );
+    for g in [
+        &outbox.messages,
+        &outbox.bytes,
+        &outbox.capacity_bytes,
+        &outbox.disk_free_bytes,
+        &outbox.full,
+        &outbox.available,
+        &outbox.paused,
+        &outbox.disk_low,
+    ] {
+        registry.register(Box::new(g.clone())).expect("register");
+    }
+    registry.register(Box::new(outbox.age_s.clone())).expect("register");
+    for c in [&north_dropped, &saf_dropped_disk, &saf_dropped_memory] {
+        registry.register(Box::new(c.clone())).expect("register");
+    }
     registry.register(Box::new(driver_panics.clone())).expect("register");
     registry.register(Box::new(north_lagged.clone())).expect("register");
     registry.register(Box::new(poll_requests.clone())).expect("register");
@@ -93,6 +170,10 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         saf_dropped,
         driver_panics,
         north_lagged,
+        outbox,
+        north_dropped,
+        saf_dropped_disk,
+        saf_dropped_memory,
     }
 });
 

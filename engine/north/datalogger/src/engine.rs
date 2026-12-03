@@ -17,9 +17,11 @@ use tracing::error;
 
 use opencap_core::config::logger::{LogGroup, LoggerNodeCfg};
 use opencap_core::config::Channel;
+use opencap_core::config::SafCfg;
 use opencap_core::store::{Change, Snapshot, TagStoreReader};
 use opencap_core::value::{iso_utc, TagValue};
-use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin};
+use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin, Outbox};
+use opencap_north::saf::SafOptions;
 
 use crate::destination::{Backoff, Destination};
 use crate::group::{Group, Readings};
@@ -47,8 +49,6 @@ struct GroupCounts {
 /// What a running logger shows: its destinations (with their backlogs) and groups.
 pub struct LoggerStatus {
     destinations: BTreeMap<String, Arc<Destination>>,
-    /// Destinations that could not be opened, with the reason.
-    broken: BTreeMap<String, String>,
     groups: Mutex<BTreeMap<String, GroupCounts>>,
 }
 
@@ -57,26 +57,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl LoggerStatus {
+    /// `(agent, outbox)` of every destination: the node's controls and status see them with the other agents'.
+    pub fn outboxes(&self) -> Vec<(String, Outbox)> {
+        self.destinations.iter().map(|(name, d)| (format!("logger-{name}"), d.outbox())).collect()
+    }
+
     pub fn destination(&self, name: &str) -> Option<&Arc<Destination>> {
         self.destinations.get(name)
     }
 
     pub fn destinations(&self) -> Vec<Json> {
-        let mut out: Vec<Json> = self.destinations.values().map(|d| d.status()).collect();
-        out.extend(
-            self.broken.iter().map(|(name, e)| json!({"name": name, "connected": false, "last_error": {"message": e}})),
-        );
-        out
+        self.destinations.values().map(|d| d.status()).collect()
     }
 
     /// The waiting firings of one destination (`None`: this node has no such destination).
     pub fn backlog(&self, name: &str, limit: usize) -> Option<Json> {
-        self.destinations.get(name).map(|d| d.backlog(limit)).or_else(|| {
-            self.broken.get(name).map(|e| {
-                json!({"destination": name, "status": {"name": name, "connected": false, "last_error": {"message": e}},
-                       "items": [], "rejected_recent": []})
-            })
-        })
+        self.destinations.get(name).map(|d| d.backlog(limit))
     }
 
     pub fn groups(&self) -> Vec<Json> {
@@ -129,20 +125,27 @@ impl LoggerPlugin {
         channels: &[Channel],
         env: Env,
     ) -> (LoggerPlugin, Arc<LoggerStatus>) {
+        // no free-space reserve: the engine passes the node's `saf` settings to `build_with`
+        let saf = SafCfg { min_free_bytes: 0, ..SafCfg::default() };
+        Self::build_with(node, directory, groups, channels, env, &saf)
+    }
+
+    /// [`LoggerPlugin::build`] with the node's `saf` settings (free-space reserve, memory queue) for the outboxes.
+    pub fn build_with(
+        node: &LoggerNodeCfg,
+        directory: &Path,
+        groups: &[LogGroup],
+        channels: &[Channel],
+        env: Env,
+        saf: &SafCfg,
+    ) -> (LoggerPlugin, Arc<LoggerStatus>) {
         let mut destinations = BTreeMap::new();
-        let mut broken = BTreeMap::new();
         let mut sinks = Vec::new();
         for (name, cfg) in &node.destinations {
-            match Destination::open(name, cfg.kind(), cfg.target(), directory, node.outbox_max_bytes) {
-                Ok(d) => {
-                    sinks.push((d.clone(), sink::open(cfg, env.clone())));
-                    destinations.insert(name.clone(), d);
-                }
-                Err(e) => {
-                    error!(destination = %name, error = %e, "logger.config_failed");
-                    broken.insert(name.clone(), e);
-                }
-            }
+            let opts = SafOptions::from_cfg(&format!("logger-{name}"), saf);
+            let d = Destination::open(name, cfg.kind(), cfg.target(), directory, node.outbox_max_bytes, opts);
+            sinks.push((d.clone(), sink::open(cfg, env.clone())));
+            destinations.insert(name.clone(), d);
         }
         let mut counts = BTreeMap::new();
         let mut running = Vec::new();
@@ -177,7 +180,7 @@ impl LoggerPlugin {
             }
             counts.insert(spec.id.clone(), c);
         }
-        let status = Arc::new(LoggerStatus { destinations, broken, groups: Mutex::new(counts) });
+        let status = Arc::new(LoggerStatus { destinations, groups: Mutex::new(counts) });
         (LoggerPlugin { status: status.clone(), groups: running, sinks, backoff: Backoff::default() }, status)
     }
 

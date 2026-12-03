@@ -883,6 +883,12 @@ pub struct SafCfg {
     pub memory_max_messages: i64,
 }
 
+impl Default for SafCfg {
+    fn default() -> Self {
+        d_obj()
+    }
+}
+
 impl SafCfg {
     /// The outbox file of an agent that has no setting of its own: `<saf.dir>/<agent>.sqlite` (SAF-19).
     pub fn agent_path(&self, agent: &str) -> std::path::PathBuf {

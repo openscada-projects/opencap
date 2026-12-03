@@ -709,6 +709,36 @@
           "default": "data/saf.sqlite",
           "title": "Path",
           "type": "string"
+        },
+        "dir": {
+          "default": "data/outbox",
+          "title": "Dir",
+          "type": "string",
+          "description": "directory of the per-agent outbox files that have no path of their own: <dir>/<agent>.sqlite"
+        },
+        "min_free_bytes": {
+          "default": 524288000,
+          "title": "Min Free Bytes",
+          "type": "integer",
+          "minimum": 0,
+          "description": "free disk to keep: below it an outbox stops growing"
+        },
+        "disk_policy": {
+          "default": "drop_oldest",
+          "enum": [
+            "drop_oldest",
+            "refuse"
+          ],
+          "title": "Disk Policy",
+          "type": "string",
+          "description": "below the reserve: drop the oldest queued messages, or refuse new ones"
+        },
+        "memory_max_messages": {
+          "default": 10000,
+          "title": "Memory Max Messages",
+          "type": "integer",
+          "minimum": 1,
+          "description": "messages kept in memory while the outbox file cannot be opened"
         }
       },
       "title": "SafCfg",
@@ -797,9 +827,16 @@
           "type": "string"
         },
         "outbox": {
-          "default": "data/sparkplug-outbox.sqlite",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "title": "Outbox",
-          "type": "string"
+          "description": "the outbox file; unset: <saf.dir>/sparkplug.sqlite (an existing data/sparkplug-outbox.sqlite is moved there at the first start)"
         },
         "outbox_max_bytes": {
           "default": 67108864,

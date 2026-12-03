@@ -2996,6 +2996,29 @@
           "version": {
             "title": "Version",
             "type": "string"
+          },
+          "saf_ok": {
+            "type": "boolean",
+            "title": "Saf Ok",
+            "description": "false when an outbox is degraded or low on disk (`status` is then `degraded`)"
+          },
+          "saf_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saf Problem"
+          },
+          "saf_problem_agents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Saf Problem Agents"
           }
         },
         "required": [
@@ -6922,6 +6945,172 @@
           "items",
           "rejected_recent"
         ]
+      },
+      "Outbox": {
+        "type": "object",
+        "title": "Outbox",
+        "additionalProperties": true,
+        "description": "One store-and-forward outbox: backlog, capacity, disk reserve, drops, state.",
+        "required": [
+          "agent",
+          "kind",
+          "state",
+          "messages",
+          "bytes",
+          "available",
+          "paused"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "mqtt",
+              "sparkplug",
+              "logger"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "paused",
+              "disk_low",
+              "degraded"
+            ]
+          },
+          "messages": {
+            "type": "integer",
+            "description": "queued messages (file and memory)"
+          },
+          "bytes": {
+            "type": "integer",
+            "description": "payload bytes queued"
+          },
+          "max_bytes": {
+            "type": "integer"
+          },
+          "capacity_bytes": {
+            "type": "integer",
+            "description": "the most the outbox may hold: the size cap, less what the disk reserve leaves"
+          },
+          "oldest_age_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "age of the oldest queued message, seconds"
+          },
+          "dropped": {
+            "type": "integer"
+          },
+          "dropped_disk": {
+            "type": "integer"
+          },
+          "dropped_memory": {
+            "type": "integer"
+          },
+          "purged": {
+            "type": "integer"
+          },
+          "available": {
+            "type": "boolean",
+            "description": "false: the file cannot be used and messages wait in a bounded memory queue"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "disk_low": {
+            "type": "boolean"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "disk_free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "disk_usable_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_free_bytes": {
+            "type": "integer"
+          },
+          "disk_policy": {
+            "type": "string",
+            "enum": [
+              "drop_oldest",
+              "refuse"
+            ]
+          },
+          "memory_messages": {
+            "type": "integer"
+          },
+          "memory_max": {
+            "type": "integer"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "unavailable",
+              "disk_low",
+              null
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "problem_since": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rate_messages_s": {
+            "type": "number"
+          },
+          "rate_bytes_s": {
+            "type": "number"
+          },
+          "outage_covered_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "how long an outage the capacity covers at the recent message rate"
+          }
+        }
+      },
+      "OutboxList": {
+        "type": "object",
+        "title": "OutboxList",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Outbox"
+            }
+          }
+        }
       }
     }
   },
@@ -19279,6 +19468,319 @@
           },
           "404": {
             "description": "no such group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/outboxes": {
+      "get": {
+        "operationId": "list_outboxes_api_v1_outboxes_get",
+        "summary": "List Outboxes",
+        "description": "Every durable agent's outbox: backlog messages, bytes and oldest age, capacity, disk reserve, drops and state.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/north/{agent}/outbox": {
+      "get": {
+        "operationId": "get_outbox_api_v1_north__agent__outbox_get",
+        "summary": "Get Outbox",
+        "description": "One agent's outbox.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent"
+            },
+            "description": "the durable agent: `mqtt`, `sparkplug` or `logger-<destination>`"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the outbox after the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Outbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/north/{agent}/outbox/pause": {
+      "post": {
+        "operationId": "pause_outbox_api_v1_north__agent__outbox_pause_post",
+        "summary": "Pause Outbox",
+        "description": "Hold back forwarding; the outbox keeps queueing. Lasts until a resume or a restart. Audited as `outbox.pause`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent"
+            },
+            "description": "the durable agent: `mqtt`, `sparkplug` or `logger-<destination>`"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the outbox after the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Outbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (admin only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/north/{agent}/outbox/resume": {
+      "post": {
+        "operationId": "resume_outbox_api_v1_north__agent__outbox_resume_post",
+        "summary": "Resume Outbox",
+        "description": "Let a paused outbox forward again. Audited as `outbox.resume`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent"
+            },
+            "description": "the durable agent: `mqtt`, `sparkplug` or `logger-<destination>`"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the outbox after the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Outbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (admin only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/north/{agent}/outbox/purge": {
+      "post": {
+        "operationId": "purge_outbox_api_v1_north__agent__outbox_purge_post",
+        "summary": "Purge Outbox",
+        "description": "Delete every queued message. The audit record (`outbox.purge`) is written first; if it cannot be, nothing is deleted.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent"
+            },
+            "description": "the durable agent: `mqtt`, `sparkplug` or `logger-<destination>`"
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "the number of queued messages you saw (a missing one is 428, a changed count 412)",
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the outbox after the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Outbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (admin only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "the queue changed since you looked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "If-Match is not a number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "If-Match is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the outbox cannot be opened",
             "content": {
               "application/json": {
                 "schema": {

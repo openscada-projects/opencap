@@ -153,7 +153,8 @@ pub fn render(
             }
             None => reasons::event_default(&event, error.as_deref()).to_string(),
         };
-        let device = fields.get("device").and_then(Value::as_str).unwrap_or("");
+        // an outbox event names its agent: two agents' identical events are two problems
+        let device = ["device", "agent"].iter().find_map(|k| fields.get(*k).and_then(Value::as_str)).unwrap_or("");
         suppressed = flood.admit(&event, device, &code)?;
         fields.insert("reason".into(), code.into());
     }

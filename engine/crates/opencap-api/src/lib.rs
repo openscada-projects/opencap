@@ -37,6 +37,7 @@ pub mod config_api;
 pub mod events;
 pub mod live;
 pub mod logger_api;
+pub mod outbox_api;
 pub mod ui;
 #[cfg(feature = "writes")]
 pub mod writes_api;
@@ -65,6 +66,43 @@ pub enum BrowseFailure {
     /// 422: the device config of an unsaved browse does not load.
     Invalid(String),
     /// 502: the device could not be reached or did not answer.
+    Failed(String),
+}
+
+/// What `POST /api/v1/north/{agent}/outbox/<action>` asks of an outbox (SAF-16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutboxOp {
+    /// Hold back forwarding; messages keep queueing.
+    Pause,
+    Resume,
+    /// Delete the queue, if it holds exactly `expect` messages.
+    Purge {
+        expect: u64,
+    },
+}
+
+impl OutboxOp {
+    pub fn name(&self) -> &'static str {
+        match self {
+            OutboxOp::Pause => "pause",
+            OutboxOp::Resume => "resume",
+            OutboxOp::Purge { .. } => "purge",
+        }
+    }
+}
+
+/// Why an outbox action did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutboxFailure {
+    /// 404: no such agent (or it has no outbox).
+    NotFound,
+    /// 412: the queue holds another number of messages than `If-Match` said.
+    Changed { current: u64 },
+    /// 409: the outbox cannot do it now (its file is unavailable).
+    Unavailable(String),
+    /// 503: the audit record could not be written, so nothing was done.
+    Audit(String),
+    /// 500
     Failed(String),
 }
 
@@ -120,6 +158,24 @@ pub trait EngineView: Send + Sync + 'static {
     /// `limit`), `None` when the running logger has no such destination.
     fn logger_backlog(&self, _destination: &str, _limit: usize) -> Option<Value> {
         None
+    }
+    /// `GET /api/v1/outboxes`: the outbox of every durable agent (`SafStatus::to_json` each, plus `kind`) under `items`.
+    fn outboxes(&self) -> Value {
+        json!({"items": []})
+    }
+    /// `GET /api/v1/north/{agent}/outbox`: one agent's outbox, `None` when there is none.
+    fn outbox(&self, _agent: &str) -> Option<Value> {
+        None
+    }
+    /// `POST /api/v1/north/{agent}/outbox/{pause,resume,purge}`. `audit` is called with what is about to be done
+    /// (`{agent, action, messages, ...}`) before it is done; its `Err` stops the action.
+    fn outbox_control(
+        &self,
+        _agent: &str,
+        _op: &OutboxOp,
+        _audit: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, OutboxFailure> {
+        Err(OutboxFailure::NotFound)
     }
     /// The node's running alarms (`/api/v1/alarms`); `Err` says why there are none.
     fn alarms(&self) -> Result<Arc<opencap_alarms::Service>, String> {
@@ -1248,7 +1304,8 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .with_state(state.clone())
         .merge(config_api::routes(config.clone()))
         .merge(alarms_api::routes(config.clone()))
-        .merge(logger_api::routes(config.clone()));
+        .merge(logger_api::routes(config.clone()))
+        .merge(outbox_api::routes());
     #[cfg(feature = "writes")]
     let router = match write_service {
         Some(svc) => router.merge(writes_api::routes(svc)),

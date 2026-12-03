@@ -376,8 +376,8 @@ impl Runner {
     async fn drain(&mut self, s: &mut Session) -> Result<(), String> {
         loop {
             let batch = {
-                let ob = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
-                ob.peek(100).map_err(|e| e.to_string())?
+                let mut ob = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+                ob.peek_drain(100).map_err(|e| e.to_string())?
             };
             if batch.is_empty() {
                 return Ok(());
@@ -524,6 +524,8 @@ impl Runner {
         if !s.born {
             return Ok(());
         }
+        // a backlog that was held (paused, or the outbox file was away) goes out as soon as it may
+        self.drain(s).await?;
         for i in 0..self.cfg.devices.len() {
             let state = self.status.get(&self.cfg.devices[i].id).map(|h| h.state);
             let down = matches!(state, Some(State::Offline | State::Demoted));
