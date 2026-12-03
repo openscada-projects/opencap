@@ -1088,6 +1088,13 @@ fn d_rtt() -> f64 {
 pub struct CheckCfg {
     #[serde(default = "d_rtt")]
     pub est_rtt_ms: f64,
+    /// How long a broker or database outage the outboxes should cover: `opencap check` sizes them for it (SAF-12).
+    #[serde(default = "d_outage_hours")]
+    pub outage_hours: f64,
+}
+
+fn d_outage_hours() -> f64 {
+    24.0
 }
 
 /// Python `OpcUaServerPolicy`.

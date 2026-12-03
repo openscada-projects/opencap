@@ -616,8 +616,8 @@ impl Poller {
                 Adoption::Moved => {
                     info!(from = %old.display(), to = %path.display(), "saf.adopted");
                 }
-                Adoption::BothExist => warn!(old = %old.display(), new = %path.display(),
-                                             "saf.legacy_ignored: both files exist, the new one is used; the old one is left as it is"),
+                // both files exist: the new one is used and the old one is left as it is
+                Adoption::BothExist => warn!(old = %old.display(), new = %path.display(), "saf.legacy_ignored"),
                 Adoption::Failed(e) => {
                     warn!(old = %old.display(), new = %path.display(), error = %e, "saf.adopt_failed")
                 }
@@ -1258,6 +1258,13 @@ impl Source for Poller {
         let l = rlock(&self.loaded);
         let cfg = &l.poller;
         let mut north = vec![json!({"name": "mqtt", "kind": "mqtt", "enabled": true})];
+        // every durable agent has a folder (SAF-15); its outbox is filled in by `refresh_node`
+        if cfg.sparkplug.enabled {
+            north.push(json!({"name": "sparkplug", "kind": "sparkplug", "enabled": true}));
+        }
+        for name in cfg.logger.destinations.keys() {
+            north.push(json!({"name": format!("logger-{name}"), "kind": "logger", "enabled": true}));
+        }
         if cfg.opcua_server.enabled {
             let error = "the Rust engine has no OPC UA server yet (#46)";
             north.push(json!({"name": "opcua_server", "kind": "opcua_server", "enabled": true,
@@ -1334,28 +1341,48 @@ impl Source for Poller {
     }
 
     fn refresh_node(&self, _node: &mut NodeState, north: &mut Vec<NorthState>) {
-        for agent in north.iter_mut().filter(|a| a.kind == "mqtt") {
-            let Some(link) = self.link() else { continue };
-            agent.connected = link.connected();
-            agent.published = opencap_core::metrics::METRICS.mqtt_published.get();
-            let saf = lock(link.saf());
-            let (bytes, max_bytes) = (saf.size_bytes().max(0) as u64, saf.max_bytes.max(0) as u64);
-            let oldest = saf.oldest_created().and_then(|t| {
-                chrono::DateTime::from_timestamp_micros((t * 1e6) as i64).map(opencap_core::value::iso_utc)
-            });
-            agent.outbox = Some(Outbox {
-                messages: saf.count().max(0) as u64,
-                bytes,
-                oldest,
-                max_bytes,
-                full: !saf.closed() && bytes >= max_bytes,
-                disk_free_bytes: None,
-                disk_low: false,
-                available: !saf.closed(),
-                dropped: opencap_core::metrics::METRICS.saf_dropped.get(),
-                forward_mode: None,
-            });
+        let statuses: Vec<(&'static str, SafStatus)> = self.outbox_statuses();
+        for agent in north.iter_mut() {
+            match agent.kind.as_str() {
+                "mqtt" => {
+                    let Some(link) = self.link() else { continue };
+                    agent.connected = link.connected();
+                    agent.published = opencap_core::metrics::METRICS.mqtt_published.get();
+                }
+                "sparkplug" => {
+                    agent.connected = opencap_north_sparkplug::node::connected();
+                    agent.published = opencap_north_sparkplug::node::published();
+                }
+                _ => {}
+            }
+            if let Some((_, st)) = statuses.iter().find(|(_, st)| st.agent == agent.name) {
+                agent.outbox = Some(outbox_state(st));
+            }
         }
+    }
+}
+
+/// What the system tags say about one outbox.
+fn outbox_state(st: &SafStatus) -> Outbox {
+    let oldest = st.oldest_age_s.map(|age| {
+        let t = chrono::Utc::now() - chrono::Duration::milliseconds((age * 1000.0) as i64);
+        opencap_core::value::iso_utc(t)
+    });
+    Outbox {
+        messages: st.messages,
+        bytes: st.bytes,
+        oldest,
+        max_bytes: st.max_bytes,
+        full: st.full,
+        disk_free_bytes: st.disk_usable_bytes(),
+        disk_low: st.disk_low,
+        available: st.available,
+        dropped: st.dropped,
+        forward_mode: None,
+        capacity_bytes: Some(st.capacity_bytes),
+        paused: st.paused,
+        dropped_disk: st.dropped_disk,
+        memory_messages: st.memory_messages,
     }
 }
 

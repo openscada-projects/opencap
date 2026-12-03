@@ -116,6 +116,14 @@
           "default": 60.0,
           "title": "Est Rtt Ms",
           "type": "number"
+        },
+        "outage_hours": {
+          "default": 24.0,
+          "title": "Outage Hours",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 8760,
+          "description": "the outage the outboxes are sized for in opencap check"
         }
       },
       "title": "CheckCfg",

@@ -1,0 +1,297 @@
+{
+ "format": 1,
+ "area": "system_tags",
+ "description": "The outbox tags of a durable agent that is paused, low on disk, or running from memory (SAF-04, SAF-06, SAF-16).",
+ "generated_by": "hand-written (plan 11, D-394)",
+ "vectors": [
+  {
+   "id": "logger_agent_paused_and_low_on_disk",
+   "description": "a paused logger destination whose outbox is held to the disk reserve: capacity is what the reserve leaves",
+   "input": {
+    "kind": "snapshot",
+    "state": {
+     "now": "2026-11-18T10:00:00.000Z",
+     "node": {
+      "product_version": "0.1.0",
+      "engine": "rust",
+      "instance": "opencap-1",
+      "project_name": "config",
+      "project_title": "",
+      "project_revision": "5d41402abc4b2a76",
+      "start_time": "2026-11-18T08:00:00.000Z",
+      "timezone": "UTC",
+      "sessions": []
+     },
+     "north": [
+      {
+       "name": "logger-db",
+       "kind": "logger",
+       "enabled": true,
+       "last_error": null,
+       "outbox": {
+        "messages": 40,
+        "bytes": 8000,
+        "oldest": "2026-11-18T09:50:00.000Z",
+        "max_bytes": 10000,
+        "full": false,
+        "disk_free_bytes": 1000,
+        "disk_low": true,
+        "available": true,
+        "dropped": 9,
+        "forward_mode": null,
+        "capacity_bytes": 1000,
+        "paused": true,
+        "dropped_disk": 4,
+        "memory_messages": 0
+       }
+      }
+     ],
+     "channels": []
+    },
+    "paths": [
+     "_System._North.logger-db._Kind",
+     "_System._North.logger-db._OutboxMessages",
+     "_System._North.logger-db._OutboxBytes",
+     "_System._North.logger-db._OutboxAgeS",
+     "_System._North.logger-db._OutboxCapacityBytes",
+     "_System._North.logger-db._OutboxFull",
+     "_System._North.logger-db._OutboxDiskFreeBytes",
+     "_System._North.logger-db._OutboxDiskLow",
+     "_System._North.logger-db._OutboxAvailable",
+     "_System._North.logger-db._OutboxDropped",
+     "_System._North.logger-db._OutboxPaused",
+     "_System._North.logger-db._OutboxDroppedDisk",
+     "_System._North.logger-db._OutboxMemoryMessages",
+     "_System._North.logger-db._ForwardMode"
+    ],
+    "absent": [
+     "_System._North.logger-db._Connected",
+     "_System._North.logger-db._Published",
+     "_System._North.logger-db._Running"
+    ]
+   },
+   "expected": {
+    "tags": {
+     "_System._North.logger-db._Kind": {
+      "dtype": "string",
+      "value": {
+       "t": "str",
+       "v": "logger"
+      }
+     },
+     "_System._North.logger-db._OutboxMessages": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "40"
+      }
+     },
+     "_System._North.logger-db._OutboxBytes": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "8000"
+      }
+     },
+     "_System._North.logger-db._OutboxAgeS": {
+      "dtype": "float64",
+      "value": {
+       "t": "float",
+       "v": "600.0"
+      }
+     },
+     "_System._North.logger-db._OutboxCapacityBytes": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "1000"
+      }
+     },
+     "_System._North.logger-db._OutboxFull": {
+      "dtype": "bool",
+      "value": {
+       "t": "bool",
+       "v": false
+      }
+     },
+     "_System._North.logger-db._OutboxDiskFreeBytes": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "1000"
+      }
+     },
+     "_System._North.logger-db._OutboxDiskLow": {
+      "dtype": "bool",
+      "value": {
+       "t": "bool",
+       "v": true
+      }
+     },
+     "_System._North.logger-db._OutboxAvailable": {
+      "dtype": "bool",
+      "value": {
+       "t": "bool",
+       "v": true
+      }
+     },
+     "_System._North.logger-db._OutboxDropped": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "9"
+      }
+     },
+     "_System._North.logger-db._OutboxPaused": {
+      "dtype": "bool",
+      "value": {
+       "t": "bool",
+       "v": true
+      }
+     },
+     "_System._North.logger-db._OutboxDroppedDisk": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "4"
+      }
+     },
+     "_System._North.logger-db._OutboxMemoryMessages": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "0"
+      }
+     },
+     "_System._North.logger-db._ForwardMode": {
+      "dtype": "string",
+      "value": {
+       "t": "str",
+       "v": "ordered"
+      }
+     }
+    },
+    "absent": [
+     "_System._North.logger-db._Connected",
+     "_System._North.logger-db._Published",
+     "_System._North.logger-db._Running"
+    ]
+   }
+  },
+  {
+   "id": "logger_agent_degraded_in_memory",
+   "description": "an outbox whose file cannot be opened: unavailable, the queued messages are in memory",
+   "input": {
+    "kind": "snapshot",
+    "state": {
+     "now": "2026-11-18T10:00:00.000Z",
+     "node": {
+      "product_version": "0.1.0",
+      "engine": "rust",
+      "instance": "opencap-1",
+      "project_name": "config",
+      "project_title": "",
+      "project_revision": "5d41402abc4b2a76",
+      "start_time": "2026-11-18T08:00:00.000Z",
+      "timezone": "UTC",
+      "sessions": []
+     },
+     "north": [
+      {
+       "name": "logger-db",
+       "kind": "logger",
+       "enabled": true,
+       "last_error": null,
+       "outbox": {
+        "messages": 3,
+        "bytes": 0,
+        "oldest": null,
+        "max_bytes": 10000,
+        "full": false,
+        "disk_free_bytes": null,
+        "disk_low": false,
+        "available": false,
+        "dropped": 0,
+        "forward_mode": null,
+        "memory_messages": 3
+       }
+      }
+     ],
+     "channels": []
+    },
+    "paths": [
+     "_System._North.logger-db._OutboxMessages",
+     "_System._North.logger-db._OutboxAgeS",
+     "_System._North.logger-db._OutboxCapacityBytes",
+     "_System._North.logger-db._OutboxAvailable",
+     "_System._North.logger-db._OutboxPaused",
+     "_System._North.logger-db._OutboxDroppedDisk",
+     "_System._North.logger-db._OutboxMemoryMessages"
+    ],
+    "absent": [
+     "_System._North.logger-db._Connected",
+     "_System._North.logger-db._Published",
+     "_System._North.logger-db._Running"
+    ]
+   },
+   "expected": {
+    "tags": {
+     "_System._North.logger-db._OutboxMessages": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "3"
+      }
+     },
+     "_System._North.logger-db._OutboxAgeS": {
+      "dtype": "float64",
+      "value": {
+       "t": "float",
+       "v": "0.0"
+      }
+     },
+     "_System._North.logger-db._OutboxCapacityBytes": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "10000"
+      }
+     },
+     "_System._North.logger-db._OutboxAvailable": {
+      "dtype": "bool",
+      "value": {
+       "t": "bool",
+       "v": false
+      }
+     },
+     "_System._North.logger-db._OutboxPaused": {
+      "dtype": "bool",
+      "value": {
+       "t": "bool",
+       "v": false
+      }
+     },
+     "_System._North.logger-db._OutboxDroppedDisk": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "0"
+      }
+     },
+     "_System._North.logger-db._OutboxMemoryMessages": {
+      "dtype": "uint64",
+      "value": {
+       "t": "int",
+       "v": "3"
+      }
+     }
+    },
+    "absent": [
+     "_System._North.logger-db._Connected",
+     "_System._North.logger-db._Published",
+     "_System._North.logger-db._Running"
+    ]
+   }
+  }
+ ]
+}

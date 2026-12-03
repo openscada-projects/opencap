@@ -83,7 +83,13 @@ pub fn check_location_with(agent: &str, path: &Path, mounts: Option<&str>) -> Lo
         return r;
     }
     // writable: try to make (and remove) a file, which is what the service will do
-    let probe = dir.join(format!(".opencap-write-test-{}", std::process::id()));
+    // unique per call: two checks at once (the API's validate and a start) must not take each other's probe for a fault
+    static PROBE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let probe = dir.join(format!(
+        ".opencap-write-test-{}-{}",
+        std::process::id(),
+        PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
         Ok(f) => {
             drop(f);

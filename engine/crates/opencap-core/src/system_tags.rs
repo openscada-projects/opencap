@@ -150,6 +150,18 @@ pub struct Outbox {
     pub dropped: u64,
     #[serde(default)]
     pub forward_mode: Option<String>,
+    /// What the outbox may still take (the size cap and the disk reserve, SAF-06); unset: `max_bytes - bytes`.
+    #[serde(default)]
+    pub capacity_bytes: Option<u64>,
+    /// Forwarding is held back by an operator (SAF-16).
+    #[serde(default)]
+    pub paused: bool,
+    /// Of `dropped`, the messages dropped for the disk reserve.
+    #[serde(default)]
+    pub dropped_disk: u64,
+    /// Messages waiting in memory while the file cannot be used (SAF-04).
+    #[serde(default)]
+    pub memory_messages: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -415,12 +427,16 @@ pub fn north_tags(agent: &NorthState, now: DateTime<Utc>, out: &mut Tags) -> Res
         put(out, &p, "_OutboxMessages", SysValue::U64(ob.messages));
         put(out, &p, "_OutboxBytes", SysValue::U64(ob.bytes));
         put(out, &p, "_OutboxAgeS", SysValue::F64(outbox_age(now, ob)?));
-        put(out, &p, "_OutboxCapacityBytes", SysValue::U64(ob.max_bytes.saturating_sub(ob.bytes)));
+        let capacity = ob.capacity_bytes.unwrap_or_else(|| ob.max_bytes.saturating_sub(ob.bytes));
+        put(out, &p, "_OutboxCapacityBytes", SysValue::U64(capacity));
         put(out, &p, "_OutboxFull", SysValue::Bool(ob.full));
         put(out, &p, "_OutboxDiskFreeBytes", SysValue::U64(ob.disk_free_bytes.unwrap_or(0)));
         put(out, &p, "_OutboxDiskLow", SysValue::Bool(ob.disk_low));
         put(out, &p, "_OutboxAvailable", SysValue::Bool(ob.available));
         put(out, &p, "_OutboxDropped", SysValue::U64(ob.dropped));
+        put(out, &p, "_OutboxPaused", SysValue::Bool(ob.paused));
+        put(out, &p, "_OutboxDroppedDisk", SysValue::U64(ob.dropped_disk));
+        put(out, &p, "_OutboxMemoryMessages", SysValue::U64(ob.memory_messages));
         put(out, &p, "_ForwardMode", s(ob.forward_mode.clone().unwrap_or_else(|| "ordered".into())));
     }
     Ok(())
@@ -883,7 +899,10 @@ pub const TICK_TAGS: &[&str] = &[
     "_OutboxDiskLow",
     "_OutboxDropped",
     "_OutboxFull",
+    "_OutboxDroppedDisk",
+    "_OutboxMemoryMessages",
     "_OutboxMessages",
+    "_OutboxPaused",
     "_PendingReads",
     "_Published",
     "_Time",
@@ -952,6 +971,10 @@ mod tests {
             available: true,
             dropped: 0,
             forward_mode: None,
+            capacity_bytes: None,
+            paused: false,
+            dropped_disk: 0,
+            memory_messages: 0,
         };
         let now = parse_ts("2026-11-18T10:00:01.2346Z").unwrap();
         assert_eq!(outbox_age(now, &ob).unwrap(), 1.235);
