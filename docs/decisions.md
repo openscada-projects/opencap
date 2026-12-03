@@ -3336,3 +3336,17 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 **Why.** A Python peer would bring back a Python toolchain in CI for one protocol. Vectors from bacpypes3 keep its independence without running it.
 
 **Not done.** No real device yet: field validation is the owner's step.
+
+## D-320: DNP3: no library is good enough, so a native codec and master (OSS-first check repeated, ADR-0015)
+
+**Expected** (ADR-0018 §3): an existing open-source Rust crate if one is usable, else a C/C++ library through FFI, else our own driver with the reason here. **Done:** `engine/crates/opencap-dnp3` (codec, no I/O, no third-party dependency); the master driver `engine/drivers/dnp3` follows in the next change. The outstation north plugin of ADR-0015 is a later step.
+
+**Checked again on 2026-12-03** (crates.io metadata and, for the newest, the published sources):
+- `opendnp3` / `opendnp3-tokio` 0.1.1 (levyks/opendnp3-rs, MIT OR Apache-2.0), new since the spike: a from-scratch Rust rewrite of the C++ library with master and outstation and a large ported unit-test suite. Not adopted: published 2026-11-27, one release, 17 and 4 downloads, one author, self-described as written by coding agents, no licence file in the published crate, and no field use. ADR-0018 asks for a maintained library with real mileage and ADR-0015 "Revisit when" for Subset Level 2 conformance and an active maintainer team. It also offers controls and time synchronisation and by default writes to clear the restart indication (`ignore_restart_iin: false`). It was read, not run: the rejection is on maturity, not on a measured fault.
+- `rusty-dnp3-*` 0.0.1, `industrial-protocols-dnp3` 2.0.0, `tpt-protocol-dnp3` 0.1.0 (a parser only): still too young.
+- Step Function I/O `dnp3` 1.8.0: non-commercial; not downloaded, not read, not used in any role.
+- C/C++: opendnp3 3.1.2 (Apache-2.0) is archived (2022), has no C ABI, so FFI means writing and maintaining a C++ shim over an end-of-life code base whose API includes every control. It will be used as a **test peer** instead.
+
+**Written from** the frame layouts of IEEE 1815 as summarised in `docs/spikes/dnp3.md` and our own spike prototype; opendnp3's headers were read to build the test peer. No code was copied.
+
+**Revisit when** a permissive Rust stack meets ADR-0015's condition; `opendnp3-rs` is the one to watch.

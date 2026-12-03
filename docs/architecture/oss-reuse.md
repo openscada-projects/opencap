@@ -71,6 +71,7 @@ policy-level summary, reconciled with it after #64.
 | Beckhoff ADS | ads | MIT or Apache-2.0 (*verify*) | no | Evaluate |
 | DNP3 | opendnp3 (C++) | Apache-2.0 ([3.1.2](https://github.com/dnp3/opendnp3/blob/3.1.2/LICENSE); archived 2022) | yes (#14) | Not adopted (EOL C++, no C ABI); design reference allowed. Build: native Rust read subset ([ADR-0015](../adr/0015-dnp3-native-rust-subset.md)) |
 | DNP3 | stepfunc `dnp3` (Rust) | custom non-commercial licence ([1.8.0](https://github.com/stepfunc/dnp3/blob/1.8.0/LICENSE.txt); never OSS in any version) | yes (#14) | **Avoid** in every role, including as a test peer (its §2.6); do not read its source |
+| DNP3 | `opendnp3` / `opendnp3-tokio` 0.1.1 (Rust rewrite, levyks/opendnp3-rs) | MIT OR Apache-2.0 (crate metadata; no licence file in the published crate) | yes (D-320, 2026-12-03) | Not adopted (published 2026-11-27, one release, no field use); watch. Native codec `opencap-dnp3` built |
 | IEC 60870-5-104 | lib60870-C | GPL-3.0 or commercial ([v2.4.1](https://github.com/mz-automation/lib60870/blob/v2.4.1/COPYING)) | yes (#16) | Not used in any shipped form. Build: native Rust client and server ([ADR-0017](../adr/0017-iec104-native-rust-subset.md)) |
 | IEC 60870-5-104 | igs-iec104 | Apache-2.0 ([c586279](https://github.com/aklira/igs-iec104/blob/c586279f0634ecebb411079c23e316f63af892c0/LICENSE)) | yes (#16) | Test-only peer (igs104-server/-client); revisit as a dependency at 1.0 |
 | IEC 61850 MMS | libiec61850 | GPL-3.0 or commercial | no | Isolated only |

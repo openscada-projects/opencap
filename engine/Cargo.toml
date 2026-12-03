@@ -8,6 +8,7 @@ members = [
     "crates/opencap-engine",
     "crates/opencap-serial",
     "crates/opencap-bacnet",          # BACnet/IP codec, no I/O, read services only (ADR-0016)
+    "crates/opencap-dnp3",            # DNP3 codec, no I/O (ADR-0015)
     "crates/opencap-plctag-sys",      # vendored libplctag, read-only FFI (ADR-0018)
     "crates/opencap-ab-server",       # libplctag ab_server simulator, test tool only
     "crates/opencap-conformance",     # shared conformance-vector harness (#40, ADR-0014)
@@ -34,6 +35,7 @@ opencap-alarms = { path = "north/alarms" }
 opencap-api = { path = "crates/opencap-api" }
 opencap-serial = { path = "crates/opencap-serial" }
 opencap-bacnet = { path = "crates/opencap-bacnet" }
+opencap-dnp3 = { path = "crates/opencap-dnp3" }
 opencap-driver-modbus-tcp = { path = "drivers/modbus_tcp" }
 opencap-driver-melsec-mc = { path = "drivers/melsec_mc" }
 opencap-driver-s7 = { path = "drivers/s7" }

@@ -1744,6 +1744,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencap-dnp3"
+version = "0.1.0"
+
+[[package]]
 name = "opencap-driver-ab-df1"
 version = "0.1.0"
 dependencies = [
