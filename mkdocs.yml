@@ -94,6 +94,7 @@ nav:
       - Mitsubishi MC: drivers/melsec-mc/index.md
       - Omron FINS: drivers/omron-fins/index.md
       - DNP3: drivers/dnp3/index.md
+      - BACnet/IP: drivers/bacnet-ip/index.md
       - OPC UA client: drivers/opcua-client/index.md
       - Simulator: drivers/simulator/index.md
   - Northbound:

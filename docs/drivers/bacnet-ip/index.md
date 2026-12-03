@@ -1,0 +1,145 @@
+# BACnet/IP
+
+Driver `bacnet_ip`: a read-only client for BACnet/IP devices (building controllers, chillers, meters,
+BACnet gateways). It reads analog, binary and multistate objects (and any other property you name), takes
+changes of value (COV), and lists a device's objects so tags can be generated from them.
+
+!!! warning "Field-untested"
+    The driver is tested against opencap's own simulator and a second, independent BACnet stack. It has
+    not yet been checked against a real controller. Compare one `read` with a value you know before
+    relying on the numbers.
+
+opencap never writes a BACnet property: it sends Who-Is, ReadProperty, ReadPropertyMultiple,
+SubscribeCOV and a foreign device registration, and nothing else.
+
+## A device
+
+```json
+{
+  "id": "BMS/AHU1", "channel": "BMS", "name": "AHU1", "driver": "bacnet_ip",
+  "host": "192.0.2.20", "port": 47808,
+  "params": {"device_instance": 1201},
+  "scan_ms": 2000,
+  "tags": [
+    {"name": "SupplyTemp", "address": "AI:1", "dtype": "float32"},
+    {"name": "FanRun", "address": "BI:3 COV", "dtype": "bool"},
+    {"name": "Mode", "address": "MV:2", "dtype": "uint32"},
+    {"name": "ModeNames", "address": "MV:2.StateText", "dtype": "string"}
+  ]
+}
+```
+
+`host` and `port` are the device's address (47808 is the standard BACnet port). `device_instance` is the
+number of its Device object; it is optional, and opencap checks it when you give it.
+
+## Addresses
+
+`<type>:<instance>[.<property>][[index]] [COV]`
+
+| Part | Values |
+|---|---|
+| type | `AI` `AO` `AV` `BI` `BO` `BV` `MI` `MO` `MV` `DEV`, KEPServerEX names (`AnalogInput`, `MultiStateValue`, `Device`, ...), or a number for any other type |
+| instance | 0 to 4194303 |
+| property | left out: the present value. A name (`PV`, `StatusFlags`/`SF`, `Units`, `ObjectName`/`Name`, `Description`, `OutOfService`, `Reliability`, `StateText`, `PriorityArray`, ...) or a number |
+| index | an array element from 1; `[0]` is the length. Without it a whole array is read |
+| `COV` | subscribe instead of polling (present value and status flags of analog, binary and multistate objects) |
+
+KEPServerEX's form is read as it is: `AnalogValue.100.PresentValue`, `AnalogValue.100.PriorityArray [4]`,
+`BinaryInput.3.PresentValue COV`. A numeric form reaches proprietary objects and properties: `2.100.85`,
+`300:7.512`. The write modifiers `PRIORITY` and `RELINQUISH` are refused.
+
+## Data types
+
+| Value on the wire | Usual dtype |
+|---|---|
+| analog present value (REAL) | `float32` (a whole number also fits an integer dtype; a fraction in an integer dtype is `bad_decode`) |
+| binary present value | `bool` (or an integer: 0 and 1) |
+| multistate present value | `uint32` (the state number from 1) |
+| `StatusFlags` | `uint16` (bit 0 in-alarm, 1 fault, 2 overridden, 3 out-of-service) or `string` (`0100`) |
+| `Units` | `string` (`degrees-celsius`) or `uint16` (62) |
+| names and descriptions, `StateText` | `string` |
+
+Any value can also be read as `string`. A priority-array slot that is relinquished (Null) is `bad_decode`
+in a numeric dtype.
+
+## Quality
+
+A present value takes its quality from the object's `StatusFlags` and, in fault, its `Reliability`:
+
+| Condition | Quality |
+|---|---|
+| reliability communication-failure | `bad_comm` |
+| reliability configuration-error | `bad_config` |
+| any other reliability, or the FAULT flag | `bad_decode` |
+| OUT_OF_SERVICE | `stale` |
+| in alarm or overridden only | `good` (the value is current) |
+
+An unknown object or property makes only its own tags `bad_config`. BACnet present values carry no time;
+a tag's source time is when the reply or notification arrived.
+
+## Parameters
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `device_instance` | int 0-4194302 | the device at `host` | instance of the Device object; checked against what answers |
+| `max_apdu` | int 50-1476 | 1476 | largest APDU accepted and planned for, bytes; the device's own limit is learned when connecting |
+| `segmentation` | bool | true | accept segmented replies |
+| `max_per_request` | int 1-200 | 20 | properties per ReadPropertyMultiple |
+| `read_method` | `auto` \| `multiple` \| `single` | `auto` | `auto`: ReadPropertyMultiple, ReadProperty for a device without it |
+| `read_reliability` | bool | false | read Reliability with every present value, not only when FAULT is set |
+| `network` | int 1-65534 | none | network number of a device behind a router (`host` is the router) |
+| `mac` | hex text | learned with Who-Is | the device's address on that network, e.g. `0B` |
+| `discover` | bool | false | find the device with Who-Is: `host` is a broadcast address (not used with `bbmd`); needs `device_instance` |
+| `bbmd` | `host` or `host:port` | none | register with this BBMD as a foreign device |
+| `bbmd_ttl` | int 10-65535 | 600 | foreign device time-to-live, s; renewed at half |
+| `local_port` | int | 0 (any; `port` for a broadcast `discover`) | local UDP port; devices that name the same port share one socket |
+| `cov_lifetime` | int 10-86400 | 300 | SubscribeCOV lifetime of `COV` tags, s; renewed at half |
+| `cov_poll` | int 0-86400 | 60 | read a COV object anyway after this long without news, s; 0 = never |
+
+The ones you are most likely to need:
+
+- **A device behind a BACnet router** (an MS/TP trunk, another BACnet network): `host` is the router,
+  `network` the network number, and `device_instance` or `mac` names the device.
+- **Another IP subnet behind a BBMD:** `bbmd` registers opencap as a foreign device. With
+  `"discover": true` the device is found with Who-Is through the BBMD, and `host` is not used.
+- **Finding a device by instance on the local subnet:** `"discover": true` with `host` set to the
+  subnet's broadcast address. opencap then listens on UDP 47808 (`port`), so nothing else on the machine
+  may hold it.
+- **Firewalls that expect port 47808:** `local_port: 47808`. Devices that name the same local port share
+  one socket.
+
+## How it reads
+
+- Polled tags are read with ReadPropertyMultiple, split to fit the device's maximum APDU. A segmented
+  reply is reassembled. A reply the device cannot send halves the request. A device without
+  ReadPropertyMultiple is read one property at a time.
+- `COV` tags are subscribed with unconfirmed notifications. The engine has no push path for drivers yet,
+  so a notification becomes the tag's value at the next scan (the scan rate is the latency); between
+  notifications a scan sends nothing. The subscription is renewed at half `cov_lifetime`, the object is
+  read anyway after `cov_poll` seconds without news (an analog object changes smaller than its
+  COV increment reach opencap this way), and a device that refuses SubscribeCOV is polled.
+  A device that dies silently keeps its `COV` tags good until that check or a renewal fails.
+- `opencap-engine check` shows the requests without touching the network; `opencap-engine identity` reads
+  the vendor, model, firmware and APDU limits of the device.
+
+## Browsing and generating tags
+
+**Browse tags** (and **Auto-generate tags**) in the web UI, or `opencap-engine browse BMS/AHU1`, read the
+device's object list and show a folder per object type with one tag per object: the name is the object's
+`Object_Name`, the address `AI:1`, and the description the object's description with its unit
+(`Supply air temperature [°C]`). Other objects (trend logs, schedules, ...) are counted in a note, not
+listed; their properties can still be addressed by hand.
+
+## Importing from KEPServerEX
+
+A KEPServerEX BACnet/IP device is named by its device instance and found with Who-Is, so the export holds
+no IP address. The importer writes `device_instance`, `discover: true` and the broadcast address
+`255.255.255.255`, and says so in the report: set your subnet's broadcast address, or the device's own
+address with `discover: false`. Tag addresses are kept as they are. Port, BBMD and network settings of the
+channel are not converted (they are kept in the device's `source` for you to enter).
+
+## Limits
+
+BACnet/IP over IPv4 only: no BACnet/SC, MS/TP (except through a router) or IPv6. No confirmed COV
+notifications, no alarm and event services, no trend log reading, no segmented requests. Writing is not
+possible.

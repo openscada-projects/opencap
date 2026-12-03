@@ -1,6 +1,6 @@
 [package]
 name = "opencap-testkit"
-description = "Test tools: simulated devices (Modbus, Logix, a DNP3 outstation) and a TCP proxy that counts every request by function code (RFC 0002). A dev-dependency only; it listens on loopback."
+description = "Test tools: simulated devices (Modbus, Logix, a DNP3 outstation, a BACnet/IP device) and a TCP proxy that counts every request by function code (RFC 0002). A dev-dependency only; it listens on loopback."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+opencap-bacnet.workspace = true
 tokio.workspace = true
 
 [lints]

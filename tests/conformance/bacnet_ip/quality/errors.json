@@ -1,0 +1,18 @@
+{
+ "format": 1,
+ "area": "bacnet_ip/quality",
+ "description": "A property answered with an error -> the quality of its tags.",
+ "generated_by": "written by hand: permanent errors are bad_config, passing ones bad_comm",
+ "vectors": [
+  {"id":"unknown-object","description":"object: unknown-object","input":{"error_class":1,"error_code":31},"expected":{"quality":"bad_config"}},
+  {"id":"unknown-property","description":"property: unknown-property","input":{"error_class":2,"error_code":32},"expected":{"quality":"bad_config"}},
+  {"id":"invalid-array-index","description":"property: invalid-array-index","input":{"error_class":2,"error_code":42},"expected":{"quality":"bad_config"}},
+  {"id":"not-an-array","description":"property: property-is-not-an-array","input":{"error_class":2,"error_code":50},"expected":{"quality":"bad_config"}},
+  {"id":"read-access-denied","description":"property: read-access-denied","input":{"error_class":2,"error_code":27},"expected":{"quality":"bad_config"}},
+  {"id":"device-busy","description":"device: device-busy passes","input":{"error_class":0,"error_code":3},"expected":{"quality":"bad_comm"}},
+  {"id":"operational-problem","description":"device: operational-problem passes","input":{"error_class":0,"error_code":25},"expected":{"quality":"bad_comm"}},
+  {"id":"device-other","description":"device: other","input":{"error_class":0,"error_code":0},"expected":{"quality":"bad_comm"}},
+  {"id":"property-other","description":"property: other","input":{"error_class":2,"error_code":0},"expected":{"quality":"bad_config"}},
+  {"id":"resources","description":"resources: anything passes","input":{"error_class":3,"error_code":18},"expected":{"quality":"bad_comm"}}
+ ]
+}
