@@ -255,9 +255,9 @@ pub trait Driver: Send {
         false
     }
 
-    /// True when a tag's `source_ts` may be the device's own time of change (DNP3 events), which says nothing about
-    /// when the value was last read: the worker then counts "no good read within 3 x the rate" (ADR-0006) from the
-    /// time of the read instead of from `source_ts`.
+    /// True when a tag's `source_ts` may be the device's own time of change (DNP3 events, an OPC UA server's
+    /// SourceTimestamp), which says nothing about when the value was last read: the worker then counts "no good read
+    /// within 3 x the rate" (ADR-0006) from the time of the read instead of from `source_ts`.
     fn stale_by_read_time(&self) -> bool {
         false
     }
