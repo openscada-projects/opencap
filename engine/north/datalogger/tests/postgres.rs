@@ -1,0 +1,236 @@
+//! The PostgreSQL sink against a real server (docs/spec/data-logger.md sections 3 and 5). Ignored in the ordinary test
+//! run because it needs a server; the CI job `data logger against PostgreSQL` runs it with `-- --ignored`.
+
+use std::process::Command;
+use std::sync::Arc;
+
+use opencap_core::config::logger::DestinationCfg;
+use opencap_datalogger::sink::{self, Entry, Env, SinkError};
+use opencap_datalogger::{Cell, ColType, Column, Record};
+
+mod pg;
+use pg::Pg;
+
+fn destination(pg: &Pg, tls: bool, ca_file: Option<String>) -> (DestinationCfg, Env) {
+    let cfg = DestinationCfg::Postgres {
+        host: pg.host.clone(),
+        port: pg.port,
+        database: pg.database.clone(),
+        user_env: "T_USER".into(),
+        password_env: pg.password.as_ref().map(|_| "T_PASSWORD".into()),
+        tls,
+        ca_file,
+    };
+    let (user, password) = (pg.user.clone(), pg.password.clone());
+    let env: Env = Arc::new(move |name| match name {
+        "T_USER" => Some(user.clone()),
+        "T_PASSWORD" => password.clone(),
+        _ => None,
+    });
+    (cfg, env)
+}
+
+fn record(table: &str, rows: Vec<Vec<Option<&str>>>) -> Record {
+    Record {
+        group: "g".into(),
+        table: table.into(),
+        create: true,
+        columns: vec![
+            Column::new("time", ColType::Time),
+            Column::new("name", ColType::Text),
+            Column::new("value", ColType::Float),
+            Column::new("Run", ColType::Bool),
+            Column::new("count", ColType::Int),
+            Column::new("big", ColType::Numeric),
+        ],
+        rows: rows.into_iter().map(|r| r.into_iter().map(|c| c.map(str::to_string) as Cell).collect()).collect(),
+    }
+}
+
+fn entry(id: i64, table: &str, name: &str) -> Entry {
+    let row = vec![
+        Some("2026-12-03T10:00:00.123456Z"),
+        Some(name),
+        Some("1.5"),
+        Some("true"),
+        Some("-9223372036854775808"),
+        Some("18446744073709551615"),
+    ];
+    Entry { id, record: record(table, vec![row]) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a PostgreSQL server (CI job: data logger against PostgreSQL)"]
+async fn typed_rows_once_in_order_refused_rows_and_a_stopped_server() {
+    let mut server = Pg::from_env_or_local("sink");
+    for t in ["logger_sink", "logger_checked", "public.logger_schema"] {
+        server.query(&format!("DROP TABLE IF EXISTS {t}"));
+    }
+    server.query("DROP TABLE IF EXISTS opencap_logger_state");
+    let (cfg, env) = destination(&server, false, None);
+    let mut s = sink::open(&cfg, env);
+
+    // types, NULLs, quoting, a thousand-row statement and a retry
+    let mut many = entry(2, "logger_sink", "many");
+    many.record.rows = (0..2500)
+        .map(|i| {
+            let mut row = many.record.rows[0].clone();
+            row[4] = Some(i.to_string());
+            row
+        })
+        .collect();
+    let nulls = Entry {
+        id: 3,
+        record: record(
+            "logger_sink",
+            vec![vec![Some("2026-12-03T10:00:01Z"), Some("it's \"x\"; --"), None, None, None, None]],
+        ),
+    };
+    let batch = [entry(1, "logger_sink", "first"), many, nulls];
+    s.write("w", &batch).await.unwrap();
+    s.write("w", &batch).await.unwrap();
+    assert_eq!(server.query("SELECT count(*) FROM logger_sink"), ["2502"]);
+    assert_eq!(
+        server.query(
+            "SELECT value, \"Run\", count, big, extract(microseconds FROM time) FROM logger_sink WHERE name = 'first'"
+        ),
+        ["1.5|t|-9223372036854775808|18446744073709551615|123456"]
+    );
+    assert_eq!(server.query("SELECT name FROM logger_sink WHERE value IS NULL AND count IS NULL"), ["it's \"x\"; --"]);
+    assert_eq!(server.query("SELECT count(*) FROM logger_sink WHERE name = 'many'"), ["2500"]);
+    assert_eq!(server.query("SELECT writer, last_id FROM opencap_logger_state"), ["w|3"]);
+    s.write("w", &[entry(4, "public.logger_schema", "s")]).await.unwrap();
+    assert_eq!(server.query("SELECT count(*) FROM public.logger_schema"), ["1"]);
+
+    // a constraint refuses a row: the whole batch is rolled back and it is not "unavailable"
+    server.query(
+        "CREATE TABLE logger_checked (time timestamptz, name text CHECK (name <> 'bad'), value double precision, \
+         \"Run\" boolean, count bigint, big numeric(20,0))",
+    );
+    let batch = [entry(5, "logger_checked", "ok"), entry(6, "logger_checked", "bad")];
+    assert!(matches!(s.write("w", &batch).await, Err(SinkError::Rejected(_))));
+    assert_eq!(server.query("SELECT count(*) FROM logger_checked"), ["0"]);
+    s.write("w", &batch[..1]).await.unwrap();
+
+    // the server stops and comes back: unavailable meanwhile, and the same sink goes on afterwards
+    server.stop();
+    let late = [entry(7, "logger_checked", "late")];
+    assert!(matches!(s.write("w", &late).await, Err(SinkError::Unavailable(_))));
+    assert!(matches!(s.write("w", &late).await, Err(SinkError::Unavailable(_))));
+    server.start();
+    s.write("w", &late).await.unwrap();
+    assert_eq!(server.query("SELECT name FROM logger_checked ORDER BY name"), ["late", "ok"]);
+
+    // a variable that is not set is "unavailable": the rows wait
+    let (cfg, _) = destination(&server, false, None);
+    let mut unset = sink::open(&cfg, Arc::new(|_| None));
+    let e = unset.write("w", &late).await.unwrap_err();
+    assert!(matches!(&e, SinkError::Unavailable(m) if m.contains("T_USER")), "{e}");
+}
+
+fn openssl(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("openssl").current_dir(dir).args(args).output().expect("openssl");
+    assert!(out.status.success(), "openssl {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A certificate authority and a server certificate for 127.0.0.1, made for this run only.
+fn certificates(dir: &std::path::Path, ca: &str) {
+    let key = |n: &str| format!("{n}.key");
+    openssl(
+        dir,
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            &format!("/CN=test {ca}"),
+            "-keyout",
+            &key(ca),
+            "-out",
+            &format!("{ca}.pem"),
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign",
+        ],
+    );
+    openssl(
+        dir,
+        &[
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-keyout",
+            &key(&format!("{ca}-server")),
+            "-out",
+            &format!("{ca}.csr"),
+        ],
+    );
+    std::fs::write(
+        dir.join(format!("{ca}.ext")),
+        "subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n",
+    )
+    .unwrap();
+    openssl(
+        dir,
+        &[
+            "x509",
+            "-req",
+            "-in",
+            &format!("{ca}.csr"),
+            "-CA",
+            &format!("{ca}.pem"),
+            "-CAkey",
+            &key(ca),
+            "-CAcreateserial",
+            "-days",
+            "1",
+            "-extfile",
+            &format!("{ca}.ext"),
+            "-out",
+            &format!("{ca}-server.pem"),
+        ],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the PostgreSQL server programs and openssl (CI job: data logger against PostgreSQL)"]
+async fn tls_verifies_the_server() {
+    use std::os::unix::fs::PermissionsExt;
+    let certs = std::env::temp_dir().join(format!("opencap-logger-tls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&certs);
+    std::fs::create_dir_all(&certs).unwrap();
+    certificates(&certs, "good");
+    certificates(&certs, "other");
+    let key = certs.join("good-server.key");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // a local cluster of its own: a CI service container serves no TLS
+    let server = Pg::local(
+        "tls",
+        &format!(
+            "ssl = on\nssl_cert_file = '{}'\nssl_key_file = '{}'",
+            certs.join("good-server.pem").display(),
+            key.display()
+        ),
+    );
+    let ca = |n: &str| Some(certs.join(format!("{n}.pem")).display().to_string());
+    let (cfg, env) = destination(&server, true, ca("good"));
+    sink::open(&cfg, env).write("w", &[entry(1, "logger_tls", "secure")]).await.unwrap();
+    assert_eq!(server.query("SELECT name FROM logger_tls"), ["secure"]);
+    // another authority: the certificate is refused, nothing is written
+    let (cfg, env) = destination(&server, true, ca("other"));
+    let e = sink::open(&cfg, env).write("w2", &[entry(1, "logger_tls", "forged")]).await.unwrap_err();
+    assert!(
+        matches!(&e, SinkError::Unavailable(m) if m.to_lowercase().contains("certificate") || m.contains("tls") || m.contains("TLS")),
+        "{e}"
+    );
+    assert_eq!(server.query("SELECT count(*) FROM logger_tls"), ["1"]);
+    let _ = std::fs::remove_dir_all(&certs);
+}

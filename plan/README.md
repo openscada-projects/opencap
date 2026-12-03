@@ -34,6 +34,7 @@ with the manual can check the source.
 | [14](features/14-ui-and-tools.md) | Designing a project in the UI: wizards, browsing, tag generation, testing (Quick Client) | `UI` | 144–164 |
 | [15](features/15-event-log-messages.md) | The event-log message catalogue, grouped into event classes, and logging requirements | `LOG` | 250–331 |
 | [16](features/16-alarms.md) | Alarms and events (the Alarms & Events plug-in) | `ALM` | — |
+| [17](features/17-data-logger.md) | Data logger (the DataLogger plug-in) | `DL` | — |
 
 Every feature file has the same shape: what the manual describes, opencap today, one section
 per feature (what, decision, status, requirements, acceptance), open questions, and the

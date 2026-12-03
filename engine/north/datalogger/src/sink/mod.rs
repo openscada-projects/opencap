@@ -1,0 +1,90 @@
+//! The destinations (`docs/spec/data-logger.md` sections 5 and 6). A sink writes queued firings in order and remembers
+//! the last outbox row it wrote, together with the rows, so that a retry writes nothing twice.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use opencap_core::config::logger::DestinationCfg;
+
+use crate::record::Record;
+
+pub mod csv;
+pub mod postgres;
+pub mod sqlite;
+
+/// One queued firing: its outbox row and the record.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub id: i64,
+    pub record: Record,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SinkError {
+    /// The destination cannot be reached or is not set up: the rows wait and are tried again.
+    #[error("{0}")]
+    Unavailable(String),
+    /// The destination refuses these rows for what they are: trying again cannot help.
+    #[error("{0}")]
+    Rejected(String),
+}
+
+/// Reads one environment variable.
+pub type Env = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+#[async_trait]
+pub trait Sink: Send {
+    /// Write the entries in order, all or none. Entries at or before the last id this destination remembers for
+    /// `writer` (the outbox) are already there and are skipped.
+    async fn write(&mut self, writer: &str, entries: &[Entry]) -> Result<(), SinkError>;
+
+    /// Housekeeping while there is nothing to write.
+    async fn idle(&mut self) -> Result<(), SinkError> {
+        Ok(())
+    }
+}
+
+pub fn open(cfg: &DestinationCfg, env: Env) -> Box<dyn Sink> {
+    match cfg {
+        DestinationCfg::Postgres { .. } => Box::new(postgres::PostgresSink::new(cfg.clone(), env)),
+        DestinationCfg::Sqlite { path } => Box::new(sqlite::SqliteSink::new(path.into())),
+        DestinationCfg::Csv { directory, max_bytes, max_age_s, keep_files } => Box::new(csv::CsvSink::new(
+            directory.into(),
+            csv::Rotation { max_bytes: *max_bytes as u64, max_age_s: *max_age_s, keep_files: *keep_files as usize },
+        )),
+    }
+}
+
+/// `"name"` with the quotes doubled: names are checked when the configuration loads, and a queued record is still not
+/// trusted.
+pub(crate) fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// `"schema"."table"` or `"table"`.
+pub(crate) fn quoted_table(table: &str) -> String {
+    table.split('.').map(quoted).collect::<Vec<_>>().join(".")
+}
+
+/// Run blocking file or SQLite work: the writer moves to a thread and back.
+pub(crate) async fn blocking<W: Send + 'static>(
+    slot: &mut Option<W>,
+    work: impl FnOnce(&mut W) -> Result<(), SinkError> + Send + 'static,
+) -> Result<(), SinkError> {
+    let Some(mut writer) = slot.take() else {
+        return Err(SinkError::Unavailable("the destination's writer was lost; it starts again at a reload".into()));
+    };
+    match tokio::task::spawn_blocking(move || {
+        let result = work(&mut writer);
+        (writer, result)
+    })
+    .await
+    {
+        Ok((writer, result)) => {
+            *slot = Some(writer);
+            result
+        }
+        Err(e) => Err(SinkError::Unavailable(format!("the destination's writer failed: {e}"))),
+    }
+}

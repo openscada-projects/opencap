@@ -489,7 +489,7 @@ fn is_slug(s: &str, max: usize) -> bool {
         && !s.starts_with('-')
 }
 
-fn is_env_name(s: &str) -> bool {
+pub(crate) fn is_env_name(s: &str) -> bool {
     let mut b = s.bytes();
     matches!(b.next(), Some(c) if c.is_ascii_alphabetic() || c == b'_')
         && s.len() <= 128
@@ -497,7 +497,7 @@ fn is_env_name(s: &str) -> bool {
 }
 
 /// One select pattern: a path pattern with an optional `group:` / `device:` / `event:` prefix.
-fn check_pattern(p: &str) -> Result<(), String> {
+pub(crate) fn check_pattern(p: &str) -> Result<(), String> {
     if p.trim().is_empty() {
         return Err("is empty".into());
     }

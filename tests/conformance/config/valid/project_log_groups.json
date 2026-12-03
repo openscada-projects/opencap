@@ -1,0 +1,78 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "LEVEL",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "RUN",
+                "address": "000001",
+                "dtype": "bool"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "log_groups": [
+      {
+        "id": "tanks-1s",
+        "name": "Tanks",
+        "select": {
+          "include": [
+            "Plant A/PLC1/*"
+          ],
+          "exclude": [],
+          "system": false,
+          "quality": "any"
+        },
+        "trigger": {
+          "kind": "interval",
+          "every_ms": 1000
+        },
+        "destination": "historian",
+        "table": "plant.tanks"
+      },
+      {
+        "id": "pumps",
+        "select": {
+          "include": [
+            "Plant A/PLC1/RUN",
+            "Plant A/PLC1/LEVEL"
+          ]
+        },
+        "trigger": {
+          "kind": "on_change",
+          "deadband": 0.5,
+          "heartbeat_ms": 60000
+        },
+        "destination": "files",
+        "table": "pumps",
+        "layout": "wide",
+        "time_column": "ts",
+        "columns": {
+          "Plant A/PLC1/RUN": "running"
+        },
+        "create_table": false,
+        "enabled": false,
+        "description": "pump log"
+      }
+    ]
+  }
+}

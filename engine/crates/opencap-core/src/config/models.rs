@@ -609,6 +609,9 @@ pub struct ProjectV2 {
     /// Alarm definitions (docs/spec/alarms.md): left out of the serialized file while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alarms: Vec<super::alarms::AlarmSpec>,
+    /// Data logger groups (docs/spec/data-logger.md): left out of the serialized file while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_groups: Vec<super::logger::LogGroup>,
 }
 
 impl ProjectV2 {
@@ -623,7 +626,8 @@ impl ProjectV2 {
         super::grants::validate_grants(&self.channels)?;
         super::streams::validate_streams(&self.streams)?;
         super::derived::validate_derived(&self.derived)?;
-        super::alarms::validate_alarms(&self.alarms)
+        super::alarms::validate_alarms(&self.alarms)?;
+        super::logger::validate_log_groups(&self.log_groups)
     }
 }
 
@@ -1377,6 +1381,9 @@ pub struct PollerConfig {
     /// docs/spec/alarms.md: where alarm state is kept and whether alarms go to MQTT.
     #[serde(default, skip_serializing_if = "super::alarms::AlarmsNodeCfg::is_default")]
     pub alarms: super::alarms::AlarmsNodeCfg,
+    /// docs/spec/data-logger.md: the destinations log groups may write to (per node, never in the project).
+    #[serde(default, skip_serializing_if = "super::logger::LoggerNodeCfg::is_default")]
+    pub logger: super::logger::LoggerNodeCfg,
 }
 
 impl Default for PollerConfig {

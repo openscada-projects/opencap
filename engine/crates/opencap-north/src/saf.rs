@@ -54,11 +54,24 @@ pub struct StoreAndForward {
     db: Option<Connection>,
     count: i64,
     bytes: i64,
+    /// Rows dropped by the cap since the file was opened.
+    dropped: u64,
+    /// This is the MQTT link's outbox: its size and drops are the `saf_*` metrics.
+    metered: bool,
 }
 
 impl StoreAndForward {
     pub fn open(path: impl AsRef<Path>, max_bytes: i64) -> Result<Self, SafError> {
-        let path = path.as_ref().to_path_buf();
+        Self::open_with(path.as_ref(), max_bytes, true)
+    }
+
+    /// An outbox of another agent (the data logger's): it does not move the MQTT outbox's metrics.
+    pub fn open_unmetered(path: impl AsRef<Path>, max_bytes: i64) -> Result<Self, SafError> {
+        Self::open_with(path.as_ref(), max_bytes, false)
+    }
+
+    fn open_with(path: &Path, max_bytes: i64, metered: bool) -> Result<Self, SafError> {
+        let path = path.to_path_buf();
         let db = Connection::open(&path)?;
         let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
@@ -68,13 +81,24 @@ impl StoreAndForward {
         db.execute_batch(SCHEMA)?;
         let (count, size): (i64, i64) =
             db.query_row("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM outbox", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let mut s = Self { path, max_bytes, db: Some(db), count, bytes: size };
+        let mut s = Self { path, max_bytes, db: Some(db), count, bytes: size, dropped: 0, metered };
         if count > 0 {
             info!(path = %s.path.display(), messages = count, bytes = size, "saf_reopened");
         }
         s.trim()?; // max_bytes may have been lowered
-        METRICS.saf_queue.set(s.count);
+        s.gauge();
         Ok(s)
+    }
+
+    fn gauge(&self) {
+        if self.metered {
+            METRICS.saf_queue.set(self.count);
+        }
+    }
+
+    /// Rows the cap has dropped since the file was opened.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
     }
 
     fn db(&self) -> Result<&Connection, SafError> {
@@ -125,7 +149,10 @@ impl StoreAndForward {
         }
         self.count -= dropped;
         self.bytes -= freed;
-        METRICS.saf_dropped.inc_by(dropped as u64);
+        self.dropped += dropped as u64;
+        if self.metered {
+            METRICS.saf_dropped.inc_by(dropped as u64);
+        }
         // At the cap every put() drops a row or two: one line each, which the engine's flood
         // control (LOG-R7) turns into the first line and a summary with `suppressed` a minute.
         warn!(
@@ -154,7 +181,7 @@ impl StoreAndForward {
         self.count += 1;
         self.bytes += size;
         self.trim()?;
-        METRICS.saf_queue.set(self.count);
+        self.gauge();
         Ok(id)
     }
 
@@ -216,7 +243,7 @@ impl StoreAndForward {
         }
         self.count -= removed;
         self.bytes -= freed;
-        METRICS.saf_queue.set(self.count);
+        self.gauge();
         Ok(())
     }
 

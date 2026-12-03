@@ -25,7 +25,8 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [14 UI and tools](features/14-ui-and-tools.md) | 20 | 12 | 0 | 5 | 1 | 2 |
 | [15 Event log messages](features/15-event-log-messages.md) | 54 | 15 | 0 | 26 | 4 | 9 |
 | [16 Alarms and events](features/16-alarms.md) | 14 | 12 | 0 | 0 | 2 | 0 |
-| **Total** | **312** | **128** | **0** | **130** | **20** | **34** |
+| [17 Data logger](features/17-data-logger.md) | 9 | 6 | 0 | 2 | 1 | 0 |
+| **Total** | **321** | **134** | **0** | **132** | **21** | **34** |
 
 ## [01 Runtime and process modes](features/01-runtime-and-process-modes.md)
 
@@ -386,3 +387,15 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **ALM-12** Alarms & Events page and per-tag alarm editor (Adopt · Done · D-283)
 - [ ] **ALM-13** OPC AE, OPC UA Alarms & Conditions, Sparkplug alarms (Defer · Not started · IF-05)
 - [ ] **ALM-14** Deviation alarms, shelving, suppression, areas (Defer · Not started)
+
+## [17 Data logger](features/17-data-logger.md)
+
+- [x] **DL-01** Log groups in project v2, destinations in the node settings, validated (Adapt · Done · D-284)
+- [x] **DL-02** Interval and on-change triggers with deadband (Adopt · Done · D-284)
+- [x] **DL-03** CSV files with rotation by atomic rename (Adapt · Done · D-284)
+- [x] **DL-04** SQLite and PostgreSQL, tables created or existing, column mapping (Adapt · Done · D-284)
+- [x] **DL-05** Store-and-forward: no row lost, order kept, no duplicates (Adopt · Done · D-284)
+- [x] **DL-06** Credentials from environment variables only (Adopt · Done · D-284)
+- [ ] **DL-07** Logger API: groups, destinations, status, backlog (Adapt · Planned)
+- [ ] **DL-08** DataLogger page: log groups, table mapping, status (Adopt · Planned)
+- [ ] **DL-09** ODBC and other databases, start/stop and condition triggers (Defer · Not started)
