@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
+use opencap_alarms::{Now as AlarmNow, Service as Alarms};
 use opencap_api::{BrowseFailure, BrowseTarget, EngineView, ReadOnceError};
-use opencap_core::config::{config_revision, load_config, Channel, LoadedConfig};
+use opencap_core::config::{config_revision, load_config, Channel, LoadedConfig, PollerConfig};
 use opencap_core::driver::DriverFactory;
 use opencap_core::registry::Registry;
 use opencap_core::store::TagStore;
@@ -69,6 +70,8 @@ pub struct Poller {
     north: tokio::sync::Mutex<Option<NorthHandle>>,
     /// What the Sparkplug edge node was started from, and the node (#51).
     sparkplug: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
+    /// The alarms of this node (docs/spec/alarms.md), opened at start; `Err` says why there are none.
+    alarms: OnceLock<Result<Arc<Alarms>, String>>,
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     reload_lock: tokio::sync::Mutex<()>,
     /// Revision of the files `loaded` came from (`pending_reload` compares the disk with it).
@@ -129,6 +132,7 @@ impl Poller {
             north: tokio::sync::Mutex::new(None),
             sparkplug: tokio::sync::Mutex::new((None, None)),
             opcua: tokio::sync::Mutex::new((None, None)),
+            alarms: OnceLock::new(),
             reload_lock: tokio::sync::Mutex::new(()),
             revision: StdMutex::new(opencap_core::config::config_revision(&config_dir_for_revision)),
             pending_cache: StdMutex::new(None),
@@ -185,6 +189,8 @@ impl Poller {
         self.systags.rebuild();
         *lock(&self.systags_task) = Some(tokio::spawn(self.systags.clone().run()));
         self.restart_derived().await;
+        self.open_alarms(&cfg);
+        self.configure_alarms();
         self.restart_publisher().await;
         self.restart_sparkplug(true).await;
         self.restart_opcua(true).await;
@@ -396,6 +402,32 @@ impl Poller {
         *self.derived.task.lock().await = Some((stop, handle));
     }
 
+    // --- alarms -----------------------------------------------------------------
+
+    /// Open the alarm file next to the outbox. A file that cannot be opened leaves the node polling and publishing,
+    /// without alarms (docs/spec/alarms.md section 6).
+    fn open_alarms(&self, cfg: &PollerConfig) {
+        let path = cfg.alarms.file(&cfg.saf.path);
+        let opened = Alarms::open(&path, &cfg.alarms).map_err(|e| {
+            let reason = format!("the alarm file {} cannot be opened: {e}", path.display());
+            error!(error = %reason, "alarm.store_failed");
+            reason
+        });
+        let _ = self.alarms.set(opened);
+    }
+
+    /// Hand the running definitions to the alarms (at start and after a reload).
+    fn configure_alarms(&self) {
+        let Some(Ok(alarms)) = self.alarms.get() else { return };
+        let (defs, cfg, derived) = {
+            let l = rlock(&self.loaded);
+            (l.alarms.clone(), l.poller.alarms.clone(), opencap_core::config::derived::virtual_channels(&l.derived))
+        };
+        let mut channels = self.active_channels();
+        channels.extend(derived);
+        alarms.configure(&defs, &channels, &cfg, AlarmNow::real());
+    }
+
     // --- publisher --------------------------------------------------------------
 
     /// (Re)start the `mqtt` north plugin over the active devices; the MQTT link (connection,
@@ -528,6 +560,7 @@ impl Poller {
         let changed = self.apply_channels(&channels);
         self.systags.rebuild();
         self.restart_derived().await;
+        self.configure_alarms();
         self.restart_publisher().await;
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;
@@ -600,6 +633,10 @@ impl Poller {
 
 #[async_trait]
 impl EngineView for Poller {
+    fn alarms(&self) -> Result<Arc<Alarms>, String> {
+        self.alarms.get().cloned().unwrap_or_else(|| Err("the engine has not started its alarms yet".into()))
+    }
+
     fn health(&self) -> Value {
         let mut states: IndexMap<String, u64> =
             [("ok".to_string(), 0), ("offline".to_string(), 0), ("demoted".to_string(), 0)].into();

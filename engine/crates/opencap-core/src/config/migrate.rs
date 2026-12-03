@@ -160,6 +160,7 @@ pub fn plan(dir: &Path) -> Result<Migration, MigrationError> {
         channels: layered.channels,
         excluded: layered.excluded,
         streams: Vec::new(),
+        alarms: Vec::new(),
     };
     let doc = without_nulls(serde_json::to_value(&project).map_err(|e| refuse(500, e.to_string()))?);
     let project_text = devices_json_text(&doc);

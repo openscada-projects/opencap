@@ -1975,6 +1975,7 @@ pub fn v2_from_import(result: &ImportResult) -> V2Import {
         channels,
         excluded: result.devices_file.excluded.clone(),
         streams: Vec::new(),
+        alarms: Vec::new(),
     };
     V2Import { project, stubs }
 }

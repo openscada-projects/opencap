@@ -1,0 +1,11 @@
+{
+  "document": "node",
+  "expected_error": "alarms.history_max_rows",
+  "semantic": true,
+  "data": {
+    "instance": "n1",
+    "alarms": {
+      "history_max_rows": 10
+    }
+  }
+}

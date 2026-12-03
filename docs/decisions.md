@@ -3295,3 +3295,16 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 - **Severity** is 1 to 1000, the OPC AE scale.
 
 **Open source first.** A crates.io search found no crate that models process-alarm states over a tag store: `alarm` 0.0.5 (a type system after the EE191 standard) and `p7m-alarm` 0.3.0 (the client API of one company's service) are the closest by name, and neither has limits, delays or acknowledgement of this kind. The state machine is about 150 lines of our own. `proptest` (MIT OR Apache-2.0, https://github.com/proptest-rs/proptest/blob/main/LICENSE-APACHE) is a new dev-dependency for the property test, which runs the machine against a second model of the spec's table over random readings, bad periods, waits, acknowledgements and restarts.
+
+## D-281: alarms in project v2, their SQLite file and `/api/v1/alarms` (ALM, step 2)
+
+**Decision.** `project.json` has an optional `alarms` list (left out while empty); `node.yaml` has `alarms: {path, history_max_rows, mqtt}`. State and history are `alarms.sqlite` beside the outbox (rusqlite, already vendored; WAL, `synchronous=FULL`), opened at start by the runtime and handed the definitions at start and on every reload. `/api/v1/alarms` (active list, history, `{key}/ack`, `ack-all`) and `/api/v1/alarms/definitions` CRUD are in `api/openapi.json` 1.12.0 (additions only). Nothing evaluates readings yet (the engine task is the next step).
+
+**Behaviours the spec left to this step.**
+- An **acknowledgement** is allowed for `operator` and `admin` tokens: the guard lets an operator POST exactly `/api/v1/alarms/ack-all` and `/api/v1/alarms/{key}/ack`, nothing else (a test lists the refused neighbours). It is audited (`alarm.ack`, `alarm.ack_all`) **before** it is applied; when the audit line cannot be written the answer is 503 and nothing is acknowledged.
+- A definition naming a **missing or unfit tag** is a 422 through the API and a load **warning** otherwise: deleting or renaming a tag must not stop the node from starting.
+- The **history table is also the outbox of the MQTT events** (`published = 0` until the message is in the link's outbox; unpublished rows are never pruned), so one file and one transaction hold the state, its event and the fact that the event still has to be sent.
+- A reload **keeps the monitor** of an unchanged definition (pending delays and the rate history carry over); a changed one starts them again from the persisted state.
+- If the alarm file cannot be opened the node runs without alarms and the routes answer 503 with the reason.
+
+**Shared with the derived tags (PR 382).** `ConfigWriter::run_list(key, ...)` and `writer::scratch_dir` are taken byte for byte from that branch so the two merge without a second list editor.

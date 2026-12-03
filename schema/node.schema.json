@@ -1,5 +1,34 @@
 {
   "$defs": {
+    "AlarmsNodeCfg": {
+      "additionalProperties": false,
+      "title": "AlarmsNodeCfg",
+      "type": "object",
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "history_max_rows": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 10000000,
+          "default": 200000
+        },
+        "mqtt": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
     "ApiCfg": {
       "additionalProperties": false,
       "properties": {
@@ -778,6 +807,9 @@
   "additionalProperties": false,
   "description": "Schema of config/node.yaml (project v2): what differs per node. Today exactly the fields\nof `poller.yaml`, which it replaces; north agents move into the project when ADR-0005's\nnorth plug-in model lands, and the redundancy role (ADR-0012) is added here.",
   "properties": {
+    "alarms": {
+      "$ref": "#/$defs/AlarmsNodeCfg"
+    },
     "api": {
       "$ref": "#/$defs/ApiCfg"
     },

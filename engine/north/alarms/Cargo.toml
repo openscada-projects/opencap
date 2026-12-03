@@ -13,12 +13,16 @@ publish.workspace = true
 # `opencap-plctag-sys` or the `writes` feature. `tests/no_write_path.rs` walks `cargo metadata` and fails otherwise.
 [dependencies]
 opencap-core.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
 proptest = { version = "1", default-features = false, features = ["std"] }
-serde_json.workspace = true
 
 [lints]
 workspace = true

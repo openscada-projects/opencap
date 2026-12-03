@@ -48,6 +48,61 @@ pub enum AlarmKind {
     RateOfChange,
 }
 
+pub const DEFAULT_HISTORY_ROWS: i64 = 200_000;
+const MIN_HISTORY_ROWS: i64 = 1000;
+const MAX_HISTORY_ROWS: i64 = 10_000_000;
+
+/// The `alarms` section of the node settings (docs/spec/alarms.md sections 6 and 9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlarmsNodeCfg {
+    /// The state and history file; unset: `alarms.sqlite` next to the outbox (`saf.path`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default = "d_history")]
+    pub history_max_rows: i64,
+    /// Publish alarm state and events to the node's MQTT broker.
+    #[serde(default = "d_true")]
+    pub mqtt: bool,
+}
+
+fn d_history() -> i64 {
+    DEFAULT_HISTORY_ROWS
+}
+
+impl Default for AlarmsNodeCfg {
+    fn default() -> Self {
+        Self { path: None, history_max_rows: DEFAULT_HISTORY_ROWS, mqtt: true }
+    }
+}
+
+impl AlarmsNodeCfg {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.path.as_deref().is_some_and(|p| p.trim().is_empty()) {
+            return Err("alarms.path: must not be empty".into());
+        }
+        if !(MIN_HISTORY_ROWS..=MAX_HISTORY_ROWS).contains(&self.history_max_rows) {
+            return Err(format!(
+                "alarms.history_max_rows: {} is not between {MIN_HISTORY_ROWS} and {MAX_HISTORY_ROWS}",
+                self.history_max_rows
+            ));
+        }
+        Ok(())
+    }
+
+    /// The file, relative paths resolving from the working directory as `saf.path` does.
+    pub fn file(&self, saf_path: &str) -> std::path::PathBuf {
+        match &self.path {
+            Some(p) => p.into(),
+            None => std::path::Path::new(saf_path).with_file_name("alarms.sqlite"),
+        }
+    }
+}
+
 /// One condition of a definition: the second half of a condition key `<id>:<condition>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -24,10 +24,10 @@ use serde_json::{json, Value};
 
 pub const NOT_YET: &str = "this route of the configuration API is not implemented in the Rust engine yet (#140)";
 
-type Reader = Option<Arc<ConfigReader>>;
+pub(crate) type Reader = Option<Arc<ConfigReader>>;
 type Params = Query<HashMap<String, String>>;
 
-fn detail(code: StatusCode, text: impl Into<String>) -> Response {
+pub(crate) fn detail(code: StatusCode, text: impl Into<String>) -> Response {
     (code, Json(json!({"detail": text.into()}))).into_response()
 }
 
@@ -36,7 +36,7 @@ pub fn not_yet() -> Response {
 }
 
 /// The resource with its `revision` also as the ETag (Python `with_rev`).
-fn with_rev(body: Value) -> Response {
+pub(crate) fn with_rev(body: Value) -> Response {
     let etag = body.get("revision").and_then(Value::as_str).filter(|r| !r.is_empty()).map(|r| format!("\"{r}\""));
     let mut resp = Json(body).into_response();
     if let Some(v) = etag.and_then(|e| HeaderValue::from_str(&e).ok()) {
@@ -56,7 +56,7 @@ fn read_error(e: ReadError) -> Response {
     (status, Json(body)).into_response()
 }
 
-fn reader(r: &Reader) -> Result<&ConfigReader, Response> {
+pub(crate) fn reader(r: &Reader) -> Result<&ConfigReader, Response> {
     r.as_deref()
         .ok_or_else(|| detail(StatusCode::SERVICE_UNAVAILABLE, "the configuration API needs a config directory"))
 }
@@ -318,7 +318,7 @@ impl Writes {
     }
 }
 
-fn write_failure(f: WriteFailure) -> Response {
+pub(crate) fn write_failure(f: WriteFailure) -> Response {
     let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = if f.errors.is_empty() {
         json!({"detail": f.message})
@@ -340,7 +340,7 @@ fn write_answer(r: Result<Outcome, WriteFailure>, status: StatusCode) -> Respons
 }
 
 /// Run one change on a blocking thread (it fsyncs): `who` is the token's name and the role, for the audit line.
-async fn run_write(
+pub(crate) async fn run_write(
     w: &Writes,
     audit: Arc<AuditLog>,
     principal: Option<Extension<crate::Principal>>,
@@ -363,7 +363,7 @@ async fn run_write(
     }
 }
 
-fn json_body(bytes: &axum::body::Bytes) -> Result<Value, Response> {
+pub(crate) fn json_body(bytes: &axum::body::Bytes) -> Result<Value, Response> {
     serde_json::from_slice(bytes).map_err(|e| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,

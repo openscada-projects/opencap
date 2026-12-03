@@ -1,0 +1,78 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "LEVEL",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "TRIP",
+                "address": "000001",
+                "dtype": "bool"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "alarms": [
+      {
+        "id": "tank1-level",
+        "tag": "Plant A/PLC1/LEVEL",
+        "type": "limit",
+        "limits": {
+          "hihi": {
+            "value": 95.0
+          },
+          "hi": {
+            "value": 85.0,
+            "severity": 650,
+            "message": "Tank 1 level high"
+          },
+          "lo": {
+            "value": 10.0
+          }
+        },
+        "deadband": 1.0,
+        "on_delay_ms": 2000,
+        "off_delay_ms": 5000
+      },
+      {
+        "id": "pump1-trip",
+        "tag": "Plant A/PLC1/TRIP",
+        "type": "digital",
+        "state": true,
+        "severity": 900
+      },
+      {
+        "id": "tank1-fill-rate",
+        "tag": "Plant A/PLC1/LEVEL",
+        "type": "rate_of_change",
+        "rate": 5.0,
+        "per": "minute",
+        "direction": "rise",
+        "window_ms": 10000,
+        "on_bad_quality": "raise",
+        "bad_severity": 400,
+        "enabled": false,
+        "description": "filling too fast",
+        "message": "Filling too fast"
+      }
+    ]
+  }
+}
