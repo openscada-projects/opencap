@@ -207,8 +207,6 @@ jobs:
       OPENCAP_TEST_PG_USER: postgres
       OPENCAP_TEST_PG_PASSWORD: opencap-ci-only
       OPENCAP_TEST_PG_DB: opencap_test
-      OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}
-      OPENCAP_TEST_PG_START: docker start ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
@@ -219,7 +217,14 @@ jobs:
           workspaces: engine
           shared-key: engine
           save-if: false        # the build-test job writes the shared cache
+      # The `job` context exists in steps only, not in the job's `env:`, hence the two commands are set per step.
       - name: The PostgreSQL sink (types, refused rows, a stopped server, TLS)
+        env:
+          OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}
+          OPENCAP_TEST_PG_START: docker start ${{ job.services.postgres.id }}
         run: cargo test --locked -p opencap-datalogger --test postgres -- --ignored --test-threads=1
       - name: Acceptance, no row lost across a database outage and a killed engine
+        env:
+          OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}
+          OPENCAP_TEST_PG_START: docker start ${{ job.services.postgres.id }}
         run: cargo test --locked -p opencap-engine --test logger_pg_e2e -- --ignored --nocapture
