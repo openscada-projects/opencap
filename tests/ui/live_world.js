@@ -122,9 +122,15 @@ async function collectData(page) {
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { add(k); add(x); }
   };
   await page.route("**/api/v1/**", async (route) => {
-    const resp = await route.fetch();
-    try { add(JSON.parse(await resp.text())); } catch (e) { /* not JSON */ }
-    await route.fulfill({ response: resp });
+    try {
+      const resp = await route.fetch();
+      try { add(JSON.parse(await resp.text())); } catch (e) { /* not JSON */ }
+      await route.fulfill({ response: resp });
+    } catch (e) {
+      // a page that navigates, reloads or closes with a request in flight leaves nobody to answer it; that is not a failure of the UI.
+      // Anything else (the engine refusing the connection, say) is a problem and fails the run through `problems`.
+      if (!/has been closed|disposed|already handled|Target page/i.test(String(e && e.message))) problems.push("route " + route.request().url() + ": " + (e && e.message));
+    }
   });
   return data;
 }
@@ -156,6 +162,19 @@ async function startWorld() {
   await waitFor(async () => (await http(port, "GET", "/health")).status === 200, "the engine under test");
   const tagCount = async (id) => ((await http(port, "GET", `/api/v1/devices/${id}/tags`, ADMIN)).json.tags || []).length;
   return { port, base: `http://127.0.0.1:${port}`, logixPort, uaPort, dir, tmp, tagCount };
+}
+// ---- the BACnet world: the testkit's BACnet/IP device (`bacnet_sim`) and the engine under test reading it
+async function startBacnetWorld() {
+  makeTmp();
+  const sim = spawnLogged(simBin, [], {}, "bacnet");
+  const simPort = parseInt((await waitFor(() => /listening on 127\.0\.0\.1:(\d+)/.exec(sim.out), "the BACnet simulator"))[1], 10);
+  const port = await freePort();
+  const dir = nodeConfig("main", port, [{ id: "BMS/AHU1", driver: "bacnet_ip", host: "127.0.0.1", port: simPort, params: { device_instance: 1234 },
+    tags: [{ name: "ZoneTemp", address: "AI:1", dtype: "float32" }, { name: "FanRunning", address: "BI:1 COV", dtype: "bool" }] }]);
+  startEngine("main", dir);
+  await waitFor(async () => (await http(port, "GET", "/health")).status === 200, "the engine under test");
+  const tags = async (id) => (await http(port, "GET", `/api/v1/devices/${id}/tags`, ADMIN)).json.tags || [];
+  return { port, base: `http://127.0.0.1:${port}`, simPort, dir, tmp, tags };
 }
 function stopWorld() {
   for (const c of children.splice(0)) { try { c.kill("SIGKILL"); } catch (e) { /* gone */ } }
@@ -192,4 +211,4 @@ function cleanup(code) { stopWorld(); process.exit(code); }
 function dump() { for (const c of children) console.error(`--- ${c.name}\n${c.out.slice(-1500)}`); }
 
 module.exports = { fs, os, path, net, shots, simBin, ADMIN, VIEWER, problems, check, freePort, spawnLogged, waitFor, http, nodeConfig, startEngine, setShooting, shot, watch,
-  pseudoContext, untranslated, collectData, makeTmp, startWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };
+  pseudoContext, untranslated, collectData, makeTmp, startWorld, startBacnetWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };

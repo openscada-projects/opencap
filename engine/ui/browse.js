@@ -125,6 +125,12 @@
         }).catch(function (e) { if (self.br === b) { b.loading = false; self.brFail(e); } });
       },
       brSelectable: function (n) { return !!n && n.kind === "tag" && !!n.address && !!n.dtype; },
+      // a tag as tags:generate takes it; what the device says about the node becomes the tag's description
+      brTagOf: function (name, address, dtype, description) {
+        var t = { name: name, address: address, dtype: dtype };
+        if (description) t.description = description;
+        return t;
+      },
       brToggleOpen: function (id) {
         var b = this.br, o = Object.assign({}, b.opened), n = b.nodes[id];
         if (!n || !n.has_children) return;
@@ -238,20 +244,20 @@
         var self = this, b = this.br, ids = this.brCheckedIds();
         if (!ids.length) return;
         if (b.unsaved) {      // a wizard asked: hand the tags back (it checks them with the whole device on Finish)
-          var picked = ids.map(function (i) { var n = b.nodes[i]; return { name: self.brSuggest(i), address: n.address, dtype: n.dtype }; });
+          var picked = ids.map(function (i) { var n = b.nodes[i]; return self.brTagOf(self.brSuggest(i), n.address, n.dtype, n.description); });
           var back = b.onPick;
           this.closeBrowse();
           if (back) back(picked);
           return;
         }
-        b.send = ids.map(function (i) { var n = b.nodes[i]; return { id: i, name: self.brNameOf(i), address: n.address, dtype: n.dtype }; });
+        b.send = ids.map(function (i) { var n = b.nodes[i]; return { id: i, name: self.brNameOf(i), address: n.address, dtype: n.dtype, description: n.description }; });
         b.step = "review"; b.error = "";
         return this.brPreview();
       },
       brPreview: function () {
         var self = this, b = this.br;
         b.working = true; b.error = "";
-        var body = { tags: b.send.map(function (s) { return { name: s.name, address: s.address, dtype: s.dtype }; }), on_duplicate: b.onDup, dry_run: true };
+        var body = { tags: b.send.map(function (s) { return self.brTagOf(s.name, s.address, s.dtype, s.description); }), on_duplicate: b.onDup, dry_run: true };
         if (b.group.trim()) body.group = b.group.trim();
         return call("POST", "/api/v1/devices/" + encId(b.device) + "/tags:generate", { body: body }).then(function (r) {
           if (self.br !== b) return;
@@ -285,7 +291,7 @@
         var self = this, b = this.br;
         if (!this.brCanApply()) return;
         b.working = true; b.error = "";
-        var body = { tags: b.send.map(function (s) { return { name: s.name, address: s.address, dtype: s.dtype }; }), on_duplicate: b.onDup, dry_run: false };
+        var body = { tags: b.send.map(function (s) { return self.brTagOf(s.name, s.address, s.dtype, s.description); }), on_duplicate: b.onDup, dry_run: false };
         if (b.group.trim()) body.group = b.group.trim();
         return call("POST", "/api/v1/devices/" + encId(b.device) + "/tags:generate", { body: body, rev: b.revision }).then(function (r) {
           var d = r.data || {}, n = (d.added || []).length + (d.replaced || []).length;
