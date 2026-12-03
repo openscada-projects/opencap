@@ -16,6 +16,7 @@ pub mod logger;
 pub mod logger_edit;
 pub mod migrate;
 pub mod models;
+pub mod outbox_layout;
 pub mod reader;
 pub mod serial_ports;
 pub mod stream_edit;

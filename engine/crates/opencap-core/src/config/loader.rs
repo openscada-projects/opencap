@@ -401,11 +401,13 @@ pub fn load_node(path: &Path) -> Result<PollerConfig, ConfigError> {
     poller.api.validate().map_err(|e| invalid(format!("{}: api: {e}", path.display())))?;
     poller.payload.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.opcua_server.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    poller.saf.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.sparkplug.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.writes.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.streams.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.alarms.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.logger.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    super::outbox_layout::validate_distinct(&poller).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     super::streams::validate_connections(&poller.connections)
         .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     Ok(poller)

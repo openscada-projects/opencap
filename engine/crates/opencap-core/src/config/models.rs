@@ -832,14 +832,81 @@ fn d_saf_path() -> String {
 fn d_saf_max() -> i64 {
     2 * 1024 * 1024 * 1024
 }
+fn d_saf_dir() -> String {
+    "data/outbox".into()
+}
+fn d_saf_min_free() -> i64 {
+    500 * 1024 * 1024
+}
+fn d_saf_memory() -> i64 {
+    10_000
+}
+
+/// What the outbox does when the disk it lives on is nearly full (`saf.min_free_bytes`, SAF-06, D-390).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskPolicy {
+    /// The queue stops growing: the oldest messages go to make room for the new one (the default, as the size cap).
+    #[default]
+    DropOldest,
+    /// The queue stops growing: the new message is refused and counted, nothing queued is deleted.
+    Refuse,
+}
+
+impl DiskPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DiskPolicy::DropOldest => "drop_oldest",
+            DiskPolicy::Refuse => "refuse",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafCfg {
+    /// The `mqtt` agent's outbox file (it keeps this setting, D-393).
     #[serde(default = "d_saf_path")]
     pub path: String,
     #[serde(default = "d_saf_max")]
     pub max_bytes: i64,
+    /// The directory of the other agents' outbox files (`<dir>/<agent>.sqlite`, SAF-19).
+    #[serde(default = "d_saf_dir")]
+    pub dir: String,
+    /// Below this much free space on the outbox's disk the queue stops growing (SAF-06). 0 switches the reserve off.
+    #[serde(default = "d_saf_min_free")]
+    pub min_free_bytes: i64,
+    #[serde(default)]
+    pub disk_policy: DiskPolicy,
+    /// How many messages are kept in memory while the outbox file cannot be opened (SAF-04).
+    #[serde(default = "d_saf_memory")]
+    pub memory_max_messages: i64,
+}
+
+impl SafCfg {
+    /// The outbox file of an agent that has no setting of its own: `<saf.dir>/<agent>.sqlite` (SAF-19).
+    pub fn agent_path(&self, agent: &str) -> std::path::PathBuf {
+        std::path::Path::new(&self.dir).join(format!("{agent}.sqlite"))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.path.trim().is_empty() || self.path.contains('\0') {
+            return Err("saf.path: must be a file path".into());
+        }
+        if self.dir.trim().is_empty() || self.dir.contains('\0') {
+            return Err("saf.dir: must be a directory path".into());
+        }
+        if self.max_bytes < 0 {
+            return Err(format!("saf.max_bytes: {} is negative", self.max_bytes));
+        }
+        if !(0..=(1i64 << 50)).contains(&self.min_free_bytes) {
+            return Err(format!("saf.min_free_bytes: {} is not between 0 and 1 PiB", self.min_free_bytes));
+        }
+        if !(1..=10_000_000).contains(&self.memory_max_messages) {
+            return Err(format!("saf.memory_max_messages: {} is not between 1 and 10000000", self.memory_max_messages));
+        }
+        Ok(())
+    }
 }
 
 fn d_bind() -> String {
@@ -1273,9 +1340,8 @@ pub fn sparkplug_id_error(what: &str, ident: &str) -> Option<String> {
 fn d_group_id() -> String {
     "opencap".into()
 }
-fn d_sp_outbox() -> String {
-    "data/sparkplug-outbox.sqlite".into()
-}
+/// The file of Sparkplug's outbox before SAF-19; adopted when `sparkplug.outbox` is not set (D-394).
+pub const SPARKPLUG_LEGACY_OUTBOX: &str = "data/sparkplug-outbox.sqlite";
 fn d_sp_outbox_max() -> i64 {
     64 * 1024 * 1024
 }
@@ -1297,8 +1363,9 @@ pub struct SparkplugCfg {
     pub client_id: Option<String>,
     #[serde(default)]
     pub devices: IndexMap<String, String>,
-    #[serde(default = "d_sp_outbox")]
-    pub outbox: String,
+    /// Unset: `<saf.dir>/sparkplug.sqlite` (SAF-19); an old `data/sparkplug-outbox.sqlite` is moved there at start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox: Option<String>,
     #[serde(default = "d_sp_outbox_max")]
     pub outbox_max_bytes: i64,
 }
@@ -1310,6 +1377,14 @@ impl Default for SparkplugCfg {
 }
 
 impl SparkplugCfg {
+    /// Sparkplug's outbox file: `outbox` when set, else `<saf.dir>/sparkplug.sqlite`.
+    pub fn outbox_path(&self, saf: &SafCfg) -> std::path::PathBuf {
+        match &self.outbox {
+            Some(p) => p.into(),
+            None => saf.agent_path("sparkplug"),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let ids = [
             ("group_id", Some(&self.group_id)),
@@ -1332,6 +1407,9 @@ impl SparkplugCfg {
         }
         if self.outbox_max_bytes < 1 {
             return Err("sparkplug: outbox_max_bytes must be >= 1".into());
+        }
+        if self.outbox.as_deref().is_some_and(|p| p.trim().is_empty() || p.contains('\0')) {
+            return Err("sparkplug: outbox must be a file path".into());
         }
         Ok(())
     }
