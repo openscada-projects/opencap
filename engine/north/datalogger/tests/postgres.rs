@@ -203,14 +203,20 @@ fn certificates(dir: &std::path::Path, ca: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the PostgreSQL server programs and openssl (CI job: data logger against PostgreSQL)"]
 async fn tls_verifies_the_server() {
-    use std::os::unix::fs::PermissionsExt;
     let certs = std::env::temp_dir().join(format!("opencap-logger-tls-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&certs);
     std::fs::create_dir_all(&certs).unwrap();
     certificates(&certs, "good");
     certificates(&certs, "other");
     let key = certs.join("good-server.key");
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // PostgreSQL refuses a key that others can read (Unix only; Windows has no such check)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = &key;
     // a local cluster of its own: a CI service container serves no TLS
     let server = Pg::local(
         "tls",
