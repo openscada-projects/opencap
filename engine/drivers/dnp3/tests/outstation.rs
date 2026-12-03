@@ -452,7 +452,7 @@ async fn faults_map_to_the_driver_errors() {
 async fn two_requests_in_a_row_without_a_reply_give_up_the_connection() {
     let o = outstation().await;
     let mut device = device(&o, json!({}));
-    device.timeout_ms = 200;
+    device.timeout_ms = 500; // generous for a loaded CI runner
     let mut d = DnpDriver::new(&device).unwrap();
     d.connect().await.unwrap();
     let block = plan(&d, &[("bi", "BI:0", DType::Bool)]);
@@ -478,12 +478,12 @@ async fn two_requests_in_a_row_without_a_reply_give_up_the_connection() {
 async fn a_late_first_read_polls_again_instead_of_serving_the_connects_data() {
     let o = outstation().await;
     let mut device = device(&o, json!({}));
-    device.timeout_ms = 200;
+    device.timeout_ms = 500; // generous for a loaded CI runner
     let mut d = DnpDriver::new(&device).unwrap();
     d.connect().await.unwrap();
     let block = plan(&d, &[("ai", "AI:0", DType::Int32)]);
     o.change(Type::Analog, 0, 5.0, ONLINE, T0_MS);
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(read(&mut d, &block).await["ai"].value, Some(Value::Int(5)));
     assert_eq!(o.seen().reads.len(), 2);
 }

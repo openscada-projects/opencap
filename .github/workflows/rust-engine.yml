@@ -110,6 +110,32 @@ jobs:
           manifest-path: engine/Cargo.toml
           command: check advisories
 
+  dnp3-opendnp3:
+    name: dnp3 against opendnp3
+    # The DNP3 driver against the reference C++ stack as a second outstation (D-321). opendnp3 3.1.2 (Apache-2.0,
+    # archived) and the three libraries it pins are fetched, checked and compiled here; test only, never shipped.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          shared-key: engine
+          save-if: false
+      - name: Build the opendnp3 test outstation
+        run: drivers/dnp3/tests/opendnp3_peer/build.sh "$RUNNER_TEMP/dnp3-peer"
+      - name: Test the driver against it
+        run: |
+          OPENCAP_DNP3_PEER="$RUNNER_TEMP/dnp3-peer/dnp3-peer" \
+            cargo test --locked -p opencap-driver-dnp3 --test opendnp3_peer -- --ignored
+
   windows:
     name: build and test on Windows
     needs: changes

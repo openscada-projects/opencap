@@ -1,10 +1,13 @@
 //! The `dnp3` conformance vectors (`tests/conformance/dnp3/`, format 1):
 //! - `addresses/`: written by hand from the address grammar of `docs/drivers/dnp3/index.md` and the "Address
-//!   Descriptions" of PTC's DNP Client driver help.
+//!   Descriptions" of PTC's DNP Client driver help;
+//! - `decode/`: response fragments an **opendnp3** 3.1.2 outstation sent, with the points expected from the values
+//!   it was given (not from this codec's output).
 
 use std::path::PathBuf;
 
 use opencap_core::config::DType;
+use opencap_dnp3::response::{parse_response, Measurement, PointValue};
 use opencap_driver_dnp3::address::prefix;
 use opencap_driver_dnp3::{parse_address, Attribute};
 use serde_json::{json, Value as Json};
@@ -69,6 +72,47 @@ fn every_address_vector_matches() {
                 }
                 out
             }
+        }
+    });
+}
+
+fn point(m: &Measurement) -> Json {
+    let value = match m.value {
+        PointValue::Binary(b) => json!(b),
+        PointValue::DoubleBit(s) => json!(s),
+        PointValue::Count(c) => json!(c),
+        PointValue::Int(i) => json!(i),
+        PointValue::Float(x) => json!(x),
+    };
+    let mut out = json!({
+        "point": prefix(m.kind), "index": m.index, "value": value, "flags": m.flags,
+        "object": format!("g{}v{}", m.group, m.variation),
+    });
+    if m.event {
+        out["event"] = json!(true);
+    }
+    if let Some(t) = m.time {
+        out["time_ms"] = json!(t.ms);
+        if !t.synchronized {
+            out["synchronized"] = json!(false);
+        }
+    }
+    out
+}
+
+#[test]
+fn every_decode_vector_matches() {
+    check("decode", 8, |input| {
+        let hex = input["fragment"].as_str().expect("fragment");
+        let bytes: Vec<u8> =
+            (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex")).collect();
+        match parse_response(&bytes) {
+            Err(e) => json!({"error": e.to_string()}),
+            Ok(r) => json!({
+                "function": r.function, "fir": r.fir, "fin": r.fin, "con": r.con, "uns": r.uns,
+                "iin": r.iin.to_string(),
+                "points": r.measurements.iter().map(point).collect::<Vec<_>>(),
+            }),
         }
     });
 }

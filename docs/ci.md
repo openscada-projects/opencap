@@ -31,6 +31,7 @@ tests, the whole Linux test step is 1.6 min and that binary is most of it; `open
 | Workflow | Pull request | Push to `main` | Nightly / tag |
 |---|---|---|---|
 | `rust-engine.yml` fmt, clippy, test, deny (Linux) | when `engine/**`, `proto/**`, `tests/conformance/**`, `tests/fixtures/**`, `config/**` or the workflow change | same paths | in the release run |
+| `rust-engine.yml` dnp3 against opendnp3 (builds opendnp3 3.1.2 from pinned sources, D-321) | as the Linux job | same paths | in the release run |
 | `rust-engine.yml` Windows build, test, service smoke test | only if the PR touches Windows-specific code (a `cfg(windows)` file, `winsvc`, `svcdiag`, `windows_*`), the serial, libplctag or ab-server crates, a build script, `engine/Cargo.toml` or `Cargo.lock`, `desktop/`, `deploy/windows/`, or has the label `windows` | always | in the release run |
 | `desktop.yml` (deb, AppImage, MSI) | only when `desktop/**` or the workflow change | when `desktop/**` or `engine/**` change | in the release run |
 | `release.yml` dry run | only when `release.yml`, `Dockerfile`, `.dockerignore` or `engine/Cargo.toml` change, and then **only** the Linux binary and the amd64 image (no engine-check repeat, no desktop, no arm64, no Windows binary) | not run | **every night** (`schedule`, 03:17 UTC) and on every tag: the full set (engine checks on both platforms, both binaries, both image architectures, all installers) |
