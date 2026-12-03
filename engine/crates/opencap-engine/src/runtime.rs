@@ -714,6 +714,12 @@ impl EngineView for Poller {
         plan.invalid().into_iter().collect()
     }
 
+    fn check_device_config(&self, device: &Value) -> Option<String> {
+        let device: opencap_core::config::Device = opencap_core::config::loader::from_json(device.clone()).ok()?;
+        opencap_drivers::catalogue_entry(&device.driver)?; // a driver this build lacks is not judged
+        (self.factory)(&device).err()
+    }
+
     fn validate(&self, site: Option<&str>, verbose: bool) -> Option<Value> {
         Some(crate::check::check_report(&self.config_dir, site, verbose, &self.factory))
     }

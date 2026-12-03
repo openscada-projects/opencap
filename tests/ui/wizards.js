@@ -24,7 +24,7 @@ async function scenario(pseudo) {
   const page = await ctx.newPage();
   W.watch(page, "ui");
   const data = await W.collectData(page);
-  for (const typed of ["Line 2", "Press1", "Valve", "Pos", "zzz", "127.0.0.1", "192.0.2.50", "ab_logix", "modbus_tcp"]) data.add(typed);   // what this test types is data, not a string of the page
+  for (const typed of ["Line 2", "Press1", "Valve", "Valve2", "Pos", "zzz", "127.0.0.1", "192.0.2.50", "ab_logix", "modbus_tcp"]) data.add(typed);   // what this test types is data, not a string of the page
   const translated = W.translator(page, data, pseudo);
   await W.login(page, base);
 
@@ -122,7 +122,7 @@ async function scenario(pseudo) {
   // ================================================================ New Device (UI-05), with the engine's own refusals
   await page.goto(base + "/ui/#/tree/ch/Plant");
   await page.waitForSelector("#view-tree .tb-btn:not([disabled])");
-  const newDevice = async (name, tags) => {
+  const newDevice = async (name, tags, devicePort) => {
     await page.goto(base + "/ui/#/tree/ch/Plant");
     await page.waitForSelector("#view-tree .tb-btn:not([disabled])");
     await page.locator("#view-tree .tb-btn").nth(1).click();
@@ -132,6 +132,7 @@ async function scenario(pseudo) {
     await next();                                                  // driver: modbus_tcp stays
     await next();
     await page.fill("input[name=wiz-host]", "192.0.2.50");
+    if (devicePort !== undefined) await page.fill("input[name=wiz-port]", devicePort);
     await next(); await next(); await next();                      // timing, test
     await page.fill("textarea[name=wiz-tags]", tags);
     await next();
@@ -150,6 +151,18 @@ async function scenario(pseudo) {
   await page.click("button[name=wiz-finish]");
   await page.waitForSelector("#ws-wzdlg", { state: "hidden" });
   check((await http(port, "GET", "/api/v1/devices/Plant/Valve", ADMIN)).status === 200, "the corrected device was created");
+
+  await newDevice("Valve2", "", "0");                             // a Modbus TCP device cannot connect to port 0
+  await page.click("button[name=wiz-finish]");
+  await page.waitForSelector("#ws-wzdlg .wz-step.bad");
+  check((await step()) === "3", "a port the driver cannot use is shown at the Communications page");
+  const portError = await page.locator("#ws-wzdlg .wz-page .error.small:visible").first().innerText();
+  check(/port/.test(portError), "with the engine's reason: " + portError);
+  await translated("#ws-wzdlg", "wizard, refused port");
+  await shot(page, "31-wizard-engine-error-port");
+  check((await http(port, "GET", "/api/v1/devices/Plant/Valve2", ADMIN)).status === 404, "and nothing was stored");
+  await page.click("button[name=wiz-cancel]");
+  await page.waitForSelector("#ws-wzdlg", { state: "hidden" });
 
   await newDevice("Valve", "");
   await page.click("button[name=wiz-finish]");

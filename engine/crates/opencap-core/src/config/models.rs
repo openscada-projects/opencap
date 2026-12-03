@@ -55,7 +55,8 @@ pub fn underscore_names(channels: &[Channel]) -> Vec<String> {
 }
 
 /// Device names the REST paths use as sub-resources. Python `API_DEVICE_NAMES`.
-pub const API_DEVICE_NAMES: [&str; 6] = ["tags", "values", "plan", "identity", "status", "read-once"];
+pub const API_DEVICE_NAMES: [&str; 8] =
+    ["tags", "values", "plan", "identity", "status", "read-once", "browse", "tags:generate"];
 
 /// Rule violations of one name (PRJ-13). Python `_name_faults`.
 fn name_faults(name: &str, what: &str, dotted: bool) -> Vec<String> {

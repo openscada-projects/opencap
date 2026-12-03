@@ -97,6 +97,15 @@ opencap-engine config migrate --config config --apply    # writes it
 
 or `POST /api/v1/project/migrate` (admin; `{"dry_run": false}` and `If-Match` to write; the web UI's "Convert to project v2" button uses it). The overrides, the map and the serial port mapping are applied once and written into `project.json`; `poller.yaml` becomes `node.yaml` unchanged (comments kept); a topic left to its default still follows `mqtt.topic_prefix`. **It refuses unless sure:** the two new files are loaded from a scratch directory first and must give the same channels, devices and node settings as the v1 layout, the directory must not be a project v2 already, and `node.yaml` must not exist. The v1 files are moved to `<name>.bak` (`.bak.2`... when one exists), never deleted: to go back, delete `project.json` and `node.yaml` and rename the `.bak` files. The API change is audited as `project.migrate` and shows as a pending reload; the CLI does not reload a running engine.
 
+### What a device write refuses
+
+The API (and so the web UI) does not store settings no device can run with: a port outside 0 to 65535, or port 0 for a
+driver that connects to `host:port` (Modbus TCP, Logix, PCCC over EtherNet/IP, S7, MELSEC, FINS); `scan_ms` or
+`timeout_ms` below 1; `min_scan_ms`, `retries`, `demote_after` (0 turns demotion off) or `demote_for_ms` below 0; a negative
+tag `scan_ms`; `params` the driver refuses; and a new device named like a REST path (`tags`, `values`, `plan`, `identity`,
+`status`, `read-once`, `browse`, `tags:generate`). Only what a write sets or changes is judged. A file edited by hand is not
+checked against these bounds at load, and an old value does not block an unrelated change (D-243).
+
 ## Write grants (project v2)
 
 PLC writes are designed in [RFC 0002](../rfc/0002-write-safety.md) and described in [PLC writes](writes.md). **A build

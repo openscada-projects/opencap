@@ -71,3 +71,6 @@ The running server does not serve this document.
   audited change from a `template` (name counter, address ranges, `step: auto`) or from browsed `tags`; `dry_run` is
   **true** unless set false, lists every tag as `new`, `replace`, `duplicate` or `invalid` and returns the `revision` for
   `If-Match`. Browsing reads and lists only (ADR-0008); nothing is written to a PLC.
+- **Device settings** (D-243): channel and device writes answer 422, one `detail` entry per field, for a port, rate,
+  timeout, retry or demotion value no device can run with, for `params` the driver refuses, and for a new device named like
+  a REST path; tag writes refuse a negative `scan_ms`. Only what the write sets or changes is judged.
