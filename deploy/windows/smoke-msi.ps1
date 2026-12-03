@@ -81,7 +81,7 @@ foreach ($d in @($data, "$data\config", "$data\data", "$data\logs")) {
     $acl = (icacls $d | Out-String)
     Say "icacls $d`n$acl"
     Assert ($acl -notmatch 'BUILTIN\\Users|Everyone|Authenticated Users') "$d grants nothing to Users, Everyone or Authenticated Users"
-    Assert (($acl -match 'BUILTIN\\Administrators:\(OI\)\(CI\)\(F\)') -and ($acl -match 'NT AUTHORITY\\SYSTEM:\(OI\)\(CI\)\(F\)')) "$d: Administrators and SYSTEM have full control"
+    Assert (($acl -match 'BUILTIN\\Administrators:\(OI\)\(CI\)\(F\)') -and ($acl -match 'NT AUTHORITY\\SYSTEM:\(OI\)\(CI\)\(F\)')) "${d}: Administrators and SYSTEM have full control"
 }
 Assert ((icacls "$data\config" | Out-String) -match 'NT AUTHORITY\\LOCAL SERVICE:\(OI\)\(CI\)\(M\)') 'config: LocalService may modify'
 Assert ((icacls $data | Out-String) -match 'NT AUTHORITY\\LOCAL SERVICE:\(OI\)\(CI\)\(RX\)') 'root: LocalService may only read (opencap.env is out of its reach)'
