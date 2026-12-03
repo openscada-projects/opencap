@@ -1,6 +1,6 @@
 # Data logger (the KEPServerEX DataLogger equivalent)
 
-Status: draft v1 (D-284, API D-285). Config types: `opencap-core::config::logger`. Engine and sinks: `engine/north/datalogger`
+Status: draft v1 (D-284, API D-285, page D-286). Config types: `opencap-core::config::logger`. Engine and sinks: `engine/north/datalogger`
 (`opencap-datalogger`).
 
 The logger writes selected tag values to **CSV files**, a **SQLite** database or **PostgreSQL**, on an interval or on

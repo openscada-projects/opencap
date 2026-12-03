@@ -967,3 +967,25 @@ Screenshots from `tests/ui/alarms.js`: [current alarms](screenshots/alarms-curre
 [after acknowledging](screenshots/alarms-acknowledged.png), [event history](screenshots/alarms-history.png),
 [definitions](screenshots/alarms-definitions.png), [the editor](screenshots/alarms-editor.png),
 [a new alarm](screenshots/alarms-new.png), [opened from the tree](screenshots/alarms-from-tree.png).
+
+## Data Logger (D-286)
+
+**`#/logger`**, in the manner of the KEPServerEX DataLogger plug-in (`docs/spec/data-logger.md`); also a node of the project
+tree. Three tabs:
+
+- **Log groups** (`#/logger`): each group with its state (logging, waiting for the destination, starts at the next reload,
+  disabled or an error), destination, table and layout, trigger, tags, rows and last row; a filter. **New log group** and
+  **Edit…** need an admin and a project v2; the change takes effect at the next reload.
+- **Table mapping** (`#/logger/mapping`): the table of one group as its destination gets it, with the type and the tag each
+  column is filled from.
+- **Status** (`#/logger/status`): the destinations of `node.yaml` (read-only), whether each is connected, with the last
+  error, the waiting rows and bytes, rows written, refused and dropped, and a **Backlog** panel listing the waiting firings
+  oldest first and the recently refused ones.
+
+The **log group editor** picks tags from a device, sets the trigger (interval, or on change with deadband and heartbeat),
+the destination, table and layout, and names the columns.
+
+Screenshots from `tests/ui/datalogger.js`: [log groups](screenshots/logger-groups.png),
+[the editor](screenshots/logger-editor.png), [a new wide group](screenshots/logger-new.png),
+[table mapping](screenshots/logger-mapping.png), [status and backlog](screenshots/logger-status.png).
+

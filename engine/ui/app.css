@@ -618,3 +618,20 @@ button.wz-drv.on { border-color: var(--accent); background: var(--info-bg); box-
 .drv-editor { height: 180px; border: 1px solid var(--line); }
 .drv-editor .script-frame { width: 100%; height: 100%; border: 0; }
 .drv-preview { border: 1px solid var(--line); padding: 6px 8px; border-radius: 4px; }
+
+/* ---- Data Logger (datalogger.js) */
+.dl-table td, .dl-status-table td, .dl-map-table td { vertical-align: top; }
+.dl-icon::before { content: "\25CF"; color: var(--muted); }
+.dl-icon-running::before { color: var(--ok); }
+.dl-icon-waiting::before { color: var(--warn); }
+.dl-icon-error::before { content: "\2715"; color: var(--bad); }
+.dl-icon-pending::before { content: "\25CB"; color: var(--accent); }
+.dl-row.dl-disabled td, .dl-row.dl-stopped td { color: var(--muted); }
+.dl-dot::before { content: "\25CF"; }
+.dl-dot-yes::before { color: var(--ok); } .dl-dot-no::before { color: var(--bad); } .dl-dot-unknown::before { color: var(--muted); }
+.dl-heading { font-size: 14px; margin: 8px 0 4px; }
+.dl-backlog-panel { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--line); background: var(--panel); }
+.dl-backlog-head { display: flex; justify-content: space-between; align-items: baseline; }
+.dl-columns td { vertical-align: middle; }
+.dl-columns input { width: 100%; }
+.dl-columns td:first-child { width: 45%; }

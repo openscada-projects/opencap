@@ -397,5 +397,5 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **DL-05** Store-and-forward: no row lost, order kept, no duplicates (Adopt · Done · D-284)
 - [x] **DL-06** Credentials from environment variables only (Adopt · Done · D-284)
 - [x] **DL-07** Logger API: groups, destinations, status, backlog (Adapt · Done · D-285)
-- [ ] **DL-08** DataLogger page: log groups, table mapping, status (Adopt · Planned)
+- [x] **DL-08** DataLogger page: log groups, table mapping, status (Adopt · Done · D-286)
 - [ ] **DL-09** ODBC and other databases, start/stop and condition triggers (Defer · Not started)
