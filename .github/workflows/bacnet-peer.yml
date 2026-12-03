@@ -64,4 +64,4 @@ jobs:
         with:
           manifest-path: engine/peers/bacnet/Cargo.toml
           command: check licenses bans sources advisories
-          arguments: --config ../../deny.toml
+          arguments: --config engine/deny.toml
