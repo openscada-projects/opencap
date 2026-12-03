@@ -1,5 +1,6 @@
 //! Configuration: models, loader, topic naming.
 
+pub mod alarms;
 pub mod audit;
 pub mod derived;
 pub mod derived_edit;
