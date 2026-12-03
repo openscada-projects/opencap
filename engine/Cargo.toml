@@ -54,6 +54,7 @@ indexmap = { version = "2", features = ["serde"] }
 prometheus = { version = "0.14", default-features = false }
 rand = "0.9"
 regex = "1"
+rquickjs = { version = "0.15", default-features = false }   # RFC 0006 section 9.1, D-210; used only by opencap-streams (script host)
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

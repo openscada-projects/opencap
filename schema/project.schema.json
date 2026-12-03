@@ -104,6 +104,215 @@
       "title": "DeliverySpec",
       "type": "object"
     },
+    "DerivedSpec": {
+      "additionalProperties": false,
+      "description": "A derived (computed) tag of a project v2 (docs/spec/derived-tags.md).",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "dtype": {
+          "enum": [
+            "bool",
+            "int16",
+            "uint16",
+            "int32",
+            "uint32",
+            "int64",
+            "uint64",
+            "float32",
+            "float64",
+            "string"
+          ],
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "expression": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "maxLength": 40,
+          "minLength": 1,
+          "pattern": "^[a-z0-9-]+$",
+          "type": "string"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,31}$"
+          },
+          "type": "object"
+        },
+        "kind": {
+          "default": "expression",
+          "enum": [
+            "expression",
+            "script",
+            "totalizer"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "description": "Channel/Device/Tag; Channel/Device is a virtual device, never a device of the project",
+          "type": "string"
+        },
+        "per": {
+          "anyOf": [
+            {
+              "enum": [
+                "second",
+                "minute",
+                "hour",
+                "day"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "quality": {
+          "default": "propagate",
+          "enum": [
+            "propagate",
+            "expression"
+          ],
+          "type": "string"
+        },
+        "rate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "script": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DerivedTrigger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "dtype"
+      ],
+      "title": "DerivedSpec",
+      "type": "object"
+    },
+    "DerivedTrigger": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "on_change",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "DerivedOnChange",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "every_ms": {
+              "maximum": 86400000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "interval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "every_ms"
+          ],
+          "title": "DerivedInterval",
+          "type": "object"
+        }
+      ],
+      "title": "DerivedTrigger"
+    },
     "Device": {
       "additionalProperties": false,
       "properties": {
@@ -1135,6 +1344,15 @@
         "$ref": "#/$defs/Channel"
       },
       "title": "Channels",
+      "type": "array"
+    },
+    "derived": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/DerivedSpec"
+      },
+      "maxItems": 10000,
+      "title": "Derived",
       "type": "array"
     },
     "excluded": {

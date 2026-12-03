@@ -40,6 +40,17 @@ fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The running derived-tag task and what the API reads of it.
+#[derive(Default)]
+struct DerivedRun {
+    task: tokio::sync::Mutex<Option<(tokio_util::sync::CancellationToken, JoinHandle<()>)>>,
+    shared: opencap_streams::derived::DerivedShared,
+    /// Totalizers keep their totals across a reload.
+    totals: opencap_streams::derived::TotalStore,
+    /// The virtual devices registered in the tag store by the last task.
+    devices: StdMutex<HashSet<String>>,
+}
+
 struct RtState {
     registry: Registry,
     workers: IndexMap<String, Arc<ChannelWorker>>,
@@ -68,6 +79,8 @@ pub struct Poller {
     /// System and diagnostic tags (#56): the only writer of the `_System` virtual devices.
     systags: Arc<SystemTags>,
     systags_task: StdMutex<Option<JoinHandle<()>>>,
+    /// Derived tags (docs/spec/derived-tags.md): the one writer of the virtual devices that hold them.
+    derived: DerivedRun,
     started_utc: chrono::DateTime<chrono::Utc>,
     /// Readiness (D-075): process start, end of `start()` (north side up), and the latched
     /// initial-scan duration (set once, never cleared).
@@ -108,6 +121,7 @@ impl Poller {
             loaded: RwLock::new(loaded),
             systags: SystemTags::new(store.clone(), me.clone() as Weak<dyn Source>, None),
             systags_task: StdMutex::new(None),
+            derived: DerivedRun::default(),
             started_utc: chrono::Utc::now(),
             store,
             link: StdMutex::new(None),
@@ -170,6 +184,7 @@ impl Poller {
         self.apply_channels(&channels);
         self.systags.rebuild();
         *lock(&self.systags_task) = Some(tokio::spawn(self.systags.clone().run()));
+        self.restart_derived().await;
         self.restart_publisher().await;
         self.restart_sparkplug(true).await;
         self.restart_opcua(true).await;
@@ -192,6 +207,7 @@ impl Poller {
         if let Some(t) = lock(&self.systags_task).take() {
             t.abort();
         }
+        self.stop_derived().await;
         self.stop_publisher().await;
         if let Some(h) = self.sparkplug.lock().await.1.take() {
             h.stop(NORTH_STOP_GRACE).await;
@@ -288,6 +304,98 @@ impl Poller {
         json!({"started": started, "restarted": restarted, "stopped": stopped, "unchanged": unchanged})
     }
 
+    // --- derived tags -------------------------------------------------------------
+
+    /// The devices every north plugin publishes: the enabled devices of the active channels, and the virtual devices of
+    /// the enabled derived tags (the same `Device` model, driver `derived`, never polled).
+    fn publish_devices(&self) -> Vec<opencap_core::config::Device> {
+        let mut devices: Vec<_> =
+            self.active_channels().into_iter().flat_map(|c| c.devices).filter(|d| d.enabled).collect();
+        devices.extend(self.derived_devices());
+        devices
+    }
+
+    /// The virtual devices of the derived tags, with the default topic of a device.
+    fn derived_devices(&self) -> Vec<opencap_core::config::Device> {
+        let l = rlock(&self.loaded);
+        let prefix = l.poller.mqtt.topic_prefix.clone();
+        let mut out: Vec<_> =
+            opencap_core::config::derived::virtual_channels(&l.derived).into_iter().flat_map(|c| c.devices).collect();
+        for d in &mut out {
+            if d.publish.topic.is_none() {
+                d.publish.topic = Some(opencap_core::config::default_topic(d, &prefix));
+            }
+        }
+        out
+    }
+
+    fn is_derived_device(&self, device_id: &str) -> bool {
+        lock(&self.derived.devices).contains(device_id)
+    }
+
+    /// Health of a device for the status topics: a polled device from its worker, a virtual device is `ok` while the
+    /// derived task runs (each tag's own quality says more).
+    fn status_reader(&self) -> DeviceStatusReader {
+        let me = self.me.clone();
+        DeviceStatusReader::new(move |id: &str| {
+            let p = me.upgrade()?;
+            if p.is_derived_device(id) {
+                return Some(opencap_core::health::HealthStatus {
+                    state: opencap_core::health::State::Ok,
+                    last_good: None,
+                    errors: 0,
+                });
+            }
+            p.worker_for(id).and_then(|w| w.health(id))
+        })
+    }
+
+    async fn stop_derived(&self) {
+        if let Some((stop, task)) = self.derived.task.lock().await.take() {
+            stop.cancel();
+            let _ = tokio::time::timeout(NORTH_STOP_GRACE, task).await;
+        }
+    }
+
+    /// (Re)start the derived-tag task from the loaded config: stop the old one, register the virtual devices, drop the
+    /// ones the project no longer has, and run. Totals are kept; `ctx.state` of a script is not.
+    async fn restart_derived(&self) {
+        self.stop_derived().await;
+        let (specs, limits, channels) = {
+            let l = rlock(&self.loaded);
+            (l.derived.clone(), l.poller.streams.script, l.channels.clone())
+        };
+        let dtypes: HashMap<String, opencap_core::config::DType> = channels
+            .iter()
+            .flat_map(|c| c.devices.iter().map(move |d| (c, d)))
+            .flat_map(|(c, d)| d.tags.iter().map(move |t| (format!("{}/{}/{}", c.name, d.name, t.name), t.dtype)))
+            .collect();
+        let dtype_of = move |p: &str| dtypes.get(p).copied();
+        let task = opencap_streams::derived::DerivedTask::new(
+            self.store.clone(),
+            &specs,
+            &dtype_of,
+            &limits,
+            self.derived.totals.clone(),
+            Arc::new(opencap_core::value::now_utc),
+            Some(&self.derived.shared),
+        );
+        for p in task.problems() {
+            warn!(derived = %p.id, error = %p.message, "derived.build_failed");
+        }
+        let now: HashSet<String> = task.devices().into_iter().collect();
+        for gone in lock(&self.derived.devices).difference(&now) {
+            self.store.unregister(gone);
+        }
+        *lock(&self.derived.devices) = now;
+        if specs.iter().all(|s| !s.enabled) {
+            return;
+        }
+        let stop = tokio_util::sync::CancellationToken::new();
+        let handle = tokio::spawn(task.run(stop.clone()));
+        *self.derived.task.lock().await = Some((stop, handle));
+    }
+
     // --- publisher --------------------------------------------------------------
 
     /// (Re)start the `mqtt` north plugin over the active devices; the MQTT link (connection,
@@ -298,11 +406,8 @@ impl Poller {
             old.stop(NORTH_STOP_GRACE).await;
         }
         let Some(link) = self.link() else { return };
-        let devices = self.active_channels().into_iter().flat_map(|c| c.devices).filter(|d| d.enabled).collect();
-        let me = self.me.clone();
-        let status = DeviceStatusReader::new(move |id: &str| {
-            me.upgrade().and_then(|p| p.worker_for(id)).and_then(|w| w.health(id))
-        });
+        let devices = self.publish_devices();
+        let status = self.status_reader();
         let (cfg, prefix) = {
             let l = rlock(&self.loaded);
             (l.poller.payload.clone(), l.poller.mqtt.topic_prefix.clone())
@@ -320,9 +425,8 @@ impl Poller {
     async fn restart_sparkplug(&self, force: bool) {
         let (poller, devices) = {
             let l = rlock(&self.loaded);
-            let devices: Vec<_> =
-                self.active_channels().into_iter().flat_map(|c| c.devices).filter(|d| d.enabled).collect();
-            (l.poller.clone(), devices)
+            drop(l);
+            (rlock(&self.loaded).poller.clone(), self.publish_devices())
         };
         let fingerprint = json!({"sparkplug": poller.sparkplug, "mqtt": poller.mqtt, "instance": poller.instance,
                                  "devices": devices});
@@ -345,10 +449,7 @@ impl Poller {
             let saf = StoreAndForward::open(&path, poller.sparkplug.outbox_max_bytes)
                 .map_err(|e| format!("cannot open the Sparkplug outbox {}: {e}", path.display()))?;
             let node = opencap_north_sparkplug::node::NodeConfig::build(&poller, &devices, FIRM_VERSION)?;
-            let me = self.me.clone();
-            let status = DeviceStatusReader::new(move |id: &str| {
-                me.upgrade().and_then(|p| p.worker_for(id)).and_then(|w| w.health(id))
-            });
+            let status = self.status_reader();
             let ctx = NorthContext::new(opencap_north_sparkplug::node::KIND, self.store.reader(), status)
                 .with_outbox(Arc::new(StdMutex::new(saf)));
             Ok(plugin::spawn(Box::new(opencap_north_sparkplug::node::SparkplugNode::new(node)), ctx))
@@ -362,12 +463,7 @@ impl Poller {
     /// (Re)start the OPC UA server (#50) when its config or the device set changed (the address space
     /// is built from the devices), or always with `force`. Clients reconnect to the new server.
     async fn restart_opcua(&self, force: bool) {
-        let (cfg, devices) = {
-            let l = rlock(&self.loaded);
-            let devices: Vec<_> =
-                self.active_channels().into_iter().flat_map(|c| c.devices).filter(|d| d.enabled).collect();
-            (l.poller.opcua_server.clone(), devices)
-        };
+        let (cfg, devices) = (rlock(&self.loaded).poller.opcua_server.clone(), self.publish_devices());
         let fingerprint = json!({"opcua_server": cfg, "devices": devices});
         let mut guard = self.opcua.lock().await;
         if !force && guard.0.as_ref() == Some(&fingerprint) {
@@ -388,10 +484,7 @@ impl Poller {
                 return;
             }
         };
-        let me = self.me.clone();
-        let status = DeviceStatusReader::new(move |id: &str| {
-            me.upgrade().and_then(|p| p.worker_for(id)).and_then(|w| w.health(id))
-        });
+        let status = self.status_reader();
         let ctx = NorthContext::new(opencap_north_opcua::KIND, self.store.reader(), status);
         guard.1 = Some(plugin::spawn(Box::new(north), ctx));
     }
@@ -434,6 +527,7 @@ impl Poller {
         }
         let changed = self.apply_channels(&channels);
         self.systags.rebuild();
+        self.restart_derived().await;
         self.restart_publisher().await;
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;
@@ -749,7 +843,33 @@ impl EngineView for Poller {
         Value::Array(out)
     }
 
+    fn derived_state(&self) -> Value {
+        use std::sync::atomic::Ordering::Relaxed;
+        let running = self.derived.task.try_lock().map_or(true, |g| g.is_some());
+        let problems: Vec<Value> =
+            lock(&self.derived.shared.problems).iter().map(|p| json!({"id": p.id, "message": p.message})).collect();
+        let mut tags: Vec<Value> = lock(&self.derived.shared.stats)
+            .iter()
+            .map(|(id, s)| {
+                let last = s.last_error().map(|(at, m)| json!({"at": opencap_core::value::iso_utc(at), "message": m}));
+                json!({"id": id, "engine": s.engine(), "evaluations": s.evaluations.load(Relaxed),
+                       "errors": s.errors.load(Relaxed), "last_error": last})
+            })
+            .collect();
+        tags.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        json!({"running": running, "problems": problems, "tags": tags})
+    }
+
     fn device_detail(&self, device_id: &str) -> Option<Value> {
+        if self.is_derived_device(device_id) {
+            let dev = self.derived_devices().into_iter().find(|d| d.id == device_id)?;
+            return Some(json!({
+                "id": dev.id, "channel": dev.channel, "driver": dev.driver, "host": "", "port": 0,
+                "enabled": true, "tags": dev.tags.len(), "blocks": 0, "bad_config": [], "plan_error": null,
+                "topic": dev.publish.topic, "sub_device_id": dev.publish.sub_device_id,
+                "state": "ok", "last_good": null, "errors": 0, "connected": true,
+            }));
+        }
         let worker = self.worker_for(device_id)?;
         let dp = rlock(&self.state).registry.plans.get(device_id)?.clone();
         let dev = &dp.device;
@@ -766,7 +886,9 @@ impl EngineView for Poller {
     }
 
     fn device_values(&self, device_id: &str) -> Option<Value> {
-        self.worker_for(device_id)?;
+        if !self.is_derived_device(device_id) {
+            self.worker_for(device_id)?;
+        }
         let snap = self.store.snapshot(device_id);
         Some(Value::Object(snap.iter().map(|(n, tv)| (n.to_string(), tv.to_api_json())).collect()))
     }
@@ -777,6 +899,12 @@ impl EngineView for Poller {
     }
 
     fn device_dtypes(&self, device_id: &str, include_system: bool) -> Option<serde_json::Map<String, Value>> {
+        if self.is_derived_device(device_id) {
+            let dev = self.derived_devices().into_iter().find(|d| d.id == device_id)?;
+            return Some(
+                dev.tags.iter().filter_map(|t| Some((t.name.clone(), serde_json::to_value(t.dtype).ok()?))).collect(),
+            );
+        }
         let dp = rlock(&self.state).registry.plans.get(device_id)?.clone();
         let mut out: serde_json::Map<String, Value> =
             dp.device.tags.iter().filter_map(|t| Some((t.name.clone(), serde_json::to_value(t.dtype).ok()?))).collect();
@@ -793,7 +921,9 @@ impl EngineView for Poller {
     }
 
     fn live_version(&self, device_id: &str) -> Option<u64> {
-        self.worker_for(device_id)?;
+        if !self.is_derived_device(device_id) {
+            self.worker_for(device_id)?;
+        }
         Some(self.store.version(device_id))
     }
 

@@ -5,6 +5,16 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A scratch directory name nobody else has: the process id and a counter, so two probes started at the same moment
+/// (Windows' clock is too coarse to tell them apart) never share, and never delete, one directory.
+pub(super) fn scratch_dir(prefix: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!("{prefix}-{}-{t}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
 
 /// Why a write was not made.
 #[derive(Debug, PartialEq, Eq)]
@@ -139,6 +149,12 @@ pub fn write_files(dir: &Path, files: &[(&str, &str)]) -> Result<(), WriteError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratch_directories_never_repeat() {
+        let names: std::collections::HashSet<PathBuf> = (0..1000).map(|_| scratch_dir("x")).collect();
+        assert_eq!(names.len(), 1000);
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("opencap-writer-{name}-{}", std::process::id()));

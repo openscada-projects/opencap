@@ -60,7 +60,7 @@ The review is the same report as the command's (counts, drivers, excluded device
 | IoT Gateway MQTT agent | `poller.yaml` `mqtt` and `devices_map.yaml`; payloads: [MQTT and payload](../northbound/index.md) |
 | OPC UA server | [OPC UA server](../northbound/opcua-server/index.md) |
 
-Not carried over: Advanced Tags, alarms, the data logger, IoT Gateway REST agents and the user manager.
+Not carried over: Advanced Tags (the plug-in's channel is listed in the report as excluded, with the pointer to derived tags, [spec](../spec/derived-tags.md); its property names are not mapped yet because no exported project was available to read them from), alarms, the data logger, IoT Gateway REST agents and the user manager.
 
 ## Moving over safely
 

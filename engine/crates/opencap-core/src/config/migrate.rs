@@ -150,6 +150,7 @@ pub fn plan(dir: &Path) -> Result<Migration, MigrationError> {
     let layered = load_v1_layered(dir).map_err(from_config)?;
     let source = load_devices(&dir.join(DEVICES_FILE)).map_err(from_config)?;
     let project = ProjectV2 {
+        derived: Vec::new(),
         version: 2,
         revision: 1,
         generated_from: source.generated_from.clone(),
@@ -169,11 +170,7 @@ pub fn plan(dir: &Path) -> Result<Migration, MigrationError> {
         format!("{NODE_HEADER}{{}}\n")
     };
     // the two files as they would be written must load to what v1 loads to
-    let probe = std::env::temp_dir().join(format!(
-        "opencap-migrate-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
-    ));
+    let probe = super::writer::scratch_dir("opencap-migrate");
     let v2 = (|| {
         fs::create_dir_all(&probe).map_err(|e| refuse(500, e.to_string()))?;
         fs::write(probe.join(PROJECT_FILE), &project_text).map_err(|e| refuse(500, e.to_string()))?;

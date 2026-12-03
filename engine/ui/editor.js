@@ -38,6 +38,28 @@
     return a ? a.run() : Promise.resolve();
   }
 
+  // Derived tags (docs/spec/derived-tags.md): the page opens the same editor on an expression or a function body, and says
+  // which inputs exist. The functions of the spec and the inputs are declared as globals; `return` at the top level of a
+  // script body is not an error (TS1108), because the body is wrapped into a function by the engine.
+  var FUNCTIONS = [
+    "avg(...v: number[]): number", "min(...v: number[]): number", "max(...v: number[]): number", "sum(...v: number[]): number",
+    "count(...v: unknown[]): number", "abs(x: number): number", "sign(x: number): number", "sqrt(x: number): number",
+    "pow(x: number, y: number): number", "exp(x: number): number", "ln(x: number): number", "log10(x: number): number",
+    "round(x: number, digits?: number): number", "floor(x: number): number", "ceil(x: number): number", "trunc(x: number): number",
+    "clamp(x: number, lo: number, hi: number): number", "scale(x: number, inLo: number, inHi: number, outLo: number, outHi: number): number",
+    "bit(x: number, n: number): boolean", "bits(x: number, lo: number, width: number): number",
+    "between(x: number, lo: number, hi: number): boolean", "good(x: number): boolean"
+  ];
+  var derivedLib = null;
+  function derivedMode(inputs, kind) {
+    var text = FUNCTIONS.map(function (f) { return "declare function " + f + ";"; }).join("\n") + "\n" +
+      inputs.filter(function (n) { return /^[A-Za-z_][A-Za-z0-9_]*$/.test(n); }).map(function (n) { return "declare const " + n + ": number;"; }).join("\n") +
+      "\ndeclare const ctx: { readonly now: Date; state: Record<string, any>; log: { debug(m: string): void; info(m: string): void; warn(m: string): void; error(m: string): void } };\n";
+    if (derivedLib) derivedLib.dispose();
+    derivedLib = ts.javascriptDefaults.addExtraLib(text, "file:///derived-globals.d.ts");
+    ts.javascriptDefaults.setDiagnosticsOptions({ noSemanticValidation: false, noSyntaxValidation: false, diagnosticCodesToIgnore: kind === "script" ? [1108, 1375] : [1108, 1375, 2695, 7027] });
+  }
+
   function start(dts) {
     // the typing: the file the engine compiles in, as a module the script can name in JSDoc (it is also what the engine
     // serves to scripts: the host exposes exactly these symbols). No DOM and no other lib: a script has no I/O.
@@ -64,7 +86,7 @@
   window.addEventListener("message", function (ev) {
     if (ev.origin !== ORIGIN || ev.source !== window.parent || !ev.data || typeof ev.data.type !== "string" || !model) return;
     var d = ev.data;
-    if (d.type === "open" && typeof d.source === "string") { model.setValue(d.source); if (typeof d.dark === "boolean") theme(d.dark); editor.setScrollTop(0); reportSoon(); }
+    if (d.type === "open" && typeof d.source === "string") { if (d.mode === "derived") derivedMode(Array.isArray(d.inputs) ? d.inputs.map(String) : [], d.kind); model.setValue(d.source); if (typeof d.dark === "boolean") theme(d.dark); editor.setScrollTop(0); reportSoon(); }
     else if (d.type === "theme") theme(!!d.dark);
     else if (d.type === "format") format().then(function () { post({ type: "change", source: model.getValue() }); });
     else if (d.type === "get") post({ type: "source", source: model.getValue() });

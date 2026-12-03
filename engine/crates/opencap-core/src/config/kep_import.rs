@@ -81,6 +81,7 @@ const REASON_SIMULATOR: &str = "Simulator driver: no real device";
 const REASON_MQTT: &str = "MQTT Client driver: not a PLC";
 const REASON_UCON: &str = "U-CON user-configurable driver: not supported";
 const REASON_DISABLED: &str = "data collection disabled in KEPServer";
+const REASON_ADVANCED: &str = "KEPServerEX Advanced Tags are not imported yet: recreate each as a derived tag (docs/spec/derived-tags.md); this entry stays in the report";
 const REASON_NO_HOST: &str = "no usable host in DEVICE_ID_STRING";
 const REASON_RESERVED_NAME: &str = "device name is reserved for system tags";
 
@@ -89,7 +90,22 @@ fn excluded_driver_reason(driver: &str) -> Option<&'static str> {
         KEP_SIMULATOR => Some(REASON_SIMULATOR),
         KEP_MQTT => Some(REASON_MQTT),
         KEP_UCON => Some(REASON_UCON),
+        // the plug-in's property names are not mapped (no exported project to read them from): the entry is kept in the
+        // report, with the reason, instead of the generic "unsupported driver"
+        d if d.to_ascii_lowercase().contains("advanced tags") => Some(REASON_ADVANCED),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod advanced_tags_tests {
+    use super::*;
+
+    #[test]
+    fn the_advanced_tags_plugin_is_reported_by_name_and_other_unknown_drivers_stay_generic() {
+        assert!(excluded_driver_reason("Advanced Tags").unwrap().contains("derived tag"));
+        assert!(excluded_driver_reason("advanced tags").is_some());
+        assert_eq!(excluded_driver_reason("Profibus DP"), None);
     }
 }
 
@@ -1949,6 +1965,7 @@ pub fn v2_from_import(result: &ImportResult) -> V2Import {
         }
     }
     let project = super::models::ProjectV2 {
+        derived: Vec::new(),
         version: 2,
         revision: 1,
         generated_from: result.devices_file.generated_from.clone(),

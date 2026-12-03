@@ -14,7 +14,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [03 Projects and configuration files](features/03-projects-and-configuration-files.md) | 20 | 10 | 0 | 7 | 1 | 2 |
 | [04 Channels](features/04-channels.md) | 16 | 5 | 0 | 9 | 0 | 2 |
 | [05 Devices](features/05-devices.md) | 18 | 9 | 0 | 8 | 0 | 1 |
-| [06 Tags, tag groups and the alias map](features/06-tags-groups-aliases.md) | 16 | 10 | 0 | 5 | 0 | 1 |
+| [06 Tags, tag groups and the alias map](features/06-tags-groups-aliases.md) | 17 | 11 | 0 | 5 | 0 | 1 |
 | [07 Tag management and system tags](features/07-tag-management-and-system-tags.md) | 13 | 0 | 0 | 11 | 0 | 2 |
 | [08 Communications management: modems, phonebook, auto-dial](features/08-communications-management.md) | 4 | 0 | 0 | 3 | 0 | 1 |
 | [09 Administration and security](features/09-administration-and-security.md) | 23 | 8 | 0 | 10 | 3 | 2 |
@@ -24,7 +24,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [13 iFIX](features/13-ifix.md) | 12 | 2 | 0 | 5 | 3 | 2 |
 | [14 UI and tools](features/14-ui-and-tools.md) | 20 | 12 | 0 | 5 | 1 | 2 |
 | [15 Event log messages](features/15-event-log-messages.md) | 54 | 15 | 0 | 26 | 4 | 9 |
-| **Total** | **297** | **115** | **0** | **130** | **18** | **34** |
+| **Total** | **298** | **116** | **0** | **130** | **18** | **34** |
 
 ## [01 Runtime and process modes](features/01-runtime-and-process-modes.md)
 
@@ -146,6 +146,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 - [x] **TAG-14** Tag groups in the browse tree (Adapt · Done · — (OPC UA: #74, #50) · M1)
 - [ ] **TAG-15** Tag group objects in the API and UI (Adapt · Planned (#117) · #117)
 - [ ] **TAG-16** Alias map (Defer · Planned (#108) · #108)
+- [x] **TAG-17** Derived tags, the KEPServerEX Advanced Tags equivalent (Adapt · Done · D-260 to D-264 · docs/spec/derived-tags.md; time-window aggregates, persisted totalizer, Link Tag deferred or out of scope)
 
 ## [07 Tag management and system tags](features/07-tag-management-and-system-tags.md)
 

@@ -68,7 +68,7 @@ harness. Both engines read the same config and serve the same API.
 
 | Item | Status | Acceptance criterion |
 |---|---|---|
-| Derived / expression tags (Advanced Tags equivalent) | 📋 | Tags computed from other tags (arithmetic, min/max/average, totalizers, bit extraction, conditional), evaluated after each cycle in a sandboxed expression language (no `eval`); quality propagates (any bad input → bad output); imported from KEPServerEX Advanced Tags where possible. |
+| Derived / expression tags (Advanced Tags equivalent) | 🚧 | Engine, API and UI done on this branch (D-260 to D-264, [spec](docs/spec/derived-tags.md)); time-window aggregates and a persisted totalizer are not. Acceptance: Tags computed from other tags (arithmetic, min/max/average, totalizers, bit extraction, conditional), evaluated after each cycle in a sandboxed expression language (no `eval`); quality propagates (any bad input → bad output); imported from KEPServerEX Advanced Tags where possible. |
 | Alarms | 📋 | Limit (HI/HIHI/LO/LOLO with deadband and delay), digital and rate-of-change alarms per tag; active/cleared/acknowledged state survives restart; alarm events published to MQTT (retained state topic plus event topic) and shown in the API. |
 | Data logger (SQL / CSV) | 📋 | Log selected tags on interval or change to PostgreSQL, SQLite or CSV (rotated files), with store-and-forward when the database is down; no row lost across a database outage in the acceptance test. |
 | Sparkplug B | 📋 | Sparkplug B 3.0 edge node: NBIRTH/DBIRTH with metric aliases, DDATA on change, NDEATH as LWT, rebirth on request; passes the Eclipse Tahu compatibility checks; runs alongside or instead of the SubDevice JSON payload. |

@@ -485,12 +485,13 @@
     return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
   }
 
-  // dialogs that live in their own files (browse.js, wizard.js): each registers `window.opencapMixins.<name>(ui)`, which returns
+  // dialogs that live in their own files (browse.js, derived.js): each registers `window.opencapMixins.<name>(ui)`, which returns
   // the state and methods to merge into a page component; `ui` is the little of this file they need
-  function mixin(name) {
+  function mixin(name, more) {
     var make = window.opencapMixins && window.opencapMixins[name];
-    return make ? make({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go,
-                         isAdmin: function () { return Alpine.store("app").role === "admin"; } }) : {};
+    return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go,
+                                       poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow,
+                                       isAdmin: function () { return Alpine.store("app").role === "admin"; } }, more)) : {};
   }
 
   document.addEventListener("alpine:init", function () {
@@ -1013,6 +1014,7 @@
           this._stopStatus = poll(function () { self.loadStatus(); }, 5000);
           this._stopCfg = poll(function () { self.loadConfig(); }, 10000);
           this._stopDevs = poll(function () { self.refreshDevices(); }, 2000);
+          this.drvInit();
         },
         destroy: function () {
           if (this._fit) window.removeEventListener("resize", this._fit);
@@ -1020,6 +1022,7 @@
           if (this._key) window.removeEventListener("keydown", this._key);
           if (this._stopEvents) this._stopEvents();
           this.endDrag();
+          this.drvDestroy();
           if (this._stopStatus) this._stopStatus(); if (this._stopDevs) this._stopDevs(); if (this._stopCfg) this._stopCfg(); unrouted(this); },
 
         // ---- route -> selection
@@ -1032,7 +1035,8 @@
           else if (kind === "dev" && parts.length >= 3) { s.kind = "device"; s.id = parts[1] + "/" + parts[2]; }
           else if (kind === "tag" && parts.length >= 4) { s.kind = "tag"; s.id = parts[1] + "/" + parts[2]; s.tag = parts.slice(3).join("/"); }
           else if (kind === "sys") { s.kind = parts.length > 1 ? "systag" : "sys"; s.path = parts.slice(1).join("/"); }
-          else if (kind === "aliases" || kind === "advanced" || kind === "events") { s.kind = kind; }
+          else if (kind === "advanced") { s.kind = kind; s.derived = parts.slice(1).join("/"); }
+          else if (kind === "aliases" || kind === "events") { s.kind = kind; }
           this.sel = s;
           if (this.marksDev !== s.id) { this.marks = []; this.marksDev = ""; this.anchor = ""; }
           if (this.edit.open && this.edit.dev !== s.id) this.edit = { open: false, dev: "", name: "", col: "", text: "", busy: false };
@@ -1374,7 +1378,7 @@
           var s = this.sel;
           if (searching) return;
           out.push(row("aliases", "aliases", 0, tr("ws.aliases"), { href: "#/tree/aliases", selected: s.kind === "aliases" }));
-          out.push(row("advanced", "advanced", 0, tr("ws.advanced"), { href: "#/tree/advanced", selected: s.kind === "advanced" }));
+          this.drvTreeRows(out, row, searching);
           out.push(row("events", "events", 0, tr("ws.event_log"), { href: "#/tree/events", selected: s.kind === "events", hint: this.events.length ? String(this.events.length) : "" }));
         },
         finishRows: function (out) {
@@ -1387,7 +1391,7 @@
         isLink: function (r) { return !!r.href; },
         isNote: function (r) { return r.kind === "note"; },
         dotClass: function (r) { return r.state ? "dot state-" + r.state : "dot hidden"; },
-        showQuality: function (r) { return r.kind === "tag" || r.kind === "systag"; },
+        showQuality: function (r) { return r.kind === "tag" || r.kind === "systag" || r.kind === "derivedtag"; },
         toggleLabel: function (r) { return tr(r.open ? "tree.collapse" : "tree.expand", { name: r.label }); },
         onKey: function (e) {
           var li = e.target && e.target.closest ? e.target.closest("li") : null;
@@ -2591,11 +2595,11 @@
           if (k === "events") return this.shownEvents().length;
           return 0;
         },
-        paneCountText: function () { var k = this.paneKind(); return k === "aliases" || k === "advanced" ? "" : tr("ws.items_n", { n: this.paneCount() }); },
+        paneCountText: function () { var k = this.paneKind(); return k === "aliases" ? "" : k === "advanced" ? tr("ws.items_n", { n: this.drvRows().length }) : tr("ws.items_n", { n: this.paneCount() }); },
         paneNote: function () {
           var k = this.paneKind();
           if (k === "aliases") return tr("ws.aliases_empty");
-          if (k === "advanced") return tr("ws.advanced_empty");
+          if (k === "advanced") return this.drvEmptyText();
           if (k === "channels" && !this.channelRows().length && this.data) return this.paneFilter.trim() ? tr("ws.no_match") : tr("tree.empty");
           if (k === "devices" && this.data && !this.deviceRows().length) return this.paneFilter.trim() ? tr("ws.no_match") : tr("ws.no_devices");
           if (k === "tags" && this.data && !this.tagTable().length) {
@@ -2895,7 +2899,7 @@
           return ch ? ch.devices : [];
         },
         deviceLabel: function (d) { return this.deviceName(d, this.sel.id); },
-      }, mixin("browse"), mixin("wizard"));
+      }, mixin("browse"), mixin("wizard"), mixin("derived", { shellFlash: shellFlash }));
     });
 
     // ------------------------------------------------------------ config overview

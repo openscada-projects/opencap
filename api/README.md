@@ -57,6 +57,12 @@ The running server does not serve this document.
   needs no `If-Match` and writes nothing; a real run needs it, moves the v1 files to `<name>.bak` and is audited. It
   refuses (409, 404, 422) unless the new files load to the same devices and node settings. `GET /api/v1/streams` says
   `supported: true` afterwards.
+- **Derived tags** (since 1.11.0, D-261): `GET|POST /api/v1/derived` and `GET|PUT|PATCH|DELETE /api/v1/derived/{id}` edit the
+  `derived` list of a project v2 (docs/spec/derived-tags.md) under the rules of the streams routes: admin for writes,
+  `If-Match` (428, 412), one audited atomic write of `project.json`, 422 with a `loc` `["derived", id, ...field]` for an input
+  that is not a tag, a virtual device that is a device of the project, a cycle or a depth above 8, 409 on a v1 config or
+  when a tag you delete is an input of another. `PATCH` is an RFC 7386 merge patch of the stored tag. The change takes
+  effect at the next reload.
 - **Browse and tag generation** (since 1.10.0, D-240): `GET|POST /api/v1/devices/{id}/browse` (admin) lists the address
   space of a device (`ab_logix`: the controller's tag list; `opcua_client`: the server's nodes) below `parent`, `depth`
   levels, as `nodes` with `id`, `parent`, `kind` (`folder`/`tag`), `address`, `dtype`, `has_children` and `present` (a tag of

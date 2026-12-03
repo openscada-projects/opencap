@@ -1,0 +1,449 @@
+{
+ "description": "derived-tag expression vectors: every case runs on the plain path and on the script path and must give the same answer (docs/spec/derived-tags.md 2.1, 2.2). 'nan' as an input is a missing value.",
+ "cases": [
+  {
+   "expr": "1 + 2 * 3",
+   "inputs": {},
+   "expect": 7
+  },
+  {
+   "expr": "(1 + 2) * 3",
+   "inputs": {},
+   "expect": 9
+  },
+  {
+   "expr": "10 - 4 - 3",
+   "inputs": {},
+   "expect": 3
+  },
+  {
+   "expr": "2 ** 3 ** 2",
+   "inputs": {},
+   "expect": 512
+  },
+  {
+   "expr": "-3 % 2",
+   "inputs": {},
+   "expect": -1
+  },
+  {
+   "expr": "7 % 3",
+   "inputs": {},
+   "expect": 1
+  },
+  {
+   "expr": "a + b * 2",
+   "inputs": {
+    "a": 1,
+    "b": 4
+   },
+   "expect": 9
+  },
+  {
+   "expr": "0x1F + 1e1 + .5",
+   "inputs": {},
+   "expect": 41.5
+  },
+  {
+   "expr": "1 / 4",
+   "inputs": {},
+   "expect": 0.25
+  },
+  {
+   "expr": "a > 5 ? a * 2 : 0",
+   "inputs": {
+    "a": 6
+   },
+   "expect": 12
+  },
+  {
+   "expr": "a > 5 ? a * 2 : 0",
+   "inputs": {
+    "a": 5
+   },
+   "expect": 0
+  },
+  {
+   "expr": "a > 5 ? 1 : a > 2 ? 2 : 3",
+   "inputs": {
+    "a": 3
+   },
+   "expect": 2
+  },
+  {
+   "expr": "a && b",
+   "inputs": {
+    "a": 0,
+    "b": 7
+   },
+   "expect": 0
+  },
+  {
+   "expr": "a || b",
+   "inputs": {
+    "a": 0,
+    "b": 7
+   },
+   "expect": 7
+  },
+  {
+   "expr": "a && b",
+   "inputs": {
+    "a": 1,
+    "b": 7
+   },
+   "expect": 7
+  },
+  {
+   "expr": "!a",
+   "inputs": {
+    "a": 0
+   },
+   "expect": true
+  },
+  {
+   "expr": "!a",
+   "inputs": {
+    "a": 3
+   },
+   "expect": false
+  },
+  {
+   "expr": "1 == true",
+   "inputs": {},
+   "expect": true
+  },
+  {
+   "expr": "1 === true",
+   "inputs": {},
+   "expect": false
+  },
+  {
+   "expr": "2 > 1",
+   "inputs": {},
+   "expect": true
+  },
+  {
+   "expr": "2 <= 1",
+   "inputs": {},
+   "expect": false
+  },
+  {
+   "expr": "3 != 3",
+   "inputs": {},
+   "expect": false
+  },
+  {
+   "expr": "true + true",
+   "inputs": {},
+   "expect": 2
+  },
+  {
+   "expr": "avg(a, b, c)",
+   "inputs": {
+    "a": 1,
+    "b": 2,
+    "c": 6
+   },
+   "expect": 3
+  },
+  {
+   "expr": "min(a, b)",
+   "inputs": {
+    "a": 4,
+    "b": -1
+   },
+   "expect": -1
+  },
+  {
+   "expr": "max(a, b, 9)",
+   "inputs": {
+    "a": 4,
+    "b": -1
+   },
+   "expect": 9
+  },
+  {
+   "expr": "sum(a, b, c)",
+   "inputs": {
+    "a": 1,
+    "b": 2,
+    "c": 3
+   },
+   "expect": 6
+  },
+  {
+   "expr": "sum()",
+   "inputs": {},
+   "expect": 0
+  },
+  {
+   "expr": "count(a, b, c)",
+   "inputs": {
+    "a": 1,
+    "b": 0,
+    "c": 5
+   },
+   "expect": 2
+  },
+  {
+   "expr": "avg(a, b)",
+   "inputs": {
+    "a": "nan",
+    "b": 8
+   },
+   "expect": 8
+  },
+  {
+   "expr": "sum(a, b)",
+   "inputs": {
+    "a": "nan",
+    "b": 8
+   },
+   "expect": 8
+  },
+  {
+   "expr": "avg(a)",
+   "inputs": {
+    "a": "nan"
+   },
+   "error": "no value"
+  },
+  {
+   "expr": "min(a)",
+   "inputs": {
+    "a": "nan"
+   },
+   "error": "no value"
+  },
+  {
+   "expr": "abs(-2.5)",
+   "inputs": {},
+   "expect": 2.5
+  },
+  {
+   "expr": "sign(-9)",
+   "inputs": {},
+   "expect": -1
+  },
+  {
+   "expr": "sign(0)",
+   "inputs": {},
+   "expect": 0
+  },
+  {
+   "expr": "sqrt(16)",
+   "inputs": {},
+   "expect": 4
+  },
+  {
+   "expr": "pow(2, 10)",
+   "inputs": {},
+   "expect": 1024
+  },
+  {
+   "expr": "exp(0)",
+   "inputs": {},
+   "expect": 1
+  },
+  {
+   "expr": "ln(1)",
+   "inputs": {},
+   "expect": 0
+  },
+  {
+   "expr": "log10(1000)",
+   "inputs": {},
+   "expect": 3
+  },
+  {
+   "expr": "round(2.5)",
+   "inputs": {},
+   "expect": 3
+  },
+  {
+   "expr": "round(-2.5)",
+   "inputs": {},
+   "expect": -3
+  },
+  {
+   "expr": "round(3.14159, 2)",
+   "inputs": {},
+   "expect": 3.14
+  },
+  {
+   "expr": "round(0)",
+   "inputs": {},
+   "expect": 0
+  },
+  {
+   "expr": "floor(-1.5)",
+   "inputs": {},
+   "expect": -2
+  },
+  {
+   "expr": "ceil(1.2)",
+   "inputs": {},
+   "expect": 2
+  },
+  {
+   "expr": "trunc(-1.9)",
+   "inputs": {},
+   "expect": -1
+  },
+  {
+   "expr": "round(1, 16)",
+   "inputs": {},
+   "error": "digits must be an integer from 0 to 15"
+  },
+  {
+   "expr": "round(1, 1.5)",
+   "inputs": {},
+   "error": "digits must be an integer"
+  },
+  {
+   "expr": "clamp(15, 0, 10)",
+   "inputs": {},
+   "expect": 10
+  },
+  {
+   "expr": "clamp(-5, 0, 10)",
+   "inputs": {},
+   "expect": 0
+  },
+  {
+   "expr": "clamp(5, 0, 10)",
+   "inputs": {},
+   "expect": 5
+  },
+  {
+   "expr": "clamp(1, 10, 0)",
+   "inputs": {},
+   "error": "above the upper limit"
+  },
+  {
+   "expr": "scale(a, 0, 100, 4, 20)",
+   "inputs": {
+    "a": 50
+   },
+   "expect": 12
+  },
+  {
+   "expr": "scale(a, 4, 20, 0, 100)",
+   "inputs": {
+    "a": 20
+   },
+   "expect": 100
+  },
+  {
+   "expr": "scale(1, 5, 5, 0, 1)",
+   "inputs": {},
+   "error": "input range is empty"
+  },
+  {
+   "expr": "between(5, 1, 5)",
+   "inputs": {},
+   "expect": true
+  },
+  {
+   "expr": "between(6, 1, 5)",
+   "inputs": {},
+   "expect": false
+  },
+  {
+   "expr": "bit(5, 0)",
+   "inputs": {},
+   "expect": true
+  },
+  {
+   "expr": "bit(5, 1)",
+   "inputs": {},
+   "expect": false
+  },
+  {
+   "expr": "bit(5, 2)",
+   "inputs": {},
+   "expect": true
+  },
+  {
+   "expr": "bit(-1, 63)",
+   "inputs": {},
+   "expect": true
+  },
+  {
+   "expr": "bit(0, 63)",
+   "inputs": {},
+   "expect": false
+  },
+  {
+   "expr": "bits(0xABCD, 4, 8)",
+   "inputs": {},
+   "expect": 188
+  },
+  {
+   "expr": "bits(255, 0, 64)",
+   "inputs": {},
+   "expect": 255
+  },
+  {
+   "expr": "bits(a, 0, 3)",
+   "inputs": {
+    "a": 13
+   },
+   "expect": 5
+  },
+  {
+   "expr": "bit(1, 64)",
+   "inputs": {},
+   "error": "outside 0 to 63"
+  },
+  {
+   "expr": "bit(a, 1)",
+   "inputs": {
+    "a": "nan"
+   },
+   "error": "not a 64-bit integer"
+  },
+  {
+   "expr": "bit(1e30, 1)",
+   "inputs": {},
+   "error": "not a 64-bit integer"
+  },
+  {
+   "expr": "bits(1, 60, 8)",
+   "inputs": {},
+   "error": "outside 0 to 63"
+  },
+  {
+   "expr": "bits(1, 0, 0)",
+   "inputs": {},
+   "error": "outside 0 to 63"
+  },
+  {
+   "expr": "good(a) ? a : -1",
+   "inputs": {
+    "a": 5
+   },
+   "expect": 5
+  },
+  {
+   "expr": "good(a) ? a : -1",
+   "inputs": {
+    "a": "nan"
+   },
+   "expect": -1
+  },
+  {
+   "expr": "a ** 0",
+   "inputs": {
+    "a": "nan"
+   },
+   "expect": 1
+  },
+  {
+   "expr": "1 ** 0",
+   "inputs": {},
+   "expect": 1
+  }
+ ]
+}

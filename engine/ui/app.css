@@ -309,7 +309,8 @@ table.grid code { background: none; padding: 0; }
 .ico-tag::before, .ico-systag::before { content: "\25C6"; color: var(--muted); font-size: 10px; }
 .ico-sys::before { content: "\2699"; color: var(--muted); }
 .ico-aliases::before { content: "\21AA"; color: var(--purple); }
-.ico-advanced::before { content: "\2605"; color: var(--warn); }
+.ico-advanced::before, .ico-derivedtag::before { content: "\2605"; color: var(--warn); }
+.ico-derivedtag::before { font-size: 10px; }
 .ico-events::before { content: "\2630"; color: var(--muted); }
 .ico-new-channel::before { content: "\271A"; color: var(--accent); }
 .ico-new-device::before { content: "\25A3"; color: var(--accent); }
@@ -574,3 +575,14 @@ button.wz-drv { display: flex; flex-direction: column; align-items: flex-start; 
 button.wz-drv.on { border-color: var(--accent); background: var(--info-bg); box-shadow: inset 3px 0 0 var(--accent); }
 .wz-test.ok { color: var(--ok); } .wz-test.error { color: var(--bad); } .wz-test.muted { color: var(--muted); }
 #wiz-summary th { width: 34%; text-align: left; }
+
+/* derived tags: the dialog, the input rows and the editor frame */
+.drv-dlg { width: min(860px, 96vw); }
+.drv-inputs, .drv-pick { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.drv-input { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.drv-in-name { width: 8em; }
+.drv-in-path { flex: 1 1 18em; min-width: 12em; }
+.drv-pick { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.drv-editor { height: 180px; border: 1px solid var(--line); }
+.drv-editor .script-frame { width: 100%; height: 100%; border: 0; }
+.drv-preview { border: 1px solid var(--line); padding: 6px 8px; border-radius: 4px; }
