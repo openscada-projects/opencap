@@ -3345,16 +3345,29 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 - `opendnp3` / `opendnp3-tokio` 0.1.1 (levyks/opendnp3-rs, MIT OR Apache-2.0), new since the spike: a from-scratch Rust rewrite of the C++ library with master and outstation and a large ported unit-test suite. Not adopted: published 2026-11-27, one release, 17 and 4 downloads, one author, self-described as written by coding agents, no licence file in the published crate, and no field use. ADR-0018 asks for a maintained library with real mileage and ADR-0015 "Revisit when" for Subset Level 2 conformance and an active maintainer team. It also offers controls and time synchronisation and by default writes to clear the restart indication (`ignore_restart_iin: false`). It was read, not run: the rejection is on maturity, not on a measured fault.
 - `rusty-dnp3-*` 0.0.1, `industrial-protocols-dnp3` 2.0.0, `tpt-protocol-dnp3` 0.1.0 (a parser only): still too young.
 - Step Function I/O `dnp3` 1.8.0: non-commercial; not downloaded, not read, not used in any role.
-- C/C++: opendnp3 3.1.2 (Apache-2.0) is archived (2022), has no C ABI, so FFI means writing and maintaining a C++ shim over an end-of-life code base whose API includes every control. It will be used as a **test peer** instead.
-- C/C++: opendnp3 3.1.2 (Apache-2.0) is archived (2022), has no C ABI, so FFI means writing and maintaining a C++ shim over an end-of-life code base whose API includes every control. It will be used as a **test peer** instead.
+- C/C++: opendnp3 3.1.2 (Apache-2.0) is archived (2022), has no C ABI, so FFI means writing and maintaining a C++ shim over an end-of-life code base whose API includes every control. It is used as a **test peer** instead (D-321).
+- C/C++: opendnp3 3.1.2 (Apache-2.0) is archived (2022), has no C ABI, so FFI means writing and maintaining a C++ shim over an end-of-life code base whose API includes every control. It is used as a **test peer** instead (D-321).
 
 **Written from** the frame layouts of IEEE 1815 as summarised in `docs/spikes/dnp3.md` and our own spike prototype; opendnp3's headers were read to build the test peer. No code was copied.
 
 **Revisit when** a permissive Rust stack meets ADR-0015's condition; `opendnp3-rs` is the one to watch.
 
+## D-321: DNP3 test peers: the testkit outstation and opendnp3 3.1.2 built from source; no Python peer (ADR-0014, ADR-0018)
+
+**Expected** (ADR-0015 §4): yadnp3 and dnp3py installed by the Python `dev` extra, and a Python simulator around dnp3py. ADR-0018 §1 has since ended new Python code, and the `dev` extra is gone.
+
+**Done instead:**
+- a simulated outstation in Rust, `opencap-testkit/src/dnp3.rs`, with its own CRC, framing and object encoders (it shares nothing with the codec) and the fault switches;
+- **opendnp3 3.1.2**, the reference C++ stack, as an independent peer: `engine/drivers/dnp3/tests/opendnp3_peer/` holds a small outstation (`peer.cpp`) and `build.sh`, which fetches opendnp3 at commit `26b4c01e` and asio 1.16.0, ser4cpp and exe4cpp at the versions opendnp3 pins, checks their SHA-256 and compiles with `g++` (no cmake, no TLS). Apache-2.0, BSD-3-Clause and BSL-1.0; test only, never vendored, linked into or shipped with opencap. CI job "dnp3 against opendnp3". The tests are `#[ignore]`d in a plain `cargo test` and fail, rather than pass, when run without the peer;
+- decode vectors captured from that peer (`tests/conformance/dnp3/decode/`), the expected points derived from the values it was given.
+
+**ADR-0018 and Python test peers:** yadnp3 and dnp3py are not used. Driving them needs new Python harness code, which ADR-0018 §1 forbids (existing Python simulators may stay; these never existed).
+
+**Gap:** one real third-party peer, not two. dnp3py (an implementation unrelated to opendnp3) is not covered since the spike prototype; yadnp3 would not have added independence (it is an opendnp3 fork). No conformance procedure run (members only) and no real outstation: see "Check on site" in the driver page.
+
 ## D-322: DNP3 is read-only by construction; unsolicited reporting is opt-in; no time synchronisation, restart bit never cleared (ADR-0008; spike §6 Q1, Q2)
 
-**Decision.** `opencap_dnp3::app::Request` is the only way to build an application fragment and has three variants: READ (0x01), CONFIRM (0x00) and ENABLE_UNSOLICITED (0x14). The link layer sends only unconfirmed user data, ACK, LINK_STATUS and NOT_SUPPORTED. WRITE, SELECT, OPERATE, DIRECT_OPERATE, FREEZE, restarts, ASSIGN_CLASS and file functions cannot be expressed. The test outstation counts anything else; the tests assert zero.
+**Decision.** `opencap_dnp3::app::Request` is the only way to build an application fragment and has three variants: READ (0x01), CONFIRM (0x00) and ENABLE_UNSOLICITED (0x14). The link layer sends only unconfirmed user data, ACK, LINK_STATUS and NOT_SUPPORTED. WRITE, SELECT, OPERATE, DIRECT_OPERATE, FREEZE, restarts, ASSIGN_CLASS and file functions cannot be expressed. Both peers count anything else; the tests assert zero (opendnp3: on the wire through a decoding relay and by its command and write handlers).
 - **Q1** (ENABLE_UNSOLICITED): sent only with `unsolicited: true` (default false), as the task for this driver asks. It changes what the outstation reports by itself, never a process value. DISABLE_UNSOLICITED is never sent. Unsolicited responses that arrive anyway are confirmed, or the outstation would repeat them.
 - **Time synchronisation** is not "off by default" but absent: it is a WRITE to the device. IIN1.4 NEED_TIME is logged once.
 - **Q2** (IIN1.7 DEVICE_RESTART): never cleared (a WRITE). When the bit comes on, and on every connect, an integrity poll is made; a bit that stays set calls for nothing more.

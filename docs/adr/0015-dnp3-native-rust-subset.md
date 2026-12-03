@@ -9,7 +9,8 @@
   library check ADR-0018 asks for was repeated (D-320). The **outstation north plugin is a later step**.
 - §2: ENABLE_UNSOLICITED is sent only when the device setting `unsolicited` is on (default off). DISABLE is never sent.
 - §4: the Python test peers (yadnp3, dnp3py) and the Python simulator are not used: ADR-0018 ended new Python code.
-  The peer is a Rust outstation in `opencap-testkit`; opendnp3 as a second, independent peer follows (D-321).
+  The peers are a Rust outstation in `opencap-testkit` and opendnp3 3.1.2 built from source in CI (D-321). The
+  second, unrelated implementation is a recorded gap.
 
 ## Context
 opencap needs DNP3 twice:

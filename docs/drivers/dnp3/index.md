@@ -3,7 +3,8 @@
 A read-only **DNP3 master over TCP** (IEEE 1815), for RTUs, IEDs, relays and meters. It does what
 KEPServerEX's "DNP3 Client" driver does for reading.
 
-> **Field-untested.** Proven against opencap's simulated outstation, not yet against a real outstation. See [Check on site](#check-on-site).
+> **Field-untested.** Proven against opencap's simulated outstation and against opendnp3 3.1.2, not yet
+> against a real outstation. See [Check on site](#check-on-site).
 
 ```json
 {
@@ -157,7 +158,9 @@ excluded.
 - `engine/crates/opencap-dnp3`: frames and responses from the IEEE 1815 layouts, truncated and random input.
 - `engine/drivers/dnp3/tests/outstation.rs`: the driver against the simulated outstation of
   `opencap-testkit`, with faults (silence, bad CRC, hang-up, unknown object, overflow, restart).
-- `tests/conformance/dnp3/`: address vectors.
+- `engine/drivers/dnp3/tests/opendnp3_peer.rs`: the driver against opendnp3 3.1.2 built from source (CI job
+  "dnp3 against opendnp3").
+- `tests/conformance/dnp3/`: address vectors, and decode vectors from opendnp3 responses.
 
 ## Check on site
 

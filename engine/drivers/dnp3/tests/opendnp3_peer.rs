@@ -1,0 +1,461 @@
+//! The driver against **opendnp3** 3.1.2 (Apache-2.0), the reference C++ stack: a second, independent outstation.
+//! The peer is `tests/opendnp3_peer/peer.cpp`, built by `build.sh` beside it:
+//!
+//! ```bash
+//! drivers/dnp3/tests/opendnp3_peer/build.sh /tmp/dnp3-peer-build
+//! OPENCAP_DNP3_PEER=/tmp/dnp3-peer-build/dnp3-peer cargo test -p opencap-driver-dnp3 --test opendnp3_peer -- --ignored
+//! ```
+//!
+//! CI runs it in the job "dnp3 against opendnp3". The tests are `#[ignore]`d for a plain `cargo test`, which has no
+//! C++ toolchain to rely on; asked for without the peer they fail, they never pass by doing nothing.
+//!
+//! Between the two sits a relay that decodes what the master sends, so "only READ, CONFIRM and ENABLE_UNSOLICITED"
+//! is checked on the wire as well as by the outstation's own handlers. With `OPENCAP_DNP3_CAPTURE=<file>` the relay
+//! appends every response fragment of the outstation as hex (the source of `tests/conformance/dnp3/decode`).
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{DateTime, TimeZone, Utc};
+use serde_json::{json, Value as Json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use opencap_core::config::{DType, Device, Tag};
+use opencap_core::driver::{BlockRef, BrowseRequest, Driver};
+use opencap_core::value::{now_utc, Quality, TagValue, Value};
+use opencap_dnp3::link::Decoder;
+use opencap_dnp3::transport::Reassembler;
+use opencap_driver_dnp3::DnpDriver;
+
+const T0: i64 = 1_767_323_045_678;
+
+fn t(ms: i64) -> DateTime<Utc> {
+    Utc.timestamp_millis_opt(ms).unwrap()
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+struct Peer {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    port: u16,
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Peer {
+    fn start(events: u16, fragment: u32) -> Self {
+        let binary = std::env::var("OPENCAP_DNP3_PEER")
+            .expect("set OPENCAP_DNP3_PEER to the binary built by tests/opendnp3_peer/build.sh");
+        let port = free_port();
+        let mut child = Command::new(binary)
+            .args([port.to_string(), "4".into(), "3".into(), events.to_string(), fragment.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start the opendnp3 peer");
+        let input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        Self { child, input, output, port }
+    }
+
+    fn ask(&mut self, command: &str) -> String {
+        writeln!(self.input, "{command}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        line.trim().to_string()
+    }
+
+    fn apply(&mut self, command: &str) {
+        assert_eq!(self.ask(command), "ok", "{command}");
+    }
+}
+
+#[derive(Default)]
+struct Wire {
+    /// Application function codes the master sent.
+    master: Vec<u8>,
+    /// Response fragments of the outstation.
+    outstation: Vec<Vec<u8>>,
+    /// Link function codes of the outstation's primary frames.
+    outstation_link: Vec<u8>,
+}
+
+/// A relay on a free port that decodes both directions.
+async fn relay(to: u16) -> (u16, Arc<Mutex<Wire>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let wire = Arc::new(Mutex::new(Wire::default()));
+    let shared = wire.clone();
+    tokio::spawn(async move {
+        while let Ok((master, _)) = listener.accept().await {
+            let mut tries = 0;
+            let outstation = loop {
+                match TcpStream::connect(("127.0.0.1", to)).await {
+                    Ok(s) => break s,
+                    Err(e) => {
+                        tries += 1;
+                        assert!(tries < 200, "the peer does not listen: {e}");
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                }
+            };
+            let (mr, mw) = master.into_split();
+            let (or, ow) = outstation.into_split();
+            tokio::spawn(pump(mr, ow, shared.clone(), true));
+            tokio::spawn(pump(or, mw, shared.clone(), false));
+        }
+    });
+    (port, wire)
+}
+
+async fn pump(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    wire: Arc<Mutex<Wire>>,
+    from_master: bool,
+) {
+    let mut buf = [0u8; 2048];
+    let mut frames = Decoder::new();
+    let mut fragments = Reassembler::new(65536);
+    while let Ok(n @ 1..) = from.read(&mut buf).await {
+        frames.push(&buf[..n]);
+        while let Some(frame) = frames.next_frame() {
+            let mut w = wire.lock().unwrap();
+            if !frame.is_primary() {
+                continue;
+            }
+            if !from_master {
+                w.outstation_link.push(frame.function());
+            }
+            if matches!(frame.function(), 3 | 4) {
+                if let Ok(Some(apdu)) = fragments.push(&frame.data) {
+                    if from_master {
+                        w.master.push(apdu[1]);
+                    } else {
+                        if let Ok(path) = std::env::var("OPENCAP_DNP3_CAPTURE") {
+                            let hex: String = apdu.iter().map(|b| format!("{b:02X}")).collect();
+                            let file = std::fs::OpenOptions::new().append(true).create(true).open(path);
+                            writeln!(file.unwrap(), "{hex}").unwrap();
+                        }
+                        w.outstation.push(apdu);
+                    }
+                }
+            }
+        }
+        if to.write_all(&buf[..n]).await.is_err() {
+            break;
+        }
+    }
+}
+
+fn driver(port: u16, params: Json) -> DnpDriver {
+    let mut d = Device::new("SITE/RTU", "SITE", "RTU", "dnp3", "127.0.0.1", i64::from(port), vec![]);
+    d.timeout_ms = 3000;
+    d.params = params.as_object().unwrap().clone();
+    DnpDriver::new(&d).unwrap()
+}
+
+fn plan(drv: &DnpDriver, tags: &[(String, String, DType)]) -> BlockRef {
+    let tags: Vec<Tag> = tags.iter().map(|(n, a, d)| Tag::new(n, a, *d)).collect();
+    let refs: Vec<&Tag> = tags.iter().collect();
+    let p = drv.plan(&refs);
+    assert!(p.invalid.is_empty(), "{:?}", p.invalid);
+    p.blocks[0].clone()
+}
+
+fn tags(list: &[(&str, DType)]) -> Vec<(String, String, DType)> {
+    list.iter().map(|(a, d)| (a.to_string(), a.to_string(), *d)).collect()
+}
+
+async fn read(d: &mut DnpDriver, block: &BlockRef) -> HashMap<String, TagValue> {
+    d.read(block.as_ref()).await.unwrap()
+}
+
+async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
+fn read_only(peer: &mut Peer, wire: &Mutex<Wire>, unsolicited: bool) {
+    assert_eq!(peer.ask("report"), "controls 0 writes 0");
+    let w = wire.lock().unwrap();
+    assert!(w.master.iter().all(|f| matches!(f, 0x00 | 0x01) || (unsolicited && *f == 0x14)), "{:?}", w.master);
+}
+
+fn static_tags() -> Vec<(String, String, DType)> {
+    let mut list = tags(&[
+        ("BI:0", DType::Bool),
+        ("BI:1", DType::Bool),
+        ("BI:2", DType::Bool),
+        ("BI:3", DType::Bool),
+        ("BI:4", DType::Bool),
+        ("BI:5", DType::Bool),
+        ("DBI:0", DType::Uint16),
+        ("BO:0", DType::Bool),
+        ("AI:0", DType::Int32),
+        ("AI:1", DType::Float32),
+        ("AI:2", DType::Float64),
+        ("AI:3", DType::Int16),
+        ("AI:4", DType::Int32),
+        ("AI:5", DType::Int16),
+        ("AI:6", DType::Float64),
+        ("AI:7", DType::Float64),
+        ("AO:0", DType::Int32),
+        ("AO:1", DType::Int16),
+        ("AO:2", DType::Float32),
+        ("AO:3", DType::Float64),
+        ("CNT:0", DType::Uint32),
+        ("CNT:1", DType::Uint16),
+        ("CNT:2", DType::Uint32),
+        ("CNT:3", DType::Uint16),
+        ("FCNT:0", DType::Uint32),
+        ("FCNT:1", DType::Uint16),
+        ("FCNT:2", DType::Uint32),
+        ("FCNT:3", DType::Uint16),
+        ("FCNT:4", DType::Uint32),
+        ("FCNT:5", DType::Uint16),
+    ]);
+    list.push(("BI:6".into(), "BI:6".into(), DType::Bool)); // never updated
+    list
+}
+
+fn load(peer: &mut Peer) {
+    let online = 1;
+    for c in [
+        format!("bi 0 1 {online} {T0}"),
+        format!("bi 1 1 5 {T0}"),
+        format!("bi 2 0 {online} {T0}"),
+        format!("bi 3 1 {online} {T0}"),
+        format!("bi 4 1 {online} {T0}"),
+        format!("bi 5 1 9 {T0}"),
+        format!("dbi 0 2 {online} {T0}"),
+        format!("bo 0 1 {online} {T0}"),
+        format!("ai 0 -123456 {online} {T0}"),
+        format!("ai 1 12.5 {online} {T0}"),
+        format!("ai 2 3.141592653589793 {online} {T0}"),
+        format!("ai 3 -321 {online} {T0}"),
+        format!("ai 4 100000 {online} {T0}"),
+        format!("ai 5 1234 {online} {T0}"),
+        format!("ai 6 1000000000000 {online} {T0}"),
+        format!("ai 7 1.5 33 {T0}"),
+        format!("ao 0 -7 {online} {T0}"),
+        format!("ao 1 -8 {online} {T0}"),
+        format!("ao 2 2.25 {online} {T0}"),
+        format!("ao 3 1e300 {online} {T0}"),
+        format!("cnt 0 4000000000 {online} {T0}"),
+        format!("cnt 1 65535 {online} {T0}"),
+        format!("cnt 2 12345 {online} {T0}"),
+        format!("cnt 3 54321 {online} {T0}"),
+        format!("cnt 4 44 {online} {T0}"),
+        format!("cnt 5 55 {online} {T0}"),
+    ] {
+        peer.apply(&c);
+    }
+    for i in 0..6 {
+        peer.apply(&format!("freeze {i}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENCAP_DNP3_PEER"]
+async fn opendnp3_static_values_flags_and_every_variation() {
+    let mut peer = Peer::start(50, 2048);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    // classes 1..3 off: the values below must come from the static data alone
+    let mut d = driver(port, json!({}));
+    d.connect().await.unwrap();
+    let block = plan(&d, &static_tags());
+    let v = read(&mut d, &block).await;
+    let got = |a: &str| (v[a].quality, v[a].value.clone());
+    let int = |a: &str, n: i64| assert_eq!(got(a), (Quality::Good, Some(Value::Int(n))), "{a}");
+    let float = |a: &str, x: f64| assert_eq!(got(a), (Quality::Good, Some(Value::Float(x))), "{a}");
+    let boolean = |a: &str, b: bool| assert_eq!(got(a), (Quality::Good, Some(Value::Bool(b))), "{a}");
+    boolean("BI:0", true);
+    assert_eq!(got("BI:1"), (Quality::BadComm, None), "COMM_LOST");
+    boolean("BI:2", false);
+    boolean("BI:3", true);
+    boolean("BI:4", true);
+    boolean("BI:5", true); // remote forced: sent with flags although the variation asks for packed
+    assert_eq!(got("BI:6"), (Quality::Stale, None), "RESTART: never updated");
+    int("DBI:0", 2);
+    boolean("BO:0", true);
+    int("AI:0", -123_456);
+    float("AI:1", 12.5);
+    float("AI:2", std::f64::consts::PI);
+    int("AI:3", -321);
+    int("AI:4", 100_000);
+    int("AI:5", 1234);
+    // g30v1 cannot hold 1e12: opendnp3 reports the point over range
+    assert_eq!(got("AI:6").0, Quality::BadDecode);
+    assert_eq!(got("AI:7").0, Quality::BadDecode, "OVER_RANGE set by the application");
+    int("AO:0", -7);
+    int("AO:1", -8);
+    float("AO:2", 2.25);
+    float("AO:3", 1e300);
+    int("CNT:0", 4_000_000_000);
+    int("CNT:1", 65_535);
+    int("CNT:2", 12_345);
+    int("CNT:3", 54_321);
+    int("FCNT:0", 4_000_000_000);
+    int("FCNT:1", 65_535);
+    int("FCNT:2", 12_345);
+    int("FCNT:3", 54_321);
+    int("FCNT:4", 44);
+    int("FCNT:5", 55);
+    let nodes = d.browse(&BrowseRequest { depth: 2, ..Default::default() }).await.unwrap().nodes;
+    assert_eq!(nodes.iter().filter(|n| n.parent.is_none()).count(), 7);
+    assert_eq!(nodes.len(), 7 + 7 * 8, "eight points of each of the seven types");
+    read_only(&mut peer, &wire, false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENCAP_DNP3_PEER"]
+async fn opendnp3_events_times_and_confirms() {
+    let mut peer = Peer::start(50, 2048);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    let mut d = driver(port, json!({}));
+    d.connect().await.unwrap();
+    let block = plan(
+        &d,
+        &tags(&[
+            ("BI:0", DType::Bool),
+            ("BI:3", DType::Bool),
+            ("DBI:3", DType::Uint16),
+            ("BO:0", DType::Bool),
+            ("AI:0", DType::Int32),
+            ("AI:1", DType::Float32),
+            ("AI:2", DType::Float64),
+            ("AI:3", DType::Int16),
+            ("AO:0", DType::Int32),
+            ("AO:2", DType::Float32),
+            ("CNT:0", DType::Uint32),
+            ("CNT:1", DType::Uint16),
+        ]),
+    );
+    read(&mut d, &block).await;
+    // loading the peer queued events too; they came with the integrity poll of the connect
+    let counted = |d: &DnpDriver| d.station().lock().unwrap().counters.events;
+    let loaded = counted(&d);
+    let t1 = T0 + 60_000;
+    let before = now_utc();
+    for c in [
+        format!("bi 0 0 1 {t1}"),
+        format!("bi 3 0 1 {}", t1 + 1),
+        format!("dbi 3 1 1 {}", t1 + 2),
+        format!("bo 0 0 1 {}", t1 + 3),
+        format!("ai 0 5 1 {}", t1 + 4),
+        format!("ai 1 6.5 1 {}", t1 + 5),
+        format!("ai 2 7.5 1 {}", t1 + 6),
+        format!("ai 3 8 1 {}", t1 + 7),
+        format!("ao 0 9 1 {}", t1 + 8),
+        format!("ao 2 10.5 1 {}", t1 + 9),
+        format!("cnt 0 11 1 {}", t1 + 10),
+        format!("cnt 1 12 1 {}", t1 + 11),
+    ] {
+        peer.apply(&c);
+    }
+    let v = read(&mut d, &block).await;
+    let ts = |a: &str| v[a].source_ts.unwrap();
+    assert_eq!(v["BI:0"].value, Some(Value::Bool(false)));
+    assert_eq!(ts("BI:0"), t(t1), "g2v2");
+    assert_eq!(ts("BI:3"), t(t1 + 1), "g2v3 against the common time of occurrence");
+    assert_eq!((v["DBI:3"].value.clone(), ts("DBI:3")), (Some(Value::Int(1)), t(t1 + 2)), "g4v3");
+    assert_eq!(ts("BO:0"), t(t1 + 3), "g11v2");
+    assert!(ts("AI:0") >= before - chrono::Duration::seconds(5), "g32v1 has no time: arrival");
+    assert_eq!((v["AI:1"].value.clone(), ts("AI:1")), (Some(Value::Float(6.5)), t(t1 + 5)), "g32v7");
+    assert_eq!((v["AI:2"].value.clone(), ts("AI:2")), (Some(Value::Float(7.5)), t(t1 + 6)), "g32v8");
+    assert_eq!((v["AI:3"].value.clone(), ts("AI:3")), (Some(Value::Int(8)), t(t1 + 7)), "g32v4");
+    assert_eq!(ts("AO:0"), t(t1 + 8), "g42v3");
+    assert_eq!(ts("AO:2"), t(t1 + 9), "g42v7");
+    assert_eq!((v["CNT:0"].value.clone(), ts("CNT:0")), (Some(Value::Int(11)), t(t1 + 10)), "g22v5");
+    assert_eq!((v["CNT:1"].value.clone(), ts("CNT:1")), (Some(Value::Int(12)), t(t1 + 11)), "g22v6");
+    assert_eq!(counted(&d) - loaded, 12);
+    // confirmed: the next event poll brings nothing again
+    read(&mut d, &block).await;
+    assert_eq!(counted(&d) - loaded, 12);
+    read_only(&mut peer, &wire, false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENCAP_DNP3_PEER"]
+async fn opendnp3_multi_fragment_responses_overflow_and_link_keep_alive() {
+    // a small fragment size forces many confirmed fragments; a small buffer overflows
+    let mut peer = Peer::start(5, 249);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    let mut d = driver(port, json!({}));
+    d.connect().await.unwrap();
+    let block = plan(&d, &static_tags());
+    let v = read(&mut d, &block).await;
+    assert_eq!(v["FCNT:5"].value, Some(Value::Int(55)));
+    assert!(wire.lock().unwrap().outstation.iter().filter(|f| f[0] & 0x40 == 0).count() >= 2, "several fragments");
+    // (loading the peer overflowed the five-event buffers as well; let that integrity poll pass first)
+    read(&mut d, &block).await;
+    let overflows = |d: &DnpDriver| d.station().lock().unwrap().counters.event_buffer_overflows;
+    let before = overflows(&d);
+    for i in 0..20 {
+        peer.apply(&format!("ai 0 {i} 1 {}", T0 + 100_000 + i));
+    }
+    let v = read(&mut d, &block).await;
+    assert_eq!(v["AI:0"].value, Some(Value::Int(19)));
+    assert_eq!(overflows(&d), before + 1);
+    assert!(d.station().lock().unwrap().need_integrity);
+    read(&mut d, &block).await;
+    assert!(!d.station().lock().unwrap().need_integrity);
+    // opendnp3 sends REQUEST_LINK_STATUS after two idle seconds and closes a link that does not answer
+    wait_for("a link status request", || wire.lock().unwrap().outstation_link.contains(&9)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(d.connected(), "the link was kept");
+    read(&mut d, &block).await;
+    read_only(&mut peer, &wire, false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENCAP_DNP3_PEER"]
+async fn opendnp3_unsolicited_reports_when_asked_for() {
+    let mut peer = Peer::start(50, 2048);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    let mut d = driver(port, json!({"unsolicited": true}));
+    d.connect().await.unwrap();
+    let block = plan(&d, &tags(&[("BI:0", DType::Bool)]));
+    read(&mut d, &block).await;
+    let station = d.station();
+    let reports = || station.lock().unwrap().counters.unsolicited_responses;
+    // the events left over from loading, if any, are reported once unsolicited reporting is enabled
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = reports();
+    peer.apply(&format!("bi 0 0 1 {}", T0 + 200_000));
+    wait_for("an unsolicited report", || reports() > before).await;
+    // read without the driver polling for it: the value was pushed
+    let v = station.lock().unwrap().read(&opencap_driver_dnp3::parse_point("BI:0").unwrap(), DType::Bool);
+    assert_eq!((v.value, v.source_ts), (Some(Value::Bool(false)), Some(t(T0 + 200_000))));
+    // confirmed in time: opendnp3 does not send it again
+    let count = reports();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(reports(), count, "no retransmission");
+    read_only(&mut peer, &wire, true);
+}
