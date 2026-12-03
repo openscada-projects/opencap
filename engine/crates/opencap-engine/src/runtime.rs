@@ -25,6 +25,7 @@ use opencap_core::system_tags::{
 };
 use opencap_core::worker::{BrowseError, ChannelWorker, WorkerOptions};
 use opencap_core::FIRM_VERSION;
+use opencap_datalogger::LoggerPlugin;
 use opencap_north::mqtt::{LinkOptions, MqttLink};
 use opencap_north::plugin::{self, DeviceStatusReader, NorthContext, NorthHandle};
 use opencap_north::publisher::{Publisher, PublisherOptions, Sink};
@@ -74,6 +75,8 @@ pub struct Poller {
     alarms: OnceLock<Result<Arc<Alarms>, String>>,
     /// The task that evaluates and publishes the alarms; restarted with every reload.
     alarm_task: tokio::sync::Mutex<Option<NorthHandle>>,
+    /// The data logger (docs/spec/data-logger.md): its task, built anew at every reload.
+    logger_task: tokio::sync::Mutex<Option<NorthHandle>>,
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     reload_lock: tokio::sync::Mutex<()>,
     /// Revision of the files `loaded` came from (`pending_reload` compares the disk with it).
@@ -136,6 +139,7 @@ impl Poller {
             opcua: tokio::sync::Mutex::new((None, None)),
             alarms: OnceLock::new(),
             alarm_task: tokio::sync::Mutex::new(None),
+            logger_task: tokio::sync::Mutex::new(None),
             reload_lock: tokio::sync::Mutex::new(()),
             revision: StdMutex::new(opencap_core::config::config_revision(&config_dir_for_revision)),
             pending_cache: StdMutex::new(None),
@@ -194,6 +198,7 @@ impl Poller {
         self.restart_derived().await;
         self.open_alarms(&cfg);
         self.restart_alarms().await;
+        self.restart_logger().await;
         self.restart_publisher().await;
         self.restart_sparkplug(true).await;
         self.restart_opcua(true).await;
@@ -218,6 +223,7 @@ impl Poller {
         }
         self.stop_derived().await;
         self.stop_alarms().await;
+        self.stop_logger().await;
         self.stop_publisher().await;
         if let Some(h) = self.sparkplug.lock().await.1.take() {
             h.stop(NORTH_STOP_GRACE).await;
@@ -454,6 +460,41 @@ impl Poller {
         *task = Some(plugin::spawn(Box::new(AlarmEngine::new(alarms.clone(), publish)), ctx));
     }
 
+    // --- data logger ------------------------------------------------------------
+
+    async fn stop_logger(&self) {
+        if let Some(old) = self.logger_task.lock().await.take() {
+            old.stop(NORTH_STOP_GRACE).await;
+        }
+    }
+
+    /// Open the destinations' outboxes and run the project's log groups (at start and after a reload). A node with no
+    /// destination runs no logger.
+    async fn restart_logger(&self) {
+        let mut task = self.logger_task.lock().await;
+        if let Some(old) = task.take() {
+            old.stop(NORTH_STOP_GRACE).await;
+        }
+        let (node, directory, groups, derived) = {
+            let l = rlock(&self.loaded);
+            (
+                l.poller.logger.clone(),
+                l.poller.logger.directory(&l.poller.saf.path),
+                l.log_groups.clone(),
+                opencap_core::config::derived::virtual_channels(&l.derived),
+            )
+        };
+        if node.destinations.is_empty() {
+            return;
+        }
+        let mut channels = self.active_channels();
+        channels.extend(derived);
+        let env: opencap_datalogger::sink::Env = Arc::new(|name| std::env::var(name).ok());
+        let (logger, _status) = LoggerPlugin::build(&node, &directory, &groups, &channels, env);
+        let ctx = NorthContext::new(opencap_datalogger::engine::KIND, self.store.reader(), self.status_reader());
+        *task = Some(plugin::spawn(Box::new(logger), ctx));
+    }
+
     // --- publisher --------------------------------------------------------------
 
     /// (Re)start the `mqtt` north plugin over the active devices; the MQTT link (connection,
@@ -576,8 +617,9 @@ impl Poller {
             // follow the new mqtt.topic_prefix now, everything else at restart (D-028).
             warn!(detail = "restart opencap to apply mqtt connection/LWT settings", "mqtt_settings_changed");
         }
-        // stopped before the channels restart, so that a stopping worker raises nothing
+        // stopped before the channels restart, so that a stopping worker raises and logs nothing
         self.stop_alarms().await;
+        self.stop_logger().await;
         let channels = loaded.channels.clone();
         *wlock(&self.loaded) = loaded;
         *lock(&self.revision) = revision;
@@ -589,6 +631,7 @@ impl Poller {
         self.systags.rebuild();
         self.restart_derived().await;
         self.restart_alarms().await;
+        self.restart_logger().await;
         self.restart_publisher().await;
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;

@@ -73,6 +73,8 @@ pub struct LoadedConfig {
     pub derived: Vec<super::derived::DerivedSpec>,
     /// Project v2 alarm definitions (docs/spec/alarms.md); empty for a v1 config.
     pub alarms: Vec<super::alarms::AlarmSpec>,
+    /// Project v2 data logger groups (docs/spec/data-logger.md); empty for a v1 config.
+    pub log_groups: Vec<super::logger::LogGroup>,
 }
 
 impl LoadedConfig {
@@ -403,6 +405,7 @@ pub fn load_node(path: &Path) -> Result<PollerConfig, ConfigError> {
     poller.writes.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.streams.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     poller.alarms.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    poller.logger.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     super::streams::validate_connections(&poller.connections)
         .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     Ok(poller)
@@ -603,6 +606,7 @@ fn load_v1_with(config_dir: &Path, for_project: bool) -> Result<LoadedConfig, Co
         project_title: String::new(),
         derived: Vec::new(),
         alarms: Vec::new(),
+        log_groups: Vec::new(),
     })
 }
 
@@ -726,6 +730,8 @@ pub fn finalize_project(
     warnings.extend(duplicate_warnings(&all));
     run_load_checks(&channels, &mut warnings)?;
     warnings.extend(sparkplug_checks(&node, &channels).map_err(invalid)?);
+    super::logger::check_log_groups(&project.log_groups, &node.logger)
+        .map_err(|e| invalid(format!("{PROJECT_FILE}: {e}")))?;
     // docs/spec/alarms.md section 1: an alarm whose tag is gone or does not fit stays listed; it never stops the load
     let mut named = channels.clone();
     named.extend(super::derived::virtual_channels(&project.derived));
@@ -752,6 +758,7 @@ pub fn finalize_project(
         project_title: project.title.clone(),
         derived: project.derived.clone(),
         alarms: project.alarms.clone(),
+        log_groups: project.log_groups.clone(),
     })
 }
 

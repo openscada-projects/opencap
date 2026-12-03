@@ -1,0 +1,25 @@
+{
+  "document": "node",
+  "data": {
+    "instance": "n1",
+    "logger": {
+      "destinations": {
+        "historian": {
+          "type": "postgres",
+          "host": "192.0.2.20",
+          "database": "plant",
+          "user_env": "PG_USER",
+          "password_env": "PG_PASSWORD"
+        },
+        "files": {
+          "type": "csv",
+          "directory": "data/logs"
+        },
+        "local": {
+          "type": "sqlite",
+          "path": "data/log.sqlite"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,300 @@
+//! One destination at work: its store-and-forward outbox (the SQLite outbox of the MQTT link, one file per
+//! destination), the loop that drains it strictly in order into the sink, and its numbers.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use chrono::Utc;
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{json, Value as Json};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info, warn};
+
+use opencap_core::value::iso_utc;
+use opencap_north::saf::{OutMsg, StoreAndForward};
+
+use crate::record::Record;
+use crate::sink::{Entry, Sink, SinkError};
+
+/// Records taken from the outbox in one go, and the rows after which a transaction is closed.
+const BATCH: usize = 100;
+const BATCH_ROWS: usize = 5000;
+const IDLE: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff {
+    pub first: Duration,
+    pub most: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self { first: Duration::from_secs(1), most: Duration::from_secs(30) }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct Health {
+    /// `None` until the first attempt.
+    connected: Option<bool>,
+    last_error: Option<(String, String)>,
+    last_write: Option<String>,
+}
+
+pub struct Destination {
+    pub name: String,
+    pub kind: &'static str,
+    pub target: String,
+    outbox: Mutex<StoreAndForward>,
+    /// Names this outbox to the destination (its row ids mean nothing without it).
+    writer: String,
+    rejected_file: PathBuf,
+    wake: Notify,
+    health: Mutex<Health>,
+    written_records: AtomicU64,
+    written_rows: AtomicU64,
+    rejected: AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The random name kept inside the outbox file itself: a new file gets a new name.
+fn writer_id(path: &Path) -> Result<String, rusqlite::Error> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS logger_writer (id TEXT NOT NULL)")?;
+    if let Some(id) = db.query_row("SELECT id FROM logger_writer LIMIT 1", [], |r| r.get(0)).optional()? {
+        return Ok(id);
+    }
+    let id = format!("{:032x}", rand::random::<u128>());
+    db.execute("INSERT INTO logger_writer (id) VALUES (?)", [&id])?;
+    Ok(id)
+}
+
+impl Destination {
+    /// Open (or create) `<dir>/<name>.sqlite`.
+    pub fn open(
+        name: &str,
+        kind: &'static str,
+        target: String,
+        dir: &Path,
+        max_bytes: i64,
+    ) -> Result<Arc<Destination>, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let path = dir.join(format!("{name}.sqlite"));
+        let fail = |e: String| format!("cannot open the outbox {}: {e}", path.display());
+        let outbox = StoreAndForward::open_unmetered(&path, max_bytes).map_err(|e| fail(e.to_string()))?;
+        let writer = writer_id(&path).map_err(|e| fail(e.to_string()))?;
+        Ok(Arc::new(Destination {
+            name: name.into(),
+            kind,
+            target,
+            outbox: Mutex::new(outbox),
+            writer,
+            rejected_file: dir.join(format!("{name}.rejected.jsonl")),
+            wake: Notify::new(),
+            health: Mutex::new(Health::default()),
+            written_records: AtomicU64::new(0),
+            written_rows: AtomicU64::new(0),
+            rejected: AtomicU64::new(0),
+        }))
+    }
+
+    /// Queue one firing. `false`: it could not be stored.
+    pub fn put(&self, record: &Record) -> bool {
+        let stored = lock(&self.outbox).put(&record.group, &record.encode(), 0, false);
+        match stored {
+            Ok(_) => {
+                self.wake.notify_one();
+                true
+            }
+            Err(e) => {
+                error!(destination = %self.name, group = %record.group, error = %e, "logger.outbox_failed");
+                false
+            }
+        }
+    }
+
+    /// Records waiting.
+    pub fn queued(&self) -> i64 {
+        lock(&self.outbox).count()
+    }
+
+    pub fn connected(&self) -> Option<bool> {
+        lock(&self.health).connected
+    }
+
+    pub fn rejected_total(&self) -> u64 {
+        self.rejected.load(Ordering::Relaxed)
+    }
+
+    pub fn status(&self) -> Json {
+        let (queued, bytes, oldest, dropped, max_bytes) = {
+            let o = lock(&self.outbox);
+            (o.count(), o.size_bytes(), o.oldest_created(), o.dropped(), o.max_bytes)
+        };
+        let age = oldest.map(|t| (Utc::now().timestamp_millis() as f64 / 1000.0 - t).max(0.0));
+        let h = lock(&self.health).clone();
+        json!({
+            "name": self.name,
+            "type": self.kind,
+            "target": self.target,
+            "connected": h.connected,
+            "queued": queued,
+            "queued_bytes": bytes,
+            "max_bytes": max_bytes,
+            "oldest_age_s": age,
+            "written_firings": self.written_records.load(Ordering::Relaxed),
+            "written_rows": self.written_rows.load(Ordering::Relaxed),
+            "rejected": self.rejected_total(),
+            "dropped": dropped,
+            "last_write": h.last_write,
+            "last_error": h.last_error.map(|(time, message)| json!({"time": time, "message": message})),
+        })
+    }
+
+    fn peek(&self) -> Vec<OutMsg> {
+        match lock(&self.outbox).peek(BATCH) {
+            Ok(m) => m,
+            Err(e) => {
+                error!(destination = %self.name, error = %e, "logger.outbox_failed");
+                Vec::new()
+            }
+        }
+    }
+
+    fn remove(&self, ids: &[i64]) {
+        if let Err(e) = lock(&self.outbox).ack(ids) {
+            // they are written again later; the destination skips them by their ids
+            error!(destination = %self.name, error = %e, "logger.outbox_failed");
+        }
+    }
+
+    /// A record that can never be written: kept in a file beside the outbox, and counted.
+    fn reject(&self, id: i64, why: &str, payload: &[u8]) {
+        let record: Json = serde_json::from_slice(payload)
+            .unwrap_or_else(|_| Json::String(String::from_utf8_lossy(payload).into_owned()));
+        let line = json!({"time": iso_utc(Utc::now()), "outbox_id": id, "error": why, "record": record});
+        let kept = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.rejected_file)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()));
+        if let Err(e) = &kept {
+            error!(destination = %self.name, error = %e, "logger.reject_file_failed");
+        }
+        self.rejected.fetch_add(1, Ordering::Relaxed);
+        warn!(destination = %self.name, error = why, file = %self.rejected_file.display(), "logger.rows_rejected");
+    }
+
+    fn succeeded(&self, entries: &[Entry]) {
+        let rows: usize = entries.iter().map(|e| e.record.rows.len()).sum();
+        self.written_records.fetch_add(entries.len() as u64, Ordering::Relaxed);
+        self.written_rows.fetch_add(rows as u64, Ordering::Relaxed);
+        let mut h = lock(&self.health);
+        if h.connected != Some(true) {
+            info!(destination = %self.name, queued = lock(&self.outbox).count(), "logger.connected");
+        }
+        h.connected = Some(true);
+        h.last_write = Some(iso_utc(Utc::now()));
+    }
+
+    fn failed(&self, message: &str) {
+        let mut h = lock(&self.health);
+        // one line per outage
+        if h.connected != Some(false) {
+            warn!(destination = %self.name, error = message, "logger.disconnected");
+        }
+        h.connected = Some(false);
+        h.last_error = Some((iso_utc(Utc::now()), message.to_string()));
+    }
+
+    /// The oldest records, up to a transaction's worth; those that cannot be read are put aside.
+    fn next_batch(&self) -> Vec<(Entry, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut rows = 0;
+        for m in self.peek() {
+            match Record::decode(&m.payload) {
+                Ok(record) => {
+                    rows += record.rows.len();
+                    out.push((Entry { id: m.id, record }, m.payload));
+                    if rows >= BATCH_ROWS {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    // only once everything before it is written, so that the order of the removals is the outbox's
+                    if out.is_empty() {
+                        self.reject(m.id, &format!("unreadable record: {e}"), &m.payload);
+                        self.remove(&[m.id]);
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Write one batch. `Err`: the destination is unavailable.
+    async fn drain_once(&self, sink: &mut dyn Sink, batch: Vec<(Entry, Vec<u8>)>) -> Result<(), String> {
+        let entries: Vec<Entry> = batch.iter().map(|(e, _)| e.clone()).collect();
+        match sink.write(&self.writer, &entries).await {
+            Ok(()) => {
+                self.remove(&entries.iter().map(|e| e.id).collect::<Vec<_>>());
+                self.succeeded(&entries);
+                Ok(())
+            }
+            Err(SinkError::Unavailable(m)) => Err(m),
+            Err(SinkError::Rejected(_)) => {
+                // one at a time, to find the ones it refuses
+                for (entry, payload) in batch {
+                    let one = std::slice::from_ref(&entry);
+                    match sink.write(&self.writer, one).await {
+                        Ok(()) => self.succeeded(one),
+                        Err(SinkError::Rejected(m)) => self.reject(entry.id, &m, &payload),
+                        Err(SinkError::Unavailable(m)) => return Err(m),
+                    }
+                    self.remove(&[entry.id]);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Drain until `stop`. A write in progress is finished first.
+    pub async fn run(self: Arc<Self>, mut sink: Box<dyn Sink>, backoff: Backoff, stop: CancellationToken) {
+        let mut wait = backoff.first;
+        while !stop.is_cancelled() {
+            let batch = self.next_batch();
+            if batch.is_empty() {
+                tokio::select! {
+                    () = stop.cancelled() => break,
+                    () = self.wake.notified() => {}
+                    () = tokio::time::sleep(IDLE) => {
+                        if let Err(e) = sink.idle().await {
+                            self.failed(&e.to_string());
+                        }
+                    }
+                }
+                continue;
+            }
+            match self.drain_once(sink.as_mut(), batch).await {
+                Ok(()) => wait = backoff.first,
+                Err(message) => {
+                    self.failed(&message);
+                    tokio::select! {
+                        () = stop.cancelled() => break,
+                        () = tokio::time::sleep(wait) => {}
+                    }
+                    wait = (wait * 2).min(backoff.most);
+                }
+            }
+        }
+    }
+}

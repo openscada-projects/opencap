@@ -1,0 +1,37 @@
+[package]
+name = "opencap-datalogger"
+description = "Data logger (docs/spec/data-logger.md): log groups to CSV, SQLite and PostgreSQL through a store-and-forward outbox; reads the tag store only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Read-only toward PLCs (ADR-0008): no driver crate, no `opencap-plctag-sys`, no `writes` feature, directly or not.
+# `tests/no_write_path.rs` walks `cargo metadata` and fails otherwise.
+[dependencies]
+opencap-core.workspace = true
+opencap-north.workspace = true
+opencap-streams.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+rustls.workspace = true
+rustls-native-certs = "0.8"
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

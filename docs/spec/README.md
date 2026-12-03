@@ -13,4 +13,4 @@ Each spec arrives through a board issue.
 | [`ui-kepserver-parity.md`](ui-kepserver-parity.md) | audit and build order for the KEPServerEX-style desktop experience (D-140) |
 | [`derived-tags.md`](derived-tags.md) | draft v1 (D-260); the KEPServerEX Advanced Tags equivalent: expressions, aggregates, totalizer, quality, DAG |
 | [`alarms.md`](alarms.md) | draft v1 (D-280); Rust `engine/north/alarms` |
-| `data-logger.md` | board issue |
+| [`data-logger.md`](data-logger.md) | draft v1 (D-284); Rust `engine/north/datalogger` |

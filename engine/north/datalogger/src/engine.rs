@@ -1,0 +1,283 @@
+//! The running logger: one north plugin task that fires the log groups from the tag store's change bus and the
+//! passing of time, and one writer task per destination. It reads the store only (`NorthContext`).
+//!
+//! The runtime builds a new one at every reload; the outbox files carry over.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use serde_json::{json, Value as Json};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tracing::error;
+
+use opencap_core::config::logger::{LogGroup, LoggerNodeCfg};
+use opencap_core::config::Channel;
+use opencap_core::store::{Change, Snapshot, TagStoreReader};
+use opencap_core::value::{iso_utc, TagValue};
+use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin};
+
+use crate::destination::{Backoff, Destination};
+use crate::group::{Group, Readings};
+use crate::record::Record;
+use crate::sink::{self, Env, Sink};
+
+/// The `kind` of the north plugin (agent name `datalogger`).
+pub const KIND: &str = "datalogger";
+/// Most tags all groups of a node may log together.
+pub const MAX_TAGS: usize = 20_000;
+/// The wait when nothing is timed.
+const FOREVER: Duration = Duration::from_secs(3600);
+
+#[derive(Debug, Default, Clone)]
+struct GroupCounts {
+    destination: String,
+    enabled: bool,
+    tags: usize,
+    firings: u64,
+    rows: u64,
+    last_row: Option<String>,
+    error: Option<String>,
+}
+
+/// What a running logger shows: its destinations (with their backlogs) and groups.
+pub struct LoggerStatus {
+    destinations: BTreeMap<String, Arc<Destination>>,
+    /// Destinations that could not be opened, with the reason.
+    broken: BTreeMap<String, String>,
+    groups: Mutex<BTreeMap<String, GroupCounts>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl LoggerStatus {
+    pub fn destination(&self, name: &str) -> Option<&Arc<Destination>> {
+        self.destinations.get(name)
+    }
+
+    pub fn destinations(&self) -> Vec<Json> {
+        let mut out: Vec<Json> = self.destinations.values().map(|d| d.status()).collect();
+        out.extend(
+            self.broken.iter().map(|(name, e)| json!({"name": name, "connected": false, "last_error": {"message": e}})),
+        );
+        out
+    }
+
+    pub fn groups(&self) -> Vec<Json> {
+        lock(&self.groups)
+            .iter()
+            .map(|(id, g)| {
+                json!({"id": id, "destination": g.destination, "enabled": g.enabled, "tags": g.tags,
+                       "firings": g.firings, "rows": g.rows, "last_row": g.last_row, "error": g.error})
+            })
+            .collect()
+    }
+}
+
+struct Running {
+    group: Group,
+    destination: Arc<Destination>,
+    /// The next interval firing.
+    next: Option<i64>,
+}
+
+pub struct LoggerPlugin {
+    status: Arc<LoggerStatus>,
+    groups: Vec<Running>,
+    sinks: Vec<(Arc<Destination>, Box<dyn Sink>)>,
+    backoff: Backoff,
+}
+
+/// A device's values from one snapshot; another device's straight from the store.
+struct Values<'a> {
+    store: &'a TagStoreReader,
+    snapshot: Option<(&'a str, Snapshot)>,
+}
+
+impl Readings for Values<'_> {
+    fn read(&self, device: &str, tag: &str) -> Option<TagValue> {
+        match &self.snapshot {
+            Some((d, s)) if *d == device => s.get(tag).cloned(),
+            _ => self.store.get(device, tag),
+        }
+    }
+}
+
+impl LoggerPlugin {
+    /// Open the outboxes of the node's destinations (in `directory`) and resolve the project's groups against the
+    /// running channels. What cannot be used is reported in the status and does not stop the rest.
+    pub fn build(
+        node: &LoggerNodeCfg,
+        directory: &Path,
+        groups: &[LogGroup],
+        channels: &[Channel],
+        env: Env,
+    ) -> (LoggerPlugin, Arc<LoggerStatus>) {
+        let mut destinations = BTreeMap::new();
+        let mut broken = BTreeMap::new();
+        let mut sinks = Vec::new();
+        for (name, cfg) in &node.destinations {
+            match Destination::open(name, cfg.kind(), cfg.target(), directory, node.outbox_max_bytes) {
+                Ok(d) => {
+                    sinks.push((d.clone(), sink::open(cfg, env.clone())));
+                    destinations.insert(name.clone(), d);
+                }
+                Err(e) => {
+                    error!(destination = %name, error = %e, "logger.config_failed");
+                    broken.insert(name.clone(), e);
+                }
+            }
+        }
+        let mut counts = BTreeMap::new();
+        let mut running = Vec::new();
+        let mut total = 0;
+        for spec in groups {
+            let mut c =
+                GroupCounts { destination: spec.destination.clone(), enabled: spec.enabled, ..Default::default() };
+            if spec.enabled {
+                let made = Group::new(spec.clone(), channels).and_then(|g| {
+                    let d = destinations
+                        .get(&spec.destination)
+                        .ok_or_else(|| format!("the destination {} is not available", spec.destination))?;
+                    if total + g.items().len() > MAX_TAGS {
+                        return Err(format!("more than {MAX_TAGS} tags in all log groups"));
+                    }
+                    Ok((g, d.clone()))
+                });
+                match made {
+                    Ok((group, destination)) => {
+                        c.tags = group.items().len();
+                        total += c.tags;
+                        if c.tags == 0 {
+                            c.error = Some("no tag matches the selection".into());
+                        }
+                        running.push(Running { group, destination, next: None });
+                    }
+                    Err(e) => {
+                        error!(group = %spec.id, error = %e, "logger.config_failed");
+                        c.error = Some(e);
+                    }
+                }
+            }
+            counts.insert(spec.id.clone(), c);
+        }
+        let status = Arc::new(LoggerStatus { destinations, broken, groups: Mutex::new(counts) });
+        (LoggerPlugin { status: status.clone(), groups: running, sinks, backoff: Backoff::default() }, status)
+    }
+
+    pub fn with_backoff(mut self, backoff: Backoff) -> Self {
+        self.backoff = backoff;
+        self
+    }
+
+    fn emit(status: &LoggerStatus, running: &Running, record: &Record) {
+        if !running.destination.put(record) {
+            return;
+        }
+        if let Some(c) = lock(&status.groups).get_mut(&record.group) {
+            c.firings += 1;
+            c.rows += record.rows.len() as u64;
+            c.last_row = Some(iso_utc(Utc::now()));
+        }
+    }
+
+    /// Every on_change group looks at one device (or, with `None`, at all of its devices).
+    fn look(&mut self, store: &TagStoreReader, device: Option<&str>, now: i64, index: &HashMap<String, Vec<usize>>) {
+        let devices: Vec<&str> = match device {
+            Some(d) => vec![d],
+            None => index.keys().map(String::as_str).collect(),
+        };
+        for d in devices {
+            let Some(watching) = index.get(d) else { continue };
+            let values = Values { store, snapshot: Some((d, store.snapshot(d))) };
+            for i in watching {
+                let running = &mut self.groups[*i];
+                if let Some(record) = running.group.changed(d, &values, now, Utc::now()) {
+                    Self::emit(&self.status, running, &record);
+                }
+            }
+        }
+    }
+
+    /// Fire the interval groups and heartbeats that are due.
+    fn timers(&mut self, store: &TagStoreReader, now: i64) {
+        let values = Values { store, snapshot: None };
+        for running in &mut self.groups {
+            let due = match (running.group.every_ms(), running.next) {
+                (Some(every), Some(next)) if next <= now => {
+                    // a missed period is skipped, not made up
+                    running.next = Some(next + ((now - next) / every + 1) * every);
+                    true
+                }
+                _ => running.group.heartbeat_at().is_some_and(|t| t <= now),
+            };
+            if due {
+                if let Some(record) = running.group.fire(&values, now, Utc::now()) {
+                    Self::emit(&self.status, running, &record);
+                }
+            }
+        }
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        self.groups.iter().filter_map(|r| r.next.into_iter().chain(r.group.heartbeat_at()).min()).min()
+    }
+
+    async fn serve(mut self, mut ctx: NorthContext) {
+        let mut writers = JoinSet::new();
+        let stop = ctx.shutdown.child_token();
+        for (destination, sink) in std::mem::take(&mut self.sinks) {
+            writers.spawn(destination.run(sink, self.backoff, stop.clone()));
+        }
+        let start = Instant::now();
+        let elapsed = |at: Instant| i64::try_from(at.duration_since(start).as_millis()).unwrap_or(i64::MAX);
+        let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, r) in self.groups.iter_mut().enumerate() {
+            match r.group.every_ms() {
+                Some(every) => r.next = Some(every),
+                None => {
+                    for d in r.group.devices() {
+                        index.entry(d.to_string()).or_default().push(i);
+                    }
+                }
+            }
+        }
+        self.look(&ctx.store, None, 0, &index);
+        loop {
+            let wake = self
+                .deadline()
+                .map_or_else(|| Instant::now() + FOREVER, |t| start + Duration::from_millis(t.max(0) as u64));
+            tokio::select! {
+                () = ctx.shutdown.cancelled() => break,
+                change = ctx.events.recv() => match change {
+                    Some(Change::Batch(b)) => self.look(&ctx.store, Some(b.device_name()), elapsed(Instant::now()), &index),
+                    Some(Change::Lagged(_)) => self.look(&ctx.store, None, elapsed(Instant::now()), &index),
+                    None => break,
+                },
+                () = tokio::time::sleep_until(wake) => {}
+            }
+            // whatever woke the loop: a busy bus must not starve the timers
+            self.timers(&ctx.store, elapsed(Instant::now()));
+        }
+        stop.cancel();
+        while writers.join_next().await.is_some() {}
+    }
+}
+
+#[async_trait]
+impl NorthPlugin for LoggerPlugin {
+    fn kind(&self) -> &'static str {
+        KIND
+    }
+
+    async fn run(self: Box<Self>, ctx: NorthContext) -> Result<(), NorthError> {
+        (*self).serve(ctx).await;
+        Ok(())
+    }
+}

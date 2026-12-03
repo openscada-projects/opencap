@@ -758,6 +758,145 @@
       "title": "ExcludedDevice",
       "type": "object"
     },
+    "LogGroup": {
+      "additionalProperties": false,
+      "title": "LogGroup",
+      "type": "object",
+      "description": "One data logger group (docs/spec/data-logger.md).",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 120
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "default": ""
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "select": {
+          "$ref": "#/$defs/SelectSpec"
+        },
+        "trigger": {
+          "$ref": "#/$defs/LogTrigger"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(\\.[A-Za-z_][A-Za-z0-9_]{0,62})?$"
+        },
+        "layout": {
+          "type": "string",
+          "enum": [
+            "narrow",
+            "wide"
+          ],
+          "default": "narrow"
+        },
+        "time_column": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "columns": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+          }
+        },
+        "create_table": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "id",
+        "select",
+        "trigger",
+        "destination",
+        "table"
+      ]
+    },
+    "LogTrigger": {
+      "title": "LogTrigger",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "interval",
+              "type": "string"
+            },
+            "every_ms": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 86400000
+            }
+          },
+          "required": [
+            "kind",
+            "every_ms"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "on_change",
+              "type": "string"
+            },
+            "deadband": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0
+            },
+            "heartbeat_ms": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1000,
+                  "maximum": 86400000
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
     "PublishCfg": {
       "additionalProperties": false,
       "properties": {
@@ -1657,6 +1796,13 @@
       ],
       "default": null,
       "title": "Generated From"
+    },
+    "log_groups": {
+      "items": {
+        "$ref": "#/$defs/LogGroup"
+      },
+      "title": "Log Groups",
+      "type": "array"
     },
     "name": {
       "anyOf": [
