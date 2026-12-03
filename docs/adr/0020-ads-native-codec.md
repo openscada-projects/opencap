@@ -1,0 +1,78 @@
+# 0020. ADS: a native read-only codec; a second implementation and pyads as the independent peers
+
+- Status: Accepted
+- Date: 2026-12-03
+- Deciders: technical lead (owner to confirm at merge)
+- Follows: ADR-0018 (Rust-only engine, open source first), ADR-0004 section 5 and ADR-0008 (read-only drivers), ADR-0019 (the pattern)
+
+## Context
+Beckhoff TwinCAT PLCs speak ADS (Automation Device Specification) inside AMS (Automation Message Specification), here over
+TCP port 48898. The driver has to read device information and state, read variables by symbol name and by index group and
+offset, and upload the symbol table so browse can generate tags. Like every opencap driver it must be unable to change a
+device. ADS is rich in ways to change one: Write, WriteControl (start and stop the PLC), ReadWrite (which is also how a
+symbol handle is made and how the sum commands read many variables) and notifications that make the PLC keep state for the
+client.
+
+## Decision
+1. **A small native codec** (`engine/drivers/ads`, about 3,500 lines with its tests), not a crate. ADR-0018 asks for an open source Rust
+   crate first. The candidate was `ads` (ads-rs 0.4.4, MIT/Apache-2.0, Georg Brandl). It passes `cargo deny` and works,
+   and it is used here as a test oracle (below). It was not adopted as the driver because it is a blocking client with its
+   own reader thread (the engine's drivers are async and are cancelled by dropping a future), its `Client` offers `write`,
+   `write_control`, `write_read` and notifications so the read-only rule would rest on a wrapper around a wide API, it has
+   no timeout of a single request that closes the connection, and it makes symbol handles with ReadWrite. The codec the
+   driver needs is three request types of a few bytes each plus the replies. No C library was considered.
+2. **Three requests only.** `codec::Request` has `ReadDeviceInfo` (command 1), `Read` (2) and `ReadState` (4). There is no
+   variant for the others, so the driver cannot send them. Symbols are read by their **place** (the symbol table says
+   index group, offset and size), not by symbol handle (ReadWrite) and not by the sum commands (ReadWrite), and the symbol
+   table is uploaded with plain Reads of index groups 0xF00F, 0xF00B and 0xF00E. When the table changes the driver notices
+   by reading the symbol version (0xF008) every `symbol_check_s` and after an error that says an address is gone.
+3. **A read-only gate in three layers.** (a) The enum above, and a test that encodes more than 2,000 requests (any index
+   group, offset and length) and checks every frame is command 1, 2 or 4. (b) `tests/read_only.rs` scans the driver's
+   sources (comments, strings and unit tests blanked) and fails on a name of Write, WriteControl, ReadWrite, a notification,
+   a symbol handle, a sum command or the index groups of those; it checks that the only call that writes to the socket
+   (`write_all`) is in `conn.rs`, once, with an encoded request. (c) The simulator, the pyads peer and the engine's end to
+   end test count what arrived: any command but 1, 2 and 4 fails them. The address parser refuses `write:`, `set:`,
+   `notify:`, `sum:` and similar prefixes.
+4. **A wrapper for what a TCP client must do.** One request is outstanding at a time; the answer is matched by invoke id
+   (an answer with another id is skipped); every request runs under a timeout and a timeout closes the connection (a late
+   answer could not be told from the next). Router errors in the AMS header are explained at connect: 6 "target port not
+   found" (the AMS port is wrong or the runtime is not started), 7 "target machine not found" (no route for this client's
+   NetId in the PLC, with how to add one).
+5. **No secrets.** ADS has no password. A PLC lets a client in when its route table has an entry for the client's AMS
+   NetId, so the project holds only the PLC's NetId and port, and this client's NetId when it is not the default.
+6. **No notifications.** They would be cheaper than polling for fast variables, but they put state in the PLC (a
+   notification handle per variable, which the PLC keeps until it is deleted or the connection drops), need AddDeviceNotification
+   and DeleteDeviceNotification (commands the read-only rule forbids), and the engine polls by design. Not done.
+7. **Tests.** The testkit gets a TwinCAT device (`AdsSim`: the three reads, a symbol table, a data type table, symbol
+   version, fault injection, counters of every command that arrives; Write, WriteControl, ReadWrite and notifications are
+   counted and refused). The independent checks are listed below. Conformance vectors: addresses, values, and request
+   frames as Beckhoff's own AdsLib builds them.
+
+## What is independent, and what is not
+- **Golden request frames.** `tests/conformance/ads/frames/requests.json` holds the bytes that Beckhoff's AdsLib sends
+  (captured through pyads 3.6.0, which wraps AdsLib) for ReadDeviceInfo, ReadState and three Reads. The encoder must produce
+  them byte for byte.
+- **pyads' test server** (pyads 3.6.0, MIT, a Python ADS server) is the only open-source ADS server. `tests/peer.rs` runs it
+  as a separate process and reads device info, state and variables by index group and offset. It is partial: it answers a
+  Read only for the exact index group and offset of a variable it holds (so the peer test turns merging off), it does not
+  answer (it raises) a Read it cannot place, and its symbol upload is a stub.
+- **ads-rs as an oracle** (`tests/oracle.rs`, dev-dependency only): its client reads the simulator, and its
+  `decode_symbol_info` decodes the symbol and data type tables the simulator uploads; the driver's own parsers must agree
+  with it field by field. This is the only independent check of the upload formats. It found one thing: ads-rs reads 64 bytes
+  of the upload info (Beckhoff's header documents 24), so the simulator pads to 64.
+- **Not independent:** the simulator's encoders were written by the same author as the driver's parsers, from Beckhoff's
+  documentation. A symbol table from a real TwinCAT (extended flags, attributes, type GUIDs, pointers, references,
+  function blocks with methods, enumerations, `WSTRING`, `LTIME`) has not been seen. Nothing here has run against a real PLC.
+
+## Consequences
+- The engine gains no runtime dependency; `ads` (and its `zerocopy`, `crossbeam-channel`, `itertools`, `byteorder`,
+  `thiserror` tree) is a development dependency of the driver crate. A feature `driver-ads` (default on).
+- The peer tests skip with a message where Python with pyads is missing unless `OPENCAP_REQUIRE_ADS_PEER` is set, which
+  `.github/workflows/ads-peer.yml` sets after `pip install pyads==3.6.0`.
+- If a crate with an async, read-only-by-construction client appears, `conn.rs` and `codec.rs` are the only files to replace.
+
+## Alternatives considered
+- `ads` 0.4.4 as the driver: above.
+- pyads / AdsLib through FFI: a C++ library with a write API, and the C dependency ADR-0018 allows only when no Rust way works.
+- Symbol handles (ReadWrite 0xF003) and sum reads (ReadWrite 0xF080): one round trip for many variables, but ReadWrite is
+  the command that can write; a Read of a place needs only the symbol table, and neighbours are merged into one Read.

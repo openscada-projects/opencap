@@ -1,0 +1,605 @@
+//! Beckhoff TwinCAT ADS driver (ADS over TCP, AMS port 48898), a native Rust codec (ADR-0020, D-380).
+//! A tag is a PLC variable by name (`MAIN.nCounter`, `GVL.Pumps[2].rSpeed`), a place in memory by index group and
+//! offset (`0x4020:16`), or a PLC absolute address (`%MW10`).
+//!
+//! Read-only (ADR-0008): the codec can encode three requests, ReadDeviceInfo, Read and ReadState, and nothing else.
+//! There is no Write, no WriteControl, no ReadWrite and no notification in it, so the driver cannot send one;
+//! `tests/read_only.rs` checks that, and the simulator and the engine tests count what reaches the device.
+//!
+//! - Names are resolved from the symbol table the PLC uploads (index groups 0xF00B and 0xF00E, plain Reads); no symbol
+//!   handle (a ReadWrite) is made. The table is uploaded when the first symbol is read, again when the PLC's symbol
+//!   version changes (checked every `symbol_check_s`) and when a Read says the place no longer exists.
+//! - Variables of one index group close to each other are read with one Read (`max_gap`, `max_read_bytes`).
+//! - A request without an answer closes the connection; the worker reconnects.
+//! - The PLC must have a route for this client's AMS NetId (`params.source_net_id`); there is no password.
+
+pub mod address;
+pub mod browse;
+pub mod codec;
+pub mod conn;
+pub mod params;
+pub mod plan;
+pub mod symbols;
+pub mod value;
+
+use std::any::Any;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use serde_json::{Map, Value as Json};
+use tracing::{debug, info};
+
+use opencap_core::config::{Device, Tag};
+use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opencap_core::value::{now_utc, Quality, TagValue};
+
+pub use address::{parse_ads_address, AddressError, AdsAddress, Reason};
+pub use params::AdsParams;
+pub use plan::{plan_work, Work};
+
+use codec::{AmsAddr, Answer, Refusal, Request};
+use conn::{Conn, ConnError};
+use plan::{Span, SymbolTag};
+use symbols::{Kind, ResolveError, SymbolTable};
+
+/// The ADS router's TCP port.
+pub const DEFAULT_PORT: u16 = 48898;
+
+#[derive(Debug)]
+pub struct AdsBlock {
+    pub work: Work,
+    tags: Vec<String>,
+}
+
+impl Block for AdsBlock {
+    fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    fn describe(&self) -> String {
+        self.work.describe()
+    }
+
+    fn wire_requests(&self) -> usize {
+        self.work.wire_requests()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+pub fn plan_tags<'a>(p: &AdsParams, tags: impl IntoIterator<Item = &'a Tag>) -> Plan {
+    let mut parsed = Vec::new();
+    let mut invalid = BTreeMap::new();
+    for tag in tags {
+        if !tag.enabled {
+            continue;
+        }
+        match parse_ads_address(&tag.address) {
+            Ok(a) => parsed.push((tag.name.clone(), a, tag.dtype.as_str().to_string())),
+            Err(e) => {
+                invalid.insert(tag.name.clone(), e.message);
+            }
+        }
+    }
+    let (work, bad) = plan_work(&parsed, p);
+    invalid.extend(bad);
+    let blocks = work
+        .into_iter()
+        .map(|work| {
+            let tags = work.tag_names();
+            std::sync::Arc::new(AdsBlock { work, tags }) as BlockRef
+        })
+        .collect();
+    Plan { blocks, invalid }
+}
+
+/// How a failed Read of the PLC turns into a tag's quality: an address the device does not have is a configuration
+/// problem, anything else a communication problem.
+pub fn quality_of_code(code: u32) -> Quality {
+    match code {
+        0x702 | 0x703 | 0x704 | 0x705 | 0x706 | 0x70B | 0x70C | 0x710 | 0x711 | 0x721 | 0x722 | 0x723 => {
+            Quality::BadConfig
+        }
+        _ => Quality::BadComm,
+    }
+}
+
+/// Codes that say the symbol table the driver holds may be out of date.
+fn stale_table(code: u32) -> bool {
+    matches!(code, 0x702 | 0x703 | 0x705 | 0x710 | 0x711 | 0x722)
+}
+
+/// A Read that failed in a way that is the device's answer, not the connection's.
+enum Asked {
+    Data(Vec<u8>),
+    Code(u32),
+}
+
+pub struct AdsDriver {
+    pub(crate) device: Device,
+    pub params: AdsParams,
+    pub(crate) conn: Option<Conn>,
+    pub(crate) table: Option<SymbolTable>,
+    /// The symbol version when the table was read, and when it was last looked at.
+    version: Option<u8>,
+    checked: Option<Instant>,
+}
+
+impl AdsDriver {
+    /// Errors (bad params) are refused when the device is planned, like Python's ValueError.
+    pub fn new(device: &Device) -> Result<Self, String> {
+        Ok(Self {
+            params: AdsParams::from_device(device)?,
+            device: device.clone(),
+            conn: None,
+            table: None,
+            version: None,
+            checked: None,
+        })
+    }
+
+    pub fn plan_tags<'a>(&self, tags: impl IntoIterator<Item = &'a Tag>) -> Plan {
+        plan_tags(&self.params, tags)
+    }
+
+    pub(crate) fn timeout(&self) -> Duration {
+        Duration::from_millis(self.device.timeout_ms.max(1) as u64)
+    }
+
+    pub(crate) fn where_(&self) -> String {
+        format!("{} (ads {}:{})", self.device.id, self.device.host, self.device.port)
+    }
+
+    fn lost(&mut self, what: &str, why: String) -> DriverError {
+        self.conn = None;
+        self.table = None;
+        DriverError::ConnectionLost(format!("{} {what}: {why}", self.where_()))
+    }
+
+    /// One request. A refusal by the device comes back as `Ok(Err(code))` for the caller to judge; a failure of the
+    /// connection is the error.
+    async fn ask(&mut self, request: Request, what: &str) -> Result<Result<Answer, u32>, DriverError> {
+        let Some(conn) = self.conn.as_mut() else {
+            return Err(DriverError::ConnectionLost(format!("{}: not connected", self.where_())));
+        };
+        match conn.request(&request).await {
+            Ok(a) => Ok(Ok(a)),
+            Err(ConnError::Refused(Refusal::Ads(code))) => Ok(Err(code)),
+            Err(ConnError::Refused(Refusal::Ams(code))) => Err(DriverError::Comm(format!(
+                "{} {what}: the router refused: {}",
+                self.where_(),
+                codec::error_text(code)
+            ))),
+            Err(ConnError::Refused(Refusal::Malformed(m)) | ConnError::Bad(m)) => {
+                Err(DriverError::Comm(format!("{} {what}: bad answer: {m}", self.where_())))
+            }
+            Err(ConnError::Timeout) => {
+                let ms = self.device.timeout_ms;
+                Err(self.lost(what, format!("no answer within {ms} ms; the connection is closed")))
+            }
+            Err(ConnError::Lost(e)) => Err(self.lost(what, e)),
+        }
+    }
+
+    pub(crate) async fn read_bytes(
+        &mut self,
+        group: u32,
+        offset: u32,
+        length: u32,
+        what: &str,
+    ) -> Result<Asked, DriverError> {
+        match self.ask(Request::Read { group, offset, length }, what).await? {
+            Ok(Answer::Read(d)) => Ok(Asked::Data(d)),
+            Ok(other) => Err(DriverError::Comm(format!("{}: {what}: unexpected answer {other:?}", self.where_()))),
+            Err(code) => Ok(Asked::Code(code)),
+        }
+    }
+
+    /// The whole table `group` serves, `length` bytes from offset 0, as one Read.
+    async fn upload(&mut self, group: u32, length: u32, what: &str) -> Result<Vec<u8>, DriverError> {
+        if length as usize > self.params.max_upload_bytes {
+            return Err(DriverError::BlockConfig(format!(
+                "{}: the {what} has {length} bytes, more than params.max_upload_bytes ({})",
+                self.where_(),
+                self.params.max_upload_bytes
+            )));
+        }
+        if length == 0 {
+            return Ok(Vec::new());
+        }
+        match self.read_bytes(group, 0, length, what).await? {
+            Asked::Data(d) if d.len() == length as usize => Ok(d),
+            Asked::Data(d) => Err(DriverError::Comm(format!(
+                "{}: {what}: the device sent {} of {length} bytes",
+                self.where_(),
+                d.len()
+            ))),
+            Asked::Code(code) => {
+                Err(DriverError::BlockConfig(format!("{}: {what}: {}", self.where_(), codec::error_text(code))))
+            }
+        }
+    }
+
+    /// The sizes of the two tables.
+    async fn upload_info(&mut self) -> Result<(u32, u32, u32, u32), DriverError> {
+        match self.read_bytes(codec::index::SYMBOL_UPLOAD_INFO2, 0, 24, "symbol upload info").await? {
+            Asked::Data(d) => symbols::parse_upload_info(&d)
+                .map_err(|e| DriverError::Comm(format!("{}: symbol upload info: {e}", self.where_()))),
+            Asked::Code(code) => Err(DriverError::BlockConfig(format!(
+                "{}: the device has no symbol table to upload ({}): address the tags by index group and offset",
+                self.where_(),
+                codec::error_text(code)
+            ))),
+        }
+    }
+
+    /// Load the symbol table (and the data types when `types`), when it is not there.
+    pub(crate) async fn load_table(&mut self, types: bool) -> Result<(), DriverError> {
+        if self.table.is_none() {
+            let (count, sym_bytes, _, _) = self.upload_info().await?;
+            let data = self.upload(codec::index::SYMBOL_UPLOAD, sym_bytes, "symbol table").await?;
+            let max = (count as usize).max(sym_bytes as usize / 30 + 1);
+            let list = symbols::parse_symbols(&data, max)
+                .map_err(|e| DriverError::Comm(format!("{}: symbol table: {e}", self.where_())))?;
+            info!(device = %self.device.id, symbols = list.len(), "ads.symbols");
+            self.table = Some(SymbolTable::new(list));
+            self.version = self.symbol_version().await;
+            self.checked = Some(Instant::now());
+        }
+        if types && !self.table.as_ref().is_some_and(SymbolTable::has_types) {
+            let (_, _, count, type_bytes) = self.upload_info().await?;
+            let data = self.upload(codec::index::DATATYPE_UPLOAD, type_bytes, "data type table").await?;
+            let max = (count as usize).max(type_bytes as usize / 42 + 1);
+            let list = symbols::parse_types(&data, max)
+                .map_err(|e| DriverError::Comm(format!("{}: data type table: {e}", self.where_())))?;
+            info!(device = %self.device.id, types = list.len(), "ads.types");
+            if let Some(t) = self.table.as_mut() {
+                t.set_types(list);
+            }
+        }
+        Ok(())
+    }
+
+    /// The PLC's symbol version byte; `None` when it does not say.
+    async fn symbol_version(&mut self) -> Option<u8> {
+        match self.read_bytes(codec::index::SYMBOL_VERSION, 0, 1, "symbol version").await {
+            Ok(Asked::Data(d)) => d.first().copied(),
+            _ => None,
+        }
+    }
+
+    /// Drop the table when the PLC says its symbols changed.
+    async fn check_version(&mut self) {
+        let every = self.params.symbol_check_s;
+        if every == 0 || self.table.is_none() {
+            return;
+        }
+        if self.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(every)) {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        if let (Some(now), Some(then)) = (self.symbol_version().await, self.version) {
+            if now != then {
+                info!(device = %self.device.id, "ads.symbols_changed; the symbol table is read again");
+                self.table = None;
+            }
+        }
+    }
+
+    fn failed(
+        &self,
+        tag: &str,
+        q: Quality,
+        why: &str,
+        out: &mut HashMap<String, TagValue>,
+        ts: chrono::DateTime<chrono::Utc>,
+    ) {
+        debug!(tag = %tag, reason = %why, quality = q.as_str(), "ads read");
+        out.insert(tag.to_string(), TagValue::bad(q, Some(ts)));
+    }
+
+    fn put(
+        &self,
+        s: &plan::Slice,
+        bytes: &[u8],
+        base: Option<u32>,
+        out: &mut HashMap<String, TagValue>,
+        ts: chrono::DateTime<chrono::Utc>,
+    ) {
+        let end = s.at + s.len;
+        let raw = match bytes.get(s.at..end) {
+            None => Err(value::Rejected { quality: Quality::BadDecode, reason: "the device sent fewer bytes".into() }),
+            Some(b) => match base {
+                Some(base) => value::raw_of_base(base, b),
+                // a bit of the byte at an index group address: the byte is a number
+                None if s.dtype == "bool" && s.bit.is_some() => value::raw_of_base(symbols::adst::UINT8, b),
+                None => value::raw_of_dtype(&s.dtype, b),
+            },
+        };
+        match raw.and_then(|r| value::decode(&r, &s.dtype, s.bit)) {
+            Ok(v) => {
+                out.insert(s.tag.clone(), TagValue::good(v, ts));
+            }
+            Err(r) => self.failed(&s.tag, r.quality, &r.reason, out, ts),
+        }
+    }
+
+    /// Read the spans; when a merged Read is refused, ask for its parts one by one so one bad address does not take its
+    /// neighbours with it.
+    async fn read_spans(
+        &mut self,
+        spans: &[Span],
+        bases: &HashMap<String, u32>,
+        what: &str,
+        out: &mut HashMap<String, TagValue>,
+        ts: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, DriverError> {
+        let mut stale = false;
+        for span in spans {
+            match self.read_bytes(span.group, span.offset, span.length, what).await? {
+                Asked::Data(d) => {
+                    for s in &span.slices {
+                        self.put(s, &d, bases.get(&s.tag).copied(), out, ts);
+                    }
+                }
+                Asked::Code(code) if span.slices.len() > 1 => {
+                    debug!(code, "ads read refused; reading the parts one by one");
+                    for s in &span.slices {
+                        let len = s.len as u32;
+                        match self.read_bytes(span.group, span.offset + s.at as u32, len, what).await? {
+                            Asked::Data(d) => {
+                                let mut one = s.clone();
+                                one.at = 0;
+                                self.put(&one, &d, bases.get(&s.tag).copied(), out, ts);
+                            }
+                            Asked::Code(c) => {
+                                stale |= stale_table(c);
+                                self.failed(&s.tag, quality_of_code(c), &codec::error_text(c), out, ts);
+                            }
+                        }
+                    }
+                }
+                Asked::Code(code) => {
+                    stale |= stale_table(code);
+                    for s in &span.slices {
+                        self.failed(&s.tag, quality_of_code(code), &codec::error_text(code), out, ts);
+                    }
+                }
+            }
+        }
+        Ok(stale)
+    }
+
+    async fn read_symbols(
+        &mut self,
+        syms: &[SymbolTag],
+        out: &mut HashMap<String, TagValue>,
+        ts: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), DriverError> {
+        self.check_version().await;
+        match self.load_table(false).await {
+            Ok(()) => {}
+            Err(DriverError::BlockConfig(m)) => {
+                for s in syms {
+                    self.failed(&s.tag, Quality::BadConfig, &m, out, ts);
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+        if self.table.as_ref().is_some_and(|t| syms.iter().any(|s| t.needs_types(&s.parts))) {
+            match self.load_table(true).await {
+                Ok(()) => {}
+                Err(DriverError::BlockConfig(m)) => {
+                    // a device that has symbols and no data types: plain variables still read
+                    debug!(reason = %m, "ads: no data type table");
+                    if let Some(t) = self.table.as_mut() {
+                        t.set_types(Vec::new());
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let mut wants = Vec::new();
+        let mut bases: HashMap<String, u32> = HashMap::new();
+        {
+            let table = self.table.as_ref().expect("loaded above");
+            for s in syms {
+                match table.resolve(&s.parts) {
+                    Err(ResolveError::NotFound(n)) => {
+                        self.failed(&s.tag, Quality::BadConfig, &format!("symbol {n} not found"), out, ts)
+                    }
+                    Err(ResolveError::Invalid(m)) => self.failed(&s.tag, Quality::BadConfig, &m, out, ts),
+                    Err(ResolveError::NeedTypes) => {
+                        self.failed(&s.tag, Quality::BadConfig, "the device has no data type table", out, ts)
+                    }
+                    Ok(place) => match table.kind(&place) {
+                        Kind::Value(base) => {
+                            bases.insert(s.tag.clone(), base);
+                            wants.push(plan::Want {
+                                group: place.group,
+                                offset: place.offset,
+                                len: place.size.max(1),
+                                slice: plan::Slice {
+                                    tag: s.tag.clone(),
+                                    dtype: s.dtype.clone(),
+                                    at: 0,
+                                    len: place.size as usize,
+                                    bit: s.bit,
+                                },
+                            });
+                        }
+                        Kind::Structure => self.failed(
+                            &s.tag,
+                            Quality::BadConfig,
+                            &format!("{} is a structure ({}): address one of its members", s.text, place.type_name),
+                            out,
+                            ts,
+                        ),
+                        Kind::Array => self.failed(
+                            &s.tag,
+                            Quality::BadConfig,
+                            &format!("{} is an array ({}): address one element", s.text, place.type_name),
+                            out,
+                            ts,
+                        ),
+                        Kind::Unreadable => self.failed(
+                            &s.tag,
+                            Quality::BadConfig,
+                            &format!("{} ({}) is not a plain value this driver reads", s.text, place.type_name),
+                            out,
+                            ts,
+                        ),
+                    },
+                }
+            }
+        }
+        let spans = plan::merge(wants, self.params.max_gap, self.params.max_read_bytes);
+        let stale = self.read_spans(&spans, &bases, "read symbols", out, ts).await?;
+        if stale {
+            info!(device = %self.device.id, "ads: a Read found the symbol table out of date; it is read again");
+            self.table = None;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Driver for AdsDriver {
+    fn name(&self) -> &'static str {
+        "ads"
+    }
+
+    fn plan(&self, tags: &[&Tag]) -> Plan {
+        self.plan_tags(tags.iter().copied())
+    }
+
+    fn connected(&self) -> bool {
+        self.conn.is_some()
+    }
+
+    fn reports_connection(&self) -> bool {
+        true
+    }
+
+    /// The socket and the probe.
+    fn connect_timeout(&self) -> Option<Duration> {
+        Some(self.timeout() * 3 + Duration::from_secs(1))
+    }
+
+    async fn connect(&mut self) -> Result<(), DriverError> {
+        self.close().await;
+        let w = self.where_();
+        let target_net = self
+            .params
+            .target_net_id(&self.device.host)
+            .map_err(|e| DriverError::ConnectionLost(format!("{w}: {e}")))?;
+        let target = AmsAddr { net_id: target_net, port: self.params.ams_port };
+        let port = u16::try_from(self.device.port).unwrap_or(DEFAULT_PORT);
+        let frame_limit = self.params.max_upload_bytes + 4096;
+        let conn = Conn::open(
+            &self.device.host,
+            port,
+            target,
+            self.params.source_net_id,
+            self.params.source_port,
+            self.timeout(),
+            frame_limit,
+        )
+        .await
+        .map_err(|e| {
+            DriverError::ConnectionLost(match e {
+                ConnError::Timeout => format!("{w} connect: no answer within {} ms", self.device.timeout_ms),
+                ConnError::Lost(e) | ConnError::Bad(e) => format!("{w} connect: {e}"),
+                ConnError::Refused(r) => format!("{w} connect: {r:?}"),
+            })
+        })?;
+        self.conn = Some(conn);
+        // TCP connects to a router; ask the device for its info to learn that the route and the port are right
+        match self.ask(Request::ReadDeviceInfo, "connect").await {
+            Ok(Ok(_)) => {
+                debug!(device = %self.device.id, target = %target.net_id, port = target.port, "ads connect");
+                Ok(())
+            }
+            Ok(Err(code)) => {
+                self.conn = None;
+                Err(DriverError::ConnectionLost(format!("{w} connect: {}", codec::error_text(code))))
+            }
+            Err(e) => {
+                self.conn = None;
+                let hint = match &e {
+                    DriverError::Comm(m) if m.contains("target machine not found") => {
+                        let src =
+                            self.params.source_net_id.map_or("the client's AMS NetId".to_string(), |n| n.to_string());
+                        format!(" (add a route for {src} to the PLC's route table, or set params.source_net_id to one it has)")
+                    }
+                    _ => String::new(),
+                };
+                Err(DriverError::ConnectionLost(format!("{}{hint}", e)))
+            }
+        }
+    }
+
+    async fn close(&mut self) {
+        self.table = None;
+        self.version = None;
+        self.checked = None;
+        if self.conn.take().is_some() {
+            debug!(device = %self.device.id, "ads close");
+        }
+    }
+
+    async fn read(&mut self, block: &dyn Block) -> ReadResult {
+        let Some(block) = block.as_any().downcast_ref::<AdsBlock>() else {
+            return Err(DriverError::Other("ads cannot read a non-ADS block".into()));
+        };
+        if self.conn.is_none() {
+            return Err(DriverError::ConnectionLost(format!("{}: not connected", self.where_())));
+        }
+        let what = block.work.describe();
+        let mut out = HashMap::with_capacity(block.tags.len());
+        let ts = now_utc();
+        match &block.work {
+            Work::Spans(spans) => {
+                self.read_spans(spans, &HashMap::new(), &what, &mut out, ts).await?;
+            }
+            Work::Symbols(syms) => self.read_symbols(syms, &mut out, ts).await?,
+        }
+        Ok(out)
+    }
+
+    /// List the PLC's variables from its symbol table (browse.rs).
+    async fn browse(&mut self, request: &BrowseRequest) -> Result<BrowseResult, DriverError> {
+        self.browse_tree(request).await
+    }
+
+    /// The device's name and version, its ADS state. Empty when not connected; never fails.
+    async fn identity(&mut self) -> Map<String, Json> {
+        let mut out = Map::new();
+        if self.conn.is_none() {
+            return out;
+        }
+        if let Ok(Ok(Answer::DeviceInfo(i))) = self.ask(Request::ReadDeviceInfo, "identity").await {
+            out.insert("vendor".into(), Json::from("Beckhoff"));
+            if !i.name.is_empty() {
+                out.insert("model".into(), Json::from(i.name.clone()));
+            }
+            out.insert("firmware".into(), Json::from(i.version()));
+        }
+        if let Ok(Ok(Answer::State { ads, device })) = self.ask(Request::ReadState, "identity").await {
+            out.insert("ads_state".into(), Json::from(codec::state_name(ads)));
+            out.insert("device_state".into(), Json::from(device));
+        }
+        if !out.is_empty() {
+            if let Ok(n) = self.params.target_net_id(&self.device.host) {
+                out.insert("ams_net_id".into(), Json::from(n.to_string()));
+            }
+            out.insert("ams_port".into(), Json::from(self.params.ams_port));
+            info!(device = %self.device.id, "ads.identity");
+        }
+        out
+    }
+}

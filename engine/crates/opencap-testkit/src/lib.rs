@@ -2,6 +2,7 @@
 //! is **measured on the wire**, not inferred: put a [`CountingProxy`] between the engine and a simulator and read how
 //! many requests of each function code went through. Loopback only; nothing here can reach a PLC.
 
+pub mod ads;
 pub mod bacnet;
 pub mod dnp3;
 pub mod logix;
@@ -9,6 +10,7 @@ pub mod modbus;
 pub mod proxy;
 pub mod snmp;
 
+pub use ads::{AdsOptions, AdsSim, SimField, SimSymbol, SimType};
 pub use bacnet::{BacnetOptions, BacnetSim};
 pub use dnp3::Dnp3Outstation;
 pub use logix::{Atomic, LogixBehaviour, LogixSim};

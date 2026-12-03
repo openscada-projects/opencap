@@ -76,6 +76,9 @@ const KEP_DNP3_SERIAL: [&str; 4] =
     ["DNP Client Serial", "DNP3 Client Serial", "DNP Master Serial", "DNP3 Master Serial"];
 const KEP_BACNET: &str = "BACnet/IP";
 const KEP_SNMP: &str = "SNMP";
+// the Beckhoff TwinCAT driver of KEPServerEX (PTC / Kepware: "Beckhoff TwinCAT"); the other names are taken in case an
+// export spells it out. Not verified against a real export.
+const KEP_ADS: [&str; 3] = ["Beckhoff TwinCAT", "Beckhoff TwinCAT ADS", "Beckhoff TwinCAT Ethernet"];
 const KEP_SIMULATOR: &str = "Simulator";
 const KEP_MQTT: &str = "MQTT Client";
 const KEP_UCON: &str = "U-CON (user-configurable)";
@@ -1397,6 +1400,40 @@ fn map_snmp(_ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     Ok(Mapped { driver: "snmp", host, port, params, source: Obj::new(), problems })
 }
 
+/// A KEPServerEX Beckhoff TwinCAT device is identified by the PLC's AMS NetId (`<192.168.1.10.1.1>`), by its IP address or by
+/// a host name. The keys of its other properties are not verified against a real export and the PLC's route table decides
+/// who may talk ADS, so only the identity is read: a NetId becomes `params.ams_net_id` with the first four numbers as the
+/// host (the usual NetId of a PLC is its IP address and `.1.1`; the operator is told to confirm), an IPv4 address becomes the
+/// host, and the AMS port stays at the default 851. ADS has no secret to leave behind.
+fn map_ads(_ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
+    static NET_ID: OnceLock<Regex> = OnceLock::new();
+    let Some(Json::String(raw)) = dev.get(K_ID) else { return Err(excl(REASON_NO_HOST)) };
+    let id = raw.trim().trim_start_matches('<').split(['>', ',']).next().unwrap_or("").trim().to_string();
+    let mut problems = Vec::new();
+    let mut params = Obj::new();
+    let host = if re(&NET_ID, r"^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}\.\d{1,3}$").is_match(&id) {
+        let host = id.rsplitn(3, '.').nth(2).unwrap_or_default().to_string();
+        params.insert("ams_net_id".into(), json!(id));
+        problems.push(format!(
+            "{dev_id}: DEVICE_ID_STRING is the AMS NetId {id}; the host is set to {host} (its first four numbers): confirm the PLC's IP address, and add a route for this computer's NetId in the PLC (params.source_net_id names it)"
+        ));
+        host
+    } else if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        if id.parse::<std::net::Ipv4Addr>().is_err() {
+            problems.push(format!(
+                "{dev_id}: the host {id} is a name: set params.ams_net_id (the PLC's AMS NetId), opencap can derive it only from an IPv4 address"
+            ));
+        }
+        id
+    } else {
+        return Err(excl(REASON_NO_HOST));
+    };
+    problems.push(format!(
+        "{dev_id}: Beckhoff TwinCAT properties are not read from the export (not verified against a real one): port 48898 and AMS port 851 are assumed, check params.ams_port (852 for a second runtime, 801 for TwinCAT 2); symbol names are kept as they are"
+    ));
+    Ok(Mapped { driver: "ads", host, port: 48898, params, source: Obj::new(), problems })
+}
+
 type Mapper = fn(&Obj, &Obj, &str) -> Result<Mapped, Exclude>;
 
 fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
@@ -1412,6 +1449,7 @@ fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
         d if KEP_DNP3.contains(&d) => map_dnp3,
         KEP_BACNET => map_bacnet,
         KEP_SNMP => map_snmp,
+        d if KEP_ADS.contains(&d) => map_ads,
         _ => return None,
     })
 }

@@ -16,6 +16,7 @@ syntax. `opencap-engine drivers` prints the drivers your build includes.
 | `dnp3` | DNP3 (IEEE 1815) master over TCP | RTUs, IEDs, relays, meters | [DNP3](dnp3/index.md) |
 | `bacnet_ip` | BACnet/IP: reads and COV | building controllers, BACnet gateways and routers | [BACnet/IP](bacnet-ip/index.md) |
 | `snmp` | SNMP v1, v2c and v3: GET, GETNEXT, walk (read-only) | switches, UPSs, power meters, PDUs, anything with an SNMP agent | [SNMP](snmp/index.md) |
+| `ads` | Beckhoff ADS over TCP: reads by symbol name or index group (read-only) | TwinCAT 2 and 3 PLCs, CX controllers | [Beckhoff ADS](ads/index.md) |
 | `opcua_client` | OPC UA, polled reads | any OPC UA server | [OPC UA client](opcua-client/index.md) |
 | `simulator` | none (computed values) | demos and testing | [Simulator](simulator/index.md) |
 

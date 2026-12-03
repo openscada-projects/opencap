@@ -1,0 +1,90 @@
+{
+ "format": 1,
+ "area": "ads/frames",
+ "description": "Replies of the pyads test server and what the driver reads from them.",
+ "generated_by": "tests/conformance/ads/capture_frames.py (pyads 3.6.0: AdsLib client, pyads.testserver server) over TCP on 127.0.0.1",
+ "vectors": [
+  {
+   "id": "pyads-0-readdeviceinfo",
+   "description": "reply to ReadDeviceInfo from the pyads test server",
+   "input": {
+    "frame": "0000330000000a000005010131757f000001010153030100050013000000000000000100000000000000010203005465737453657276657200",
+    "request": {
+     "command": 1
+    }
+   },
+   "expected": {
+    "device_info": {
+     "major": 1,
+     "minor": 2,
+     "build": 3,
+     "name": "TestServer"
+    }
+   }
+  },
+  {
+   "id": "pyads-1-readstate",
+   "description": "reply to ReadState from the pyads test server",
+   "input": {
+    "frame": "0000280000000a000005010131757f00000101015303040005000800000000000000020000000000000005000000",
+    "request": {
+     "command": 4
+    }
+   },
+   "expected": {
+    "state": {
+     "ads": 5,
+     "device": 0
+    }
+   }
+  },
+  {
+   "id": "pyads-2-read",
+   "description": "reply to Read from the pyads test server",
+   "input": {
+    "frame": "00002a0000000a000005010131757f00000101015303020005000a00000000000000030000000000000002000000d204",
+    "request": {
+     "command": 2,
+     "group": 16416,
+     "offset": 16,
+     "length": 2
+    }
+   },
+   "expected": {
+    "data": "d204"
+   }
+  },
+  {
+   "id": "pyads-3-read",
+   "description": "reply to Read from the pyads test server",
+   "input": {
+    "frame": "00002c0000000a000005010131757f00000101015303020005000c000000000000000400000000000000040000000000c03f",
+    "request": {
+     "command": 2,
+     "group": 16416,
+     "offset": 32,
+     "length": 4
+    }
+   },
+   "expected": {
+    "data": "0000c03f"
+   }
+  },
+  {
+   "id": "pyads-4-read",
+   "description": "reply to Read from the pyads test server",
+   "input": {
+    "frame": "0000300000000a000005010131757f0000010101530302000500100000000000000005000000000000000800000048656c6c6f000000",
+    "request": {
+     "command": 2,
+     "group": 16448,
+     "offset": 0,
+     "length": 1024
+    }
+   },
+   "expected": {
+    "data": "48656c6c6f000000"
+   }
+  }
+ ]
+}

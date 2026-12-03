@@ -78,6 +78,7 @@ Each device in `devices.json` has a `driver` name, and each tag has an `address`
 | Omron CS1, CJ1, CJ2 | `omron_fins` | `D100` | FINS over UDP or TCP. |
 | BACnet/IP | `bacnet_ip` | `AI:1`, `AV:3.PV` | Building controllers. Browse lists the device's objects. |
 | SNMP agent | `snmp` | `sysUpTime.0`, `1.3.6.1.2.1.2.2.1.10.2` | Read-only SNMP v1, v2c, v3; community and passwords come from environment variables. Browse walks the agent. |
+| Beckhoff TwinCAT | `ads` | `MAIN.nCounter`, `0x4020:100`, `%MW50` | Read-only ADS over TCP 48898; the PLC needs a route for opencap's AMS NetId. Browse lists the PLC's symbols. |
 | OPC UA server | `opcua_client` | `ns=2;s=Name` or `i=2259` | Polled reads of NodeIds. Security policy `None` is the tested path. |
 | Simulator | `simulator` | `SINE(60000, 20, 95)` | No network. Used for the quick start. |
 

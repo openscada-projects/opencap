@@ -607,7 +607,8 @@
             "omron_fins",
             "dnp3",
             "bacnet_ip",
-            "snmp"
+            "snmp",
+            "ads"
           ],
           "title": "Driver",
           "type": "string"

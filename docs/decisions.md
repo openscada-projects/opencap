@@ -3510,3 +3510,49 @@ The banner "Configuration editing is off" is hidden on the pages that edit throu
 ## D-366: SNMP reading: chunks, tooBig, v1 noSuchName, a new socket after a timeout; `identity`
 
 **Decision.** GET goes in chunks of `max_per_request` (10); on tooBig the chunk is halved and the limit kept per device (as the BACnet and FINS drivers do). A v1 `noSuchName` is pinned to the object named by the error index and the rest is asked again. After a timeout or a reply that does not match, the socket is replaced, so a late answer cannot be taken for the next request. `connect()` sends one `sysUpTime.0` GET. `identity` returns `model` (sysDescr), `object_id`, `uptime_s`, `contact`, `name`, `location` and `snmp_version`.
+
+## D-380: the `ads` driver: a native codec, `ads` (ads-rs) not adopted (ADR-0020); the OSS-first check
+
+**Decision.** `engine/drivers/ads` (`opencap-driver-ads`) speaks AMS/TCP on port 48898 with a codec of its own. The order of ADR-0018 was followed: the `ads` crate 0.4.4 (MIT/Apache-2.0) passes `cargo deny` but is a blocking client whose API includes `write`, `write_control` and notifications, so the read-only rule would sit on a wrapper; it is a development dependency, used as a test oracle. No C library was considered. Registered like the other drivers: `KNOWN_DRIVERS`, `NEEDS_PORT`, the catalogue, both schemas, `api/openapi.json` (1.16.0), the UI driver list and default port 48898, the `driver-ads` feature (default).
+
+**Why.** Three request types are all a reader needs; the rest of ADS is where a PLC gets changed.
+
+## D-381: ADS is read-only by construction: three requests, three layers of test
+
+**Decision.** `codec::Request` is `ReadDeviceInfo` (1), `Read` (2) and `ReadState` (4); there is no way to build another. Symbols are read by place (index group, offset, size from the symbol table), never by symbol handle (ReadWrite 0xF003) or sum command (ReadWrite 0xF080 to 0xF086). Notifications are not used. `tests/read_only.rs` checks the enum and command ids, 2,000+ encoded frames, the sources (a forbidden name fails; comments, strings and unit tests are blanked first; the scanner has a self-test) and that the one `write_all` is in `conn.rs`. The simulator, the pyads peer and the engine end to end test count every command that arrives. `write:`, `set:`, `notify:`, `sum:` and similar address prefixes are refused with the reason.
+
+## D-382: ADS addresses: symbol, index group and offset, absolute `%M`
+
+**Decision.** Three forms. A **symbol** as TwinCAT writes it: `MAIN.nCounter`, `GVL.Pumps[2].rSpeed`, a leading dot (`.gData`), a bit of an integer (`MAIN.wStatus.3`), matched without case like IEC 61131-3. An **index group and offset**: `0x4020:16`, the group as a number, `0x` hexadecimal or `M`, `I`, `Q` (0x4020, 0xF020, 0xF030), a bit after a dot (`0x4020:16.3`), a string's length after `#` (`0x4020:100#40`). An **absolute address**: `%MB10`, `%MW10`, `%MD10`, `%ML10`, `%MX10.3` and `%I`, `%Q` alike, which are the byte offset in that group. The text opencap writes reads back as the same address (`ads/addresses` vectors).
+
+**Not verified.** That `%I` and `%Q` offsets are the byte offsets the I/O process image uses on every TwinCAT version and I/O mapping; `%M` is documented as group 0x4020.
+
+## D-383: ADS tests: the testkit device, golden AdsLib frames, pyads and ads-rs as independent checks
+
+**Decision.** `opencap-testkit` gets `AdsSim` (device info, state, Read of memory areas, symbol and data type tables, symbol version, router errors, faults, counters; refuses and counts what is not a read) and an `ads_sim` example for the UI tests. `tests/conformance/ads/frames/requests.json` holds request bytes that Beckhoff's AdsLib builds (captured through pyads 3.6.0); the encoder reproduces them. `tests/peer.rs` runs the pyads test server and reads device info, state and variables; `tests/oracle.rs` uses ads-rs as a client and decodes the simulator's symbol and data type uploads with it, and the driver's parsers must agree field by field. `.github/workflows/ads-peer.yml` installs pyads 3.6.0 and sets `OPENCAP_REQUIRE_ADS_PEER=1`.
+
+**Said plainly.** pyads' server answers a Read only at the exact index group and offset of a variable and its symbol upload is a stub; there is **no independent ADS server that serves a symbol table**. The upload formats are checked against ads-rs's decoder only, and the simulator's encoders and the driver's parsers have one author. Nothing has run against a real PLC.
+
+## D-384: ADS values and quality
+
+**Decision.** A number must fit the tag's dtype or the tag is `bad_decode`. Bit types, `SINT`/`USINT`/`BYTE`, `INT`/`UINT`/`WORD`, `DINT`/`UDINT`/`DWORD`, `LINT`/`ULINT`/`LWORD`, `REAL` and `LREAL` follow the symbol's ADS type (`raw_of_base`), a plain index group address follows the tag's dtype. `bool` is not zero; a bit address reads a bit of the integer. `STRING` is read up to the first zero (UTF-8, else Latin-1), `WSTRING` is UTF-16. `ads/values` has the vectors. An ADS error about an address (symbol not found, index group or offset invalid, size invalid) makes that tag `bad_config`; any other error code, a timeout or a lost connection is `bad_comm`; a Read that comes back short is `bad_decode`.
+
+## D-385: ADS symbol table: uploaded once, version-checked, read again after a stale address
+
+**Decision.** Symbol tags are resolved from the table the driver uploads with Reads of 0xF00F (sizes), 0xF00B (symbols) and, when a tag goes into a structure or array, 0xF00E (data types), capped at `max_upload_bytes` (16 MiB). The table is cached; every `symbol_check_s` (30, 0 = never) the driver reads the symbol version (0xF008) and uploads again when it changed, and it does too after an error that says an address is gone (invalid group, offset or size, symbol not found). Tags that name symbols are planned in blocks of 50 and neighbouring places are merged into one Read up to `max_gap` (16 bytes) and `max_read_bytes` (4096); when a merged Read is refused its parts are asked one by one so one bad address does not take the rest.
+
+## D-386: ADS connection: one request at a time, a timeout closes it, router errors explained
+
+**Decision.** One request is outstanding; the answer is matched by invoke id and a frame with another id is skipped. A timeout, a short frame or a frame with a bad header closes the connection (`ConnectionLost`) and the next scan reconnects. `connect()` reads the device info, so a wrong NetId or port shows at once. AMS error 6 (target port not found) says to check `ams_port` and that the runtime runs; 7 (target machine not found) says the PLC has no route for this client's NetId and how to add one (the NetId is `source_net_id`, else the local IPv4 address and `.1.1`). `identity` returns `vendor`, `model` (the device name), `firmware`, `ads_state`, `device_state`, `ams_net_id` and `ams_port`.
+
+## D-387: ADS browse and tag generation
+
+**Decision.** Browse lists the symbol table as a tree: programs and global lists (`MAIN`, `GVL`) are folders, structures and arrays expand (arrays up to `max_array` elements, `[1]`, `[2]` ...), a tag's address is the symbol path (`MAIN.stPump.rSpeed`, `MAIN.aLevels[2]`), its dtype follows the ADS type, its description is the IEC type and the program's comment (`UDINT: counts every scan`). The folder id is the address, so the browse dialog marks a symbol the device has a tag for. Types the driver cannot read as a value (pointers, references, interface pointers, REAL80, a compound type with no members) are listed with a note and no dtype, so the browse dialog shows them but cannot generate a tag from them. `tests/ui/ads.js` runs browse, review, apply, address help and the New Device wizard against a live engine and the testkit device, in English (with screenshots, `docs/ui/screenshots/ads`) and the pseudo language.
+
+## D-388: ADS in the KEPServerEX import
+
+**Decision.** A device of the driver `Beckhoff TwinCAT` (also `Beckhoff TwinCAT ADS` and `Beckhoff TwinCAT Ethernet`) maps to `ads` with port 48898. A `DEVICE_ID_STRING` that is an AMS NetId (`<192.168.1.10.1.1>`) becomes `params.ams_net_id` and its first four numbers the host, with a note to confirm; an IPv4 address becomes the host; a host name is kept with a note that `params.ams_net_id` must be set. Tag addresses are kept as they are. The report says the Beckhoff properties are not read (their keys are not verified against a real export), so `ams_port` stays 851.
+
+## D-389: ADS: what is not done
+
+**Not done.** Notifications (they put state in the PLC and need two commands the read-only rule forbids; ADR-0020 point 6); symbol handles and sum reads (ReadWrite); writes of any kind, WriteControl; ADS over UDP, the AMS router service on a PC (a client talks to the PLC's TCP port directly, the PLC needs a route for this NetId), secure ADS (TLS, PSK); TwinCAT 2 symbol tables are read like 3's but not tested; pointers, references and interface types (listed in browse, not readable), `REAL80`; `LTIME` is read as an unsigned 64-bit number of nanoseconds without a time type; a field check against a real PLC.

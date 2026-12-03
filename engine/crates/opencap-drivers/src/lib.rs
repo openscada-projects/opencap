@@ -96,6 +96,14 @@ pub static DRIVERS: &[DriverEntry] = &[
         create: None,
     },
     DriverEntry {
+        name: "ads",
+        feature: "driver-ads",
+        #[cfg(feature = "driver-ads")]
+        create: Some(|d| Ok(Box::new(opencap_driver_ads::AdsDriver::new(d)?))),
+        #[cfg(not(feature = "driver-ads"))]
+        create: None,
+    },
+    DriverEntry {
         name: "simulator",
         feature: "driver-simulator",
         #[cfg(feature = "driver-simulator")]

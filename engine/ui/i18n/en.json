@@ -454,6 +454,7 @@
  "gen.to": "To (included)",
  "gen.unit_bits": "Bits per address unit (auto step)",
  "gen.width": "Zero-pad to",
+ "help.addr_ads": "A symbol of the PLC as TwinCAT names it: MAIN.nCounter, GVL.rTemp, MAIN.stPump.rSpeed (a structure member), MAIN.aLevels[2] (an array element), MAIN.wStatus.3 (a bit of a word). Or an index group and offset: 0x4020:100, M:100.2 (M, I, Q or a number), %MW50. Browse tags lists the PLC's symbols with their types. Read only: write: and notify: are refused. ADS has no password: the PLC needs a route for this computer's AMS NetId.",
  "help.addr_ab_df1": "Data table addresses of an SLC or MicroLogix over DF1: file type and number, then the element: N7:0, F8:3, B3:0/5, T4:0.ACC, ST10:0.",
  "help.addr_ab_logix": "A tag name of the controller, as in the project: Pump1_Speed, Program:MainProgram.Counter, a structure member Motor1.Status.Running, an array element Recipe[3], or a bit of an integer Flags.5. Browse tags lists what the controller has.",
  "help.addr_ab_pccc": "Data table addresses of an SLC, MicroLogix or PLC-5: file type and number, then the element: N7:0, F8:3, L9:2, B3:0/5, T4:0.ACC, ST10:0, I:0/3.",

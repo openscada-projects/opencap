@@ -381,3 +381,33 @@ fn an_snmp_channel_maps_to_snmp_devices_without_its_secrets() {
     );
     assert!(r.problems.iter().any(|p| p.contains("NET/SW1") && p.contains("community_env")), "{:?}", r.problems);
 }
+
+#[test]
+fn a_twincat_channel_maps_to_ads_devices_by_net_id_or_address() {
+    let tag = |name: &str, address: &str, kind: i64| json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": address, "servermain.TAG_DATA_TYPE": kind});
+    let project = json!({"project": {"channels": [{
+        "common.ALLTYPES_NAME": "PLC", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "Beckhoff TwinCAT",
+        "devices": [
+            {"common.ALLTYPES_NAME": "A", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "Beckhoff TwinCAT",
+             "servermain.DEVICE_ID_STRING": "<192.0.2.30.1.1>",
+             "tags": [tag("Count", "MAIN.nCounter", 7), tag("Temp", "GVL.rTemp", 8)]},
+            {"common.ALLTYPES_NAME": "B", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "Beckhoff TwinCAT",
+             "servermain.DEVICE_ID_STRING": "192.0.2.31", "tags": [tag("X", "MAIN.x", 1)]},
+            {"common.ALLTYPES_NAME": "C", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "Beckhoff TwinCAT",
+             "servermain.DEVICE_ID_STRING": "plc7.example.invalid", "tags": []}]}]}});
+    let r = import_text("ads", &project);
+    let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+    let devices = channels[0]["devices"].as_array().unwrap();
+    let get = |n: &str| devices.iter().find(|d| d["name"] == n).unwrap_or_else(|| panic!("{n}: {devices:?}"));
+    let a = get("A");
+    assert_eq!(
+        (a["driver"].as_str(), a["host"].as_str(), a["port"].as_i64()),
+        (Some("ads"), Some("192.0.2.30"), Some(48898))
+    );
+    assert_eq!(a["params"], json!({"ams_net_id": "192.0.2.30.1.1"}));
+    assert_eq!(a["tags"][0]["address"], "MAIN.nCounter");
+    let b = get("B");
+    assert_eq!((b["host"].as_str(), b["params"].clone()), (Some("192.0.2.31"), json!({})));
+    assert!(r.problems.iter().any(|p| p.contains("PLC/A") && p.contains("AMS NetId")), "{:?}", r.problems);
+    assert!(r.problems.iter().any(|p| p.contains("PLC/C") && p.contains("params.ams_net_id")), "{:?}", r.problems);
+}

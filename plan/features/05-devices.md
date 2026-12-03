@@ -190,7 +190,7 @@ plug-in (manual p. 86–95).
 - **Decision:** Adapt — generation is an operator action that produces a reviewed tag list, never an
   automatic rewrite of the project on start: `Driver.browse()` and `opencap browse` (#11), merged
   into the project through the audited API. Duplicate handling becomes explicit merge options.
-- **Status:** Done (D-240: `Driver::browse()` for ab_logix and opcua_client, `opencap-engine browse`, `tags:generate` with `on_duplicate`; D-324: dnp3, from the points of the integrity poll; D-304: bacnet_ip lists the device's object list; D-305: a node's description becomes the tag's; D-365: snmp walks the agent's tree)
+- **Status:** Done (D-240: `Driver::browse()` for ab_logix and opcua_client, `opencap-engine browse`, `tags:generate` with `on_duplicate`; D-324: dnp3, from the points of the integrity poll; D-304: bacnet_ip lists the device's object list; D-305: a node's description becomes the tag's; D-365: snmp walks the agent's tree; D-387: ads lists the PLC's symbol table)
 - **Requirements:**
   - `Driver.browse()` (read/list services only) for `ab_logix` first (#11), then `opcua_client` and
     others; `opencap browse <device-id> --out tags.json|tags.csv`.
