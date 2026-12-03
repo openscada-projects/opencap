@@ -112,6 +112,12 @@ fn feed(s: &Service, tag: &str, v: Tv) {
     s.observe(DEVICE, [(tag, &TagValue::good(v, now.utc))], now);
 }
 
+/// Remove a test's directory. Every handle on the alarm file (the router, the service) must be gone first: Windows
+/// refuses to delete an open file.
+fn cleanup(d: &Path) {
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 struct Answer {
     status: StatusCode,
     body: Value,
@@ -241,7 +247,8 @@ async fn list_acknowledge_and_history() {
         let r = call(&a, "GET", &format!("/api/v1/alarms/history?{bad}"), "view", None, None).await;
         assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
     }
-    std::fs::remove_dir_all(&d).unwrap();
+    drop((a, s));
+    cleanup(&d);
 }
 
 #[tokio::test]
@@ -255,7 +262,8 @@ async fn an_acknowledgement_that_cannot_be_audited_is_not_made() {
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.body);
     assert_eq!(post(&a, "/api/v1/alarms/ack-all", "ope", json!({})).await.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(get(&a, "/api/v1/alarms").await["summary"]["unacknowledged"], 1);
-    std::fs::remove_dir_all(&d).unwrap();
+    drop((a, s));
+    cleanup(&d);
 }
 
 #[tokio::test]
@@ -335,7 +343,8 @@ async fn definitions_are_edited_with_the_rules_of_config_writes() {
     let list = get(&a, "/api/v1/alarms/definitions").await;
     assert_eq!(list["problems"][0]["id"], "trip");
     assert!(load_config(&d).unwrap().warnings.iter().any(|w| w.contains("alarm trip")));
-    std::fs::remove_dir_all(&d).unwrap();
+    drop(a);
+    cleanup(&d);
 }
 
 #[tokio::test]
@@ -360,5 +369,6 @@ async fn a_v1_config_and_an_engine_without_alarms() {
         assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
         assert!(r.body["detail"].as_str().unwrap().contains("no space"), "{}", r.body);
     }
-    std::fs::remove_dir_all(&d).unwrap();
+    drop(a);
+    cleanup(&d);
 }
