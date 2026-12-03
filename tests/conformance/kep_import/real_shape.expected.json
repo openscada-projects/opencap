@@ -1,0 +1,168 @@
+{
+  "source": {
+    "file": "kep_real_shape.json",
+    "channels": 27,
+    "devices": 31,
+    "tags": 391,
+    "by_kep_driver": {
+      "Allen-Bradley ControlLogix Ethernet": {
+        "channels": 7,
+        "devices": 7,
+        "tags": 106
+      },
+      "Allen-Bradley DF1": {
+        "channels": 3,
+        "devices": 3,
+        "tags": 44
+      },
+      "Allen-Bradley Micro800 Ethernet": {
+        "channels": 5,
+        "devices": 7,
+        "tags": 86
+      },
+      "MQTT Client": {
+        "channels": 1,
+        "devices": 1,
+        "tags": 1
+      },
+      "Mitsubishi Ethernet": {
+        "channels": 1,
+        "devices": 1,
+        "tags": 14
+      },
+      "Modbus TCP/IP Ethernet": {
+        "channels": 4,
+        "devices": 4,
+        "tags": 50
+      },
+      "OPC UA Client": {
+        "channels": 2,
+        "devices": 2,
+        "tags": 25
+      },
+      "Siemens TCP/IP Ethernet": {
+        "channels": 2,
+        "devices": 4,
+        "tags": 50
+      },
+      "Simulator": {
+        "channels": 1,
+        "devices": 2,
+        "tags": 15
+      },
+      "U-CON (user-configurable)": {
+        "channels": 1,
+        "devices": 0,
+        "tags": 0
+      }
+    }
+  },
+  "included": {
+    "channels": 23,
+    "devices": 27,
+    "tags": 361,
+    "by_driver": {
+      "ab_df1": {
+        "devices": 2,
+        "tags": 30
+      },
+      "ab_logix": {
+        "devices": 9,
+        "tags": 114
+      },
+      "ab_pccc": {
+        "devices": 5,
+        "tags": 78
+      },
+      "melsec_mc": {
+        "devices": 1,
+        "tags": 14
+      },
+      "modbus_tcp": {
+        "devices": 4,
+        "tags": 50
+      },
+      "opcua_client": {
+        "devices": 2,
+        "tags": 25
+      },
+      "s7": {
+        "devices": 4,
+        "tags": 50
+      }
+    },
+    "micro800": {
+      "devices": 7,
+      "tags": 86
+    }
+  },
+  "excluded": {
+    "devices": 4,
+    "tags": 30,
+    "by_reason": {
+      "MQTT Client driver: not a PLC": {
+        "devices": 1,
+        "tags": 1
+      },
+      "Simulator driver: no real device": {
+        "devices": 2,
+        "tags": 15
+      },
+      "data collection disabled in KEPServer": {
+        "devices": 1,
+        "tags": 14
+      }
+    },
+    "channels_without_devices": [
+      "Test QFI"
+    ]
+  },
+  "same_address": {
+    "groups": 40,
+    "pairs": 63,
+    "pairs_included": 62,
+    "alias_groups": 18,
+    "suspect_groups": 22,
+    "pair_counting": "n_tags - 1 per (device, address), as kep2poller.py"
+  },
+  "min_scan_ms": 1000,
+  "tags_below_min_scan": 332,
+  "not_imported": {
+    "aliases": {
+      "count": 1,
+      "names": [
+        "QDM_QDN_4QC"
+      ]
+    },
+    "advanced_tags": {
+      "groups": 1,
+      "opaque_blobs": 2,
+      "converted": false
+    },
+    "custom_alarms": {
+      "areas": 1,
+      "opaque_blobs": 2,
+      "converted": false
+    },
+    "data_logger": {
+      "log_groups": 1,
+      "log_items": 7,
+      "converted": false
+    }
+  },
+  "problems": [
+    "QCB_02_Qcc/Device1: DF1 error checking df1.DEVICE_ERROR_CHECKING_METHOD=0 read as BCC (0 = BCC, 1 = CRC, unverified); confirm against the PLC channel setting",
+    "QCB_02_Qcc/Device1: DF1 on COM118 is not mapped to a transport yet; the device is skipped until overrides.yaml serial_ports maps COM118 (docs/driver_params.md)",
+    "QCB_26_QCZ_QDA/Device1: DF1 error checking df1.DEVICE_ERROR_CHECKING_METHOD=0 read as BCC (0 = BCC, 1 = CRC, unverified); confirm against the PLC channel setting",
+    "QCB_26_QCZ_QDA/Device1: DF1 on COM116 is not mapped to a transport yet; the device is skipped until overrides.yaml serial_ports maps COM116 (docs/driver_params.md)",
+    "QCB_26_QCZ_QDA/Device1: KEPServer scans every tag at 10000 ms; device scan_ms=10000, tag rates dropped",
+    "Test/Device1: OPC UA credentials were not copied; set OPENCAP_OPCUA_TEST_USER and OPENCAP_OPCUA_TEST_PASSWORD in the environment",
+    "Test/Device1: kept although the channel looks like a test channel (needed to develop the opcua_client driver)",
+    "channel 'Test QFI' (U-CON (user-configurable)) has no devices; skipped",
+    "Test_QFJ1/QEX+QEJ: OPC UA credentials were not copied; set OPENCAP_OPCUA_TEST_QFJ1_USER and OPENCAP_OPCUA_TEST_QFJ1_PASSWORD in the environment",
+    "Test_QFJ1/QEX+QEJ: kept although the channel looks like a test channel (needed to develop the opcua_client driver)",
+    "QFS 100QA/QBK: Mitsubishi plc_type set to 'Q' (KEPServer model 5, CPU 1023); confirm before go-live",
+    "QFS QFT/6 QC: KEPServer scans every tag at 1000 ms; device scan_ms=1000, tag rates dropped",
+    "QAA 70QA QBP/QBK: DEVICE_ID_STRING '10.77.0.24 ' has surrounding whitespace; using host '10.77.0.24'"
+  ]
+}
