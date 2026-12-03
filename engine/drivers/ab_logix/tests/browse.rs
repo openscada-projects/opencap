@@ -73,3 +73,49 @@ async fn every_proposed_tag_plans_and_reads_back() {
     assert_eq!(seen["Flow"].value, Some(Value::Float(1.5)));
     assert!(proxy.non_read_frames().is_empty());
 }
+
+#[tokio::test]
+async fn programs_and_arrays_are_browsed_and_their_elements_read_back() {
+    let sim = LogixSim::start_full(
+        &[("SP", Atomic::Dint), ("Program:Main.Count", Atomic::Dint), ("Program:Main.Speed", Atomic::Real)],
+        &[("Levels", Atomic::Int, 4)],
+    )
+    .await
+    .unwrap();
+    sim.set_dint("Program:Main.Count", 9);
+    let proxy = CountingProxy::start_eip(sim.addr()).await.unwrap();
+    let mut driver = AbLogixDriver::new(&device(proxy.addr().port())).unwrap();
+    driver.connect().await.unwrap();
+
+    let root = driver.browse(&BrowseRequest::default()).await.unwrap();
+    let ids: Vec<&str> = root.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["Program:Main", "Levels", "SP"]);
+    assert_eq!(root.nodes[0].kind, BrowseKind::Folder);
+    assert_eq!(root.nodes[1].note.as_deref(), Some("array [4]"));
+
+    let program =
+        driver.browse(&BrowseRequest { parent: Some("Program:Main".into()), depth: 1, limit: 50 }).await.unwrap();
+    let addresses: Vec<&str> = program.nodes.iter().map(|n| n.address.as_deref().unwrap()).collect();
+    assert_eq!(addresses, ["Program:Main.Count", "Program:Main.Speed"]);
+    assert_eq!(program.nodes[0].name, "Count");
+
+    let levels = driver.browse(&BrowseRequest { parent: Some("Levels".into()), depth: 1, limit: 50 }).await.unwrap();
+    assert_eq!(
+        levels.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        ["Levels[0]", "Levels[1]", "Levels[2]", "Levels[3]"]
+    );
+    assert!(levels.nodes.iter().all(|n| n.dtype.as_deref() == Some("int16")));
+
+    // a program tag and an array element are readable at the address the browse gave
+    let tags = [Tag::new("Count", "Program:Main.Count", DType::Int32), Tag::new("L2", "Levels[2]", DType::Int16)];
+    let refs: Vec<&Tag> = tags.iter().collect();
+    let plan = driver.plan(&refs);
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    let mut seen = std::collections::HashMap::new();
+    for b in &plan.blocks {
+        seen.extend(driver.read(b.as_ref()).await.unwrap());
+    }
+    assert_eq!(seen["Count"].value, Some(Value::Int(9)));
+    assert_eq!(seen["L2"].value, Some(Value::Int(0)));
+    assert!(proxy.non_read_frames().is_empty());
+}
