@@ -19,7 +19,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [08 Communications management: modems, phonebook, auto-dial](features/08-communications-management.md) | 4 | 0 | 0 | 3 | 0 | 1 |
 | [09 Administration and security](features/09-administration-and-security.md) | 23 | 8 | 0 | 10 | 3 | 2 |
 | [10 Configuration API](features/10-configuration-api.md) | 35 | 19 | 0 | 14 | 0 | 2 |
-| [11 Store and forward](features/11-store-and-forward.md) | 20 | 10 | 0 | 9 | 0 | 1 |
+| [11 Store and forward](features/11-store-and-forward.md) | 20 | 18 | 0 | 1 | 0 | 1 |
 | [12 Diagnostics](features/12-diagnostics.md) | 13 | 3 | 0 | 6 | 3 | 1 |
 | [13 iFIX](features/13-ifix.md) | 12 | 2 | 0 | 5 | 3 | 2 |
 | [14 UI and tools](features/14-ui-and-tools.md) | 20 | 12 | 0 | 5 | 1 | 2 |
@@ -241,23 +241,23 @@ Python script that has been removed): edit the feature file, then this list. `[x
 
 - [x] **SAF-01** Keep every update until the peer confirms it (Adapt · Done · D-016, #64 · M1)
 - [x] **SAF-02** Outbox location setting (Adapt · Done · M1)
-- [ ] **SAF-03** Validate the outbox location (Adapt · Planned (#142) · #142)
-- [ ] **SAF-04** Outbox cannot be opened: degraded mode (Adapt · Planned (#142) · #142)
+- [x] **SAF-03** Validate the outbox location (Adapt · Done · #142, D-390, #402)
+- [x] **SAF-04** Outbox cannot be opened: degraded mode (Adapt · Done · #142, D-391, #402)
 - [x] **SAF-05** Size cap with oldest-first drop (Adapt · Done · D-016 · M1)
-- [ ] **SAF-06** Free-disk reserve (Adapt · Planned (#142) · #142)
+- [x] **SAF-06** Free-disk reserve (Adapt · Done · #142, D-391, #402)
 - [x] **SAF-07** Ordered forwarding after a reconnect (Adopt · Done · D-016 · M1)
 - [ ] **SAF-08** Live-first forwarding (On Hold) (Defer · Planned (#143) · #143 · M5)
 - [x] **SAF-09** Survive restarts (Adopt · Done · D-016 · M1)
 - [x] **SAF-10** Survive upgrades and the engine cut-over (Adapt · Done · #64 · M2)
 - [x] **SAF-11** Changing store-and-forward settings (Adapt · Done · #63 · M1)
-- [ ] **SAF-12** Sizing estimate in `opencap check` (Adapt · Planned (#121) · #121)
+- [x] **SAF-12** Sizing estimate in `opencap check` (Adapt · Done · #121, D-393, #402)
 - [x] **SAF-13** Backlog count and drops (Adapt · Done · #63, #64 · M1)
-- [ ] **SAF-14** Backlog bytes, age and capacity (Adapt · Planned (#143) · #143)
-- [ ] **SAF-15** Status as system tags (Adapt · Planned (#22) · #22, #56 · M5)
-- [ ] **SAF-16** Controls as admin API actions (Adapt · Planned (#143) · #143)
+- [x] **SAF-14** Backlog bytes, age and capacity (Adapt · Done · #143, #402)
+- [x] **SAF-15** Status as system tags (Adapt · Done · #22, #56, D-394, #402 · M5)
+- [x] **SAF-16** Controls as admin API actions (Adapt · Done · #143, D-392, #402)
 - [x] **SAF-17** Store-and-forward events (Adapt · Done · M1)
 - [x] **SAF-18** No separate store-and-forward service (Adapt · Done · ADR-0011 · M1)
-- [ ] **SAF-19** One outbox per durable agent (Adapt · Planned (#51) · #51 · M3)
+- [x] **SAF-19** One outbox per durable agent (Adapt · Done · #51, D-394, #402 · M3)
 - ~~SAF-20 ThingWorx-specific parts~~ (Out of scope · Out of scope · ADR-0009)
 
 ## [12 Diagnostics](features/12-diagnostics.md)

@@ -40,6 +40,8 @@ removes a key).
 |---|---|
 | `GET /api/v1/about`, `/auth-info`, `/whoami` | version and API versions (open) · whether a token is needed (open) · your token's name and role, and `config_writable` |
 | `GET /api/v1/status` | health, every polled device and the pending reload in one call |
+| `GET /api/v1/outboxes`, `GET /api/v1/north/{agent}/outbox` | every durable agent's outbox: state, backlog, capacity, disk, drops (any token) |
+| `POST /api/v1/north/{agent}/outbox/pause`, `/resume`, `/purge` | hold back, release or delete an outbox (admin, audited; purge needs `If-Match: <messages seen>`); see [store-and-forward](../northbound/index.md#store-and-forward) |
 | `GET /api/v1/events` | the engine's recent log lines, newest first. Query: `since` (RFC 3339), `severity` (`debug`, `info`, `warning`, `error`), `source`, `limit` (default 100, max 1000), `before` (the previous page's `next_before`) |
 | `GET /api/v1/drivers` · `GET /api/v1/drivers/{name}` | the drivers this build can poll: name, transport, `supports_identity`, `supports_browse`; the entry adds the JSON Schema of the device's `params`, the dtypes and address examples. An unknown or not compiled-in driver is 404 |
 | `GET /api/v1/project/schema` | the JSON Schemas of `channel`, `device`, `tag`, `map_entry`, `map_defaults` and `device_override` (each with its `$defs`), the same documents as `schema/*.json` |

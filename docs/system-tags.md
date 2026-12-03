@@ -19,7 +19,7 @@ called `_System` or `_Statistics`.
 | `_DevicesOk`, `_DevicesOffline`, `_DevicesDemoted`, `_DevicesDisabled` | device counts by state |
 | `_MqttConnected` | the broker connection |
 | `_OutboxMessages`, `_OutboxAgeS`, `_OutboxDropped` | store-and-forward queue length, age of the oldest message, messages dropped by the size cap |
-| `_North.mqtt.*` | the MQTT agent: `_Connected`, `_LastError`, `_Published`, and the `_Outbox*` values (messages, bytes, capacity, free disk, full) |
+| `_North.<agent>.*` | one folder per durable agent: `mqtt`, `sparkplug`, `logger-<destination>`. `_Kind`, `_Enabled`, `_LastError`, and the `_Outbox*` values: `_OutboxMessages`, `_OutboxBytes`, `_OutboxAgeS`, `_OutboxCapacityBytes` (what the size cap and the disk reserve still allow), `_OutboxFull`, `_OutboxDiskFreeBytes` (above the reserve), `_OutboxDiskLow`, `_OutboxAvailable` (false: running from memory), `_OutboxPaused`, `_OutboxDropped`, `_OutboxDroppedDisk`, `_OutboxMemoryMessages`. `mqtt` and `sparkplug` also have `_Connected` and `_Published` |
 | `_Redundancy._Mode`, `_Redundancy._Role` | `standalone` / `active` (no redundancy yet) |
 
 ## Channel: `<Channel>._System.*` and `<Channel>._Statistics.*`

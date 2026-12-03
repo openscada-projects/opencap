@@ -989,3 +989,7 @@ Screenshots from `tests/ui/datalogger.js`: [log groups](screenshots/logger-group
 [the editor](screenshots/logger-editor.png), [a new wide group](screenshots/logger-new.png),
 [table mapping](screenshots/logger-mapping.png), [status and backlog](screenshots/logger-status.png).
 
+### Store and forward (Data Logger, Status tab)
+
+Below the destinations, one row per durable agent (`mqtt`, `sparkplug`, `logger-<destination>`): the state (running, paused, disk low, degraded with the reason and the number of messages held in memory), messages, backlog in bytes, age of the oldest message, capacity left, free disk and the reserve, and drops. An admin has **Pause** / **Resume** and **Purge** (which asks, and sends the count it saw; a queue that has grown since is not deleted unseen). Others see the table and no buttons. Screenshots from `tests/ui/outbox.js`: [degraded](screenshots/outbox/outbox-degraded.png), [paused](screenshots/outbox/outbox-paused.png), [purge asks first](screenshots/outbox/outbox-purge.png), [running again](screenshots/outbox/outbox-running.png).
+
