@@ -24,8 +24,8 @@ Python script that has been removed): edit the feature file, then this list. `[x
 | [13 iFIX](features/13-ifix.md) | 12 | 2 | 0 | 5 | 3 | 2 |
 | [14 UI and tools](features/14-ui-and-tools.md) | 20 | 12 | 0 | 5 | 1 | 2 |
 | [15 Event log messages](features/15-event-log-messages.md) | 54 | 15 | 0 | 26 | 4 | 9 |
-| [16 Alarms and events](features/16-alarms.md) | 14 | 3 | 0 | 9 | 2 | 0 |
-| **Total** | **312** | **119** | **0** | **139** | **20** | **34** |
+| [16 Alarms and events](features/16-alarms.md) | 14 | 11 | 0 | 1 | 2 | 0 |
+| **Total** | **312** | **127** | **0** | **131** | **20** | **34** |
 
 ## [01 Runtime and process modes](features/01-runtime-and-process-modes.md)
 
@@ -373,16 +373,16 @@ Python script that has been removed): edit the feature file, then this list. `[x
 ## [16 Alarms and events](features/16-alarms.md)
 
 - [x] **ALM-01** Alarm definitions in project v2, validated (Adapt · Done · D-280, D-281)
-- [ ] **ALM-02** Limit alarms HIHI/HI/LO/LOLO with deadband and delays (Adopt · Planned · D-280)
-- [ ] **ALM-03** Digital (state) alarms (Adopt · Planned · D-280)
-- [ ] **ALM-04** Rate of change alarms (Adopt · Planned · D-280)
-- [ ] **ALM-05** States and acknowledgement (Adapt · Planned · D-280)
-- [ ] **ALM-06** Bad quality holds or raises (Adapt · Planned · D-280)
-- [ ] **ALM-07** State and history survive a restart (Adopt · Planned)
+- [x] **ALM-02** Limit alarms HIHI/HI/LO/LOLO with deadband and delays (Adopt · Done · D-280, D-282)
+- [x] **ALM-03** Digital (state) alarms (Adopt · Done · D-280, D-282)
+- [x] **ALM-04** Rate of change alarms (Adopt · Done · D-280, D-282)
+- [x] **ALM-05** States and acknowledgement (Adapt · Done · D-280, D-282)
+- [x] **ALM-06** Bad quality holds or raises (Adapt · Done · D-280, D-282)
+- [x] **ALM-07** State and history survive a restart (Adopt · Done · D-282)
 - [x] **ALM-08** Alarm API: active, history, acknowledge, definitions (Adapt · Done · D-281)
 - [x] **ALM-09** Acknowledgements in the audit log (Adapt · Done · D-281)
-- [ ] **ALM-10** Alarm events in the event log (Adopt · Planned)
-- [ ] **ALM-11** MQTT state and event topics (Adapt · Planned)
+- [x] **ALM-10** Alarm events in the event log (Adopt · Done · D-282)
+- [x] **ALM-11** MQTT state and event topics (Adapt · Done · D-282)
 - [ ] **ALM-12** Alarms & Events page and per-tag alarm editor (Adopt · Planned)
 - [ ] **ALM-13** OPC AE, OPC UA Alarms & Conditions, Sparkplug alarms (Defer · Not started · IF-05)
 - [ ] **ALM-14** Deviation alarms, shelving, suppression, areas (Defer · Not started)

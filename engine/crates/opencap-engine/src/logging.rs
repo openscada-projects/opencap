@@ -30,7 +30,8 @@ pub const FLOOD_INTERVAL_S: f64 = 60.0;
 const PRUNE_AT: usize = 1024;
 
 /// Warnings and errors that mark a state change: written every time.
-const STATE_CHANGES: [&str; 6] = [
+const STATE_CHANGES: [&str; 7] = [
+    "alarm.activated",
     "mqtt_disconnected",
     "mqtt_connected",
     "device.offline",
@@ -335,9 +336,12 @@ mod tests {
             for _ in 0..5 {
                 tracing::warn!(error = "Connection reset by peer", "mqtt_disconnected");
                 tracing::info!(device = "S/D", "device.demoted");
+                tracing::warn!(alarm = "level:hi", "alarm.activated");
             }
         });
-        assert_eq!(lines(&sink).len(), 10);
+        let all = lines(&sink);
+        assert_eq!(all.len(), 15);
+        assert_eq!(all[2]["reason"], "alarm", "an alarm is a state change with its own reason");
     }
 
     #[test]

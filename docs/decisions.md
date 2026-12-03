@@ -3308,3 +3308,14 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 - If the alarm file cannot be opened the node runs without alarms and the routes answer 503 with the reason.
 
 **Shared with the derived tags (PR 382).** `ConfigWriter::run_list(key, ...)` and `writer::scratch_dir` are taken byte for byte from that branch so the two merge without a second list editor.
+
+## D-282: the alarm task, its MQTT messages, and alarms in the event log (ALM, step 3)
+
+**Decision.** `opencap-alarms::engine` is a north plugin (agent `alarms`) that feeds the alarm service from the tag store's change bus and a timer, and publishes through the MQTT link (so every message waits in the link's outbox while the broker is away): the retained `<prefix>/<channel>/<device>/alarms/state` and one `.../alarms/event` per history row, both in the SubDevice payload's envelope (`docs/spec/alarms.md` section 9). Sparkplug and the OPC UA server are unchanged; OPC AE stays deferred (IF-05).
+
+**Choices.**
+- **The task is restarted with every reload** and **stopped before the channels restart**, so a stopping worker can raise nothing; the service (and with it the monitors of unchanged definitions, their pending delays and rate histories) lives on.
+- **Delivery** is at least once and in order: a history row is marked sent only after the message is in the outbox; a refusal is retried at the next change or after 5 s. The state message is sent when the device's list changes, at start and after a reload.
+- **The event log.** Found by the end-to-end test: `alarm.activated` is a warning, and the log's flood control (LOG-R7) wrote only the first of them a minute, because the lines carried no `device`. An alarm is a state change: `alarm.activated` is exempt like `device.offline`, has its own reason code `alarm`, and names its device; the alarm's severity is `alarm_severity` (the log's `severity` is the level).
+
+**Tested.** Task tests over a real tag store with a recording sink (delays finished by the timer, bad quality, a refusing outbox, a restarted task). End to end (`opencap-engine/tests/alarms_e2e.rs`): a real `opencap-engine run` on simulator values that cross limits, a rate alarm and an alarm on a derived tag; the API, the event log and the messages in the outbox; an operator's acknowledgement and its audit line; **the process killed** and started again with the same state, occurrence, times and acknowledgement; a definition deleted and reloaded. Not tested: a real MQTT broker (the outbox is read; the link itself has its own tests) and a real PLC.

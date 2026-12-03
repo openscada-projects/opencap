@@ -22,6 +22,8 @@ pub const DEVICE: [&str; 12] = [
     "unsupported",
     "internal",
 ];
+/// Alarms (docs/spec/alarms.md): the reason of an `alarm.activated` warning.
+pub const ALARM: [&str; 1] = ["alarm"];
 /// Config writes.
 pub const CONFIG: [&str; 5] = ["invalid", "read_only", "disk_full", "partial", "io"];
 /// Write refusals and outcomes (RFC 0002, `writes` feature). The list is closed: the pipeline cannot refuse
@@ -71,7 +73,11 @@ pub const OUTBOX: [&str; 3] = ["disk_full", "io", "corrupt"];
 
 /// True for any code of any list.
 pub fn is_reason(code: &str) -> bool {
-    DEVICE.contains(&code) || CONFIG.contains(&code) || OUTBOX.contains(&code) || WRITE.contains(&code)
+    DEVICE.contains(&code)
+        || ALARM.contains(&code)
+        || CONFIG.contains(&code)
+        || OUTBOX.contains(&code)
+        || WRITE.contains(&code)
 }
 
 /// The device-communication code for a failure's text (`CommError`, `ConnectionLost`, ...).
@@ -148,6 +154,8 @@ pub fn event_default(event: &str, error: Option<&str>) -> &'static str {
         "saf_not_wal" | "sd_notify failed" => return "io",
         "saf_dropped_oldest" => return "disk_full",
         "mqtt_message_rejected" => return "protocol_error",
+        "alarm.activated" => return "alarm",
+        "alarm.store_failed" | "alarm.persist_failed" | "alarm.publish_failed" => return "io",
         _ => {}
     }
     if event.contains("rejected") {

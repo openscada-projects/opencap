@@ -144,8 +144,10 @@ If the file cannot be opened, the engine logs `alarm.store_failed`, runs without
 ## 7. Events in the log
 
 Each change is also one log line, so it shows in `GET /api/v1/events` and the UI's event log:
-`alarm.activated` (level `warning`), `alarm.cleared`, `alarm.acknowledged`, `alarm.removed`, `alarm.disabled` (level
-`info`), with `alarm` (the key), `tag`, `state`, `severity`, `occurrence` and, for an acknowledgement, `who`.
+`alarm.activated` (level `warning`, reason `alarm`), `alarm.cleared`, `alarm.acknowledged`, `alarm.removed`,
+`alarm.disabled` (level `info`), with `alarm` (the key), `device`, `tag`, `state`, `alarm_severity` (the log's own
+`severity` is the level), `occurrence` and, for an acknowledgement, `who`. An activation is a state change: the log's
+flood control never drops one.
 
 ## 8. API
 
