@@ -3380,7 +3380,7 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 
 **Time.** Events carry the outstation's time into `source_ts` (ADR-0006); `device_time: auto` (default) takes the arrival time instead while the outstation reports NEED_TIME or times events against an unsynchronised common time (g51v2). A static report that repeats an event's value keeps the event's time.
 
-**Core change.** The worker expired good values by `source_ts` (3 x the rate), so an event time an hour old would flap a freshly read value between `good` and `stale`. `Driver::stale_by_read_time()` (default false) makes the worker keep the time of the last good read per tag and expire by that, which is what ADR-0006 says ("no good read within 3 x rate"). Only `dnp3` turns it on. **Not done:** the `opcua_client` driver stamps values with the server's source timestamp and probably has the same flapping (the Python engine's D-045 rule was not carried over); not changed here, to be checked on its own.
+**Core change.** The worker expired good values by `source_ts` (3 x the rate), so an event time an hour old would flap a freshly read value between `good` and `stale`. `Driver::stale_by_read_time()` (default false) makes the worker keep the time of the last good read per tag and expire by that, which is what ADR-0006 says ("no good read within 3 x rate"). Only `dnp3` turns it on. **Not done:** the `opcua_client` driver stamps values with the server's source timestamp and probably has the same flapping (the Python engine's D-045 rule was not carried over); not changed here, to be checked on its own. Checked and fixed in D-326.
 
 ## D-324: DNP3 polling model: one block per rate group, the latest report per point, integrity poll at connect
 
@@ -3410,3 +3410,14 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 **Other choices.** Every value is sent to PostgreSQL as text and cast in the statement, so a firing is self-contained JSON in the outbox and carries its table and columns (a configuration change never alters queued rows). A CSV file that the writer does not know is renamed aside, never cut or overwritten. The logger is stopped before the channels restart at a reload, so a stopping worker logs nothing.
 
 **Tested.** Pure tests of rows and triggers; CSV and SQLite sinks (rotation, crash recovery, refusal against unavailable); the running logger with an unusable destination and a restart (161 firings, all, in order, once). Against a real PostgreSQL (CI job `data logger against PostgreSQL`, service container; locally a throwaway cluster): types, a stopped server, TLS with a wrong authority refused, and the **acceptance test**: a real engine logging a simulator counter, the database stopped, the engine killed and restarted during the outage, the database started: no value missing, none twice, order kept. Not tested: a database over a real network, very high row rates, Windows with PostgreSQL.
+## D-326: `opcua_client` counts staleness from the read; `source_ts` stays the server's SourceTimestamp
+
+**Defect.** The driver publishes the server's SourceTimestamp (else ServerTimestamp) as `source_ts` (D-124, ADR-0006), and the worker expired good values by that time. A value its server had not changed for longer than 3 x the rate turned `stale` after every poll and `good` again on the next one. Reproduced against our OPC UA server with a value an hour old: 10 flips to `stale` in 2 s at a 200 ms scan rate. The Python engine had the rule that prevents this (D-045); the Rust driver (D-124) did not carry it over.
+
+**Decision.** `OpcUaClientDriver::stale_by_read_time()` returns true (the hook of D-323): "no good read within 3 x rate" counts from the last good read, and the published `source_ts` does not change. A server clock that is behind or ahead no longer affects expiry either. A failed read is still `bad_comm` and an Uncertain status still `stale` (D-045).
+
+**Alternative rejected.** Stamping `source_ts` with the arrival time would hide when the value changed, which ADR-0006 asks the OPC UA client to pass on.
+
+**Other drivers** (read in the code): `dnp3` already turns the hook on; `modbus_tcp`, `modbus_rtu`, `s7`, `melsec_mc`, `omron_fins`, `ab_logix`, `ab_df1`, `ab_pccc_eip` and `simulator` stamp good values with the engine's clock at the read, so they keep the default. The plugin host is gone (D-170).
+
+**Consequence.** SubDevice JSON `DateTime` (the newest `source_ts` among good tags, D-017) can be older than the publish time for an OPC UA device whose values do not change.

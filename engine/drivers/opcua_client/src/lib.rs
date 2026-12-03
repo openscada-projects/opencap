@@ -169,6 +169,12 @@ impl Driver for OpcUaClientDriver {
         true
     }
 
+    /// `source_ts` is the server's SourceTimestamp, the time the value last changed at its source, which says nothing
+    /// about when it was last read: staleness is counted from the read (ADR-0006, D-326).
+    fn stale_by_read_time(&self) -> bool {
+        true
+    }
+
     fn connect_timeout(&self) -> Option<Duration> {
         Some(self.timeout() * 2 + Duration::from_secs(2))
     }
