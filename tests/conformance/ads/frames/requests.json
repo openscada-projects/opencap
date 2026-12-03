@@ -1,0 +1,102 @@
+{
+ "format": 1,
+ "area": "ads/frames",
+ "description": "Requests as Beckhoff's AdsLib sends them: the driver's encoder must produce the same bytes.",
+ "generated_by": "tests/conformance/ads/capture_frames.py (pyads 3.6.0: AdsLib client, pyads.testserver server) over TCP on 127.0.0.1",
+ "vectors": [
+  {
+   "id": "adslib-0-readdeviceinfo",
+   "description": "ReadDeviceInfo as Beckhoff's AdsLib sends it",
+   "input": {
+    "target_net_id": "127.0.0.1.1.1",
+    "target_port": 851,
+    "source_net_id": "10.0.0.5.1.1",
+    "source_port": 30001,
+    "invoke_id": 1,
+    "request": {
+     "command": 1
+    }
+   },
+   "expected": {
+    "hex": "0000200000007f000001010153030a0000050101317501000400000000000000000001000000"
+   }
+  },
+  {
+   "id": "adslib-1-readstate",
+   "description": "ReadState as Beckhoff's AdsLib sends it",
+   "input": {
+    "target_net_id": "127.0.0.1.1.1",
+    "target_port": 851,
+    "source_net_id": "10.0.0.5.1.1",
+    "source_port": 30001,
+    "invoke_id": 2,
+    "request": {
+     "command": 4
+    }
+   },
+   "expected": {
+    "hex": "0000200000007f000001010153030a0000050101317504000400000000000000000002000000"
+   }
+  },
+  {
+   "id": "adslib-2-read",
+   "description": "Read as Beckhoff's AdsLib sends it",
+   "input": {
+    "target_net_id": "127.0.0.1.1.1",
+    "target_port": 851,
+    "source_net_id": "10.0.0.5.1.1",
+    "source_port": 30001,
+    "invoke_id": 3,
+    "request": {
+     "command": 2,
+     "group": 16416,
+     "offset": 16,
+     "length": 2
+    }
+   },
+   "expected": {
+    "hex": "00002c0000007f000001010153030a00000501013175020004000c0000000000000003000000204000001000000002000000"
+   }
+  },
+  {
+   "id": "adslib-3-read",
+   "description": "Read as Beckhoff's AdsLib sends it",
+   "input": {
+    "target_net_id": "127.0.0.1.1.1",
+    "target_port": 851,
+    "source_net_id": "10.0.0.5.1.1",
+    "source_port": 30001,
+    "invoke_id": 4,
+    "request": {
+     "command": 2,
+     "group": 16416,
+     "offset": 32,
+     "length": 4
+    }
+   },
+   "expected": {
+    "hex": "00002c0000007f000001010153030a00000501013175020004000c0000000000000004000000204000002000000004000000"
+   }
+  },
+  {
+   "id": "adslib-4-read",
+   "description": "Read as Beckhoff's AdsLib sends it",
+   "input": {
+    "target_net_id": "127.0.0.1.1.1",
+    "target_port": 851,
+    "source_net_id": "10.0.0.5.1.1",
+    "source_port": 30001,
+    "invoke_id": 5,
+    "request": {
+     "command": 2,
+     "group": 16448,
+     "offset": 0,
+     "length": 1024
+    }
+   },
+   "expected": {
+    "hex": "00002c0000007f000001010153030a00000501013175020004000c0000000000000005000000404000000000000000040000"
+   }
+  }
+ ]
+}

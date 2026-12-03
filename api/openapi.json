@@ -498,7 +498,8 @@
               "omron_fins",
               "dnp3",
               "bacnet_ip",
-              "snmp"
+              "snmp",
+              "ads"
             ],
             "title": "Driver",
             "type": "string"
@@ -622,7 +623,8 @@
               "omron_fins",
               "dnp3",
               "bacnet_ip",
-              "snmp"
+              "snmp",
+              "ads"
             ],
             "title": "Driver",
             "type": "string"
@@ -1257,7 +1259,8 @@
                   "omron_fins",
                   "dnp3",
                   "bacnet_ip",
-                  "snmp"
+                  "snmp",
+                  "ads"
                 ],
                 "title": "Driver",
                 "type": "string"
@@ -1474,7 +1477,8 @@
               "omron_fins",
               "dnp3",
               "bacnet_ip",
-              "snmp"
+              "snmp",
+              "ads"
             ],
             "title": "Driver",
             "type": "string"
@@ -6924,7 +6928,7 @@
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.15.0"
+    "version": "1.16.0"
   },
   "openapi": "3.1.0",
   "paths": {

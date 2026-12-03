@@ -47,6 +47,7 @@ opencap-driver-ab-df1 = { path = "drivers/ab_df1" }
 opencap-driver-ab-pccc-eip = { path = "drivers/ab_pccc_eip" }
 opencap-driver-bacnet-ip = { path = "drivers/bacnet_ip" }
 opencap-driver-snmp = { path = "drivers/snmp" }
+opencap-driver-ads = { path = "drivers/ads" }
 opencap-plctag-sys = { path = "crates/opencap-plctag-sys" }
 
 anyhow = "1"

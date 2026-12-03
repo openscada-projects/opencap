@@ -189,6 +189,19 @@ async function startSnmpWorld() {
   const tags = async (id) => (await http(port, "GET", `/api/v1/devices/${id}/tags`, ADMIN)).json.tags || [];
   return { port, base: `http://127.0.0.1:${port}`, simPort, dir, tmp, tags };
 }
+// ---- the ADS world: the testkit's TwinCAT device (`ads_sim`, NetId 127.0.0.1.1.1, port 851) and the engine under test reading it
+async function startAdsWorld() {
+  makeTmp();
+  const sim = spawnLogged(simBin, [], {}, "ads");
+  const simPort = parseInt((await waitFor(() => /listening on 127\.0\.0\.1:(\d+)/.exec(sim.out), "the ADS simulator"))[1], 10);
+  const port = await freePort();
+  const dir = nodeConfig("main", port, [{ id: "PLC/T1", driver: "ads", host: "127.0.0.1", port: simPort, params: {},
+    tags: [{ name: "Temp", address: "MAIN.rTemperature", dtype: "float32" }, { name: "Speed", address: "MAIN.stPump.rSpeed", dtype: "float32" }] }]);
+  startEngine("main", dir);
+  await waitFor(async () => (await http(port, "GET", "/health")).status === 200, "the engine under test");
+  const tags = async (id) => (await http(port, "GET", `/api/v1/devices/${id}/tags`, ADMIN)).json.tags || [];
+  return { port, base: `http://127.0.0.1:${port}`, simPort, dir, tmp, tags };
+}
 function stopWorld() {
   for (const c of children.splice(0)) { try { c.kill("SIGKILL"); } catch (e) { /* gone */ } }
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* busy */ }
@@ -224,4 +237,4 @@ function cleanup(code) { stopWorld(); process.exit(code); }
 function dump() { for (const c of children) console.error(`--- ${c.name}\n${c.out.slice(-1500)}`); }
 
 module.exports = { fs, os, path, net, shots, simBin, ADMIN, VIEWER, problems, check, freePort, spawnLogged, waitFor, http, nodeConfig, startEngine, setShooting, shot, watch,
-  pseudoContext, untranslated, collectData, makeTmp, startWorld, startBacnetWorld, startSnmpWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };
+  pseudoContext, untranslated, collectData, makeTmp, startWorld, startBacnetWorld, startSnmpWorld, startAdsWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };

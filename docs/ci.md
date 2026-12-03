@@ -39,6 +39,7 @@ tests, the whole Linux test step is 1.6 min and that binary is most of it; `open
 | `docs.yml` | when `docs/**`, `mkdocs.yml`, `README.md`, `CONTRIBUTING.md` change | same | |
 | `ci.yml` action pins | always (seconds) | always | |
 | `snmp-peer.yml` the SNMP driver against net-snmp `snmpd` (D-362) | only when the SNMP driver, the testkit agent, `driver.rs`, `deny.toml` or the workflow change | same paths | |
+| `ads-peer.yml` the ADS driver against the pyads test server and ads-rs (D-383) | only when the ADS driver, the testkit device, `driver.rs`, `deny.toml`, the ADS vectors or the workflow change | same paths | |
 | `bacnet-peer.yml` the BACnet driver against rusty-bacnet (D-301) | only when the BACnet crates, `driver.rs`, `deny.toml` or the workflow change | same paths | |
 
 `cancel-in-progress` is on for every pull-request run of every workflow (concurrency groups in each file). `rust-engine.yml`

@@ -164,6 +164,26 @@ Secrets are never in the project: `*_env` params name environment variables, and
 dtypes: the integer and float types, `bool` (1 true, 0 and 2 false), `string`. KEPServerEX import: host and
 port; the community and v3 credentials are not imported (set the `*_env` params).
 
+## ads  (Beckhoff ADS / TwinCAT, read-only)
+Addresses are a symbol (`MAIN.nCounter`, `GVL.Pumps[2].rSpeed`, `MAIN.wStatus.3`), an index group and offset (`0x4020:100`,
+`M:100.3`) or an absolute `%MW10` ([driver page](drivers/ads/index.md)). `host`/`port` are the PLC's TCP address (48898).
+There is no secret: the PLC needs a route for this client's AMS NetId.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `ams_net_id` | text | host's IPv4 address and `.1.1` | the PLC's AMS NetId, six numbers |
+| `ams_port` | int 1-65535 | 851 | the PLC runtime's AMS port (852 second runtime, 801 TwinCAT 2) |
+| `source_net_id` | text | local IPv4 address and `.1.1` | this client's AMS NetId, as the PLC's route table has it |
+| `source_port` | int 1-65535 | 32905 | this client's AMS port |
+| `max_read_bytes` | int 16-65536 | 4096 | the most bytes one Read asks for |
+| `max_gap` | int 0-1024 | 16 | variables of one index group this close share a Read |
+| `symbol_check_s` | int 0-86400 | 30 | seconds between checks of the symbol table version (0: never) |
+| `max_upload_bytes` | int 65536-268435456 | 16 MiB | the most bytes of symbol or data type table read |
+| `max_array` | int 1-100000 | 1000 | the most elements of an array a browse lists |
+
+dtypes: the integer and float types, `bool`, `string`. KEPServerEX import: driver `Beckhoff TwinCAT`, the identifier as an
+AMS NetId or IP address, port 48898; the other properties are not read.
+
 ## opcua_client
 | key | type | default | KEPServer source |
 |---|---|---|---|

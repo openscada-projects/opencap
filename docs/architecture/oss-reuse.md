@@ -68,7 +68,7 @@ policy-level summary, reconciled with it after #64.
 | Siemens S7comm | — (rust-snap7 is MulanPSL-2.0: Avoid) | — | — | Build: native read subset (COTP, S7 setup, read var); snap7 server as Test-only peer |
 | Mitsubishi MC 3E/4E | — | — | — | Build: native (simple framing) |
 | Omron FINS | — | — | — | Build: native (#54); conformance harness `tests/helpers/fins_sim.py` + `docs/protocols/omron-fins.md` (#13) |
-| Beckhoff ADS | ads | MIT or Apache-2.0 (*verify*) | no | Evaluate |
+| Beckhoff ADS | ads (ads-rs) 0.4.4 | MIT/Apache-2.0 | yes (cargo-deny 2026-12-03) | Not adopted as the driver (blocking client with write, write_control and notifications in its API; ADR-0020, D-380); **test oracle** (dev-dependency): its decoder reads the symbol tables the simulator uploads (`tests/oracle.rs`). Build: native read-only codec |
 | DNP3 | opendnp3 (C++) | Apache-2.0 ([3.1.2](https://github.com/dnp3/opendnp3/blob/3.1.2/LICENSE); archived 2022) | yes (#14) | Not adopted (EOL C++, no C ABI); design reference allowed. Build: native Rust read subset ([ADR-0015](../adr/0015-dnp3-native-rust-subset.md)) |
 | DNP3 | stepfunc `dnp3` (Rust) | custom non-commercial licence ([1.8.0](https://github.com/stepfunc/dnp3/blob/1.8.0/LICENSE.txt); never OSS in any version) | yes (#14) | **Avoid** in every role, including as a test peer (its §2.6); do not read its source |
 | DNP3 | `opendnp3` / `opendnp3-tokio` 0.1.1 (Rust rewrite, levyks/opendnp3-rs) | MIT OR Apache-2.0 (crate metadata; no licence file in the published crate) | yes (D-320, 2026-12-03) | Not adopted (published 2026-11-27, one release, no field use); watch. Native codec `opencap-dnp3` and driver built |
@@ -103,7 +103,7 @@ policy-level summary, reconciled with it after #64.
 | MQTT broker with persistence | Eclipse Mosquitto | EPL-2.0 or EDL-1.0 | Test-only (and recommended in production) |
 | BACnet golden frames | bacpypes3 0.1.0 | MIT declared in [pyproject@v0.1.0](https://github.com/JoelBender/BACpypes3/blob/v0.1.0/pyproject.toml); **no licence file shipped** (classifier says BSD) | Not run in CI and not a dependency: its encoders produced the frame vectors once (D-301); the lead accepted the declared MIT for test use (#15, spike §6 Q1) |
 | BACnet units table | `bacnet-types` 0.15.0 (rusty-bacnet) | MIT | The unit numbers and names in `opencap-bacnet::units` were taken from it (D-300) |
-| ADS test server | pyads (testserver) | MIT (*verify*) | Test-only |
+| ADS test server | pyads 3.6.0 (testserver; wraps Beckhoff's AdsLib) | MIT | yes (PyPI metadata, 2026-12-03) | Test-only independent peer, run as a separate process from a venv (`ads-peer.yml`, D-383); partial: exact-address reads only, symbol upload is a stub; its AdsLib builds the golden request frames |
 | SNMP agent simulator | snmpsim | BSD-2-Clause (*verify*) | Not used: the testkit has its own agent and net-snmp `snmpd` is the independent peer (D-362) |
 | IEC 104 test peer | c104 2.2.1 (Python, wraps lib60870) | GPL-3.0 ([v2.2.1](https://github.com/Fraunhofer-FIT-DIEN/iec104-python/blob/v2.2.1/LICENSE), verified #16) | Test-only: installed by a separate CI job, never in the `dev` extra, never vendored or shipped |
 | S7 test server | python-snap7 server | MIT | Test-only |

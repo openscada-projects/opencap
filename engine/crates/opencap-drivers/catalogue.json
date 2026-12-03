@@ -1613,6 +1613,106 @@
       "supports_browse": true,
       "supports_identity": true,
       "transport": "udp (SNMP v1, v2c, v3)"
+    },
+    {
+      "address_examples": [
+        "MAIN.nCounter",
+        "GVL.rTemperature",
+        "MAIN.stPump.rSpeed",
+        "MAIN.aLevels[2]",
+        "MAIN.wStatus.3",
+        "0x4020:100",
+        "M:100.2",
+        "%MW50"
+      ],
+      "dtypes": [
+        "bool",
+        "int16",
+        "uint16",
+        "int32",
+        "uint32",
+        "int64",
+        "uint64",
+        "float32",
+        "float64",
+        "string"
+      ],
+      "name": "ads",
+      "params_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": true,
+        "description": "Unknown keys are ignored by the driver; a null value means the default. ADS has no password: the PLC needs a route for this client's AMS NetId. See docs/drivers/ads/index.md.",
+        "properties": {
+          "ams_net_id": {
+            "description": "the PLC's AMS NetId, six numbers such as 192.168.1.10.1.1 (null: the host's IPv4 address and .1.1)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ams_port": {
+            "default": 851,
+            "description": "the PLC runtime's AMS port (TwinCAT 3: 851, 852 ...; TwinCAT 2: 801)",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_array": {
+            "default": 1000,
+            "description": "the most elements of an array that a browse lists",
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_gap": {
+            "default": 16,
+            "description": "variables of one index group this many bytes apart or less share a Read",
+            "maximum": 1024,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_read_bytes": {
+            "default": 4096,
+            "description": "the most bytes one Read asks for",
+            "maximum": 65536,
+            "minimum": 16,
+            "type": "integer"
+          },
+          "max_upload_bytes": {
+            "default": 16777216,
+            "description": "the most bytes of symbol or data type table read from the PLC",
+            "maximum": 268435456,
+            "minimum": 65536,
+            "type": "integer"
+          },
+          "source_net_id": {
+            "description": "this client's AMS NetId, as the PLC's route table has it (null: the local IPv4 address and .1.1)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_port": {
+            "default": 32905,
+            "description": "this client's AMS port",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "symbol_check_s": {
+            "default": 30,
+            "description": "seconds between checks of the PLC's symbol table version (0: never; the table is also read again after a stale-address error)",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "title": "ads params",
+        "type": "object"
+      },
+      "supports_browse": true,
+      "supports_identity": true,
+      "transport": "tcp (Beckhoff ADS / AMS, port 48898)"
     }
   ]
 }
