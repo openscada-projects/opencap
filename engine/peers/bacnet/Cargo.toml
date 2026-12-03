@@ -1,0 +1,28 @@
+# The second, independent BACnet peer (D-301): the `bacnet_ip` driver against rusty-bacnet's server (MIT).
+# Test only, never shipped. A workspace of its own with its own lock file: rusty-bacnet needs Rust 1.95 (the
+# engine declares 1.85) and brings a dependency tree the engine does not take.
+#
+#   cargo test --manifest-path peers/bacnet/Cargo.toml
+#   cargo deny --manifest-path peers/bacnet/Cargo.toml check --config deny.toml licenses bans sources
+[workspace]
+
+[package]
+name = "opencap-peer-bacnet"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+bacnet-objects = "=0.15.0"
+bacnet-server = "=0.15.0"
+bacnet-transport = "=0.15.0"
+bacnet-types = "=0.15.0"
+opencap-bacnet = { path = "../../crates/opencap-bacnet" }
+opencap-core = { path = "../../crates/opencap-core" }
+opencap-driver-bacnet-ip = { path = "../../drivers/bacnet_ip" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

@@ -1,0 +1,67 @@
+name: BACnet second peer
+
+# The bacnet_ip driver against rusty-bacnet's server (MIT), a second, independent BACnet stack (ADR-0016, D-301).
+# It is a Cargo workspace of its own (engine/peers/bacnet) because rusty-bacnet needs a newer Rust than the engine
+# declares and brings its own dependency tree; test only, never shipped. It runs only when the BACnet code, the
+# driver interface or this workflow change (docs/ci.md).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/peers/bacnet/**"
+      - "engine/crates/opencap-bacnet/**"
+      - "engine/drivers/bacnet_ip/**"
+      - "engine/crates/opencap-core/src/driver.rs"
+      - "engine/deny.toml"
+      - ".github/workflows/bacnet-peer.yml"
+  pull_request:
+    paths:
+      - "engine/peers/bacnet/**"
+      - "engine/crates/opencap-bacnet/**"
+      - "engine/drivers/bacnet_ip/**"
+      - "engine/crates/opencap-core/src/driver.rs"
+      - "engine/deny.toml"
+      - ".github/workflows/bacnet-peer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bacnet-peer-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  peer:
+    name: bacnet_ip against rusty-bacnet
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: engine/peers/bacnet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine/peers/bacnet
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Licence, source and advisory gate (cargo-deny, the engine's rules)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: engine/peers/bacnet/Cargo.toml
+          command: check licenses bans sources advisories
+          arguments: --config ../../deny.toml
