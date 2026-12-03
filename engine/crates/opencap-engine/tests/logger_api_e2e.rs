@@ -1,0 +1,172 @@
+//! The logger API (docs/spec/data-logger.md section 8) against a **real** `opencap-engine run` with simulator devices:
+//! log groups are created through the API, a reload starts them, and the status and the backlog show a SQLite
+//! destination that writes, a CSV destination that writes files and a destination that cannot be written to and whose
+//! firings wait in the outbox. No server is needed (the PostgreSQL acceptance test is `logger_pg_e2e.rs`).
+
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+mod common;
+use common::Node;
+
+fn project() -> Value {
+    let tags = json!([
+        // 1, 2, 3, ... one per read
+        {"name": "N", "address": "COUNTER", "dtype": "int32"},
+        {"name": "LEVEL", "address": "CONST(12.5)", "dtype": "float64"},
+    ]);
+    json!({"version": 2, "revision": 1, "name": "logger-api-e2e",
+    "channels": [{"name": "Sim", "devices": [{"id": "Sim/S1", "channel": "Sim", "name": "S1", "driver": "simulator",
+        "host": "sim", "port": 0, "scan_ms": 200, "min_scan_ms": 200, "tags": tags}]}]})
+}
+
+fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !ok() {
+        assert!(t.elapsed() < Duration::from_secs(45), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn get(n: &Node, path: &str) -> Value {
+    let (code, body) = n.http("GET", path, "vera", None);
+    assert_eq!(code, 200, "{path}: {body}");
+    body
+}
+
+/// A change of the config with the revision it was made against.
+fn change(n: &Node, method: &str, path: &str, revision: &str, body: Option<&Value>) -> (u16, Value) {
+    n.try_http(method, path, Some("ada"), &[("If-Match", format!("\"{revision}\""))], body).expect("http")
+}
+
+fn destination(n: &Node, name: &str) -> Value {
+    get(n, "/api/v1/logger/status")["destinations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == name)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn group(n: &Node, id: &str) -> Value {
+    get(n, "/api/v1/logger/status")["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn groups_are_made_through_the_api_and_the_status_and_backlog_show_them_run() {
+    let mut node = Node::prepare("logger-api", project(), false);
+    let dir = node.dir.clone();
+    let yaml = dir.join("cfg/node.yaml");
+    let mut text = std::fs::read_to_string(&yaml).unwrap();
+    text.push_str(&format!(
+        "logger:\n  outbox_dir: '{outbox}'\n  destinations:\n    db: {{type: sqlite, path: '{db}'}}\n    files: {{type: csv, directory: '{csv}'}}\n    broken: {{type: sqlite, path: '{nowhere}'}}\n",
+        outbox = dir.join("outbox").display(),
+        db = dir.join("log.sqlite").display(),
+        csv = dir.join("csv").display(),
+        // a file where its directory should be: the database can never be opened
+        nowhere = dir.join("blocker/x.sqlite").display(),
+    ));
+    std::fs::write(dir.join("blocker"), "not a directory").unwrap();
+    std::fs::write(&yaml, text).unwrap();
+    node.start();
+
+    // nothing is logged before a group exists; the destinations are open
+    let s = get(&node, "/api/v1/logger/status");
+    assert_eq!(s["running"], true, "{s}");
+    assert_eq!(s["groups"], json!([]));
+    let names: Vec<&str> = s["destinations"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["broken", "db", "files"]);
+    let list = get(&node, "/api/v1/logger/destinations");
+    let files = list["destinations"].as_array().unwrap().iter().find(|d| d["name"] == "files").unwrap();
+    assert_eq!((files["type"].clone(), files["used_by"].clone()), (json!("csv"), json!([])));
+
+    // three groups through the API, each against the revision the last one made
+    let mut revision = get(&node, "/api/v1/logger/groups")["revision"].as_str().unwrap().to_string();
+    let groups = [
+        json!({"id": "counts", "name": "Counter", "select": {"include": ["Sim/S1/N"]},
+               "trigger": {"kind": "interval", "every_ms": 250}, "destination": "db", "table": "counts"}),
+        json!({"id": "levels", "select": {"include": ["Sim/S1/LEVEL"]}, "trigger": {"kind": "on_change"},
+               "destination": "files", "table": "levels", "layout": "wide", "columns": {"Sim/S1/LEVEL": "level"}}),
+        json!({"id": "lost", "select": {"include": ["Sim/S1/*"]}, "trigger": {"kind": "interval", "every_ms": 250},
+               "destination": "broken", "table": "lost"}),
+    ];
+    for g in &groups {
+        let (code, body) = change(&node, "POST", "/api/v1/logger/groups", &revision, Some(g));
+        assert_eq!(code, 201, "{body}");
+        revision = body["revision"].as_str().unwrap().to_string();
+    }
+    // a refused group changes nothing
+    let bad = json!({"id": "bad", "select": {"include": ["*"]}, "trigger": {"kind": "on_change"},
+                     "destination": "nowhere", "table": "t"});
+    assert_eq!(change(&node, "POST", "/api/v1/logger/groups", &revision, Some(&bad)).0, 422);
+    assert_eq!(get(&node, "/api/v1/logger/groups")["total"], 3);
+
+    // the running logger is the one loaded before: a reload starts the groups
+    assert_eq!(group(&node, "counts"), Value::Null);
+    let (code, body) = node.http("POST", "/api/v1/reload", "ada", None);
+    assert_eq!(code, 200, "{body}");
+
+    until("the counter group to write", || group(&node, "counts")["rows"].as_u64().unwrap_or(0) >= 3);
+    until("the CSV destination to write", || destination(&node, "files")["written_rows"].as_u64().unwrap_or(0) >= 1);
+    until("the broken destination to queue", || destination(&node, "broken")["queued"].as_u64().unwrap_or(0) >= 6);
+
+    // a group: where it writes, how many tags, how much it has made
+    let counts = group(&node, "counts");
+    assert_eq!((&counts["destination"], &counts["enabled"], &counts["tags"]), (&json!("db"), &json!(true), &json!(1)));
+    assert!(counts["last_row"].is_string(), "{counts}");
+    assert_eq!(counts["error"], Value::Null);
+
+    // a destination: connected and written, or not connected, with the reason and a backlog
+    let db = destination(&node, "db");
+    assert_eq!((&db["type"], &db["connected"]), (&json!("sqlite"), &json!(true)), "{db}");
+    assert!(db["written_rows"].as_u64().unwrap() >= 3, "{db}");
+    let broken = destination(&node, "broken");
+    assert_eq!(broken["connected"], false, "{broken}");
+    assert!(broken["last_error"]["message"].is_string(), "{broken}");
+    assert!(broken["oldest_age_s"].as_f64().is_some(), "{broken}");
+
+    let backlog = get(&node, "/api/v1/logger/destinations/broken/backlog?limit=5");
+    let items = backlog["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5, "{backlog}");
+    assert!(items.iter().all(|i| i["group"] == "lost" && i["table"] == "lost" && i["rows"].as_u64() == Some(2)));
+    let ids: Vec<i64> = items.iter().map(|i| i["id"].as_i64().unwrap()).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "oldest first: {ids:?}");
+    assert!(items[0]["time"].is_string(), "{backlog}");
+    assert_eq!(backlog["status"]["name"], "broken");
+    // an empty backlog of a working destination, and a destination that does not exist
+    assert_eq!(get(&node, "/api/v1/logger/destinations/files/backlog")["destination"], "files");
+    assert_eq!(node.http("GET", "/api/v1/logger/destinations/nope/backlog", "vera", None).0, 404);
+
+    // the CSV file is on disk with its header and a row
+    let csv = std::fs::read_to_string(dir.join("csv/levels.csv")).unwrap();
+    let mut lines = csv.lines();
+    assert_eq!(lines.next(), Some("time,level"), "{csv}");
+    assert!(lines.next().is_some_and(|l| l.ends_with(",12.5")), "{csv}");
+
+    // the audit log has the three creations, in order, and verifies
+    let actions: Vec<String> = node
+        .audit_lines()
+        .iter()
+        .filter_map(|l| l["action"].as_str().map(str::to_string))
+        .filter(|a| a.starts_with("logger."))
+        .collect();
+    assert_eq!(actions, ["logger.group.create"; 3]);
+    assert!(node.audit_verify());
+
+    // a group removed by the API stops at the next reload; what it queued stays for its destination
+    let revision = get(&node, "/api/v1/logger/groups")["revision"].as_str().unwrap().to_string();
+    let (code, body) = change(&node, "DELETE", "/api/v1/logger/groups/lost", &revision, None);
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(node.http("POST", "/api/v1/reload", "ada", None).0, 200);
+    until("the group to be gone", || group(&node, "lost") == Value::Null);
+    let queued = destination(&node, "broken")["queued"].as_u64().unwrap();
+    assert!(queued >= 3, "the rows already queued are kept");
+}

@@ -6446,6 +6446,474 @@
           "definitions",
           "problems"
         ]
+      },
+      "LogGroup": {
+        "additionalProperties": false,
+        "title": "LogGroup",
+        "type": "object",
+        "description": "One data logger group (docs/spec/data-logger.md).",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500,
+            "default": ""
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "select": {
+            "$ref": "#/components/schemas/SelectSpec"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/LogTrigger"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(\\.[A-Za-z_][A-Za-z0-9_]{0,62})?$"
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "narrow",
+              "wide"
+            ],
+            "default": "narrow"
+          },
+          "time_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "columns": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+            }
+          },
+          "create_table": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "id",
+          "select",
+          "trigger",
+          "destination",
+          "table"
+        ]
+      },
+      "LogTrigger": {
+        "title": "LogTrigger",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "interval",
+                "type": "string"
+              },
+              "every_ms": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 86400000
+              }
+            },
+            "required": [
+              "kind",
+              "every_ms"
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "on_change",
+                "type": "string"
+              },
+              "deadband": {
+                "type": "number",
+                "minimum": 0,
+                "default": 0
+              },
+              "heartbeat_ms": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 86400000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        ]
+      },
+      "LogGroupList": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogGroup"
+            }
+          }
+        },
+        "required": [
+          "revision",
+          "supported",
+          "total",
+          "groups"
+        ]
+      },
+      "LoggerDestinationStatus": {
+        "type": "object",
+        "description": "What one destination's outbox and writer show (docs/spec/data-logger.md section 7).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "sqlite",
+              "postgres"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "description": "where, without any credential"
+          },
+          "connected": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "null until the first attempt"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "queued_bytes": {
+            "type": "integer"
+          },
+          "max_bytes": {
+            "type": "integer"
+          },
+          "oldest_age_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "written_firings": {
+            "type": "integer"
+          },
+          "written_rows": {
+            "type": "integer"
+          },
+          "rejected": {
+            "type": "integer"
+          },
+          "dropped": {
+            "type": "integer"
+          },
+          "last_write": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "time": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "LoggerGroupStatus": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "tags": {
+            "type": "integer"
+          },
+          "firings": {
+            "type": "integer"
+          },
+          "rows": {
+            "type": "integer"
+          },
+          "last_row": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "why the group does not run"
+          }
+        },
+        "required": [
+          "id",
+          "destination",
+          "enabled",
+          "tags",
+          "firings",
+          "rows"
+        ]
+      },
+      "LoggerStatus": {
+        "type": "object",
+        "description": "The running data logger (loaded at the last reload); `running` is false with a `reason` when the node has no destination.",
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LoggerDestinationStatus"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LoggerGroupStatus"
+            }
+          }
+        },
+        "required": [
+          "running",
+          "destinations",
+          "groups"
+        ]
+      },
+      "LoggerDestination": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "sqlite",
+              "postgres"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "ids of the log groups that write to it"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LoggerDestinationStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "target",
+          "used_by",
+          "running"
+        ]
+      },
+      "LoggerDestinations": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LoggerDestination"
+            }
+          }
+        },
+        "required": [
+          "revision",
+          "destinations"
+        ]
+      },
+      "LoggerBacklog": {
+        "type": "object",
+        "description": "The oldest firings still waiting in a destination's outbox, and the latest ones the database refused.",
+        "properties": {
+          "destination": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/LoggerDestinationStatus"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "description": "the outbox row; rows are written in this order"
+                },
+                "group": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "table": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "rows": {
+                  "type": "integer"
+                },
+                "time": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "when the group fired"
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "rows"
+              ]
+            }
+          },
+          "rejected_recent": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "string"
+                },
+                "outbox_id": {
+                  "type": "integer"
+                },
+                "error": {
+                  "type": "string"
+                },
+                "group": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "table": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "destination",
+          "status",
+          "items",
+          "rejected_recent"
+        ]
       }
     }
   },
@@ -18122,6 +18590,687 @@
           },
           "404": {
             "description": "no such alarm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/logger/status": {
+      "get": {
+        "operationId": "logger_status_api_v1_logger_status_get",
+        "summary": "Logger Status",
+        "description": "The running data logger: per destination connected, queued rows and bytes, age of the oldest, written, rejected, dropped and the last error; per group the rows made and the time of the last. Any token. Describes the configuration loaded at the last reload.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoggerStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/logger/destinations": {
+      "get": {
+        "operationId": "list_logger_destinations_api_v1_logger_destinations_get",
+        "summary": "List Logger Destinations",
+        "description": "The destinations of the node (`node.yaml`, `logger.destinations`), with where each writes (never a credential or a variable name), the groups that use it and its running state. Read only: where data may go is a node setting that no route changes. Any token.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoggerDestinations"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "a configuration file is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "no config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/logger/destinations/{name}/backlog": {
+      "get": {
+        "operationId": "logger_backlog_api_v1_logger_destinations__name__backlog_get",
+        "summary": "Logger Backlog",
+        "description": "The firings still waiting in the outbox of one destination, oldest first (the order they will be written in), and the latest firings the database refused. Any token.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "name"
+            },
+            "description": "the destination name"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoggerBacklog"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "the running logger has no such destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "a bad `limit`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/logger/groups": {
+      "get": {
+        "operationId": "list_logger_groups_api_v1_logger_groups_get",
+        "summary": "List Log Groups",
+        "description": "The log groups of a project v2. A v1 config answers `supported: false`. Any token.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogGroupList"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "project.json is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "no config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "create_logger_group_api_v1_logger_groups_post",
+        "summary": "Create Log Group",
+        "description": "Add a group. Admin; audited as `logger.group.create`; takes effect at the next reload.",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "the revision of your last read (a missing one is 428, a stale one 412)",
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogGroup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (log groups need admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "a v1 config, or the id already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "stale `If-Match`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid group, or it names a destination the node does not have; nothing written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "no config directory, a read-only one, or the audit log cannot be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "created; `Location` names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/logger/groups/{group_id}": {
+      "get": {
+        "operationId": "get_logger_group_api_v1_logger_groups__group_id__get",
+        "summary": "Get Log Group",
+        "description": "One log group, with the revision as its ETag. Any token.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "group_id"
+            },
+            "description": "the log group id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogGroup"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "project.json is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "no config directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "put_logger_group_api_v1_logger_groups__group_id__put",
+        "summary": "Replace Log Group",
+        "description": "Replace a group (the id in the body, when given, must be the path's). Admin; audited as `logger.group.update`; takes effect at the next reload.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "group_id"
+            },
+            "description": "the log group id"
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "the revision of your last read (a missing one is 428, a stale one 412)",
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogGroup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (log groups need admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "a v1 config, or the id already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "stale `If-Match`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid group, or it names a destination the node does not have; nothing written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "no config directory, a read-only one, or the audit log cannot be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "replaced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_logger_group_api_v1_logger_groups__group_id__delete",
+        "summary": "Delete Log Group",
+        "description": "Delete a group. Admin; audited as `logger.group.delete`. The group stops at the next reload; firings it queued stay in the outbox of its destination and are still written.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "group_id"
+            },
+            "description": "the log group id"
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "the revision of your last read (a missing one is 428, a stale one 412)",
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "the token's role may not do this (log groups need admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "a v1 config, or the id already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "stale `If-Match`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid group, or it names a destination the node does not have; nothing written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`If-Match` missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "no config directory, a read-only one, or the audit log cannot be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "the config revision, quoted",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such group",
             "content": {
               "application/json": {
                 "schema": {

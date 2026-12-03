@@ -77,6 +77,8 @@ pub struct Poller {
     alarm_task: tokio::sync::Mutex<Option<NorthHandle>>,
     /// The data logger (docs/spec/data-logger.md): its task, built anew at every reload.
     logger_task: tokio::sync::Mutex<Option<NorthHandle>>,
+    /// What the running logger shows (`/api/v1/logger/status`); `None` while there is none, with the reason.
+    logger_status: StdMutex<Result<Arc<opencap_datalogger::LoggerStatus>, String>>,
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     reload_lock: tokio::sync::Mutex<()>,
     /// Revision of the files `loaded` came from (`pending_reload` compares the disk with it).
@@ -140,6 +142,7 @@ impl Poller {
             alarms: OnceLock::new(),
             alarm_task: tokio::sync::Mutex::new(None),
             logger_task: tokio::sync::Mutex::new(None),
+            logger_status: StdMutex::new(Err("the logger has not started yet".into())),
             reload_lock: tokio::sync::Mutex::new(()),
             revision: StdMutex::new(opencap_core::config::config_revision(&config_dir_for_revision)),
             pending_cache: StdMutex::new(None),
@@ -466,6 +469,7 @@ impl Poller {
         if let Some(old) = self.logger_task.lock().await.take() {
             old.stop(NORTH_STOP_GRACE).await;
         }
+        *lock(&self.logger_status) = Err("the logger is stopped".into());
     }
 
     /// Open the destinations' outboxes and run the project's log groups (at start and after a reload). A node with no
@@ -485,12 +489,15 @@ impl Poller {
             )
         };
         if node.destinations.is_empty() {
+            *lock(&self.logger_status) =
+                Err("the node defines no destination (node.yaml: logger.destinations), so no log group runs".into());
             return;
         }
         let mut channels = self.active_channels();
         channels.extend(derived);
         let env: opencap_datalogger::sink::Env = Arc::new(|name| std::env::var(name).ok());
-        let (logger, _status) = LoggerPlugin::build(&node, &directory, &groups, &channels, env);
+        let (logger, status) = LoggerPlugin::build(&node, &directory, &groups, &channels, env);
+        *lock(&self.logger_status) = Ok(status);
         let ctx = NorthContext::new(opencap_datalogger::engine::KIND, self.store.reader(), self.status_reader());
         *task = Some(plugin::spawn(Box::new(logger), ctx));
     }
@@ -955,6 +962,20 @@ impl EngineView for Poller {
             })
             .collect();
         Value::Array(out)
+    }
+
+    fn logger_status(&self) -> Value {
+        match &*lock(&self.logger_status) {
+            Ok(s) => json!({"running": true, "destinations": s.destinations(), "groups": s.groups()}),
+            Err(why) => json!({"running": false, "reason": why, "destinations": [], "groups": []}),
+        }
+    }
+
+    fn logger_backlog(&self, destination: &str, limit: usize) -> Option<Value> {
+        match &*lock(&self.logger_status) {
+            Ok(s) => s.backlog(destination, limit),
+            Err(_) => None,
+        }
     }
 
     fn derived_state(&self) -> Value {

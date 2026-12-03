@@ -20,6 +20,6 @@ store-and-forward outbox. Read-only toward PLCs.
 | DL-04 | SQLite and PostgreSQL, tables created or existing, column mapping | Adapt | Done | D-284 | — |
 | DL-05 | Store-and-forward: no row lost, order kept, no duplicates | Adopt | Done | D-284 | — |
 | DL-06 | Credentials from environment variables only | Adopt | Done | D-284 | — |
-| DL-07 | Logger API: groups, destinations, status, backlog | Adapt | Planned | — | — |
+| DL-07 | Logger API: groups, destinations, status, backlog | Adapt | Done | D-285 | — |
 | DL-08 | DataLogger page: log groups, table mapping, status | Adopt | Planned | — | — |
 | DL-09 | ODBC and other databases, start/stop and condition triggers | Defer | Not started | — | — |

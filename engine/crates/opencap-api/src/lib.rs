@@ -36,6 +36,7 @@ pub mod alarms_api;
 pub mod config_api;
 pub mod events;
 pub mod live;
+pub mod logger_api;
 pub mod ui;
 #[cfg(feature = "writes")]
 pub mod writes_api;
@@ -108,6 +109,17 @@ pub trait EngineView: Send + Sync + 'static {
     /// last_error}]}` of the derived tags this engine runs.
     fn derived_state(&self) -> Value {
         json!({"running": false, "problems": [], "tags": []})
+    }
+    /// `GET /api/v1/logger/status`: `{"running", "reason"?, "destinations": [...], "groups": [...]}` of the data logger
+    /// this engine runs (docs/spec/data-logger.md section 7).
+    fn logger_status(&self) -> Value {
+        json!({"running": false, "reason": "the data logger is not offered by this engine", "destinations": [],
+               "groups": []})
+    }
+    /// `GET /api/v1/logger/backlog?destination=`: the firings still waiting in the outbox of one destination (at most
+    /// `limit`), `None` when the running logger has no such destination.
+    fn logger_backlog(&self, _destination: &str, _limit: usize) -> Option<Value> {
+        None
     }
     /// The node's running alarms (`/api/v1/alarms`); `Err` says why there are none.
     fn alarms(&self) -> Result<Arc<opencap_alarms::Service>, String> {
@@ -1235,7 +1247,8 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .fallback(not_found)
         .with_state(state.clone())
         .merge(config_api::routes(config.clone()))
-        .merge(alarms_api::routes(config.clone()));
+        .merge(alarms_api::routes(config.clone()))
+        .merge(logger_api::routes(config.clone()));
     #[cfg(feature = "writes")]
     let router = match write_service {
         Some(svc) => router.merge(writes_api::routes(svc)),

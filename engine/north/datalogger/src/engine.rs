@@ -69,6 +69,16 @@ impl LoggerStatus {
         out
     }
 
+    /// The waiting firings of one destination (`None`: this node has no such destination).
+    pub fn backlog(&self, name: &str, limit: usize) -> Option<Json> {
+        self.destinations.get(name).map(|d| d.backlog(limit)).or_else(|| {
+            self.broken.get(name).map(|e| {
+                json!({"destination": name, "status": {"name": name, "connected": false, "last_error": {"message": e}},
+                       "items": [], "rejected_recent": []})
+            })
+        })
+    }
+
     pub fn groups(&self) -> Vec<Json> {
         lock(&self.groups)
             .iter()

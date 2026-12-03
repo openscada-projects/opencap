@@ -158,6 +158,54 @@ impl Destination {
         })
     }
 
+    /// The oldest firings still waiting, oldest first (`GET /api/v1/logger/backlog`): `{id, group, table, rows, time}`
+    /// each, and the most recent firings the database refused (read from the rejected file, newest last).
+    pub fn backlog(&self, limit: usize) -> Json {
+        let waiting = match lock(&self.outbox).peek(limit) {
+            Ok(m) => m,
+            Err(e) => {
+                error!(destination = %self.name, error = %e, "logger.outbox_failed");
+                Vec::new()
+            }
+        };
+        let items: Vec<Json> = waiting
+            .iter()
+            .map(|m| match Record::decode(&m.payload) {
+                Ok(r) => json!({"id": m.id, "group": r.group, "table": r.table, "rows": r.rows.len(),
+                                "time": r.rows.first().and_then(|row| row.first().cloned().flatten())}),
+                Err(e) => json!({"id": m.id, "group": null, "table": null, "rows": 0, "time": null,
+                                 "error": format!("unreadable record: {e}")}),
+            })
+            .collect();
+        json!({"destination": self.name, "status": self.status(), "items": items,
+               "rejected_recent": self.rejected_recent(limit.min(50))})
+    }
+
+    /// The last `n` lines of the rejected file, as `{time, outbox_id, error, group, table}`.
+    fn rejected_recent(&self, n: usize) -> Vec<Json> {
+        use std::io::{Read, Seek, SeekFrom};
+        const TAIL: u64 = 256 * 1024;
+        let Ok(mut f) = std::fs::File::open(&self.rejected_file) else { return Vec::new() };
+        let len = f.metadata().map_or(0, |m| m.len());
+        let start = len.saturating_sub(TAIL);
+        let mut text = String::new();
+        if f.seek(SeekFrom::Start(start)).is_err() || f.take(TAIL).read_to_string(&mut text).is_err() {
+            return Vec::new();
+        }
+        let mut lines = text.lines();
+        if start > 0 {
+            lines.next(); // the first line of the tail is cut
+        }
+        let all: Vec<Json> = lines
+            .filter_map(|l| serde_json::from_str::<Json>(l).ok())
+            .map(|v| {
+                json!({"time": v["time"], "outbox_id": v["outbox_id"], "error": v["error"],
+                       "group": v["record"]["group"], "table": v["record"]["table"]})
+            })
+            .collect();
+        all[all.len().saturating_sub(n)..].to_vec()
+    }
+
     fn peek(&self) -> Vec<OutMsg> {
         match lock(&self.outbox).peek(BATCH) {
             Ok(m) => m,
