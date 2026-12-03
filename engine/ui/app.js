@@ -514,7 +514,7 @@
           this.stopPending = poll(function () { self.loadPending(); }, 30000);
         },
         app: function () { return Alpine.store("app"); },
-        streamsPage: function () { var s = Alpine.store("app"); return s.streamsWritable && ["streams", "stream", "streamnew"].indexOf(s.route.name) !== -1; },
+        streamsPage: function () { var s = Alpine.store("app"); return s.streamsWritable && ["streams", "stream", "streamnew", "alarms", "logger"].indexOf(s.route.name) !== -1; },
         view: function (name) { return Alpine.store("app").ready && Alpine.store("app").route.name === name; },
         active: function (names) { return names.split(" ").indexOf(Alpine.store("app").route.name) !== -1; },
         whoami: function () {        // the caller, or null when a login is needed
@@ -1380,6 +1380,7 @@
           out.push(row("aliases", "aliases", 0, tr("ws.aliases"), { href: "#/tree/aliases", selected: s.kind === "aliases" }));
           this.drvTreeRows(out, row, searching);
           out.push(row("alarms", "alarms", 0, tr("alarms.nav"), { href: "#/alarms" }));
+          out.push(row("logger", "logger", 0, tr("logger.nav"), { href: "#/logger" }));
           out.push(row("events", "events", 0, tr("ws.event_log"), { href: "#/tree/events", selected: s.kind === "events", hint: this.events.length ? String(this.events.length) : "" }));
         },
         finishRows: function (out) {
@@ -2906,6 +2907,11 @@
     // ------------------------------------------------------------ alarms and events (alarms.js)
     Alpine.data("alarmsView", function () {
       return Object.assign({}, helpers, mixin("alarms", { routed: routed, unrouted: unrouted, shellFlash: shellFlash }));
+    });
+
+    // ------------------------------------------------------------ data logger (datalogger.js)
+    Alpine.data("loggerView", function () {
+      return Object.assign({}, helpers, mixin("logger", { routed: routed, unrouted: unrouted, shellFlash: shellFlash }));
     });
 
     // ------------------------------------------------------------ config overview

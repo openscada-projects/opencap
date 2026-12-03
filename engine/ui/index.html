@@ -10,6 +10,7 @@
 <script src="wizard.js" defer></script>
 <script src="derived.js" defer></script>
 <script src="alarms.js" defer></script>
+<script src="datalogger.js" defer></script>
 <script src="app.js" defer></script>
 <script src="vendor/alpine-csp-3.17.5.min.js" defer></script>
 </head>
@@ -22,6 +23,7 @@
     <a href="#/quick" :aria-current="active('quick') ? 'page' : null" x-text="t('common.quick_client')"></a>
     <a href="#/streams" :aria-current="active('streams stream streamnew script') ? 'page' : null" x-text="t('streams.nav')"></a>
     <a href="#/alarms" :aria-current="active('alarms') ? 'page' : null" x-text="t('alarms.nav')"></a>
+    <a href="#/logger" :aria-current="active('logger') ? 'page' : null" x-text="t('logger.nav')"></a>
     <a href="#/config" :aria-current="active('config channel edit check') ? 'page' : null" x-text="t('common.config')"></a>
     <a href="#/import" :aria-current="active('import') ? 'page' : null" x-text="t('common.import')"></a>
     <a href="#/audit" :aria-current="active('audit') ? 'page' : null" x-text="t('shell.audit')"></a>
@@ -1855,6 +1857,201 @@
         <button type="button" class="left danger" id="al-delete" x-show="alIsEdit() && alMayDefine()" :disabled="ed.busy" @click="alAsk()" x-text="t('derived.delete')"></button>
         <button type="button" @click="alClose()" x-text="t('ws.cancel')"></button>
         <button type="button" class="primary" id="al-save" x-show="alMayDefine()" :disabled="!alCanSave()" @click="alSave()" x-text="alSaveText()"></button>
+      </div>
+    </div>
+  </div>
+</section>
+</template>
+
+<!-- ============================================================ data logger (docs/spec/data-logger.md) -->
+<template x-if="view('logger')">
+<section x-data="loggerView" id="view-logger">
+  <div class="toolbar">
+    <h1 x-text="t('logger.title')"></h1>
+    <div class="actions"><button type="button" class="primary" id="dl-new" x-show="dlMayAdd()" @click="dlNew()" x-text="t('logger.new')"></button></div>
+  </div>
+  <nav class="al-tabs" :aria-label="t('logger.title')">
+    <a href="#/logger" id="dl-tab-groups" :aria-current="dlSelected('groups')" x-text="t('logger.tab_groups')"></a>
+    <a href="#/logger/mapping" id="dl-tab-mapping" :aria-current="dlSelected('mapping')" x-text="t('logger.tab_mapping')"></a>
+    <a href="#/logger/status" id="dl-tab-status" :aria-current="dlSelected('status')" x-text="t('logger.tab_status')"></a>
+  </nav>
+  <p :class="dlNoteClass()" id="dl-note" x-show="dlNote()" x-text="dlNote()"></p>
+  <p class="error" role="alert" id="dl-error" x-show="st.error || lg.error || dt.error" x-text="st.error || lg.error || dt.error"></p>
+
+  <div x-show="dlTabGroups()" id="dl-groups">
+    <div class="al-bar">
+      <label class="al-filter"><span x-text="t('logger.filter')"></span> <input type="search" name="dl-q" autocomplete="off" x-model="lg.q"></label>
+      <span class="muted small" x-show="dlNoDestination()" id="dl-no-destination" x-text="t('logger.no_destination_note')"></span>
+    </div>
+    <p class="muted" id="dl-empty" x-show="dlEmptyText()" x-text="dlEmptyText()"></p>
+    <div class="table-wrap" x-show="dlRows().length">
+      <table class="grid dl-table" id="dl-table">
+        <thead><tr><th class="c-ico"></th><th x-text="t('logger.col_group')"></th><th x-text="t('logger.col_destination')"></th><th x-text="t('logger.col_table')"></th><th x-text="t('logger.col_trigger')"></th><th x-text="t('logger.col_tags')"></th><th x-text="t('logger.col_rows')"></th><th x-text="t('logger.col_last')"></th><th x-text="t('logger.col_state')"></th><th></th></tr></thead>
+        <tbody>
+          <template x-for="r in dlRows()" :key="r.id">
+            <tr :class="dlRowClass(r)" :data-id="r.id">
+              <td><span :class="'dl-icon dl-icon-' + r.stateKey"></span></td>
+              <td class="wrap"><strong x-text="r.name"></strong> <code class="small" x-show="r.name !== r.id" x-text="r.id"></code></td>
+              <td x-text="r.destination"></td>
+              <td class="wrap"><a :href="r.mapping" x-text="r.table"></a> <span class="muted small" x-text="r.layout"></span></td>
+              <td class="nowrap" x-text="r.trigger"></td>
+              <td class="num" x-text="r.tags"></td>
+              <td class="num" x-text="r.rows"></td>
+              <td class="nowrap" x-text="r.last"></td>
+              <td class="dl-state"><span x-text="r.state"></span><div class="error small" x-show="r.error" x-text="r.error"></div></td>
+              <td class="al-act"><button type="button" class="small dl-edit" @click="dlEdit(r.id)" x-text="t('logger.edit')"></button></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted small" x-show="lg.supported && lg.list.length" x-text="t('logger.reload_note')"></p>
+  </div>
+
+  <div x-show="dlTabMapping()" id="dl-mapping">
+    <div class="al-bar">
+      <label class="al-filter"><span x-text="t('logger.col_group')"></span> <select name="dl-map-group" x-model="mp.id" @change="dlMapSelect()"><option value="" x-text="t('logger.map_none')"></option><template x-for="g in lg.list" :key="g.id"><option :value="g.id" :selected="g.id === mp.id" x-text="g.name || g.id"></option></template></select></label>
+      <button type="button" class="small" id="dl-map-edit" x-show="dlMapGroup()" @click="dlMapEdit()" x-text="t('logger.map_edit')"></button>
+    </div>
+    <p class="muted" id="dl-map-empty" x-show="dlMapEmpty()" x-text="dlMapEmpty()"></p>
+    <div x-show="dlMapGroup()">
+      <h2 class="dl-heading" id="dl-map-heading" x-text="dlMapHeading()"></h2>
+      <p class="muted small" x-text="dlMapNote()"></p>
+      <p class="small"><span class="muted" x-text="t('logger.map_items')"></span> <code id="dl-map-items" x-text="dlMapSelection()"></code></p>
+      <div class="table-wrap">
+        <table class="grid dl-map-table" id="dl-map-table">
+          <thead><tr><th x-text="t('logger.map_column')"></th><th x-text="t('logger.map_type')"></th><th x-text="t('logger.map_from')"></th><th></th></tr></thead>
+          <tbody>
+            <template x-for="c in dlMapRows()" :key="c.name">
+              <tr :data-column="c.name">
+                <td><code x-text="c.name"></code></td>
+                <td x-text="c.type"></td>
+                <td class="wrap" x-text="c.from"></td>
+                <td class="muted small" x-text="c.custom"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+      <p class="muted small" x-text="t('logger.map_types_note')"></p>
+    </div>
+  </div>
+
+  <div x-show="dlTabStatus()" id="dl-status">
+    <div class="al-bar">
+      <span class="al-count" id="dl-count-connected"><strong x-text="dlCount('connected')"></strong> / <span x-text="dlCount('destinations')"></span> <span x-text="t('logger.count_connected')"></span></span>
+      <span class="al-count" id="dl-count-queued"><strong x-text="dlCount('queued')"></strong> <span x-text="t('logger.count_queued')"></span></span>
+      <span class="al-count" id="dl-count-rejected"><strong x-text="dlCount('rejected')"></strong> <span x-text="t('logger.count_rejected')"></span></span>
+      <span class="al-count" id="dl-count-dropped"><strong x-text="dlCount('dropped')"></strong> <span x-text="t('logger.count_dropped')"></span></span>
+    </div>
+    <p class="muted" id="dl-status-empty" x-show="dlStatusEmpty()" x-text="dlStatusEmpty()"></p>
+    <div class="table-wrap" x-show="dlStatusRows().length">
+      <table class="grid dl-status-table" id="dl-status-table">
+        <thead><tr><th x-text="t('logger.col_destination')"></th><th x-text="t('logger.col_where')"></th><th x-text="t('logger.col_connected')"></th><th x-text="t('logger.col_queued')"></th><th x-text="t('logger.col_oldest')"></th><th x-text="t('logger.col_written')"></th><th x-text="t('logger.col_rejected')"></th><th x-text="t('logger.col_dropped')"></th><th x-text="t('logger.col_last_write')"></th><th></th></tr></thead>
+        <tbody>
+          <template x-for="d in dlStatusRows()" :key="d.name">
+            <tr :class="'dl-dest dl-conn-' + d.connKey" :data-name="d.name">
+              <td class="wrap"><strong x-text="d.name"></strong> <span class="muted small" x-text="d.type"></span><div class="muted small" x-show="d.used" x-text="t('logger.used_by', { list: d.used })"></div></td>
+              <td class="wrap"><code class="small" x-text="d.target"></code></td>
+              <td class="nowrap dl-connected"><span :class="'dl-dot dl-dot-' + d.connKey"></span> <span x-text="d.connected"></span><div class="error small" x-show="d.error" :title="d.errorTime" x-text="d.error"></div></td>
+              <td class="num"><span x-text="d.queued"></span> <span class="muted small" x-text="d.size"></span></td>
+              <td class="num" x-text="d.oldest"></td>
+              <td class="num" x-text="d.written"></td>
+              <td class="num" x-text="d.rejected"></td>
+              <td class="num" x-text="d.dropped"></td>
+              <td class="nowrap" x-text="d.last"></td>
+              <td class="al-act"><a class="button small dl-backlog" :href="d.backlog" x-text="t('logger.backlog')"></a></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted small" x-show="dlStatusRows().length" x-text="t('logger.destinations_note')"></p>
+
+    <div class="dl-backlog-panel" id="dl-backlog" x-show="bk.open" x-cloak>
+      <div class="dl-backlog-head"><h2 class="dl-heading" x-text="dlBacklogTitle()"></h2><button type="button" class="link" id="dl-backlog-close" @click="dlBacklogClose()" x-text="t('shell.close')"></button></div>
+      <p class="error" role="alert" id="dl-backlog-error" x-show="bk.error" x-text="bk.error"></p>
+      <p class="muted small" id="dl-backlog-note" x-show="dlBacklogNote()" x-text="dlBacklogNote()"></p>
+      <div class="table-wrap" x-show="dlBacklogRows().length">
+        <table class="grid" id="dl-backlog-table">
+          <thead><tr><th x-text="t('logger.bk_id')"></th><th x-text="t('logger.col_group')"></th><th x-text="t('logger.col_table')"></th><th x-text="t('logger.bk_rows')"></th><th x-text="t('logger.bk_time')"></th></tr></thead>
+          <tbody><template x-for="i in dlBacklogRows()" :key="i.id"><tr><td class="num" x-text="i.id"></td><td x-text="i.group"></td><td x-text="i.table"></td><td class="num" x-text="i.rows"></td><td class="nowrap" x-text="i.time"></td></tr></template></tbody>
+        </table>
+      </div>
+      <h3 x-show="dlRejectedRows().length" x-text="t('logger.rejected_title')"></h3>
+      <div class="table-wrap" x-show="dlRejectedRows().length">
+        <table class="grid" id="dl-rejected-table">
+          <thead><tr><th x-text="t('logger.bk_time')"></th><th x-text="t('logger.col_group')"></th><th x-text="t('logger.col_table')"></th><th x-text="t('logger.bk_error')"></th></tr></thead>
+          <tbody><template x-for="r in dlRejectedRows()" :key="r.key"><tr><td class="nowrap" x-text="r.time"></td><td x-text="r.group"></td><td x-text="r.table"></td><td class="wrap" x-text="r.error"></td></tr></template></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="ed.open" x-cloak @keydown.escape.window="ed.open && dlClose()">
+    <div id="dl-dlg" class="ws-dlg ws-ddlg al-dlg" role="dialog" aria-modal="true" :aria-label="dlTitle()" tabindex="-1">
+      <div class="ws-dlg-head"><h2 x-text="dlTitle()"></h2><button type="button" class="link close" @click="dlClose()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body grid-form" @submit.prevent="dlSave()">
+        <div class="error-box" id="dl-errors" x-show="has(ed.general)"><ul><template x-for="(e, i) in ed.general" :key="i"><li x-text="e"></li></template></ul></div>
+        <h3 x-text="t('logger.sec_general')"></h3>
+        <fieldset>
+          <label class="field"><span x-text="t('logger.col_id')"></span> <input type="text" name="dl-id" autocomplete="off" spellcheck="false" x-model="ed.f.id" :disabled="dlIsEdit()"><span class="error small" x-show="dlErr('id')" x-text="dlErr('id')"></span></label>
+          <label class="field"><span x-text="t('common.name')"></span> <input type="text" name="dl-name" autocomplete="off" maxlength="120" x-model="ed.f.name"></label>
+          <label class="field check"><span x-text="t('common.enabled')"></span> <input type="checkbox" name="dl-enabled" x-model="ed.f.enabled"></label>
+          <label class="field wide"><span x-text="t('tree.description')"></span> <input type="text" name="dl-description" autocomplete="off" maxlength="500" x-model="ed.f.description"></label>
+        </fieldset>
+        <h3 x-text="t('logger.sec_items')"></h3>
+        <fieldset>
+          <label class="field"><span x-text="t('derived.pick_device')"></span> <select name="dl-device" x-model="ed.device" @change="dlPickDevice()"><option value="" x-text="t('derived.none')"></option><template x-for="d in ed.devices" :key="d"><option :value="d" x-text="d"></option></template></select></label>
+          <label class="field"><span x-text="t('derived.pick_tag')"></span> <select name="dl-tag" x-model="ed.name" :disabled="!ed.tags.length"><option value="" x-text="t('logger.all_tags')"></option><template x-for="n in ed.tags" :key="n"><option :value="n" x-text="n"></option></template></select></label>
+          <div class="field wide"><button type="button" class="small" id="dl-add-tag" :disabled="dlAddDisabled()" @click="dlAddTag()" x-text="t('logger.add_item')"></button></div>
+          <label class="field wide"><span x-text="t('logger.include')"></span> <textarea name="dl-include" rows="4" spellcheck="false" autocomplete="off" x-model="ed.f.include" @input="dlSyncWide()"></textarea><span class="muted small" x-text="t('logger.include_hint')"></span><span class="error small" x-show="dlErr('include')" x-text="dlErr('include')"></span></label>
+          <label class="field wide"><span x-text="t('logger.exclude')"></span> <textarea name="dl-exclude" rows="2" spellcheck="false" autocomplete="off" x-model="ed.f.exclude"></textarea></label>
+          <label class="field"><span x-text="t('logger.quality')"></span> <select name="dl-quality" x-model="ed.f.quality"><template x-for="q in dlQualities" :key="q"><option :value="q" :selected="q === ed.f.quality" x-text="t('logger.quality_' + q)"></option></template></select></label>
+          <label class="field check"><span x-text="t('logger.system')"></span> <input type="checkbox" name="dl-system" x-model="ed.f.system"></label>
+        </fieldset>
+        <h3 x-text="t('logger.sec_trigger')"></h3>
+        <fieldset>
+          <label class="field"><span x-text="t('logger.col_trigger')"></span> <select name="dl-kind" x-model="ed.f.kind"><template x-for="k in dlKinds" :key="k"><option :value="k" :selected="k === ed.f.kind" x-text="t('logger.kind_' + k)"></option></template></select></label>
+          <label class="field" x-show="dlIsInterval()"><span x-text="t('logger.every')"></span> <input type="text" inputmode="numeric" name="dl-every" autocomplete="off" x-model="ed.f.every"></label>
+          <label class="field" x-show="!dlIsInterval()"><span x-text="t('logger.deadband')"></span> <input type="text" inputmode="decimal" name="dl-deadband" autocomplete="off" x-model="ed.f.deadband" placeholder="0"></label>
+          <label class="field" x-show="!dlIsInterval()"><span x-text="t('logger.heartbeat')"></span> <input type="text" inputmode="numeric" name="dl-heartbeat" autocomplete="off" x-model="ed.f.heartbeat" :placeholder="t('logger.heartbeat_none')"></label>
+          <span class="error small wide" x-show="dlErr('trigger')" x-text="dlErr('trigger')"></span>
+        </fieldset>
+        <h3 x-text="t('logger.sec_table')"></h3>
+        <fieldset>
+          <label class="field"><span x-text="t('logger.col_destination')"></span> <select name="dl-destination" x-model="ed.f.destination"><option value="" x-text="t('logger.pick_destination')"></option><template x-for="d in dt.list" :key="d.name"><option :value="d.name" :selected="d.name === ed.f.destination" x-text="dlDestinationText(d)"></option></template></select><span class="muted small" x-text="dlDestinationHint()"></span><span class="error small" x-show="dlErr('destination')" x-text="dlErr('destination')"></span></label>
+          <label class="field"><span x-text="t('logger.col_table')"></span> <input type="text" name="dl-table" autocomplete="off" spellcheck="false" x-model="ed.f.table"><span class="error small" x-show="dlErr('table')" x-text="dlErr('table')"></span></label>
+          <label class="field"><span x-text="t('logger.layout')"></span> <select name="dl-layout" x-model="ed.f.layout" @change="dlLayoutChanged()"><template x-for="l in dlLayouts" :key="l"><option :value="l" :selected="l === ed.f.layout" x-text="t('logger.layout_' + l)"></option></template></select></label>
+          <label class="field check"><span x-text="t('logger.create_table')"></span> <input type="checkbox" name="dl-create" x-model="ed.f.create"></label>
+          <label class="field"><span x-text="t('logger.time_column')"></span> <input type="text" name="dl-time-column" autocomplete="off" spellcheck="false" x-model="ed.f.timeColumn" :placeholder="dlDefault('time')"><span class="error small" x-show="dlErr('timeColumn')" x-text="dlErr('timeColumn')"></span></label>
+        </fieldset>
+        <h3 x-text="t('logger.sec_mapping')"></h3>
+        <div class="stack wide">
+          <p class="error small" x-show="dlErr('columns')" x-text="dlErr('columns')"></p>
+          <table class="grid dl-columns" id="dl-narrow-columns" x-show="!dlIsWide()">
+            <thead><tr><th x-text="t('logger.map_from')"></th><th x-text="t('logger.map_column')"></th></tr></thead>
+            <tbody>
+              <tr><td x-text="t('logger.from_tag')"></td><td><input type="text" name="dl-col-tag" autocomplete="off" spellcheck="false" x-model="ed.f.narrow.tag" :placeholder="dlDefault('tag')"></td></tr>
+              <tr><td x-text="t('logger.from_value')"></td><td><input type="text" name="dl-col-value" autocomplete="off" spellcheck="false" x-model="ed.f.narrow.value" :placeholder="dlDefault('value')"></td></tr>
+              <tr><td x-text="t('logger.from_text')"></td><td><input type="text" name="dl-col-text" autocomplete="off" spellcheck="false" x-model="ed.f.narrow.text" :placeholder="dlDefault('text')"></td></tr>
+              <tr><td x-text="t('logger.from_quality')"></td><td><input type="text" name="dl-col-quality" autocomplete="off" spellcheck="false" x-model="ed.f.narrow.quality" :placeholder="dlDefault('quality')"></td></tr>
+            </tbody>
+          </table>
+          <div x-show="dlIsWide()" id="dl-wide-columns">
+            <p class="muted small" x-text="t('logger.wide_hint')"></p>
+            <table class="grid dl-columns">
+              <thead><tr><th x-text="t('logger.map_from')"></th><th x-text="t('logger.map_column')"></th></tr></thead>
+              <tbody><template x-for="r in ed.f.wide" :key="r.path"><tr :data-path="r.path"><td class="wrap" x-text="r.path"></td><td><input type="text" class="dl-wide-name" autocomplete="off" spellcheck="false" :aria-label="r.path" x-model="r.name" :placeholder="dlDefaultColumn(r.path)"></td></tr></template></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="error-box" id="dl-delete-ask" x-show="ed.ask"><p x-text="dlAskText()"></p><div class="buttons"><button type="button" class="danger" id="dl-delete-yes" :disabled="ed.busy" @click="dlDelete()" x-text="t('derived.delete')"></button> <button type="button" @click="dlKeep()" x-text="t('logger.keep')"></button></div></div>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" class="left danger" id="dl-delete" x-show="dlIsEdit() && dlMayEdit()" :disabled="ed.busy" @click="dlAsk()" x-text="t('derived.delete')"></button>
+        <button type="button" @click="dlClose()" x-text="t('ws.cancel')"></button>
+        <button type="button" class="primary" id="dl-save" x-show="dlMayEdit()" :disabled="!dlCanSave()" @click="dlSave()" x-text="dlSaveText()"></button>
       </div>
     </div>
   </div>
