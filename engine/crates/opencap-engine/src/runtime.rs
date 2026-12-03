@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
-use opencap_alarms::{Now as AlarmNow, Service as Alarms};
+use opencap_alarms::{AlarmEngine, Now as AlarmNow, Publish as AlarmPublish, Service as Alarms};
 use opencap_api::{BrowseFailure, BrowseTarget, EngineView, ReadOnceError};
 use opencap_core::config::{config_revision, load_config, Channel, LoadedConfig, PollerConfig};
 use opencap_core::driver::DriverFactory;
@@ -72,6 +72,8 @@ pub struct Poller {
     sparkplug: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     /// The alarms of this node (docs/spec/alarms.md), opened at start; `Err` says why there are none.
     alarms: OnceLock<Result<Arc<Alarms>, String>>,
+    /// The task that evaluates and publishes the alarms; restarted with every reload.
+    alarm_task: tokio::sync::Mutex<Option<NorthHandle>>,
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     reload_lock: tokio::sync::Mutex<()>,
     /// Revision of the files `loaded` came from (`pending_reload` compares the disk with it).
@@ -133,6 +135,7 @@ impl Poller {
             sparkplug: tokio::sync::Mutex::new((None, None)),
             opcua: tokio::sync::Mutex::new((None, None)),
             alarms: OnceLock::new(),
+            alarm_task: tokio::sync::Mutex::new(None),
             reload_lock: tokio::sync::Mutex::new(()),
             revision: StdMutex::new(opencap_core::config::config_revision(&config_dir_for_revision)),
             pending_cache: StdMutex::new(None),
@@ -190,7 +193,7 @@ impl Poller {
         *lock(&self.systags_task) = Some(tokio::spawn(self.systags.clone().run()));
         self.restart_derived().await;
         self.open_alarms(&cfg);
-        self.configure_alarms();
+        self.restart_alarms().await;
         self.restart_publisher().await;
         self.restart_sparkplug(true).await;
         self.restart_opcua(true).await;
@@ -214,6 +217,7 @@ impl Poller {
             t.abort();
         }
         self.stop_derived().await;
+        self.stop_alarms().await;
         self.stop_publisher().await;
         if let Some(h) = self.sparkplug.lock().await.1.take() {
             h.stop(NORTH_STOP_GRACE).await;
@@ -416,16 +420,38 @@ impl Poller {
         let _ = self.alarms.set(opened);
     }
 
-    /// Hand the running definitions to the alarms (at start and after a reload).
-    fn configure_alarms(&self) {
+    async fn stop_alarms(&self) {
+        if let Some(old) = self.alarm_task.lock().await.take() {
+            old.stop(NORTH_STOP_GRACE).await;
+        }
+    }
+
+    /// Hand the running definitions to the alarms and (re)start their task (at start and after a reload).
+    async fn restart_alarms(&self) {
+        let mut task = self.alarm_task.lock().await;
+        if let Some(old) = task.take() {
+            old.stop(NORTH_STOP_GRACE).await;
+        }
         let Some(Ok(alarms)) = self.alarms.get() else { return };
-        let (defs, cfg, derived) = {
+        let (defs, node, payload, prefix, derived) = {
             let l = rlock(&self.loaded);
-            (l.alarms.clone(), l.poller.alarms.clone(), opencap_core::config::derived::virtual_channels(&l.derived))
+            (
+                l.alarms.clone(),
+                l.poller.alarms.clone(),
+                l.poller.payload.clone(),
+                l.poller.mqtt.topic_prefix.clone(),
+                opencap_core::config::derived::virtual_channels(&l.derived),
+            )
         };
         let mut channels = self.active_channels();
         channels.extend(derived);
-        alarms.configure(&defs, &channels, &cfg, AlarmNow::real());
+        alarms.configure(&defs, &channels, &node, AlarmNow::real());
+        let publish = self.link().filter(|_| node.mqtt).map(|link| {
+            let sink: Arc<dyn Sink> = link;
+            AlarmPublish { sink, devices: self.publish_devices(), payload, topic_prefix: prefix }
+        });
+        let ctx = NorthContext::new(opencap_alarms::engine::KIND, self.store.reader(), self.status_reader());
+        *task = Some(plugin::spawn(Box::new(AlarmEngine::new(alarms.clone(), publish)), ctx));
     }
 
     // --- publisher --------------------------------------------------------------
@@ -550,6 +576,8 @@ impl Poller {
             // follow the new mqtt.topic_prefix now, everything else at restart (D-028).
             warn!(detail = "restart opencap to apply mqtt connection/LWT settings", "mqtt_settings_changed");
         }
+        // stopped before the channels restart, so that a stopping worker raises nothing
+        self.stop_alarms().await;
         let channels = loaded.channels.clone();
         *wlock(&self.loaded) = loaded;
         *lock(&self.revision) = revision;
@@ -560,7 +588,7 @@ impl Poller {
         let changed = self.apply_channels(&channels);
         self.systags.rebuild();
         self.restart_derived().await;
-        self.configure_alarms();
+        self.restart_alarms().await;
         self.restart_publisher().await;
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;

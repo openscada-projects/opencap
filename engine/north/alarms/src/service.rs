@@ -134,9 +134,10 @@ fn log(row: &HistoryRow) {
         ($level:ident, $name:literal) => {
             $level!(
                 alarm = %r.key,
+                device = r.device(),
                 tag = %r.tag,
                 state = r.state.as_str(),
-                severity = r.severity,
+                alarm_severity = r.severity,
                 occurrence = r.occurrence,
                 who = row.who.as_deref(),
                 $name
@@ -511,7 +512,7 @@ impl Service {
         let next: Vec<Record> = found.iter().map(|r| Core::acknowledged(r, who, comment, now)).collect();
         core.acknowledge(&next, who)?;
         if next.len() > 1 {
-            warn!(count = next.len(), who, "alarm.acknowledged_all");
+            info!(count = next.len(), who, "alarm.acknowledged_all");
         }
         drop(core);
         self.changed.notify_one();
