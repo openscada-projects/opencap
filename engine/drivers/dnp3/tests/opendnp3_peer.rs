@@ -55,23 +55,78 @@ impl Drop for Peer {
     }
 }
 
+/// How long the peer gets to print `ready`, and how many ports are tried.
+const READY_TIMEOUT: Duration = Duration::from_secs(20);
+const START_ATTEMPTS: usize = 8;
+
 impl Peer {
+    /// Start the peer on a free port and wait for its `ready` line.
+    ///
+    /// The port comes from `free_port()`, which closes it again, so another test (or its relay, or any client
+    /// socket) can take it before the peer binds; opendnp3 then throws at `AddTCPServer` and the process dies
+    /// with nothing on stdout. That is a startup race, not a verdict on the driver: a peer that exits or says
+    /// nothing within `READY_TIMEOUT` is killed and started again on a new port. Its stderr is kept and
+    /// reported if every attempt fails.
     fn start(events: u16, fragment: u32) -> Self {
         let binary = std::env::var("OPENCAP_DNP3_PEER")
             .expect("set OPENCAP_DNP3_PEER to the binary built by tests/opendnp3_peer/build.sh");
-        let port = free_port();
-        let mut child = Command::new(binary)
-            .args([port.to_string(), "4".into(), "3".into(), events.to_string(), fragment.to_string()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start the opendnp3 peer");
-        let input = child.stdin.take().unwrap();
-        let mut output = BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
-        output.read_line(&mut line).unwrap();
-        assert_eq!(line.trim(), "ready");
-        Self { child, input, output, port }
+        Self::start_binary(&binary, events, fragment)
+    }
+
+    fn start_binary(binary: &str, events: u16, fragment: u32) -> Self {
+        let mut failures = Vec::new();
+        for attempt in 1..=START_ATTEMPTS {
+            let port = free_port();
+            let mut child = Command::new(binary)
+                .args([port.to_string(), "4".into(), "3".into(), events.to_string(), fragment.to_string()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("start the opendnp3 peer");
+            let input = child.stdin.take().unwrap();
+            let stderr = Arc::new(Mutex::new(String::new()));
+            let drain = stderr.clone();
+            let mut err = child.stderr.take().unwrap();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let mut buf = [0u8; 512];
+                while let Ok(n @ 1..) = std::io::Read::read(&mut err, &mut buf) {
+                    text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    *drain.lock().unwrap() = text.clone();
+                }
+            });
+            let mut out = BufReader::new(child.stdout.take().unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let read = out.read_line(&mut line);
+                let _ = tx.send((read, line, out));
+            });
+            match rx.recv_timeout(READY_TIMEOUT) {
+                Ok((Ok(_), line, output)) if line.trim() == "ready" => {
+                    return Self { child, input, output, port };
+                }
+                Ok((read, line, _)) => {
+                    let _ = child.wait();
+                    failures.push(format!(
+                        "attempt {attempt} (port {port}): read {read:?} line {line:?}, exit {:?}, stderr {:?}",
+                        child.try_wait().ok().flatten(),
+                        stderr.lock().unwrap().trim()
+                    ));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    failures.push(format!(
+                        "attempt {attempt} (port {port}): no `ready` within {READY_TIMEOUT:?}, stderr {:?}",
+                        stderr.lock().unwrap().trim()
+                    ));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100 * attempt as u64));
+        }
+        panic!("the opendnp3 peer did not start:\n{}", failures.join("\n"));
     }
 
     fn ask(&mut self, command: &str) -> String {
@@ -458,4 +513,31 @@ async fn opendnp3_unsolicited_reports_when_asked_for() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(reports(), count, "no retransmission");
     read_only(&mut peer, &wire, true);
+}
+
+/// The startup race is handled: a peer that dies before `ready` (as one does when its port was taken) is started
+/// again, and the second one is used. Runs without the real peer, with a shell script in its place.
+#[cfg(unix)]
+#[test]
+fn a_peer_that_dies_before_ready_is_started_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("opencap-dnp3-peer-retry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("peer.sh");
+    let counter = dir.join("starts");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho x >> {c}\nif [ \"$(wc -l < {c})\" -lt 3 ]; then echo \"cannot listen on port $1\" >&2; exit 3; fi\necho ready\nwhile read line; do echo ok; done\n",
+            c = counter.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut peer = Peer::start_binary(script.to_str().unwrap(), 4, 2048);
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 3, "two failed starts, then one that works");
+    assert_eq!(peer.ask("report"), "ok");
+    drop(peer);
+    let _ = std::fs::remove_dir_all(&dir);
 }

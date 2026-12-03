@@ -38,8 +38,13 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-fn start(port: u16) -> Sim {
-    let child = Command::new(env!("CARGO_BIN_EXE_opencap-ab-server"))
+/// One start of the simulator on `port`: `Ok` once it accepts connections, `Err` with what went wrong (it exited,
+/// or did not listen within `wait`, with the output it wrote) otherwise.
+fn try_start(port: u16, wait: Duration) -> Result<Sim, String> {
+    let log = std::env::temp_dir().join(format!("opencap-ab-server-{}-{port}.log", std::process::id()));
+    let out = std::fs::File::create(&log).map_err(|e| format!("log file: {e}"))?;
+    let err = out.try_clone().map_err(|e| format!("log file: {e}"))?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_opencap-ab-server"))
         .args([
             "--plc=SLC500".to_string(),
             format!("--port={port}"),
@@ -49,21 +54,58 @@ fn start(port: u16) -> Sim {
             "--tag=L19[10]".into(),
             "--tag=ST18[3]".into(),
         ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
         .spawn()
-        .expect("spawn ab_server");
-    // wait until it accepts connections
-    for _ in 0..100 {
+        .map_err(|e| format!("spawn: {e}"))?;
+    let deadline = std::time::Instant::now() + wait;
+    let result = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            break Err(format!("exited early with {status}"));
+        }
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return Sim(child);
+            let _ = std::fs::remove_file(&log);
+            return Ok(Sim(child));
+        }
+        if std::time::Instant::now() >= deadline {
+            break Err(format!("not listening on port {port} after {wait:?}"));
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    let mut child = child;
+    };
     let _ = child.kill();
     let _ = child.wait();
-    panic!("ab_server did not start");
+    let output = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    result.map_err(|e| format!("{e}; output: {:?}", output.trim()))
+}
+
+/// Start on a port that must stay the same (a restart of the gateway): a process that was just killed can keep the
+/// port for a moment, and a loaded (Windows) runner is slow to start, so wait longer and try again.
+fn start(port: u16) -> Sim {
+    let mut failures = Vec::new();
+    for attempt in 1..=5u64 {
+        match try_start(port, Duration::from_secs(20)) {
+            Ok(sim) => return sim,
+            Err(e) => failures.push(format!("attempt {attempt}: {e}")),
+        }
+        std::thread::sleep(Duration::from_millis(300 * attempt));
+    }
+    panic!("ab_server did not start on port {port}:\n{}", failures.join("\n"));
+}
+
+/// Start on a free port. The port is only probed (`free_port` closes it), so another test can take it before the
+/// simulator binds: each failed attempt picks a new one.
+fn start_on_free_port() -> (u16, Sim) {
+    let mut failures = Vec::new();
+    for attempt in 1..=5u64 {
+        let port = free_port();
+        match try_start(port, Duration::from_secs(20)) {
+            Ok(sim) => return (port, sim),
+            Err(e) => failures.push(format!("attempt {attempt}: {e}")),
+        }
+        std::thread::sleep(Duration::from_millis(300 * attempt));
+    }
+    panic!("ab_server did not start:\n{}", failures.join("\n"));
 }
 
 fn seed(port: u16, name: &str, count: usize, f: impl Fn(i32)) {
@@ -134,8 +176,7 @@ async fn read_blocks(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_seeded_values_errors_restart_and_soak() {
-    let port = free_port();
-    let sim = start(port);
+    let (port, sim) = start_on_free_port();
     seed_all(port);
     let t = tags();
     let mut d = AbPcccEipDriver::new(&device(port, t.clone(), 3000)).unwrap();

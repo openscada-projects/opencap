@@ -70,9 +70,7 @@ fn the_fixture_is_anonymous_and_keeps_the_structure() {
     strings(&doc, &mut strs, "");
 
     // secrets are canaries or empty, never a value
-    let secret_key = |k: &str| {
-        ["PASSWORD", "USERNAME", "CLIENT_ID", "APPKEY", "_DSN"].iter().any(|s| k.ends_with(s))
-    };
+    let secret_key = |k: &str| ["PASSWORD", "USERNAME", "CLIENT_ID", "APPKEY", "_DSN"].iter().any(|s| k.ends_with(s));
     let mut canaries = 0;
     for (k, v) in &strs {
         if secret_key(k) && !v.is_empty() {
@@ -125,7 +123,13 @@ fn the_fixture_is_anonymous_and_keeps_the_structure() {
         if k == "servermain.TAG_ADDRESS" {
             // PLC syntax stays; symbolic words are synthetic, protocol words are short
             for w in word.find_iter(v) {
-                assert!(ok(w.as_str()) || w.as_str().len() <= 2 || ["DBX", "DBB", "DBW", "DBD", "ns", "s"].contains(&w.as_str()), "address word {:?}", w.as_str());
+                assert!(
+                    ok(w.as_str())
+                        || w.as_str().len() <= 2
+                        || ["DBX", "DBB", "DBW", "DBD", "ns", "s"].contains(&w.as_str()),
+                    "address word {:?}",
+                    w.as_str()
+                );
             }
             continue;
         }
@@ -174,7 +178,10 @@ fn counts_exclusions_and_problems_are_stable() {
     // the serial DF1 devices wait for a serial_ports mapping
     assert!(problems.iter().any(|p| p.contains("DF1 on COM") && p.contains("serial_ports")));
     // every excluded device and every problem is attributed to a device or channel
-    assert!(problems.iter().all(|p| p.contains('/') || p.starts_with("channel ") || p.starts_with("stub ")), "{problems:#?}");
+    assert!(
+        problems.iter().all(|p| p.contains('/') || p.starts_with("channel ") || p.starts_with("stub ")),
+        "{problems:#?}"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -188,8 +195,12 @@ fn a_second_import_changes_nothing() {
         v.as_object_mut().unwrap().remove("generated_at");
         v
     };
-    let (dev1, map1, ov1, csv1) =
-        (strip(read("config/devices.json")), read("config/devices_map.yaml"), read("config/overrides.yaml"), read("reports/same_address.csv"));
+    let (dev1, map1, ov1, csv1) = (
+        strip(read("config/devices.json")),
+        read("config/devices_map.yaml"),
+        read("config/overrides.yaml"),
+        read("reports/same_address.csv"),
+    );
     let (s2, p2) = run(&d);
     assert_eq!(s1, s2, "the summary is the same");
     assert_eq!(p1, p2, "the problem list is the same");

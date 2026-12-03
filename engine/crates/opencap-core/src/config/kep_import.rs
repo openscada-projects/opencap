@@ -427,13 +427,21 @@ impl ImportResult {
                 parts.push(format!("aliases: {}", n(&a["count"])));
             }
             if let Some(a) = ni.get("advanced_tags") {
-                parts.push(format!("Advanced Tags ({} groups, {} opaque blobs)", n(&a["groups"]), n(&a["opaque_blobs"])));
+                parts.push(format!(
+                    "Advanced Tags ({} groups, {} opaque blobs)",
+                    n(&a["groups"]),
+                    n(&a["opaque_blobs"])
+                ));
             }
             if let Some(a) = ni.get("custom_alarms") {
                 parts.push(format!("Custom Alarms ({} areas, {} opaque blobs)", n(&a["areas"]), n(&a["opaque_blobs"])));
             }
             if let Some(a) = ni.get("data_logger") {
-                parts.push(format!("Data Logger ({} log groups, {} log items)", n(&a["log_groups"]), n(&a["log_items"])));
+                parts.push(format!(
+                    "Data Logger ({} log groups, {} log items)",
+                    n(&a["log_groups"]),
+                    n(&a["log_items"])
+                ));
             }
             lines.push(format!("  not imported: {} (docs/import)", parts.join(", ")));
         }
@@ -1946,9 +1954,10 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
 fn not_imported_parts(project: &Obj) -> Map<String, Json> {
     fn nodes(v: &Json, key: &str) -> usize {
         match v {
-            Json::Object(o) => {
-                o.iter().map(|(k, x)| usize::from(k == key && x.is_array()) * x.as_array().map_or(0, Vec::len) + nodes(x, key)).sum()
-            }
+            Json::Object(o) => o
+                .iter()
+                .map(|(k, x)| usize::from(k == key && x.is_array()) * x.as_array().map_or(0, Vec::len) + nodes(x, key))
+                .sum(),
             Json::Array(a) => a.iter().map(|x| nodes(x, key)).sum(),
             _ => 0,
         }
@@ -1973,7 +1982,10 @@ fn not_imported_parts(project: &Obj) -> Map<String, Json> {
         );
     }
     if let Some(v) = list("_customalarms") {
-        out.insert("custom_alarms".into(), json!({"areas": nodes(&v, "areas"), "opaque_blobs": blobs(&v), "converted": false}));
+        out.insert(
+            "custom_alarms".into(),
+            json!({"areas": nodes(&v, "areas"), "opaque_blobs": blobs(&v), "converted": false}),
+        );
     }
     if let Some(v) = list("_datalogger") {
         out.insert(
