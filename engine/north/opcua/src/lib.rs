@@ -17,12 +17,17 @@
 //! node management for every session (tests in `tests/`).
 
 pub mod address;
+pub mod auth;
 pub mod config;
+pub mod manager;
 pub mod pki;
 pub mod server;
+pub mod status;
+pub mod trust;
 pub mod values;
 
 pub use server::OpcUaNorth;
+pub use status::OpcUaStatus;
 
 /// The agent name and plugin kind.
 pub const KIND: &str = "opcua";

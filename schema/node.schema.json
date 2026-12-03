@@ -530,9 +530,34 @@
           "title": "Max Monitored Items",
           "type": "integer"
         },
+        "max_monitored_items_per_subscription": {
+          "default": 100000,
+          "title": "Max Monitored Items Per Subscription",
+          "type": "integer"
+        },
+        "max_notifications_per_publish": {
+          "default": 65536,
+          "title": "Max Notifications Per Publish",
+          "type": "integer"
+        },
+        "max_queue_size": {
+          "default": 100,
+          "title": "Max Queue Size",
+          "type": "integer"
+        },
+        "max_queued_notifications": {
+          "default": 20,
+          "title": "Max Queued Notifications",
+          "type": "integer"
+        },
         "max_references_per_browse": {
           "default": 1000,
           "title": "Max References Per Browse",
+          "type": "integer"
+        },
+        "max_session_timeout_s": {
+          "default": 60,
+          "title": "Max Session Timeout S",
           "type": "integer"
         },
         "max_sessions": {

@@ -1,0 +1,8 @@
+{
+  "document": "poller",
+  "expected_error": "max_monitored_items_per_subscription must be >= 1",
+  "semantic": true,
+  "data": {
+    "opcua_server": {"enabled": true, "anonymous": true, "max_monitored_items_per_subscription": 0}
+  }
+}

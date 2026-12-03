@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use opcua::server::address_space::{AccessLevel, VariableBuilder};
-use opcua::server::node_manager::memory::{simple_node_manager, SimpleNodeManager};
 use opcua::server::{diagnostics::NamespaceMetadata, ServerBuilder, ServerEndpoint, ServerUserToken};
-use opcua::types::{DataTypeId, NodeId, ObjectId, QualifiedName};
+use opcua::types::{
+    DataTypeId, EUInformation, ExtensionObject, LocalizedText, NodeId, ObjectId, QualifiedName, Range, UAString,
+    Variant, VariableId, VariableTypeId,
+};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -17,9 +19,12 @@ use opencap_core::store::Change;
 use opencap_core::value::TagValue;
 use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin};
 
-use crate::address::{plan_device, DevicePlan};
+use crate::address::{plan_device, DevicePlan, VarPlan};
+use crate::auth::Authenticator;
 use crate::config::{policy_of, split_endpoint, users_of, USER_ANONYMOUS};
-use crate::values::{data_value, default_variant};
+use crate::manager::{tag_node_manager, TagNodeManager};
+use crate::status::OpcUaStatus;
+use crate::values::{data_value, default_variant, unece_unit_id};
 
 /// Where a tag's variable lives.
 #[derive(Debug, Clone)]
@@ -36,6 +41,7 @@ pub struct OpcUaNorth {
     /// port itself. A caller that picks a free port first and hands it over later (tests did) can lose it
     /// to another socket in between.
     listener: std::sync::Arc<std::sync::Mutex<Option<tokio::net::TcpListener>>>,
+    status: OpcUaStatus,
 }
 
 impl OpcUaNorth {
@@ -47,7 +53,14 @@ impl OpcUaNorth {
     ) -> Result<Self, String> {
         cfg.validate()?;
         let users = users_of(&cfg, env)?;
-        Ok(Self { cfg, devices, users, listener: Default::default() })
+        let status = OpcUaStatus::new(&cfg);
+        Ok(Self { cfg, devices, users, listener: Default::default(), status })
+    }
+
+    /// The live numbers of this server (sessions, subscriptions, monitored items, refusals, the last error). Take it
+    /// before `run`: it describes a server that failed to start as well.
+    pub fn status(&self) -> OpcUaStatus {
+        self.status.clone()
     }
 
     /// Serve on `listener`, bound by the caller (port 0 included). The endpoint in the configuration must
@@ -78,26 +91,35 @@ impl OpcUaNorth {
             .discovery_urls(vec![cfg.advertised_endpoint.clone().unwrap_or_else(|| cfg.endpoint.clone())])
             .port(port)
             .max_sessions(usize::try_from(cfg.max_sessions).unwrap_or(100))
-            .with_node_manager(simple_node_manager(
+            .max_session_timeout_ms(u64::try_from(cfg.max_session_timeout_s).unwrap_or(60).saturating_mul(1000))
+            .with_node_manager(tag_node_manager(
                 NamespaceMetadata { namespace_uri: cfg.namespace_uri.clone(), ..Default::default() },
                 "opencap",
+                self.status.clone(),
+                usize::try_from(cfg.max_monitored_items).unwrap_or(usize::MAX),
             ))
             .token(token);
         {
+            // every limit is the configured one: the stack's own defaults (20 sessions, 10 subscriptions) are
+            // not what a SCADA site configured (D-395)
+            let usz = |v: i64| usize::try_from(v).unwrap_or(usize::MAX);
             let l = b.limits_mut();
-            l.subscriptions.max_subscriptions_per_session =
-                usize::try_from(cfg.max_subscriptions_per_session).unwrap_or(50);
+            l.subscriptions.max_subscriptions_per_session = usz(cfg.max_subscriptions_per_session);
             l.subscriptions.min_publishing_interval_ms = cfg.min_publishing_interval_ms.max(0) as f64;
             l.subscriptions.min_sampling_interval_ms = cfg.min_sampling_interval_ms.max(0) as f64;
-            l.subscriptions.max_monitored_items_per_sub = usize::try_from(cfg.max_monitored_items).unwrap_or(100_000);
+            l.subscriptions.max_monitored_items_per_sub = usz(cfg.max_monitored_items_per_subscription);
+            l.subscriptions.max_monitored_item_queue_size = usz(cfg.max_queue_size);
+            l.subscriptions.max_notifications_per_publish = u64::try_from(cfg.max_notifications_per_publish).unwrap_or(0);
+            l.subscriptions.max_queued_notifications = usz(cfg.max_queued_notifications);
+            l.operational.max_references_per_browse_node = usz(cfg.max_references_per_browse);
         }
         // async-opcua defaults to `pki/` in the working directory, which would litter wherever the engine
         // was started: without a configured pki_dir the trust store lives in the temporary directory.
-        let pki = cfg
-            .pki_dir
-            .clone()
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("opencap-opcua-pki"));
+        let pki = crate::trust::pki_root(cfg);
+        if let Some(dir) = cfg.trusted_certs_dir.as_deref().filter(|d| !d.is_empty()) {
+            let n = crate::trust::mirror_trusted(std::path::Path::new(dir), &pki);
+            info!(dir, changed = n, "opcua_server.trusted_certs_dir");
+        }
         b = b.pki_dir(pki);
         if let (Some(cert), Some(key)) = (&cfg.certificate, &cfg.private_key) {
             b = b.certificate_path(cert.clone()).private_key_path(key.clone());
@@ -107,9 +129,13 @@ impl OpcUaNorth {
         // fail closed: a client certificate is accepted only when it sits in the trusted store
         b = b.trust_client_certs(false).check_cert_time(true);
         let ids = self.token_ids();
+        let mut tokens = std::collections::BTreeMap::new();
         for (i, (user, pass)) in self.users.iter().enumerate() {
-            b = b.add_user_token(format!("user{i}"), ServerUserToken::user_pass(user.clone(), pass.clone()));
+            let t = ServerUserToken::user_pass(user.clone(), pass.clone());
+            tokens.insert(format!("user{i}"), t.clone());
+            b = b.add_user_token(format!("user{i}"), t);
         }
+        b = b.with_authenticator(std::sync::Arc::new(Authenticator::new(tokens, self.status.clone())));
         for name in &cfg.security_policies {
             let (policy, mode) = policy_of(name).ok_or_else(|| format!("unknown security policy {name}"))?;
             b = b.add_endpoint(name.clone(), ServerEndpoint::new(path.clone(), policy, mode, &ids));
@@ -119,7 +145,7 @@ impl OpcUaNorth {
 }
 
 fn add_device(
-    nm: &SimpleNodeManager,
+    nm: &TagNodeManager,
     ns: u16,
     plan: &DevicePlan,
     channel: &str,
@@ -164,9 +190,40 @@ fn add_device(
             b = b.has_type_definition(opcua::types::VariableTypeId::AnalogItemType);
         }
         b.insert(&mut *sp);
+        add_properties(&mut sp, ns, &id, v);
         vars.insert(v.tag.clone(), Var { node: id, data_type: v.data_type });
     }
     vars
+}
+
+/// The standard properties of an analog item (OPC 10000-8): `EURange` and `EngineeringUnits`, read-only
+/// `PropertyType` variables that clients browse under the tag (`HasProperty`) and read by name; a percent deadband
+/// reads the range from here (IF-09).
+fn add_properties(sp: &mut opcua::server::address_space::AddressSpace, ns: u16, parent: &NodeId, v: &VarPlan) {
+    let mut property = |name: &str, data_type: DataTypeId, value: Variant| {
+        let id = NodeId::new(ns, format!("{}.{name}", v.path));
+        VariableBuilder::new(&id, QualifiedName::new(0, name), name)
+            .data_type(data_type)
+            .value(value)
+            .value_rank(-1)
+            .access_level(AccessLevel::CURRENT_READ)
+            .user_access_level(AccessLevel::CURRENT_READ)
+            .has_type_definition(VariableTypeId::PropertyType)
+            .property_of(parent.clone())
+            .insert(sp);
+    };
+    if let Some((low, high)) = v.eu_range {
+        property("EURange", DataTypeId::Range, Variant::from(ExtensionObject::from_message(Range { low, high })));
+    }
+    if let Some(unit) = &v.units {
+        let info = EUInformation {
+            namespace_uri: UAString::from("http://www.opcfoundation.org/UA/units/un/cefact"),
+            unit_id: unece_unit_id(unit),
+            display_name: LocalizedText::new("", unit),
+            description: LocalizedText::new("", ""),
+        };
+        property("EngineeringUnits", DataTypeId::EUInformation, Variant::from(ExtensionObject::from_message(info)));
+    }
 }
 
 #[async_trait]
@@ -176,15 +233,37 @@ impl NorthPlugin for OpcUaNorth {
     }
 
     async fn run(self: Box<Self>, mut ctx: NorthContext) -> Result<(), NorthError> {
+        let status = self.status.clone();
+        let result = self.serve(&mut ctx, &status).await;
+        status.set_running(false);
+        if let Err(e) = &result {
+            status.set_error(e.to_string());
+        }
+        result
+    }
+}
+
+impl OpcUaNorth {
+    async fn serve(&self, ctx: &mut NorthContext, status: &OpcUaStatus) -> Result<(), NorthError> {
         let token = ctx.shutdown.child_token();
+        if self.cfg.x509_users {
+            warn!("opcua_server.x509_users is accepted but not served by this build: only user names and anonymous log in (D-399)");
+        }
         let (server, handle) = self.build(token.clone()).map_err(NorthError::Config)?;
         let nm = handle
             .node_managers()
-            .get_of_type::<SimpleNodeManager>()
-            .ok_or_else(|| NorthError::Other("opcua: the simple node manager is missing".into()))?;
+            .get_of_type::<TagNodeManager>()
+            .ok_or_else(|| NorthError::Other("opcua: the tag node manager is missing".into()))?;
         let ns = handle
             .get_namespace_index(&self.cfg.namespace_uri)
             .ok_or_else(|| NorthError::Other("opcua: the tag namespace was not registered".into()))?;
+        if self.cfg.kepserverex_namespace_index && ns != 2 {
+            return Err(NorthError::Config(format!(
+                "opcua_server: the tag namespace is ns={ns}, not ns=2 as in KEPServerEX (namespace_uri {:?} is also a \
+                 namespace of the server itself); change namespace_uri or set kepserverex_namespace_index: false",
+                self.cfg.namespace_uri
+            )));
+        }
         info!(namespace = ns, endpoint = %self.cfg.endpoint, "opcua: address space");
 
         // device id -> tag -> variable
@@ -199,6 +278,7 @@ impl NorthPlugin for OpcUaNorth {
         }
 
         let given = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take();
+        status.set_running(true);
         let mut server_task = tokio::spawn(async move {
             match given {
                 Some(listener) => server.run_with(listener).await,
@@ -233,8 +313,13 @@ impl NorthPlugin for OpcUaNorth {
         }
         flush(&mut pending);
 
-        let rejected_dir = self.cfg.pki_dir.as_ref().map(|d| std::path::Path::new(d).join("rejected"));
+        let pki = crate::trust::pki_root(&self.cfg);
+        let rejected_dir = Some(pki.join("rejected"));
+        let trusted_src = self.cfg.trusted_certs_dir.clone().filter(|d| !d.is_empty());
+        let info = handle.info().clone();
         let mut prune_tick = tokio::time::interval(Duration::from_secs(30));
+        let mut stats_tick = tokio::time::interval(Duration::from_secs(1));
+        let mut mirror_tick = tokio::time::interval(Duration::from_secs(5));
         let mut tick = tokio::time::interval(update);
         loop {
             tokio::select! {
@@ -250,6 +335,24 @@ impl NorthPlugin for OpcUaNorth {
                     }));
                 }
                 _ = tick.tick() => flush(&mut pending),
+                _ = stats_tick.tick() => {
+                    let n = |id: VariableId| match info.diagnostics.get(id).and_then(|d| d.value) {
+                        Some(Variant::UInt32(n)) => n,
+                        _ => 0,
+                    };
+                    status.set_sessions(
+                        n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_CurrentSessionCount),
+                        n(VariableId::Server_ServerDiagnostics_ServerDiagnosticsSummary_CurrentSubscriptionCount),
+                    );
+                }
+                _ = mirror_tick.tick() => {
+                    if let Some(src) = &trusted_src {
+                        let n = crate::trust::mirror_trusted(std::path::Path::new(src), &pki);
+                        if n > 0 {
+                            info!(changed = n, "opcua_server.trusted_certs_dir_synced");
+                        }
+                    }
+                }
                 _ = prune_tick.tick() => {
                     if let Some(dir) = &rejected_dir {
                         let n = crate::pki::prune_rejected(dir, crate::pki::MAX_REJECTED);

@@ -1,0 +1,19 @@
+{
+  "document": "poller",
+  "data": {
+    "opcua_server": {
+      "enabled": true,
+      "anonymous": true,
+      "max_sessions": 8,
+      "max_subscriptions_per_session": 4,
+      "max_monitored_items": 20000,
+      "max_monitored_items_per_subscription": 5000,
+      "min_publishing_interval_ms": 200,
+      "min_sampling_interval_ms": 200,
+      "max_queue_size": 10,
+      "max_notifications_per_publish": 5000,
+      "max_queued_notifications": 40,
+      "max_session_timeout_s": 120
+    }
+  }
+}

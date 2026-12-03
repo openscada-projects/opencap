@@ -135,3 +135,65 @@ pub fn data_value(t: DataTypeId, tv: &TagValue) -> DataValue {
         server_picoseconds: None,
     }
 }
+
+/// UNECE Recommendation 20 code of a unit the way a tag's `units` is usually written, as OPC UA's `EUInformation.UnitId`
+/// (the code's characters as one big-endian number, OPC 10000-8 Annex): `%` is `P1`, `degC` is `CEL`. A unit that is
+/// not in the table is `-1` ("no code"); the display name still carries what was configured.
+pub fn unece_unit_id(unit: &str) -> i32 {
+    let code = match unit.trim() {
+        "%" => "P1",
+        "°C" | "degC" | "C" => "CEL",
+        "°F" | "degF" | "F" => "FAH",
+        "K" => "KEL",
+        "bar" => "BAR",
+        "mbar" => "MBR",
+        "Pa" => "PAL",
+        "kPa" => "KPA",
+        "MPa" => "MPA",
+        "psi" => "PS",
+        "m" => "MTR",
+        "mm" => "MMT",
+        "cm" => "CMT",
+        "km" => "KMT",
+        "m3" | "m³" => "MTQ",
+        "l" | "L" => "LTR",
+        "m3/h" | "m³/h" => "MQH",
+        "m3/s" | "m³/s" => "MQS",
+        "m/s" => "MTS",
+        "km/h" => "KMH",
+        "kg" => "KGM",
+        "g" => "GRM",
+        "t" => "TNE",
+        "A" => "AMP",
+        "mA" => "4K",
+        "V" => "VLT",
+        "kV" => "KVT",
+        "W" => "WTT",
+        "kW" => "KWT",
+        "MW" => "MAW",
+        "kWh" => "KWH",
+        "MWh" => "MWH",
+        "Hz" => "HTZ",
+        "kHz" => "KHZ",
+        "rpm" => "RPM",
+        "s" => "SEC",
+        "min" => "MIN",
+        "h" => "HUR",
+        "ohm" | "Ω" => "OHM",
+        _ => return -1,
+    };
+    code.bytes().fold(0i32, |n, b| (n << 8) | i32::from(b))
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::unece_unit_id;
+
+    #[test]
+    fn units_map_to_their_unece_code() {
+        assert_eq!(unece_unit_id("%"), 0x5031); // "P1"
+        assert_eq!(unece_unit_id("degC"), 0x0043_454C); // "CEL"
+        assert_eq!(unece_unit_id("bar"), 0x0042_4152);
+        assert_eq!(unece_unit_id("furlongs"), -1);
+    }
+}
