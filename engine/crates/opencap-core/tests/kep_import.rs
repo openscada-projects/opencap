@@ -355,3 +355,29 @@ fn a_bacnet_ip_channel_maps_to_bacnet_ip_devices_found_by_instance() {
     let excluded = serde_json::to_string(&r.summary).unwrap();
     assert!(excluded.contains("no usable BACnet device instance"), "{excluded}");
 }
+
+#[test]
+fn an_snmp_channel_maps_to_snmp_devices_without_its_secrets() {
+    let tag = |name: &str, address: &str, kind: i64| json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": address, "servermain.TAG_DATA_TYPE": kind});
+    let project = json!({"project": {"channels": [{
+        "common.ALLTYPES_NAME": "NET", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "SNMP",
+        "devices": [{"common.ALLTYPES_NAME": "SW1", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "SNMP",
+                     "servermain.DEVICE_ID_STRING": "<192.0.2.20>", "snmp.DEVICE_SNMP_VERSION": "SNMPv2c",
+                     "snmp.DEVICE_COMMUNITY_NAME": "s3cret-comm", "snmp.DEVICE_PORT_NUMBER": 1161,
+                     "tags": [tag("Up", "1.3.6.1.2.1.1.3.0", 5), tag("Descr", "1.3.6.1.2.1.1.1.0", 11)]}]}]}});
+    let r = import_text("snmp", &project);
+    let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+    let d = &channels[0]["devices"][0];
+    assert_eq!(
+        (d["driver"].as_str(), d["host"].as_str(), d["port"].as_i64()),
+        (Some("snmp"), Some("192.0.2.20"), Some(1161))
+    );
+    assert_eq!(d["params"], json!({"version": "2c"}));
+    assert_eq!(d["tags"].as_array().unwrap().len(), 2);
+    let everything = serde_json::to_string(&(&channels, &r.problems)).unwrap();
+    assert!(
+        !everything.contains("s3cret-comm"),
+        "the community of the export must not reach the project or the report"
+    );
+    assert!(r.problems.iter().any(|p| p.contains("NET/SW1") && p.contains("community_env")), "{:?}", r.problems);
+}

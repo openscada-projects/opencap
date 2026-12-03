@@ -88,6 +88,14 @@ pub static DRIVERS: &[DriverEntry] = &[
         create: None,
     },
     DriverEntry {
+        name: "snmp",
+        feature: "driver-snmp",
+        #[cfg(feature = "driver-snmp")]
+        create: Some(|d| Ok(Box::new(opencap_driver_snmp::SnmpDriver::new(d)?))),
+        #[cfg(not(feature = "driver-snmp"))]
+        create: None,
+    },
+    DriverEntry {
         name: "simulator",
         feature: "driver-simulator",
         #[cfg(feature = "driver-simulator")]

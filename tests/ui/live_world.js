@@ -176,6 +176,19 @@ async function startBacnetWorld() {
   const tags = async (id) => (await http(port, "GET", `/api/v1/devices/${id}/tags`, ADMIN)).json.tags || [];
   return { port, base: `http://127.0.0.1:${port}`, simPort, dir, tmp, tags };
 }
+// ---- the SNMP world: the testkit's SNMP agent (`snmp_sim`, community public) and the engine under test reading it
+async function startSnmpWorld() {
+  makeTmp();
+  const sim = spawnLogged(simBin, [], {}, "snmp");
+  const simPort = parseInt((await waitFor(() => /listening on 127\.0\.0\.1:(\d+)/.exec(sim.out), "the SNMP simulator"))[1], 10);
+  const port = await freePort();
+  const dir = nodeConfig("main", port, [{ id: "NET/SW1", driver: "snmp", host: "127.0.0.1", port: simPort, params: {},
+    tags: [{ name: "Name", address: "sysName.0", dtype: "string" }, { name: "In1", address: "1.3.6.1.2.1.2.2.1.10.1", dtype: "uint32" }] }]);
+  startEngine("main", dir);
+  await waitFor(async () => (await http(port, "GET", "/health")).status === 200, "the engine under test");
+  const tags = async (id) => (await http(port, "GET", `/api/v1/devices/${id}/tags`, ADMIN)).json.tags || [];
+  return { port, base: `http://127.0.0.1:${port}`, simPort, dir, tmp, tags };
+}
 function stopWorld() {
   for (const c of children.splice(0)) { try { c.kill("SIGKILL"); } catch (e) { /* gone */ } }
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* busy */ }
@@ -211,4 +224,4 @@ function cleanup(code) { stopWorld(); process.exit(code); }
 function dump() { for (const c of children) console.error(`--- ${c.name}\n${c.out.slice(-1500)}`); }
 
 module.exports = { fs, os, path, net, shots, simBin, ADMIN, VIEWER, problems, check, freePort, spawnLogged, waitFor, http, nodeConfig, startEngine, setShooting, shot, watch,
-  pseudoContext, untranslated, collectData, makeTmp, startWorld, startBacnetWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };
+  pseudoContext, untranslated, collectData, makeTmp, startWorld, startBacnetWorld, startSnmpWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };

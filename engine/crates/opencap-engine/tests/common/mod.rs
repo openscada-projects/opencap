@@ -19,6 +19,8 @@ pub struct Node {
     pub port: u16,
     pub child: Option<Child>,
     name: String,
+    /// environment variables the engine is started with, besides the API tokens
+    env: Vec<(String, String)>,
 }
 
 impl Node {
@@ -40,7 +42,12 @@ impl Node {
             ),
         )
         .unwrap();
-        Node { dir, port, child: None, name: name.to_string() }
+        Node { dir, port, child: None, name: name.to_string(), env: Vec::new() }
+    }
+
+    /// An environment variable for the engine (a secret a device names, D-360); set before [`Node::start`].
+    pub fn set_env(&mut self, name: &str, value: &str) {
+        self.env.push((name.to_string(), value.to_string()));
     }
 
     /// [`Node::prepare`] and start it.
@@ -63,6 +70,7 @@ impl Node {
                 .env("E2E_OLGA", "t-olga")
                 .env("E2E_OMAR", "t-omar")
                 .env("E2E_VERA", "t-vera")
+                .envs(self.env.iter().map(|(k, v)| (k, v)))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()

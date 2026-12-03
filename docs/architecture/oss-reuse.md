@@ -78,7 +78,9 @@ policy-level summary, reconciled with it after #64.
 | BACnet/IP | bacnet-stack | mixed: core `GPL-2.0-or-later WITH GCC-exception-2.0`, 2 plain GPL-2.0 files, rest MIT/BSD/Apache ([1.7.0](https://github.com/bacnet-stack/bacnet-stack/blob/bacnet-stack-1.7.0/license/readme.txt)) | yes (#15) | **Avoid** in the default build (no client segmentation either); demo apps Test-only. Build: native Rust read subset ([ADR-0016](../adr/0016-bacnet-native-rust-client.md)) |
 | BACnet/IP | rusty-bacnet | MIT ([v0.15.0](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/LICENSE)) | yes (#15; cargo-deny 2026-12-03) | Test-only second peer (`engine/peers/bacnet`, its server crate); revisit as a dependency at 1.0 (single main author, MSRV 1.95; D-300) |
 | BACnet/IP | rustbac 0.4.1, bacnet-rs 0.3.2 | MIT OR Apache-2.0 | yes (cargo-deny 2026-12-03) | Not adopted: rustbac has had no commit since 2026-05, bacnet-rs needs Rust 1.88 and lacks segmentation (D-300) |
-| SNMP | csnmp / snmp2 crates | *verify* | no | Evaluate |
+| SNMP | snmp2 0.5.3 | MIT OR Apache-2.0 | yes (cargo-deny 2026-12-03) | **Adopted** (ADR-0019, D-360): v1/v2c/v3 with pure Rust crypto (`crypto-rust`, no OpenSSL); only its read calls are used, a test enforces it |
+| SNMP | csnmp 1.6 | CC0-1.0 | yes (cargo-deny 2026-12-03) | Not adopted: no SNMPv3 (D-360) |
+| SNMP | net-snmp (`snmpd`, `snmpget`) | BSD-style | n/a | Test-only second peer, run as a separate process from apt (`snmp-peer.yml`, D-362) |
 | Expression engine | own grammar (Pratt parser) or rhai | — ; MIT or Apache-2.0 | no | Decide in the derived-tags spec; **Avoid evalexpr** until its current licence is verified (reported to have moved to AGPL) |
 | Password hashing | argon2 | MIT or Apache-2.0 | no | Adopt (security RFC) |
 | Windows service | windows-service | MIT or Apache-2.0 | no | Adopt |
@@ -102,7 +104,7 @@ policy-level summary, reconciled with it after #64.
 | BACnet golden frames | bacpypes3 0.1.0 | MIT declared in [pyproject@v0.1.0](https://github.com/JoelBender/BACpypes3/blob/v0.1.0/pyproject.toml); **no licence file shipped** (classifier says BSD) | Not run in CI and not a dependency: its encoders produced the frame vectors once (D-301); the lead accepted the declared MIT for test use (#15, spike §6 Q1) |
 | BACnet units table | `bacnet-types` 0.15.0 (rusty-bacnet) | MIT | The unit numbers and names in `opencap-bacnet::units` were taken from it (D-300) |
 | ADS test server | pyads (testserver) | MIT (*verify*) | Test-only |
-| SNMP agent simulator | snmpsim | BSD-2-Clause (*verify*) | Test-only |
+| SNMP agent simulator | snmpsim | BSD-2-Clause (*verify*) | Not used: the testkit has its own agent and net-snmp `snmpd` is the independent peer (D-362) |
 | IEC 104 test peer | c104 2.2.1 (Python, wraps lib60870) | GPL-3.0 ([v2.2.1](https://github.com/Fraunhofer-FIT-DIEN/iec104-python/blob/v2.2.1/LICENSE), verified #16) | Test-only: installed by a separate CI job, never in the `dev` extra, never vendored or shipped |
 | S7 test server | python-snap7 server | MIT | Test-only |
 | Omron FINS client (validates `fins_sim`) | fins-driver 0.3.1 | MIT ([LICENSE at v0.3.1](https://github.com/indrarudianto/fins-driver/blob/v0.3.1/LICENSE), verified) | Test-only (FINS/UDP only: its "tcp" mode lacks the FINS/TCP header) |

@@ -465,6 +465,7 @@
  "help.addr_modbus_tcp": "A five or six digit number: 4xxxxx holding registers, 3xxxxx input registers, 0xxxxx coils, 1xxxxx discrete inputs. A bit of a register is 400001.5, an array 400001[8], a string 400010.10H.",
  "help.addr_omron_fins": "A memory area and a word: D100, CIO10.05 (a bit), W3, H5, A100, E00:00100 (EM bank), T5 or C7 (present value); strings D200.10H, arrays D300[4].",
  "help.addr_opcua_client": "A NodeId: ns=2;s=Pump1.Speed, i=2258, ns=4;g=<guid>, or nsu=<namespace uri>;s=Tank1.Level. Browse tags lists the server's nodes.",
+ "help.addr_snmp": "An object identifier, as numbers (1.3.6.1.2.1.1.3.0) or by a common name and index (sysUpTime.0, ifInOctets.2). Write numbers if you want Browse tags to mark the addresses a device already has. Prefix next: reads the object after it (GETNEXT). Read only: set: is refused. Community and SNMPv3 passwords come from environment variables named in the device settings.",
  "help.addr_s7": "DB and type then offset: DB1,REAL8, DB100,W04, DB1,X5.6 (a bit), DB1,STRING0.20; markers, inputs and outputs M10.3, I0.0, QW4; timers T1 and counters C2.",
  "help.addr_simulator": "A function of time: RAMP(10000,0,100), SINE(60000,-1,1), RANDOM(1000,0,10,42), SQUARE(2000,0,1), CONST(5), COUNTER, TIME, or a name such as K1 that holds its value.",
  "help.address_ph": "an address to check",

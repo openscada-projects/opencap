@@ -606,7 +606,8 @@
             "simulator",
             "omron_fins",
             "dnp3",
-            "bacnet_ip"
+            "bacnet_ip",
+            "snmp"
           ],
           "title": "Driver",
           "type": "string"

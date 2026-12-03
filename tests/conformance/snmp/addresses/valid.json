@@ -1,0 +1,27 @@
+{
+ "format": 1,
+ "area": "snmp/addresses",
+ "description": "SNMP tag addresses that read, with the canonical text opencap writes back.",
+ "generated_by": "written by hand from RFC 3416 (object identifiers: two to 128 sub-identifiers, the first 0 to 2, the second at most 39 under 0 and 1) and the names of SNMPv2-MIB, IF-MIB, IP-MIB and UCD-SNMP-MIB",
+ "vectors": [
+ {"id":"sysuptime","description":"a numeric OID","input":{"address":"1.3.6.1.2.1.1.3.0"},"expected":{"text":"1.3.6.1.2.1.1.3.0","next":false}},
+ {"id":"leading-dot","description":"a leading dot is allowed","input":{"address":".1.3.6.1.2.1.1.3.0"},"expected":{"text":"1.3.6.1.2.1.1.3.0","next":false}},
+ {"id":"spaces","description":"spaces around the address are ignored","input":{"address":"  1.3.6.1.2.1.1.3.0 "},"expected":{"text":"1.3.6.1.2.1.1.3.0","next":false}},
+ {"id":"name-index","description":"a name and its index","input":{"address":"sysUpTime.0"},"expected":{"text":"1.3.6.1.2.1.1.3.0","next":false}},
+ {"id":"name-row","description":"a table column and a row","input":{"address":"ifInOctets.2"},"expected":{"text":"1.3.6.1.2.1.2.2.1.10.2","next":false}},
+ {"id":"name-hc","description":"a high-capacity counter","input":{"address":"ifHCInOctets.17"},"expected":{"text":"1.3.6.1.2.1.31.1.1.1.6.17","next":false}},
+ {"id":"name-no-index","description":"a name alone is the column","input":{"address":"ifDescr"},"expected":{"text":"1.3.6.1.2.1.2.2.1.2","next":false}},
+ {"id":"name-multi-index","description":"an index of several numbers","input":{"address":"ipForwarding.1.2"},"expected":{"text":"1.3.6.1.2.1.4.1.1.2","next":false}},
+ {"id":"enterprise","description":"a vendor's OID","input":{"address":"1.3.6.1.4.1.2021.10.1.3.1"},"expected":{"text":"1.3.6.1.4.1.2021.10.1.3.1","next":false}},
+ {"id":"enterprise-name","description":"the enterprises subtree and a number","input":{"address":"enterprises.8072.3.2.10"},"expected":{"text":"1.3.6.1.4.1.8072.3.2.10","next":false}},
+ {"id":"ucd-name","description":"net-snmp's load average","input":{"address":"laLoad.1"},"expected":{"text":"1.3.6.1.4.1.2021.10.1.3.1","next":false}},
+ {"id":"next","description":"GETNEXT of a column","input":{"address":"next:ifDescr"},"expected":{"text":"next:1.3.6.1.2.1.2.2.1.2","next":true}},
+ {"id":"next-upper","description":"the prefix is not case sensitive","input":{"address":"NEXT:1.3.6.1.2.1.2.2.1.2"},"expected":{"text":"next:1.3.6.1.2.1.2.2.1.2","next":true}},
+ {"id":"getnext-word","description":"getnext: is the same as next:","input":{"address":"getnext:ifDescr.1"},"expected":{"text":"next:1.3.6.1.2.1.2.2.1.2.1","next":true}},
+ {"id":"next-space","description":"spaces after the prefix","input":{"address":"next: 1.3.6.1.2.1.1"},"expected":{"text":"next:1.3.6.1.2.1.1","next":true}},
+ {"id":"joint-iso","description":"the first number may be 2","input":{"address":"2.100.3"},"expected":{"text":"2.100.3","next":false}},
+ {"id":"zero-arc","description":"the first number may be 0","input":{"address":"0.0"},"expected":{"text":"0.0","next":false}},
+ {"id":"big-arc","description":"an arc is up to 4294967295","input":{"address":"1.3.6.1.4.1.4294967295.1"},"expected":{"text":"1.3.6.1.4.1.4294967295.1","next":false}},
+ {"id":"float-dtype","description":"any dtype is accepted at parse time","input":{"address":"1.3.6.1.2.1.1.3.0","dtype":"float32"},"expected":{"text":"1.3.6.1.2.1.1.3.0","next":false}}
+ ]
+}

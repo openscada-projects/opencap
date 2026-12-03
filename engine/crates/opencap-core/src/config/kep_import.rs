@@ -75,6 +75,7 @@ const KEP_DNP3: [&str; 4] =
 const KEP_DNP3_SERIAL: [&str; 4] =
     ["DNP Client Serial", "DNP3 Client Serial", "DNP Master Serial", "DNP3 Master Serial"];
 const KEP_BACNET: &str = "BACnet/IP";
+const KEP_SNMP: &str = "SNMP";
 const KEP_SIMULATOR: &str = "Simulator";
 const KEP_MQTT: &str = "MQTT Client";
 const KEP_UCON: &str = "U-CON (user-configurable)";
@@ -1359,6 +1360,43 @@ fn map_bacnet(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     Ok(Mapped { driver: "bacnet_ip", host: "255.255.255.255".into(), port: 47808, params, source, problems })
 }
 
+/// A KEPServerEX SNMP device is addressed by its IP address like the other Ethernet drivers. Its SNMP properties' keys are
+/// not verified against a real export, so what is read by key suffix is the version and the port, and nothing that is
+/// a secret is carried over: the community string, the SNMPv3 user and the passwords of the export are left behind (D-360:
+/// no secret in a project file) and the operator is told which `*_env` parameters to set.
+fn map_snmp(_ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
+    let mut problems = Vec::new();
+    let (host, rest) = host_and_rest(dev, dev_id, &mut problems)?;
+    ignored_rest(&rest, dev_id, &mut problems);
+    let by_suffix = |suffix: &str| dev.iter().find(|(k, _)| k.to_uppercase().ends_with(suffix)).map(|(_, v)| v);
+    let version = match by_suffix("SNMP_VERSION").or_else(|| by_suffix("_VERSION")).map(pystr) {
+        Some(v) if v.contains('3') => Some("3"),
+        Some(v) if v.contains("2") => Some("2c"),
+        Some(v) if v.contains('1') => Some("1"),
+        _ => None,
+    };
+    let mut params = Obj::new();
+    params.insert("version".into(), json!(version.unwrap_or("2c")));
+    if version.is_none() {
+        problems.push(format!("{dev_id}: SNMP version not found in the export; set to 2c, confirm (1, 2c or 3)"));
+    }
+    let secret = |k: &String| {
+        let u = k.to_uppercase();
+        ["COMMUNITY", "PASSWORD", "PASSPHRASE", "USER", "AUTH", "PRIV", "SECRET"].iter().any(|w| u.contains(w))
+    };
+    if dev.keys().any(secret) {
+        problems.push(format!(
+            "{dev_id}: the community string, SNMPv3 user and passwords of the export are not imported (secrets stay out of the project): set params.community_env, or for version 3 params.username_env, auth_password_env and priv_password_env, to the names of environment variables that hold them"
+        ));
+    } else {
+        problems.push(format!(
+            "{dev_id}: SNMP properties read by key suffix (not verified against a real export); set params.community_env (or the version 3 *_env parameters): without it the community public is used"
+        ));
+    }
+    let port = int(by_suffix("PORT_NUMBER"), Some(161)).filter(|p| (1..=65_535).contains(p)).unwrap_or(161);
+    Ok(Mapped { driver: "snmp", host, port, params, source: Obj::new(), problems })
+}
+
 type Mapper = fn(&Obj, &Obj, &str) -> Result<Mapped, Exclude>;
 
 fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
@@ -1373,6 +1411,7 @@ fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
         KEP_FINS => map_fins,
         d if KEP_DNP3.contains(&d) => map_dnp3,
         KEP_BACNET => map_bacnet,
+        KEP_SNMP => map_snmp,
         _ => return None,
     })
 }

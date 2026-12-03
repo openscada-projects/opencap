@@ -7,9 +7,11 @@ pub mod dnp3;
 pub mod logix;
 pub mod modbus;
 pub mod proxy;
+pub mod snmp;
 
 pub use bacnet::{BacnetOptions, BacnetSim};
 pub use dnp3::Dnp3Outstation;
 pub use logix::{Atomic, LogixBehaviour, LogixSim};
 pub use modbus::{ModbusSlave, SlaveBehaviour};
 pub use proxy::CountingProxy;
+pub use snmp::{SimValue, SnmpOptions, SnmpSim};

@@ -139,6 +139,31 @@ dtypes: `bool` (binary objects), `int16`/`uint16`, `int32`/`uint32`, `int64`/`ui
 `string`. KEPServerEX import: `DEVICE_ID_STRING` is the device instance; mapped with `discover: true` and
 host `255.255.255.255`, to be confirmed.
 
+## snmp  (SNMP v1, v2c, v3 manager, read-only)
+Addresses are an OID, as numbers or a common name and index: `1.3.6.1.2.1.1.3.0`, `sysUpTime.0`, `ifInOctets.2`;
+`next:` reads the object after it ([driver page](drivers/snmp/index.md)). `host`/`port` are the agent (161).
+Secrets are never in the project: `*_env` params name environment variables, and `community`, `username`,
+`password` and similar keys are refused.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `version` | `1` \| `2c` \| `3` | `2c` | SNMP version |
+| `community_env` | text | none (community `public`) | environment variable holding the community (v1, v2c) |
+| `username_env`, `auth_password_env`, `priv_password_env` | text | none | environment variables holding the v3 user and passphrases |
+| `security_level` | `noAuthNoPriv` \| `authNoPriv` \| `authPriv` | `authPriv` | v3 only |
+| `auth_protocol` | `md5` \| `sha` \| `sha224` \| `sha256` \| `sha384` \| `sha512` | `sha` | v3 authentication |
+| `priv_protocol` | `des` \| `aes` \| `aes192` \| `aes256` | `aes` | v3 privacy (`aes` is AES-128) |
+| `key_extension` | `reeder` \| `blumenthal` | `reeder` | key lengthening for AES-192/256 |
+| `context` | text | empty | v3 context name |
+| `max_per_request` | int 1-60 | 10 | objects per GET (halved on tooBig) |
+| `use_bulk` | bool | true | walk with GETBULK (v2c, v3) |
+| `bulk_repetitions` | int 1-100 | 10 | max-repetitions of a GETBULK |
+| `max_walk` | int 100-1000000 | 20000 | objects read at most per browse listing |
+| `browse_root` | OID | `1.3.6.1.2.1` | where Browse tags starts |
+
+dtypes: the integer and float types, `bool` (1 true, 0 and 2 false), `string`. KEPServerEX import: host and
+port; the community and v3 credentials are not imported (set the `*_env` params).
+
 ## opcua_client
 | key | type | default | KEPServer source |
 |---|---|---|---|
