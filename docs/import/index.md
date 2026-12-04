@@ -22,11 +22,56 @@ TCP/IP Ethernet, Mitsubishi Ethernet, OPC UA Client, Allen-Bradley DF1 (serial, 
 data collection off and devices without a usable host are listed as excluded. **An import never creates a write
 grant** ([RFC 0002](../rfc/0002-write-safety.md)): tags that were Read/Write in KEPServerEX stay read-only.
 Credentials in the export (OPC UA user and password) are not copied; the device gets the names of the environment
-variables to set. Importing into a project v2 directory is refused (import into an empty one).
+variables to set. A project v2 directory is imported into by a three-way merge (see below), not overwritten.
 
 ### Into a project v2 (`--format v2`)
 
-`opencap-engine import-kep project.json -c config --format v2` writes a **project v2** instead: `config/project.json` (the devices with the stub SubDeviceIds in `publish.sub_device_id`, no map or override files) and a `node.yaml` when there is none, into an **empty** directory. It refuses a directory that already holds `project.json` or a v1 file: a v1 config converts with `opencap-engine config migrate`, and re-importing into an existing project is a merge done through the API (ADR-0013). The devices are the ones the v1 command plus `config migrate` would give (tested field for field). Streams and write grants are not part of an import.
+`opencap-engine import-kep project.json -c config --format v2` writes a **project v2** instead: `config/project.json` (the devices with the stub SubDeviceIds in `publish.sub_device_id`, no map or override files) and a `node.yaml` when there is none, into an **empty** directory. It also records the import's result as the *base* for the next import (`config/.import-base.json`, below). It refuses a directory that already holds `project.json` or a v1 file; use `--into` for that. The devices are the ones the v1 command plus `config migrate` would give (tested field for field). Streams and write grants are not part of an import.
+
+### Importing again into a project v2 (`--into`, the three-way merge)
+
+```
+opencap-engine import-kep new-export.json --format v2 --into config --dry-run   # the report, nothing written
+opencap-engine import-kep new-export.json --format v2 --into config             # apply: one new revision
+```
+
+The new export (*theirs*) is merged with the project as it is now (*ours*) and with the result of the last import (*base*,
+`config/.import-base.json`). The merge is `config::import_merge` (D-227), wired to the normal project write by
+`config::import_project` (D-412): the same validation, the `.bak`, the revision +1, the `If-Match` check and the audit
+entry `config.import_kep` as any other config write. The CLI, the API and the UI call the same code.
+
+**Per field:** the same on both sides, or unchanged in the export: ours stays. Unchanged in the project: the export's
+value is taken. Changed on both and different: a **conflict**, and by default **yours wins** (`--prefer import`, or
+`?prefer=import` on the API, lets the export win and says so in the report). A first import into a project without a base
+keeps the devices already in the project as they are and only adds the new ones.
+
+**Never touched:** streams, derived tags, alarms, log groups, `node.yaml`, and write grants (an import never creates, changes
+or drops a `write` or a `writes`, RFC 0002 section 14.2; the merge refuses to report success if one would change).
+A device or tag that the export dropped but that a derived tag, alarm, stream or log group still names is **kept**, with a
+conflict "removed by import" and the reason. Devices you added yourself are kept (they were never in the base).
+
+**Reported:** added, changed and removed devices and tags, what was kept because you changed it, the conflicts with both
+values and the result, devices the export dropped, the excluded list (entries for devices that are in the project are
+dropped from it), and **probable renames** (same driver, host, port and parameters and at least 80 percent of the tag
+addresses in common). A rename is reported, never applied on its own: the old device is removed only if nobody touched it,
+the new one arrives as an addition. A channel that cannot be read back is an error and nothing is written (422).
+
+**Exit codes of `--dry-run`:** 0 nothing to resolve, 2 there are conflicts, 1 an error or refusal.
+
+**Where the base lives.** `config/.import-base.json` next to `project.json`: the channels and the excluded list exactly as
+the last import produced them, with `imported_at` and the source file name. It holds no credentials (an import never
+copies them) and no secrets; it is written after `project.json`, with 0600 on Unix, through a temporary file and a rename.
+It is not part of the config revision (editing nothing in the project changes it), and an export of the project does not
+include it. If it is missing or unreadable the next import is a first import (see above) and says so.
+A crash between the two writes leaves the new project with the old base, which the next import treats as a changed
+export; the reverse never happens (tested by killing the process during an apply).
+
+**API.** The staged routes below work on a project v2 too: upload (`stage=true`) returns the merge report, apply writes it.
+`prefer=yours|import` is a query parameter of the upload; an apply is refused with 412 when the project or the base
+changed since the review. `GET /api/v1/whoami` has `import_writable` (an admin on a node with a config directory), which
+the UI uses. In the UI the import page shows added, changed, removed, kept, conflicts and excluded as cards, the
+conflict table and the probable renames before Apply; File > Import KEPServerEX project... opens it.
+
 
 ## In the web UI (the staged import)
 

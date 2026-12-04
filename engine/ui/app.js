@@ -250,6 +250,13 @@
     channelHref: function (name) { return "#/channel/" + enc(name); },
     isAdmin: function () { return Alpine.store("app").role === "admin"; },
     canEdit: function () { var s = Alpine.store("app"); return s.role === "admin" && s.writable; },
+    // the import works on a project v2 too (a merge), where `writable` is false
+    canImport: function () { var s = Alpine.store("app"); return s.role === "admin" && s.importWritable; },
+    importBlockedText: function () {
+      var s = Alpine.store("app");
+      if (s.role !== "admin") return tr(s.open ? "blocked.open" : "blocked.viewer");
+      return s.importWritable ? "" : tr("blocked.readonly", { reason: s.writableReason });
+    },
     editBlockedText: function () {
       var s = Alpine.store("app");
       if (s.role !== "admin") return tr(s.open ? "blocked.open" : "blocked.viewer");
@@ -477,7 +484,7 @@
   function refreshMe() {
     return call("GET", "/api/v1/whoami").then(function (me) {
       var s = Alpine.store("app");
-      s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable;
+      s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable; s.importWritable = !!me.import_writable;
     }).catch(function () { /* the next page load asks again */ });
   }
   function darkNow() {
@@ -500,7 +507,7 @@
       var get = utils.evaluateLater(dir.expression);
       utils.effect(function () { get(function (r) { renderRich(el, (r && r.text) || "", r && r.vars); }); });
     });
-    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", streamsWritable: false, ready: false, route: parseHash(), pending: null, flash: null, writes: null });
+    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, flash: null, writes: null });
 
     // ------------------------------------------------------------ shell
     Alpine.data("shell", function () {
@@ -527,7 +534,7 @@
           var s = Alpine.store("app");
           if (me) {
             s.name = me.name; s.role = me.role; s.open = me.open;
-            s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable;
+            s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable; s.importWritable = !!me.import_writable;
           } else {
             s.name = ""; s.role = "";
           }
@@ -625,7 +632,7 @@
             writeToken(self.token.trim());
             var s = Alpine.store("app");
             s.name = me.name; s.role = me.role; s.open = me.open;
-            s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable;
+            s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable; s.importWritable = !!me.import_writable;
             self.token = "";
             go("tree");
           }).catch(function (e) {
@@ -2317,7 +2324,7 @@
           return [
             { id: "file", label: tr("ws.menu_file"), items: [
               { key: "go", href: "#/config", label: tr("ws.project_settings") },
-              { key: "go", href: "#/import", label: tr("common.import") },
+              { key: "go", href: "#/import", label: tr("ws.import_project") },
               { key: "go", href: "#/audit", label: tr("shell.audit") },
               { key: "sep", label: "", sep: true },
               { key: "new_project", label: tr("ws.new_project"), disabled: true, title: wip }] },
@@ -3530,7 +3537,7 @@
     Alpine.data("importView", function () {
       return Object.assign({}, helpers, {
         file: null, fileName: "", report: null, result: null, errors: [], busy: false, step: 1,
-        stubsOk: false, reloadAfter: true, discarded: false,
+        stubsOk: false, reloadAfter: true, discarded: false, prefer: "yours",
         // a staged import survives leaving the page: its id is kept in this tab and reopened here
         init: function () {
           var self = this, id = readStaged();
@@ -3548,7 +3555,7 @@
           var self = this;
           if (!this.file) { this.errors = [tr("import.choose_file")]; return; }
           this.busy = true; this.errors = []; this.discarded = false;
-          call("POST", "/api/v1/project/import?stage=true&filename=" + enc(this.fileName), { raw: this.file }).then(function (r) {
+          call("POST", "/api/v1/project/import?stage=true&prefer=" + enc(this.prefer) + "&filename=" + enc(this.fileName), { raw: this.file }).then(function (r) {
             self.report = r; self.result = null; self.step = 2; self.stubsOk = !self.stubs().length;
             writeStaged(r.import_id);
           }).catch(function (e) { self.errors = splitErrors(e, []).general; }).then(function () { self.busy = false; });
@@ -3582,7 +3589,34 @@
           if (input) input.value = "";
         },
         stepClass: function (n) { return this.step > n ? "done" : ""; },
-        kindText: function () { return tr(this.report && this.report.kind === "kepserver" ? "import.kind_kepserver" : "import.kind_export"); },
+        kindText: function () { return tr(this.isMerge() ? "import.kind_merge" : (this.report && this.report.kind === "kepserver" ? "import.kind_kepserver" : "import.kind_export")); },
+        // into a project v2 the import is a three-way merge (D-412): the report has a `merge` section
+        isMerge: function () { return !!(this.report && this.report.format === "project_v2" && this.report.merge); },
+        merge: function () { return (this.report && this.report.merge) || {}; },
+        mergeSummary: function () { return this.merge().summary || {}; },
+        devCount: function (key) { var v = this.mergeSummary()[key]; return v ? v.length : 0; },
+        tagsText: function (key) { return tr("import.merge_tags_n", { n: this.mergeSummary()[key] || 0 }); },
+        baseText: function () {
+          var m = this.merge(), prefer = tr(m.prefer === "import" ? "import.prefer_import_short" : "import.prefer_yours_short");
+          if (m.base === "recorded") return tr("import.base_recorded", { time: m.base_imported_at ? String(m.base_imported_at).slice(0, 19).replace("T", " ") : "", prefer: prefer });
+          return tr(m.base === "unreadable" ? "import.base_unreadable" : "import.base_missing", { prefer: prefer });
+        },
+        conflicts: function () { return this.merge().conflicts || []; },
+        conflictTotal: function () { return this.merge().conflicts_total || 0; },
+        moreConflicts: function () { return Math.max(0, this.conflictTotal() - this.conflicts().length); },
+        conflictClass: function () { return this.conflictTotal() ? "value small warn" : "value small ok"; },
+        conflictKinds: function () {
+          var k = this.merge().conflicts_by_kind || {};
+          return tr("import.conflict_kinds", { field: k.field || 0, dropped: k.removed_by_import || 0, removed: k.removed_by_you || 0 });
+        },
+        conflictKind: function (c) { return tr("import.conflict_" + c.kind); },
+        conflictResult: function (c) { return tr(c.kept === "import" ? "import.result_import" : "import.result_yours"); },
+        shortValue: function (v) { return v === null || v === undefined ? tr("import.value_none") : this.short(v, 80); },
+        renames: function () { return this.merge().renames || []; },
+        mergeErrors: function () { return this.merge().errors || []; },
+        mergeNotes: function () { return this.merge().notes || []; },
+        excludedCount: function () { return this.merge().excluded || 0; },
+        excludedChange: function () { var s = this.mergeSummary(); return tr("import.excluded_change", { added: (s.excluded_added || []).length, removed: (s.excluded_removed || []).length }); },
         expiresText: function () { var t = this.report && this.report.expires_at; return t ? new Date(t).toLocaleTimeString() : ""; },
         // importer summary (KEPServerEX)
         summary: function () { return (this.report && this.report.import_summary) || null; },
@@ -3617,11 +3651,12 @@
         envNotes: function () { return this.problems().filter(function (p) { return /set [A-Z0-9_]+( and [A-Z0-9_]+)? in the environment/.test(p); }); },
         warnings: function () { var r = this.result || this.report; return (r && r.warnings) || []; },
         // apply
-        canApply: function () { return !!this.report && this.step === 2 && !this.busy && this.canEdit() && !!this.files().length && this.stubsOk; },
+        canApply: function () { return !!this.report && this.step === 2 && !this.busy && this.canImport() && !!this.files().length && this.stubsOk && !this.mergeErrors().length; },
         applyHint: function () {
+          if (this.mergeErrors().length) return tr("import.hint_errors");
           if (!this.files().length) return tr("import.hint_nothing");
           if (!this.stubsOk) return tr("import.hint_stubs");
-          return tr("import.writes", { files: this.filesText() });
+          return tr(this.isMerge() ? "import.writes_merge" : "import.writes", { files: this.filesText() });
         },
         resultText: function () {
           var r = this.result, vars = { file: this.fileName, files: this.filesText(), error: r && r.reload_error };

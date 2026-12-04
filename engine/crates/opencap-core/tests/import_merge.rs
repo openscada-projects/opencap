@@ -251,3 +251,25 @@ fn the_merge_is_idempotent_and_never_loses_a_device_without_saying() {
     assert_eq!(again.channels, first.channels);
     assert!(again.conflicts.is_empty() && again.summary.devices_added.is_empty());
 }
+
+#[test]
+fn a_write_grant_is_never_created_changed_or_dropped_by_a_merge() {
+    // an export that (wrongly) carries a grant: the merge reports an error instead of taking it
+    let mut theirs = base();
+    theirs[0]["devices"][0]["tags"][0]["write"] =
+        json!({"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10});
+    let m = merge(Some(base()), base(), theirs);
+    assert_eq!(m.errors.len(), 1, "{:?}", m.errors);
+    assert!(m.errors[0].contains("A/P1#T1") && m.errors[0].contains("never"), "{:?}", m.errors);
+    // yours stays untouched when the export changes the tag next to it
+    let mut ours = base();
+    ours[0]["devices"][0]["tags"][0]["write"] =
+        json!({"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10});
+    let mut theirs = base();
+    theirs[0]["devices"][0]["tags"][0]["address"] = json!("77");
+    let m = merge(Some(base()), ours, theirs);
+    assert!(m.errors.is_empty() && m.conflicts.is_empty(), "{:?}", m.errors);
+    let t = &m.channels[0].devices[0].tags[0];
+    assert_eq!(t.address, "77");
+    assert!(t.write.is_some(), "the grant survived the address change");
+}

@@ -274,7 +274,7 @@ fn the_v2_output_loads_and_runs_the_same_devices_as_the_v1_output() {
     let mut r2 = import();
     let written = write_outputs_v2(&mut r2, &d2.join("config"), &d2.join("reports")).unwrap();
     let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
-    assert_eq!(names, ["node.yaml", "project.json", "same_address.csv", "import_summary.json"]);
+    assert_eq!(names, ["node.yaml", "project.json", ".import-base.json", "same_address.csv", "import_summary.json"]);
     let loaded = load_config(&d2.join("config")).expect("the v2 import loads");
     let project: Value =
         serde_json::from_str(&std::fs::read_to_string(d2.join("config/project.json")).unwrap()).unwrap();

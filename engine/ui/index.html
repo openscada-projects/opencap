@@ -1584,9 +1584,12 @@
     <li :class="stepClass(2)" :aria-current="step === 2 ? 'step' : null" x-text="t('import.step_review')"></li>
     <li :class="stepClass(3)" :aria-current="step === 3 ? 'step' : null" x-text="t('import.step_applied')"></li>
   </ol>
-  <p class="error" x-show="!canEdit()" x-text="editBlockedText()"></p>
-  <form id="import-form" class="stack" x-show="canEdit() && step === 1" @submit.prevent="upload()">
+  <p class="error" x-show="!canImport()" x-text="importBlockedText()"></p>
+  <form id="import-form" class="stack" x-show="canImport() && step === 1" @submit.prevent="upload()">
     <label><span x-text="t('import.file')"></span> <input type="file" name="file" accept=".json,application/json" @change="pick($event)" required></label>
+    <label id="import-prefer"><span x-text="t('import.prefer_label')"></span>
+      <select name="prefer" x-model="prefer"><option value="yours" x-text="t('import.prefer_yours')"></option><option value="import" x-text="t('import.prefer_import')"></option></select></label>
+    <p class="muted small" x-text="t('import.prefer_hint')"></p>
     <div class="buttons"><button type="submit" class="primary" :disabled="busy" x-text="t('import.upload_and_check')"></button></div>
     <p class="flash flash-ok inline" x-show="discarded" x-text="t('import.discarded')"></p>
   </form>
@@ -1597,6 +1600,42 @@
         <div class="flash flash-ok" x-show="step === 3" x-text="resultText()"></div>
         <h2><span x-text="t(step === 3 ? 'import.imported_heading' : 'import.review_heading', {file: fileName})"></span> <small class="muted" x-text="kindText()"></small></h2>
         <p class="muted small" x-show="step === 2" x-text="t('import.staged_until', {time: expiresText()})"></p>
+
+        <template x-if="isMerge()">
+          <div id="import-merge">
+            <h3 x-text="t('import.merge_heading')"></h3>
+            <p class="small" id="import-merge-base" x-text="baseText()"></p>
+            <div class="cards" id="import-merge-cards">
+              <div class="card"><div class="label" x-text="t('import.merge_added')"></div><div class="value small ok" x-text="devCount('devices_added')"></div><div class="sub" x-text="tagsText('tags_added')"></div></div>
+              <div class="card"><div class="label" x-text="t('import.merge_changed')"></div><div class="value small" x-text="devCount('devices_changed')"></div><div class="sub" x-text="tagsText('tags_changed')"></div></div>
+              <div class="card"><div class="label" x-text="t('import.merge_removed')"></div><div class="value small" x-text="devCount('devices_removed')"></div><div class="sub" x-text="tagsText('tags_removed')"></div></div>
+              <div class="card"><div class="label" x-text="t('import.merge_kept')"></div><div class="value small" x-text="devCount('devices_kept_yours')"></div><div class="sub" x-text="t('import.merge_kept_sub')"></div></div>
+              <div class="card"><div class="label" x-text="t('import.merge_conflicts')"></div><div :class="conflictClass()" x-text="conflictTotal()"></div><div class="sub" x-text="conflictKinds()"></div></div>
+              <div class="card"><div class="label" x-text="t('import.merge_excluded')"></div><div class="value small" x-text="excludedCount()"></div><div class="sub" x-text="excludedChange()"></div></div>
+            </div>
+            <div class="error-box" role="alert" id="import-merge-errors" x-show="has(mergeErrors())"><strong x-text="t('import.merge_errors')"></strong><ul><template x-for="(e, i) in mergeErrors()" :key="i"><li x-text="e"></li></template></ul></div>
+            <template x-if="has(conflicts())">
+              <div>
+                <h3><span x-text="t('import.conflicts_heading')"></span> <small class="muted" x-text="t('import.conflicts_note')"></small></h3>
+                <div class="table-wrap">
+                  <table class="compact" id="import-conflicts">
+                    <thead><tr><th x-text="t('import.col_what')"></th><th x-text="t('import.col_where')"></th><th x-text="t('import.col_yours')"></th><th x-text="t('import.col_export')"></th><th x-text="t('import.col_result')"></th></tr></thead>
+                    <tbody><template x-for="(c, i) in conflicts()" :key="i"><tr :class="'conflict-' + c.kind"><td x-text="conflictKind(c)"></td><td class="wrap"><code x-text="c.path"></code> <span class="muted small" x-text="c.note || ''"></span></td><td class="wrap small" x-text="shortValue(c.ours)"></td><td class="wrap small" x-text="shortValue(c.theirs)"></td><td x-text="conflictResult(c)"></td></tr></template></tbody>
+                  </table>
+                </div>
+                <p class="muted small" x-show="moreConflicts()" x-text="t('import.conflicts_more', {n: moreConflicts()})"></p>
+              </div>
+            </template>
+            <template x-if="has(renames())">
+              <div id="import-renames">
+                <h3 x-text="t('import.renames_heading', {n: count(renames())})"></h3>
+                <p class="small" x-text="t('import.renames_text')"></p>
+                <ul><template x-for="r in renames()" :key="r.from"><li><code x-text="r.from"></code> → <code x-text="r.to"></code> <span class="muted small" x-text="t('import.rename_line', {same: r.tags_matching, tags: r.tags_to})"></span></li></template></ul>
+              </div>
+            </template>
+            <ul class="warnings" x-show="has(mergeNotes())"><template x-for="(n, i) in mergeNotes()" :key="i"><li x-text="n"></li></template></ul>
+          </div>
+        </template>
 
         <template x-if="summary()">
           <div id="import-summary">
@@ -1665,7 +1704,8 @@
         <template x-if="has(stubs())">
           <div id="import-stubs" class="stubs">
             <h3 x-text="t('import.stubs_heading', {n: count(stubs())})"></h3>
-            <p class="small" x-rich="rich('import.stubs_text')"></p>
+            <p class="small" x-show="!isMerge()" x-rich="rich('import.stubs_text')"></p>
+            <p class="small" x-show="isMerge()" x-rich="rich('import.stubs_text_v2')"></p>
             <ul><template x-for="id in stubs()" :key="id"><li><code x-text="id"></code></li></template></ul>
             <label class="check" x-show="step === 2"><input type="checkbox" name="stubs_ok" x-model="stubsOk"> <span x-text="t('import.stubs_confirm')"></span></label>
           </div>

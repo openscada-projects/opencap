@@ -189,12 +189,14 @@ fn what_is_refused() {
     let msg = e(br#"{"project": {"channels": "not a list"}}"#).message;
     assert_eq!(e(br#"{"project": {"channels": "x"}}"#).status, 422, "{msg}");
     assert!(staged_dirs(&d).is_empty(), "a refused upload leaves no staging");
-    // a project v2: 409, and nothing staged
+    // a project v2 is imported by the merge (tests/import_project.rs); the staged file of one layout is not applied to the other
     fs::write(d.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
-    let f = w.stage_import(&sample(), None, "ops").unwrap_err();
-    assert_eq!(f.status, 409);
-    assert!(f.message.contains("project v2"));
-    assert!(staged_dirs(&d).is_empty());
+    fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+    let id = w.stage_import(&sample(), None, "ops").unwrap()["import_id"].as_str().unwrap().to_string();
+    fs::remove_file(d.join("project.json")).unwrap();
+    let f = w.apply_staged(&AuditLog::new(None), &actor(), &id, Some(&config_revision(&d))).unwrap_err();
+    assert_eq!(f.status, 409, "{f:?}");
+    assert!(f.message.contains("layout"), "{}", f.message);
     fs::remove_dir_all(&d).unwrap();
 }
 

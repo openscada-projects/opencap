@@ -609,7 +609,9 @@ Events   severity [warning+ ▾]  source [all ▾]  device [        ]  text [   
 
 ## 9. Import wizard
 
-**Status.** Done (#33, D-087).
+**Status.** Done (#33, D-087); merge into a project v2 (D-412).
+
+**Merge review.** On a project v2 the report adds `#import-merge`: cards (added, changed, removed, kept, conflicts, excluded), the conflict table (what, where, yours, the export, result), probable renames, errors, and a `prefer` choice; Apply stays disabled while the review has errors or nothing changes. File > Import KEPServerEX project... opens the page. Screenshots: `docs/ui/screenshots/import/` (`01-file-menu`, `02-upload`, `03-merge-review`, `04-applied`, `05-nothing-to-do`), test `tests/ui/import_merge.js`.
 
 **Purpose.** Start or update a project from a KEPServerEX `project.json`, or restore an opencap
 export: upload, review what will change, apply or discard (UI-14, PRJ-07).

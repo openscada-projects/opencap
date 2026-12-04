@@ -2322,12 +2322,13 @@ pub fn project_v2_text(project: &super::models::ProjectV2) -> String {
 
 /// `opencap-engine import-kep --format v2` into an **empty** config directory: writes `project.json` (and a
 /// `node.yaml` when there is none) and the review reports. A directory that holds a project or a v1 config is
-/// refused: re-importing is the merge of the API (ADR-0013), converting a v1 config is `config migrate`.
+/// refused: re-importing is the merge (`import-kep --format v2 --into <dir>`, the API; D-412), converting a v1 config is
+/// `config migrate`.
 pub fn write_outputs_v2(result: &mut ImportResult, config_dir: &Path, reports_dir: &Path) -> io::Result<Vec<PathBuf>> {
     for name in ["project.json", "devices.json", "devices_map.yaml", "overrides.yaml"] {
         if config_dir.join(name).exists() {
             return Err(io::Error::other(format!(
-                "{} exists: --format v2 writes a new project into an empty directory (a v1 config converts with `config migrate`; re-importing into a project is done through the API)",
+                "{} exists: --format v2 writes a new project into an empty directory (a v1 config converts with `config migrate`; to re-import into a project use `--into <dir>`, or the API)",
                 config_dir.join(name).display()
             )));
         }
@@ -2352,15 +2353,39 @@ pub fn write_outputs_v2(result: &mut ImportResult, config_dir: &Path, reports_di
     atomic_write(&project, &project_v2_text(&v2.project))?;
     written.push(project);
     outputs.insert("project_json".into(), json!("written"));
+    // the base of the next import into this project (three-way merge, D-412): the import as it was written
+    let base = config_dir.join(super::import_project::BASE_FILE);
+    let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    super::import_project::write_base(
+        config_dir,
+        &super::import_project::base_text(
+            &v2.project.channels,
+            &v2.project.excluded,
+            v2.project.generated_from.as_deref(),
+            &at,
+        ),
+    )?;
+    written.push(base);
+    outputs.insert("import_base".into(), json!("written"));
     outputs.insert("stubs".into(), json!(v2.stubs));
+    written.extend(write_review_reports(result, reports_dir, outputs)?);
+    Ok(written)
+}
+
+/// The review reports of an import (`same_address.csv`, `import_summary.json` with `outputs` filled in), into
+/// `reports_dir` (created).
+pub fn write_review_reports(
+    result: &mut ImportResult,
+    reports_dir: &Path,
+    outputs: Map<String, Json>,
+) -> io::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(reports_dir)?;
     let csv_path = reports_dir.join("same_address.csv");
     atomic_write(&csv_path, &same_address_csv_text(&result.same_address))?;
-    written.push(csv_path);
     result.summary["outputs"] = Json::Object(outputs);
     let summary_path = reports_dir.join("import_summary.json");
     let mut doc = result.summary.clone();
     doc["problems"] = json!(result.problems);
     atomic_write(&summary_path, &format!("{}\n", serde_json::to_string_pretty(&doc).unwrap_or_default()))?;
-    written.push(summary_path);
-    Ok(written)
+    Ok(vec![csv_path, summary_path])
 }

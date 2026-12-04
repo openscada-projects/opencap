@@ -178,6 +178,17 @@ enum Cmd {
         /// directory: re-importing into a project is done through the API)
         #[arg(long, default_value = "v1", value_parser = ["v1", "v2"])]
         format: String,
+        /// Merge the export into this existing project v2 (a directory with `project.json`) instead of writing a new
+        /// one: a three-way merge against the last import (`.import-base.json`); your edits win, conflicts are listed
+        /// (needs `--format v2`; `-c` is not used)
+        #[arg(long, value_name = "DIR")]
+        into: Option<PathBuf>,
+        /// With `--into`: show what the merge would do and write nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// With `--into`: who wins a field both you and the export changed: `yours` (default) or `import`
+        #[arg(long, default_value = "yours", value_parser = ["yours", "import"])]
+        prefer: String,
     },
     /// Configuration maintenance.
     Config {
@@ -450,8 +461,9 @@ fn cmd_import_kep(
     use opencap_core::config::kep_import::{import_kep, write_outputs, write_outputs_v2};
     if opencap_core::config::is_v2(config) {
         bail!(
-            "{} exists: re-importing into a project v2 is not supported; import into an empty directory",
-            config.join(opencap_core::config::loader::PROJECT_FILE).display()
+            "{} exists: that is a project v2; to merge a new export into it use `import-kep <export> --format v2 --into {}` (add --dry-run to look first)",
+            config.join(opencap_core::config::loader::PROJECT_FILE).display(),
+            config.display()
         );
     }
     let mut result =
@@ -464,6 +476,94 @@ fn cmd_import_kep(
     println!("{}", result.summary_text());
     for path in written {
         println!("wrote {}", path.display());
+    }
+    Ok(0)
+}
+
+/// `import-kep --format v2 --into <dir> [--dry-run]`: the three-way merge into an existing project v2, the same code
+/// as `POST /api/v1/project/import` (D-412). Exit 0 when it was written or looked at, 1 on a refusal, 2 when the merge
+/// has conflicts that were kept as yours and `--dry-run` was asked (so a script can stop before it applies).
+fn cmd_import_kep_into(
+    project: &std::path::Path,
+    dir: &std::path::Path,
+    reports: &std::path::Path,
+    format: &str,
+    dry_run: bool,
+    prefer: &str,
+) -> Result<i32> {
+    use opencap_core::config::audit::{Actor, AuditLog};
+    use opencap_core::config::import_merge::Prefer;
+    use opencap_core::config::kep_import::{import_kep, write_review_reports};
+    use opencap_core::config::writes::ConfigWriter;
+    if format != "v2" {
+        bail!("--into merges into a project v2: add --format v2");
+    }
+    if !opencap_core::config::is_v2(dir) {
+        bail!(
+            "{} has no project.json: --into needs an existing project v2 (to start one, import into an empty directory with `import-kep <export> -c <dir> --format v2`; to convert a v1 config, `config migrate`)",
+            dir.display()
+        );
+    }
+    let prefer = Prefer::parse(prefer).unwrap_or_default();
+    let raw = std::fs::read(project).with_context(|| format!("read {}", project.display()))?;
+    let filename = project.file_name().map(|n| n.to_string_lossy().to_string());
+    let w = ConfigWriter::new(dir);
+    let report = if dry_run {
+        w.import_dry_run_with(&raw, filename.as_deref(), prefer)
+    } else {
+        // the node's audit log, when its config names one (relative to the working directory, as for `run`)
+        let audit_path = ["node.yaml", "poller.yaml"]
+            .iter()
+            .map(|n| dir.join(n))
+            .find(|p| p.exists())
+            .and_then(|p| opencap_core::config::loader::load_node(&p).ok())
+            .map(|n| n.api.audit_log)
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from);
+        let audit = AuditLog::new(audit_path);
+        let who = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "cli".into());
+        let actor = Actor { who, role: "admin".into(), via: "cli".into() };
+        let revision = opencap_core::config::config_revision(dir);
+        w.import_now_with(&audit, &actor, &raw, filename.as_deref(), Some(&revision), prefer)
+    };
+    let report = match report {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("import-kep --into: {} {}", e.status, e.message);
+            for item in &e.errors {
+                eprintln!("  {item}");
+            }
+            return Ok(1);
+        }
+    };
+    for line in opencap_core::config::import_project::summary_lines(&report) {
+        println!("{line}");
+    }
+    let conflicts = report["merge"]["conflicts_total"].as_u64().unwrap_or(0);
+    let errors = report["merge"]["errors"].as_array().is_some_and(|e| !e.is_empty());
+    if dry_run {
+        println!("dry run: nothing was written. Run again without --dry-run to apply it.");
+        return Ok(if errors { 1 } else { i32::from(conflicts > 0) * 2 });
+    }
+    // the review reports of the importer (same-address groups, counts, problems), as for a new project
+    let mut result =
+        import_kep(project, &opencap_core::config::PollerConfig::default().defaults).map_err(|e| anyhow::anyhow!(e))?;
+    println!("{}", result.summary_text());
+    let mut outputs = serde_json::Map::new();
+    outputs.insert("merged_into".into(), serde_json::json!(dir.display().to_string()));
+    for path in write_review_reports(&mut result, reports, outputs).context("write the review reports")? {
+        println!("wrote {}", path.display());
+    }
+    let files: Vec<&str> = report["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
+    if files.is_empty() {
+        println!("nothing to write: the project already has this import");
+    } else {
+        println!(
+            "wrote {} in {} (revision {}); a running node loads it with `POST /reload` or a restart",
+            files.join(", "),
+            dir.display(),
+            report["revision"].as_str().unwrap_or("?")
+        );
     }
     Ok(0)
 }
@@ -733,7 +833,11 @@ fn main() {
                 Ok(0)
             }
             Cmd::Tags { cmd } => cmd_tags(cmd),
-            Cmd::ImportKep { project, config, reports, format } => cmd_import_kep(&project, &config, &reports, &format),
+            Cmd::ImportKep { project, config, reports, format, into, dry_run, prefer } => match into {
+                Some(dir) => cmd_import_kep_into(&project, &dir, &reports, &format, dry_run, &prefer),
+                None if dry_run => bail!("--dry-run belongs to --into <dir> (merging into an existing project)"),
+                None => cmd_import_kep(&project, &config, &reports, &format),
+            },
             Cmd::Config { cmd: ConfigCmd::Migrate { config, apply } } => cmd_migrate(&config, apply),
             Cmd::AuditVerify { config, file } => {
                 let path = match file {
