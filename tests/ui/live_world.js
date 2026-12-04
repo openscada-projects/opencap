@@ -202,6 +202,20 @@ async function startAdsWorld() {
   const tags = async (id) => (await http(port, "GET", `/api/v1/devices/${id}/tags`, ADMIN)).json.tags || [];
   return { port, base: `http://127.0.0.1:${port}`, simPort, dir, tmp, tags };
 }
+// ---- the IEC 104 world: the testkit's station (`iec104_sim`, common addresses 47 and 48) and the engine under test reading it
+async function startIec104World() {
+  makeTmp();
+  const sim = spawnLogged(simBin, [], {}, "iec104");
+  const simPort = parseInt((await waitFor(() => /listening on 127\.0\.0\.1:(\d+)/.exec(sim.out), "the IEC 104 simulator"))[1], 10);
+  const port = await freePort();
+  const dir = nodeConfig("main", port, [{ id: "PLC/T1", driver: "iec104", host: "127.0.0.1", port: simPort,
+    params: { common_addresses: [47, 48], t1_s: 5, t2_s: 1 },
+    tags: [{ name: "Temp", address: "47.1001", dtype: "float32" }, { name: "Breaker", address: "47.1003.SP", dtype: "bool" }] }]);
+  startEngine("main", dir);
+  await waitFor(async () => (await http(port, "GET", "/health")).status === 200, "the engine under test");
+  const tags = async (id) => (await http(port, "GET", `/api/v1/devices/${id}/tags`, ADMIN)).json.tags || [];
+  return { port, base: `http://127.0.0.1:${port}`, simPort, dir, tmp, tags };
+}
 function stopWorld() {
   for (const c of children.splice(0)) { try { c.kill("SIGKILL"); } catch (e) { /* gone */ } }
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* busy */ }
@@ -237,4 +251,4 @@ function cleanup(code) { stopWorld(); process.exit(code); }
 function dump() { for (const c of children) console.error(`--- ${c.name}\n${c.out.slice(-1500)}`); }
 
 module.exports = { fs, os, path, net, shots, simBin, ADMIN, VIEWER, problems, check, freePort, spawnLogged, waitFor, http, nodeConfig, startEngine, setShooting, shot, watch,
-  pseudoContext, untranslated, collectData, makeTmp, startWorld, startBacnetWorld, startSnmpWorld, startAdsWorld, stopWorld, newContext, launch, login, translator, cleanup, dump };
+  pseudoContext, untranslated, collectData, makeTmp, startWorld, startBacnetWorld, startSnmpWorld, startAdsWorld, startIec104World, stopWorld, newContext, launch, login, translator, cleanup, dump };
