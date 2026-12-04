@@ -3844,3 +3844,15 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 **The invariant that replaces the old guard.** `writes_not_in_release.rs` is gone. `writes_in_release.rs` pins (1) that `writes` is in the engine's default features and that the release, desktop and Docker builds keep them (and that the release workflow's smoke test greps `opencap-engine info` for `plc writes: built in`), and (2) with the **real binary** and a project that has a device switch and a grant: a default `node.yaml` (no `writes` section) answers `enabled: false` in `whoami`, `/writes/status` and `/about` (`writes_built: true`), every write route refuses (`write.node_disabled`), and the layers are then added one at a time: node switch with no interface (the configuration is refused at start-up), no device switch (`write.device_disabled`), no grant (`write.no_grant`), a grant for admins only (`write.role`), a viewer (403); only with all of them present does an operator get a preview and the confirmation write. CI now also builds and tests the core, API and the two drivers **without** the feature (crates alone) so a build without it keeps working.
 
 **Visible in the product.** `GET /api/v1/about` has `writes_built`; `opencap-engine info` prints `plc writes: built in (off until the node, the device and the tag enable them)`; the release notes list writes as included with their limits (nothing validated on a real PLC, no fence between two nodes: enable writes on one node per plant).
+## D-430: the Streams page shows what the streams are doing (UI, on GET /api/v1/streams/_status)
+
+**Decision.** The Streams page reads `GET /api/v1/streams/_status` (any token, so viewers see it too) and shows, per stream, a state
+(`running`, `idle` shown as "waiting for data", `disabled`, `error`), the numbers since the last reload (frames, messages
+**produced**, skipped, filtered, errors, selected tags) and, for an error, the engine's `reason` and `last_error` verbatim with their
+time; when `running` is false a line above the table says so with the engine's `reason`. "Messages produced" is the honest label:
+until the delivery PR the sink only counts. The status and the list are read again every 4 s while the page is open and visible
+(`poll` skips hidden tabs) and at once when the tab becomes visible again, so a change made elsewhere shows without reloading the
+page; an engine without the route shows no status. The numbers describe the configuration loaded at the last reload (as the route says):
+a stream saved but not yet reloaded shows as it was. Tested against the real route: a running stream's counters rising, an error
+stream with its text, the node line after disabling every stream and reloading, polling (2 calls in 9 s visible, none hidden).
+
