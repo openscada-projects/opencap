@@ -25,7 +25,7 @@ The first release of the Rust engine.
 
 - Some drivers (S7, MELSEC, FINS, OPC UA) have not yet been checked against real equipment.
 - PLC writes (Modbus TCP and Logix only, REST and the web UI) are compiled in and **off by default**: a node must set `writes.enabled`,
-  a device must set `writes.enabled` with a pinned identity, and each writable tag needs its own `write` grant in `project.json`
+  a device must set `writes.enabled` with its identity (a pin, or `"none"` where the protocol has none), and each writable tag needs its own `write` grant in `project.json`
   ([PLC writes](configuration/writes.md)). Everything is audited, writes can be stopped with a kill switch, and a second person can
   be required. They have only been tested against simulators: nothing is validated on a real PLC until you run the live check
   ([docs/plan/writes-live-check.md](plan/writes-live-check.md)). There is no fence between two nodes: enable writes on **one** node per plant.
