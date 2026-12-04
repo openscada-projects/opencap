@@ -166,7 +166,8 @@ jobs:
         shell: bash
         run: |
           cargo test --locked -p opencap-engine --test import_into_cli killing_an_import_at_any_moment -- --nocapture --test-threads=1 | tee kill.log
-          grep -q "^test killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision \.\.\. ok" kill.log || { echo "the kill test did not run or did not pass"; exit 1; }
+          # with --nocapture the test's own line is cut by its output, so look at the summary: one test ran, passed, was not ignored
+          grep -q "^test result: ok\. 1 passed; 0 failed; 0 ignored" kill.log || { echo "the kill test did not run or did not pass"; exit 1; }
           grep -q "kill points reached:" kill.log || { echo "no kill points were reported"; exit 1; }
       # The native Windows service (#57): install, start against a simulator, /health, stop
       # (exit 0, poller_stopped, event log), uninstall (tests/windows_service.rs). The runner is an
