@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value as Json};
 
 use super::audit::{Actor, AuditLog, Change};
 use super::device_limits;
-use super::loader::{from_json, is_v2, load_v1, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE, POLLER_FILE};
+use super::loader::{from_json, is_v2, load_v1, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE, POLLER_FILE, PROJECT_FILE};
 use super::models::{DeviceMap, DeviceMapEntry, DeviceOverride, DevicesFile, Overrides};
 use super::writer::{check_if_match, write_files, WriteError};
 use super::{config_revision, reader::without_nulls};
@@ -191,6 +191,54 @@ pub(super) fn yaml_has_comments(text: &str) -> bool {
     })
 }
 
+/// Every write grant of a devices document: `device id` → its `writes` block, `device id#tag` → its `write` block,
+/// plus the names of all devices and tags (to tell a deleted thing from one that lost its grant).
+fn grants_of(doc: &Json) -> (std::collections::BTreeMap<String, Json>, std::collections::BTreeSet<String>) {
+    let (mut grants, mut names) = (std::collections::BTreeMap::new(), std::collections::BTreeSet::new());
+    for dev in
+        doc["channels"].as_array().into_iter().flatten().flat_map(|c| c["devices"].as_array().into_iter().flatten())
+    {
+        let id = dev["id"].as_str().unwrap_or_default().to_string();
+        names.insert(id.clone());
+        if !dev["writes"].is_null() {
+            grants.insert(id.clone(), dev["writes"].clone());
+        }
+        for tag in dev["tags"].as_array().into_iter().flatten() {
+            let key = format!("{id}#{}", tag["name"].as_str().unwrap_or_default());
+            names.insert(key.clone());
+            if !tag["write"].is_null() {
+                grants.insert(key, tag["write"].clone());
+            }
+        }
+    }
+    (grants, names)
+}
+
+/// RFC 0002 §14.2: no route of the API adds, changes or drops a write grant (`writes` of a device, `write` of a tag):
+/// they are set in `project.json` on the node. Deleting a device, tag or channel takes its grants with it.
+fn check_grants_unchanged(old: &Json, new: &Json) -> Result<(), WriteFailure> {
+    let ((old_g, _), (new_g, new_names)) = (grants_of(old), grants_of(new));
+    for (key, grant) in &new_g {
+        if old_g.get(key) != Some(grant) {
+            return Err(WriteFailure::invalid(
+                format!(
+                    "{key}: write grants cannot be added or changed through the API; set them in project.json on the node"
+                ),
+                &["body"],
+            ));
+        }
+    }
+    for key in old_g.keys() {
+        if !new_g.contains_key(key) && new_names.contains(key) {
+            return Err(WriteFailure::invalid(
+                format!("{key}: write grants cannot be removed through the API; set them in project.json on the node"),
+                &["body"],
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl ConfigWriter {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into(), lock: Mutex::new(()), tag_check: None, device_check: None }
@@ -273,12 +321,42 @@ impl ConfigWriter {
         &self.dir
     }
 
+    /// The file the devices document lives in: `devices.json` of a v1 config, `project.json` of a project v2.
+    pub(super) fn devices_file(&self) -> &'static str {
+        if is_v2(&self.dir) {
+            PROJECT_FILE
+        } else {
+            DEVICES_FILE
+        }
+    }
+
+    /// The text of `devices_file()` with `dumped` (a validated devices document) in it: a project v2 keeps its other
+    /// sections (streams, alarms, ...) and takes the new `channels` and `excluded`.
+    pub(super) fn render_devices(&self, dumped: &Json) -> Result<String, WriteFailure> {
+        if !is_v2(&self.dir) {
+            return Ok(devices_json_text(dumped));
+        }
+        let mut project = super::stream_edit::read_project(&self.dir)?;
+        let Some(o) = project.as_object_mut() else {
+            return Err(WriteFailure::new(409, format!("{PROJECT_FILE} is not an object; fix it by hand first")));
+        };
+        o.insert("channels".into(), dumped["channels"].clone());
+        let excluded = dumped["excluded"].as_array().is_some_and(|e| !e.is_empty());
+        if excluded || o.contains_key("excluded") {
+            o.insert("excluded".into(), dumped["excluded"].clone());
+        }
+        Ok(devices_json_text(&project))
+    }
+
     pub(super) fn read_devices(&self) -> Result<Json, WriteFailure> {
         if is_v2(&self.dir) {
-            return Err(WriteFailure::new(
-                409,
-                "this is a project v2 (project.json); it cannot be changed through the API yet",
-            ));
+            // the devices document of a project v2 is its channels (and the devices the import left out)
+            let project = super::stream_edit::read_project(&self.dir)?;
+            return Ok(json!({
+                "version": 1,
+                "channels": project.get("channels").cloned().unwrap_or_else(|| json!([])),
+                "excluded": project.get("excluded").cloned().unwrap_or_else(|| json!([])),
+            }));
         }
         let path = self.dir.join(DEVICES_FILE);
         if !path.exists() {
@@ -293,14 +371,23 @@ impl ConfigWriter {
     /// The new document, validated twice: as the model (names, fields) and by loading the whole
     /// directory with it in place of the old one, as the engine would at start-up.
     fn validate(&self, doc: Json) -> Result<(Json, Vec<String>), WriteFailure> {
-        let model: DevicesFile = from_json(doc).map_err(|e| WriteFailure::invalid(e, &[DEVICES_FILE]))?;
+        let file = self.devices_file();
+        let model: DevicesFile = from_json(doc).map_err(|e| WriteFailure::invalid(e, &[file]))?;
         let dumped = without_nulls(serde_json::to_value(&model).map_err(|e| WriteFailure::new(500, e.to_string()))?);
-        let warnings = self.probe(&[(DEVICES_FILE, &devices_json_text(&dumped))])?;
+        let warnings = self.probe(&[(file, &self.render_devices(&dumped)?)])?;
         Ok((dumped, warnings))
     }
 
     /// Load the directory as the engine would, with `texts` in place of those files; returns the load's warnings.
     pub(super) fn probe(&self, texts: &[(&str, &str)]) -> Result<Vec<String>, WriteFailure> {
+        if is_v2(&self.dir) {
+            let text = match texts.iter().find(|(n, _)| *n == PROJECT_FILE) {
+                Some((_, t)) => (*t).to_string(),
+                None => fs::read_to_string(self.dir.join(PROJECT_FILE))
+                    .map_err(|e| WriteFailure::new(503, format!("cannot read {PROJECT_FILE}: {e}")))?,
+            };
+            return self.probe_project("channels", &text, "");
+        }
         let probe = super::writer::scratch_dir("opencap-probe");
         let result = (|| {
             fs::create_dir_all(&probe).map_err(|e| WriteFailure::new(500, e.to_string()))?;
@@ -334,9 +421,13 @@ impl ConfigWriter {
         let old_doc = self.read_devices()?;
         let mut doc = old_doc.clone();
         let (before, after, data) = apply(&mut doc)?;
+        if is_v2(&self.dir) {
+            check_grants_unchanged(&old_doc, &doc)?;
+        }
         let (dumped, warnings) = self.validate(doc)?;
-        let old_text = fs::read_to_string(self.dir.join(DEVICES_FILE)).ok();
-        let new_text = devices_json_text(&dumped);
+        let file = self.devices_file();
+        let old_text = fs::read_to_string(self.dir.join(file)).ok();
+        let new_text = self.render_devices(&dumped)?;
         if old_text.as_deref() == Some(new_text.as_str()) {
             return Ok(Outcome {
                 action: action.into(),
@@ -349,10 +440,10 @@ impl ConfigWriter {
                 comments_lost: Vec::new(),
             });
         }
-        write_files(&self.dir, &[(DEVICES_FILE, &new_text)])?;
+        write_files(&self.dir, &[(file, &new_text)])?;
         let revision = config_revision(&self.dir);
         let changes = vec![json!({"path": "", "old": before, "new": after})];
-        let files = vec![DEVICES_FILE.to_string()];
+        let files = vec![file.to_string()];
         let entry = Change {
             action: action.into(),
             target: target.into(),
@@ -364,7 +455,7 @@ impl ConfigWriter {
         if let Err(e) = audit.record(actor, &entry) {
             // an unaudited change is not made: put the old file back
             let restore = old_text.unwrap_or_else(|| devices_json_text(&old_doc));
-            let _ = write_files(&self.dir, &[(DEVICES_FILE, &restore)]);
+            let _ = write_files(&self.dir, &[(file, &restore)]);
             return Err(WriteFailure::new(
                 503,
                 format!("the audit log cannot be written, so the change was not made: {e}"),
@@ -397,6 +488,15 @@ impl ConfigWriter {
         if_match: Option<&str>,
         apply: impl FnOnce(&mut Json, &mut Map<String, Json>) -> Result<(Json, Json, Json), WriteFailure>,
     ) -> Result<Outcome, WriteFailure> {
+        if is_v2(&self.dir) {
+            return Err(WriteFailure::new(
+                409,
+                format!(
+                    "a project v2 has no {file}: its values are fields of the device (publish.sub_device_id, the \
+                     overrides): change the device with PUT /api/v1/channels/{{channel}}/devices/{{device}}"
+                ),
+            ));
+        }
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let current = config_revision(&self.dir);
         check_if_match(if_match, &current)?;
@@ -499,10 +599,14 @@ impl ConfigWriter {
         };
         let (old_map, old_ov) = (yaml(MAP_FILE)?, yaml(OVERRIDES_FILE)?);
         let old_text = |file: &str| fs::read_to_string(self.dir.join(file)).ok();
+        let dev_file = self.devices_file();
         let (old_dev_text, old_map_text, old_ov_text) =
-            (old_text(DEVICES_FILE), old_text(MAP_FILE), old_text(OVERRIDES_FILE));
+            (old_text(dev_file), old_text(MAP_FILE), old_text(OVERRIDES_FILE));
         let (mut devices, mut map, mut ov) = (old_devices.clone(), old_map.clone(), old_ov.clone());
         let (changes, data) = apply(&mut devices, &mut map, &mut ov)?;
+        if is_v2(&self.dir) {
+            check_grants_unchanged(&old_devices, &devices)?;
+        }
         // the new documents, as the models know them
         let dumped = without_nulls(
             serde_json::to_value(
@@ -521,14 +625,14 @@ impl ConfigWriter {
                 serde_yaml_ng::to_string(doc).map_err(|e| WriteFailure::new(500, e.to_string()))
             }
         };
-        let new_dev_text = devices_json_text(&dumped);
+        let new_dev_text = self.render_devices(&dumped)?;
         let (new_map_text, new_ov_text) = (yaml_text(&map)?, yaml_text(&ov)?);
         let dev_changed = old_dev_text.as_deref() != Some(new_dev_text.as_str());
         let map_changed = map != old_map;
         let ov_changed = ov != old_ov;
         let mut texts: Vec<(&str, &str)> = Vec::new();
         if dev_changed {
-            texts.push((DEVICES_FILE, &new_dev_text));
+            texts.push((dev_file, &new_dev_text));
         }
         if map_changed {
             texts.push((MAP_FILE, &new_map_text));
@@ -573,14 +677,14 @@ impl ConfigWriter {
                 .iter()
                 .map(|(f, _)| {
                     let old = match *f {
-                        DEVICES_FILE => &old_dev_text,
                         MAP_FILE => &old_map_text,
-                        _ => &old_ov_text,
+                        OVERRIDES_FILE => &old_ov_text,
+                        _ => &old_dev_text,
                     };
                     (
                         *f,
                         old.clone().unwrap_or_else(|| {
-                            if *f == DEVICES_FILE {
+                            if *f == dev_file {
                                 devices_json_text(&old_devices)
                             } else {
                                 String::new()
@@ -1642,30 +1746,107 @@ mod tests {
         (d.clone(), ConfigWriter::new(d), audit)
     }
 
-    /// A project v2 is edited in its file on the node, never through the API: no route can add a grant (RFC 0002 §14.2).
-    #[test]
-    fn a_project_v2_cannot_be_changed_through_the_api_so_it_cannot_gain_a_grant() {
-        let (d, w, audit) = setup("v2closed");
-        let project =
-            r#"{"version": 2, "revision": 1, "name": "p", "channels": [{"name": "Site 001", "devices": []}]}"#;
+    fn v2_setup(name: &str, with_grant: bool) -> (PathBuf, ConfigWriter, AuditLog, String) {
+        let (d, w, audit) = setup(name);
+        let write = if with_grant {
+            r#", "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10}"#
+        } else {
+            ""
+        };
+        let project = format!(
+            r#"{{"version": 2, "revision": 1, "name": "p", "streams": [], "channels": [{{"name": "Site 001", "devices": [{{"id": "Site 001/PUMP", "channel": "Site 001", "name": "PUMP", "driver": "simulator", "host": "192.0.2.1", "port": 502, "tags": [{{"name": "T1", "address": "1", "dtype": "int16"{write}}}]}}]}}]}}"#
+        );
         fs::write(d.join("project.json"), project).unwrap();
         fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        let _ = fs::remove_file(d.join("devices.json"));
+        let _ = fs::remove_file(d.join("poller.yaml"));
         let rev = config_revision(&d);
+        (d, w, audit, rev)
+    }
+
+    /// A project v2 is edited through the API (D-228), in `project.json` and under the rules of the v1 files.
+    #[test]
+    fn a_project_v2_is_edited_in_project_json_with_the_other_sections_kept() {
+        let (d, w, audit, rev) = v2_setup("v2edit", false);
+        let mut p: Json = serde_json::from_str(&fs::read_to_string(d.join("project.json")).unwrap()).unwrap();
+        p["alarms"] = json!([]);
+        p["title"] = json!("Plant");
+        fs::write(d.join("project.json"), serde_json::to_string_pretty(&p).unwrap()).unwrap();
+        let rev = {
+            let _ = rev;
+            config_revision(&d)
+        };
+        // a stale revision and a missing one are refused, nothing is written
+        assert_eq!(
+            w.create_channel(&audit, &actor(), &json!({"name": "B", "devices": []}), Some("stale")).unwrap_err().status,
+            412
+        );
+        assert_eq!(
+            w.create_channel(&audit, &actor(), &json!({"name": "B", "devices": []}), None).unwrap_err().status,
+            428
+        );
+        let o = w.create_channel(&audit, &actor(), &json!({"name": "B", "devices": []}), Some(&rev)).unwrap();
+        assert_eq!(o.files, ["project.json"]);
+        assert!(d.join("project.json.bak").exists());
+        let after: Json = serde_json::from_str(&fs::read_to_string(d.join("project.json")).unwrap()).unwrap();
+        assert_eq!(after["title"], "Plant");
+        assert!(after.get("alarms").is_some());
+        assert_eq!(after["channels"].as_array().unwrap().len(), 2);
+        // a device and a tag
+        let dev = json!({"id": "B/NEW", "channel": "B", "name": "NEW", "driver": "simulator", "host": "h", "port": 1, "tags": []});
+        let o = w.create_device(&audit, &actor(), "B", &dev, Some(&o.revision)).unwrap();
+        let tag = json!({"name": "X", "address": "2", "dtype": "int16"});
+        let o = w.create_tags(&audit, &actor(), "B/NEW", &tag, Some(&o.revision)).unwrap();
+        let o = w.delete_device(&audit, &actor(), "B/NEW", Some(&o.revision)).unwrap();
+        let after: Json = serde_json::from_str(&fs::read_to_string(d.join("project.json")).unwrap()).unwrap();
+        assert!(after["channels"][1]["devices"].as_array().unwrap().is_empty(), "{after}");
+        assert!(!d.join("devices.json").exists(), "no v1 file appears");
+        // an invalid change is a 422 and writes nothing
+        let before = fs::read_to_string(d.join("project.json")).unwrap();
+        let bad = json!({"name": "X", "address": "2", "dtype": "no_such_type"});
+        let e = w.create_tags(&audit, &actor(), "Site 001/PUMP", &bad, Some(&o.revision)).unwrap_err();
+        assert_eq!(e.status, 422, "{e:?}");
+        assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), before);
+        let lines = fs::read_to_string(d.join("audit.jsonl")).unwrap().lines().count();
+        assert_eq!(lines, 4, "one audit line per change");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// RFC 0002 §14.2: no route can add, change or drop a grant of a project v2, even though the project is editable.
+    #[test]
+    fn the_api_cannot_add_change_or_drop_a_grant_in_a_project_v2() {
+        let (d, w, audit, rev) = v2_setup("v2nogrant", false);
         let dev = json!({"id": "Site 001/NEW", "channel": "Site 001", "name": "NEW", "driver": "simulator", "host": "h", "port": 1,
-            "writes": {"enabled": true, "identity": "none"},
-            "tags": [{"name": "G", "address": "2", "dtype": "int16", "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10}}]});
-        let tag = json!({"name": "G", "address": "2", "dtype": "int16",
+            "writes": {"enabled": true, "identity": "none"}, "tags": []});
+        let grant = json!({"name": "G", "address": "2", "dtype": "int16",
             "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10}});
-        let e = w.create_device(&audit, &actor(), "Site 001", &dev, Some(&rev)).unwrap_err();
-        assert_eq!(e.status, 409, "{e:?}");
-        let e = w.create_tags(&audit, &actor(), "Site 001/PUMP", &tag, Some(&rev)).unwrap_err();
-        assert_eq!(e.status, 409, "{e:?}");
-        let e = w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &tag, true, Some(&rev)).unwrap_err();
-        assert_eq!(e.status, 409, "{e:?}");
-        let e = w.create_channel(&audit, &actor(), &json!({"name": "Other", "devices": []}), Some(&rev)).unwrap_err();
-        assert_eq!(e.status, 409, "{e:?}");
-        assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), project, "the project file is untouched");
-        assert!(!fs::read_to_string(d.join("devices.json")).unwrap().contains("\"G\""), "and so is the v1 file");
+        for e in [
+            w.create_device(&audit, &actor(), "Site 001", &dev, Some(&rev)).unwrap_err(),
+            w.create_tags(&audit, &actor(), "Site 001/PUMP", &grant, Some(&rev)).unwrap_err(),
+            w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &grant, true, Some(&rev)).unwrap_err(),
+        ] {
+            assert_eq!(e.status, 422, "{e:?}");
+            assert!(e.message.contains("write grants cannot be added or changed"), "{e:?}");
+        }
+        fs::remove_dir_all(&d).unwrap();
+
+        // a grant that is already there stays when the tag is edited with it, and may not be dropped by an edit
+        let (d, w, audit, rev) = v2_setup("v2keepgrant", true);
+        let with = json!({"name": "T1", "address": "9", "dtype": "int16",
+            "write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 10}});
+        let o = w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &with, true, Some(&rev)).unwrap();
+        assert!(fs::read_to_string(d.join("project.json")).unwrap().contains("\"address\":\"9\""));
+        let without = json!({"name": "T1", "address": "9", "dtype": "int16"});
+        // a patch that does not mention the grant leaves it alone
+        let _patched =
+            w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &without, true, Some(&o.revision)).unwrap();
+        assert!(fs::read_to_string(d.join("project.json")).unwrap().contains("\"write\""));
+        let e = w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &without, false, Some(&o.revision)).unwrap_err();
+        assert_eq!(e.status, 422, "{e:?}");
+        assert!(e.message.contains("cannot be removed"), "{e:?}");
+        // deleting the device takes its grants with it
+        w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&o.revision)).unwrap();
+        assert!(!fs::read_to_string(d.join("project.json")).unwrap().contains("\"write\""));
         fs::remove_dir_all(&d).unwrap();
     }
 

@@ -96,9 +96,6 @@ fn nothing_else_can_be_changed_and_a_refusal_writes_nothing() {
     let (d, w, audit) = setup("refuse");
     let before = fs::read(d.join("project.json")).unwrap();
     let rev = config_revision(&d);
-    // a v2 project: devices and channels keep their refusal
-    let e = w.create_channel(&audit, &actor(), &json!({"name": "B"}), Some(&rev)).unwrap_err();
-    assert_eq!(e.status, 409);
     // a stream that names a missing connection, a duplicate, a bad body: 422 / 409, file unchanged
     let mut lost = stream("x");
     lost["sink"]["connection"] = json!("nowhere");
