@@ -529,6 +529,61 @@ pub(crate) fn check_pattern(p: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// One level of a pattern against one level of a path: `*` is any run of characters, `?` one character, the rest literal
+/// (case-sensitive, as names are; RFC 0006, section 3).
+fn level_matches(pattern: &str, level: &str) -> bool {
+    let (p, l): (Vec<char>, Vec<char>) = (pattern.chars().collect(), level.chars().collect());
+    // classic two-cursor wildcard match with one backtrack point
+    let (mut pi, mut li, mut star, mut mark) = (0, 0, None, 0);
+    while li < l.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == l[li]) && p[pi] != '*' {
+            pi += 1;
+            li += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = li;
+            pi += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            mark += 1;
+            li = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// Does the path pattern select `path`? Levels are separated by `/`: `*` and `?` match inside one level, a level that is
+/// `**` matches any number of levels (also none). The `group:`, `device:` and `event:` prefixes are not handled here.
+pub fn path_pattern_matches(pattern: &str, path: &str) -> bool {
+    fn go(p: &[&str], s: &[&str]) -> bool {
+        match (p.first(), s.first()) {
+            (None, None) => true,
+            (None, Some(_)) => false,
+            (Some(&"**"), _) => go(&p[1..], s) || (!s.is_empty() && go(p, &s[1..])),
+            (Some(_), None) => false,
+            (Some(l), Some(x)) => level_matches(l, x) && go(&p[1..], &s[1..]),
+        }
+    }
+    let (p, s): (Vec<&str>, Vec<&str>) = (pattern.split('/').collect(), path.split('/').collect());
+    go(&p, &s)
+}
+
+/// Could some path below `prefix` (a channel or a device) be selected by the pattern? For a device that has no tag yet.
+pub fn path_pattern_reaches(pattern: &str, prefix: &str) -> bool {
+    fn go(p: &[&str], s: &[&str]) -> bool {
+        match (p.first(), s.first()) {
+            (_, None) => !p.is_empty(),
+            (None, Some(_)) => false,
+            (Some(&"**"), Some(_)) => go(&p[1..], s) || go(p, &s[1..]),
+            (Some(l), Some(x)) => level_matches(l, x) && go(&p[1..], &s[1..]),
+        }
+    }
+    let (p, s): (Vec<&str>, Vec<&str>) = (pattern.split('/').collect(), prefix.split('/').collect());
+    go(&p, &s)
+}
+
 fn check_period(path: &str, v: i64) -> Result<(), String> {
     if v < MIN_TRIGGER_MS {
         return Err(format!("{path}: {v} ms is below the floor of {MIN_TRIGGER_MS} ms"));
@@ -825,6 +880,27 @@ pub fn stream_warnings(streams: &[StreamSpec], node: &PollerConfig) -> Vec<Strin
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn path_patterns_follow_the_rfc() {
+        let m = path_pattern_matches;
+        assert!(m("Plant A/**", "Plant A/PLC1/T1") && m("Plant A/**", "Plant A/PLC1/G.T1"));
+        assert!(m("Plant B/PLC1/FLOW_*", "Plant B/PLC1/FLOW_IN") && !m("Plant B/PLC1/FLOW_*", "Plant B/PLC1/OTHER"));
+        assert!(!m("Plant A/*", "Plant A/PLC1/T1"), "* stays inside one level");
+        assert!(m("Plant A/*/T?", "Plant A/PLC1/T1") && !m("Plant A/*/T?", "Plant A/PLC1/T12"));
+        assert!(m("**/_Debug*", "Plant A/PLC1/_Debug7") && m("**/T1", "A/B/T1") && m("a/**/z", "a/z") && m("a/**/z", "a/b/c/z"));
+        assert!(!m("plant a/**", "Plant A/PLC1/T1"), "case-sensitive");
+        assert!(m("A/B/*x*y", "A/B/zzxqqy") && !m("A/B/*x*y", "A/B/zzyqqx") && m("A/B/a*", "A/B/a"));
+        assert!(m("A/B/c.*", "A/B/c.t") && !m("A/B/c.*", "A/B/ct"), "a dot is a dot");
+    }
+
+    #[test]
+    fn a_pattern_reaches_a_device_with_no_tag_yet() {
+        let r = path_pattern_reaches;
+        assert!(r("Plant A/**", "Plant A/PLC1") && r("Plant A/PLC1/*", "Plant A/PLC1") && r("*/PLC1/T", "Plant A/PLC1"));
+        assert!(!r("Plant B/**", "Plant A/PLC1") && !r("Plant A/PLC2/*", "Plant A/PLC1"));
+        assert!(!r("Plant A/PLC1", "Plant A/PLC1"), "a pattern that ends at the device names no tag below it");
+    }
 
     fn stream(v: serde_json::Value) -> Result<StreamSpec, String> {
         serde_json::from_value::<StreamSpec>(v).map_err(|e| e.to_string())

@@ -3773,3 +3773,13 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 **Check.** `tests/ui/iec104.js` types the stations (refusals of `0` and of a word, then `48`, the JSON box shows `[48]`, the created device has `common_addresses: [48]`); `ads.js` (AMS NetId, AMS port, source port), `snmp.js` (version, security level, authentication protocol, repetitions) and `bacnet.js` (read method set and put back to the default, segmentation) type their settings in the wizard and read them back from the saved device; English and pseudo language; screenshots `07-wizard-communications.png` of the four drivers.
 
 **Not done.** No conditional rows (the SNMP v3 fields are shown for v1 and v2c as well, as KEPServerEX shows its tabs); an SNMP `username_env` that names an unset variable makes a browse of an unsaved device fail even for v2c (seen while writing the test, not changed).
+
+## D-414: The import merge expands the patterns of a `select` when it asks what still uses a device
+
+**Context.** D-412 kept a device or tag the export dropped when a derived tag, alarm, stream or log group named its path, but a pattern (`Plant/**`) was skipped, so a stream or log group selected by a pattern did not protect its device. The engine has no stream resolver yet (D-412: no build runs a stream), so the one definition of a pattern is RFC 0006 section 3.
+
+**Decision.** `config::streams::path_pattern_matches` implements it (`*` and `?` inside a level, a `**` level across any number of levels, case-sensitive) and `Protect::from_project` takes the channels of the project, so it can expand `select.include` of streams and log groups against the devices and tags that exist: the `group:` prefix selects the tags `Group.Tag`, `device:` the devices, `event:` nothing; `select.exclude` takes tags (and `group:`/`device:` entries) out; a pattern that selects no tag of a device that has no tags yet still protects the device when it could name something below it. Exact paths work as before. Also fixed: the exact entries of `select.exclude` no longer count as a use, and the keys of `columns` of a wide log group (its tag paths) do count. The kept device or tag is reported as `removed_by_import` with `still used by stream s1` as before.
+
+**Check.** `tests/import_merge.rs` (patterns with `**`, `*`, `?`, excludes, `device:`, `group:`, column keys, a device without tags), `path_patterns_follow_the_rfc` in `streams.rs`, and the property test, which now passes the channels.
+
+**Not done.** When the engine gets its stream resolver, it should share `path_pattern_matches`. An exclude never removes the protection of a device that has no tags.

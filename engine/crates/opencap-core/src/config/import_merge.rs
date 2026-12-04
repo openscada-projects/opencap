@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Map, Value as Json};
 
 use super::models::{Channel, ExcludedDevice};
+use super::streams::{path_pattern_matches, path_pattern_reaches};
 
 /// Who wins when you and the export both changed the same field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -148,33 +149,46 @@ pub struct Protect {
 }
 
 impl Protect {
-    /// Look through the `derived`, `alarms`, `streams` and `log_groups` of a project document for paths
-    /// `Channel/Device[/Tag]` of the devices in `device_ids`. A glob (`Plant/**`) names no one tag and is not a reference.
-    pub fn from_project(doc: &Json, device_ids: &[String]) -> Self {
+    /// Look through the `derived`, `alarms`, `streams` and `log_groups` of a project document for what they name of the
+    /// devices and tags in `channels`: exact paths `Channel/Device[/Tag]`, and the patterns of a `select` (`include`
+    /// minus `exclude`, with the `group:` and `device:` prefixes), expanded the way RFC 0006 section 3 says a stream
+    /// resolves them: `*` and `?` inside a level, `**` across levels. A pattern protects the devices and tags it selects
+    /// now; for a device with no tag it protects the device when the pattern could name something below it.
+    pub fn from_project(doc: &Json, channels: &[Channel]) -> Self {
         let mut p = Self::default();
-        let mut ids: Vec<&String> = device_ids.iter().collect();
+        let mut ids: Vec<&str> = channels.iter().flat_map(|c| c.devices.iter().map(|d| d.id.as_str())).collect();
         ids.sort_by_key(|i| std::cmp::Reverse(i.len())); // the longest id first: `A/B` before `A`
         for (key, label) in
             [("derived", "derived tag"), ("alarms", "alarm"), ("streams", "stream"), ("log_groups", "log group")]
         {
             for spec in doc.get(key).and_then(Json::as_array).into_iter().flatten() {
                 let who = format!("{label} {}", spec.get("id").and_then(Json::as_str).unwrap_or("?"));
-                let mut strings = Vec::new();
-                leaves(spec, &mut strings);
-                for s in strings {
-                    if s.contains(['*', '?']) {
-                        continue;
-                    }
-                    for id in &ids {
-                        if s == **id {
-                            p.devices.entry((*id).clone()).or_default().push(who.clone());
-                            break;
-                        }
-                        if let Some(rest) = s.strip_prefix(&format!("{id}/")) {
-                            p.devices.entry((*id).clone()).or_default().push(who.clone());
-                            p.tags.entry(format!("{id}#{rest}")).or_default().push(who.clone());
-                            break;
-                        }
+                // what a `select` includes is patterns; its excludes name nothing that is used; everything else is exact
+                let (mut includes, mut excludes, mut exact) = (Vec::new(), Vec::new(), Vec::new());
+                if let Some(sel) = spec.get("select") {
+                    leaves(sel.get("include").unwrap_or(&Json::Null), &mut includes);
+                    leaves(sel.get("exclude").unwrap_or(&Json::Null), &mut excludes);
+                    let mut rest = obj(spec);
+                    rest.remove("select");
+                    leaves(&Json::Object(rest), &mut exact);
+                } else {
+                    leaves(spec, &mut exact);
+                }
+                // a wide log group names its tags as the keys of `columns`
+                if let Some(cols) = spec.get("columns").and_then(Json::as_object) {
+                    exact.extend(cols.keys().cloned());
+                }
+                for s in exact.iter().chain(includes.iter()) {
+                    let (kind, path) = match s.split_once(':') {
+                        Some(("group", rest)) => ("group", rest),
+                        Some(("device", rest)) => ("device", rest),
+                        Some(("event", _)) => continue,
+                        _ => ("tag", s.as_str()),
+                    };
+                    if path.contains(['*', '?']) {
+                        p.expand(kind, path, &excludes, channels, &who);
+                    } else {
+                        p.exact(kind, path, &ids, channels, &who);
                     }
                 }
             }
@@ -184,6 +198,85 @@ impl Protect {
             v.dedup();
         }
         p
+    }
+
+    /// `Channel/Device`, `Channel/Device/Tag`, `device:Channel/Device`, `group:Channel/Device/Group`, written out.
+    fn exact(&mut self, kind: &str, path: &str, ids: &[&str], channels: &[Channel], who: &str) {
+        for id in ids {
+            if path == *id {
+                self.devices.entry((*id).to_string()).or_default().push(who.to_string());
+                return;
+            }
+            let Some(rest) = path.strip_prefix(&format!("{id}/")) else { continue };
+            self.devices.entry((*id).to_string()).or_default().push(who.to_string());
+            if kind == "group" {
+                // every tag of the group `Group.Tag`
+                let prefix = format!("{rest}.");
+                for d in channels.iter().flat_map(|c| &c.devices).filter(|d| d.id == *id) {
+                    for t in d.tags.iter().filter(|t| t.name.starts_with(&prefix)) {
+                        self.tags.entry(format!("{id}#{}", t.name)).or_default().push(who.to_string());
+                    }
+                }
+            } else if kind == "tag" {
+                self.tags.entry(format!("{id}#{rest}")).or_default().push(who.to_string());
+            }
+            return;
+        }
+    }
+
+    /// A pattern, expanded against the tags and devices of the project.
+    fn expand(&mut self, kind: &str, pattern: &str, excludes: &[String], channels: &[Channel], who: &str) {
+        let excluded = |path: &str| {
+            excludes.iter().any(|e| match e.split_once(':') {
+                Some(("group" | "device" | "event", _)) => false, // those prefixes are matched on their own, below
+                _ => path_pattern_matches(e, path),
+            })
+        };
+        let excluded_group = |group: &str| {
+            excludes.iter().any(|e| e.strip_prefix("group:").is_some_and(|g| path_pattern_matches(g, group)))
+        };
+        let excluded_device = |id: &str| {
+            excludes.iter().any(|e| e.strip_prefix("device:").is_some_and(|g| path_pattern_matches(g, id)))
+        };
+        for d in channels.iter().flat_map(|c| &c.devices) {
+            if excluded_device(&d.id) && kind != "tag" {
+                continue;
+            }
+            match kind {
+                "device" => {
+                    if path_pattern_matches(pattern, &d.id) {
+                        self.devices.entry(d.id.clone()).or_default().push(who.to_string());
+                    }
+                }
+                "group" => {
+                    for t in &d.tags {
+                        let (full, mut hit) = (format!("{}/{}", d.id, t.name), false);
+                        // `A.B.T` is in the groups `A` and `A.B`
+                        for (i, _) in t.name.match_indices('.') {
+                            let group = format!("{}/{}", d.id, &t.name[..i]);
+                            hit |= path_pattern_matches(pattern, &group) && !excluded_group(&group);
+                        }
+                        if hit && !excluded(&full) {
+                            self.devices.entry(d.id.clone()).or_default().push(who.to_string());
+                            self.tags.entry(format!("{}#{}", d.id, t.name)).or_default().push(who.to_string());
+                        }
+                    }
+                }
+                _ => {
+                    let mut any = false;
+                    for t in &d.tags {
+                        let full = format!("{}/{}", d.id, t.name);
+                        if path_pattern_matches(pattern, &full) && !excluded(&full) {
+                            any = true;
+                            self.tags.entry(format!("{}#{}", d.id, t.name)).or_default().push(who.to_string());
+                        }
+                    }
+                    if any || (d.tags.is_empty() && path_pattern_reaches(pattern, &d.id)) {
+                        self.devices.entry(d.id.clone()).or_default().push(who.to_string());
+                    }
+                }
+            }
+        }
     }
 
     fn device(&self, id: &str) -> Option<String> {

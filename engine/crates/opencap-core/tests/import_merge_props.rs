@@ -374,7 +374,7 @@ fn a_device_something_still_uses_is_never_removed_and_a_rename_is_spotted() {
             }
         }
         let doc = json!({"alarms": [{"id": "a1", "tag": format!("{victim}/{}", find(&base, &victim).unwrap()["tags"][0]["name"].as_str().unwrap()), "type": "limit"}]});
-        let protect = Protect::from_project(&doc, &ids);
+        let protect = Protect::from_project(&doc, &chans(&base));
         let (b, o, t) = (chans(&base), chans(&base), chans(&theirs));
         let m = merge_import_with(
             Some(Side { channels: &b, excluded: &[] }),
