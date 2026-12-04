@@ -284,7 +284,6 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     assert_eq!(grants(&read(&file)), grants(&before), "the whole device came back with its grants");
 
     // refused, and the file stays as it was: change a grant, add one, drop one
-    let snapshot = std::fs::read(&file).unwrap();
     let (code, out) = change(
         &n,
         "PATCH",
