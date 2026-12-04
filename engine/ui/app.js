@@ -3256,8 +3256,9 @@
           this.load();
           // what the streams are doing, every few seconds while the page is open and visible; at once when it becomes visible again
           this.loadStatus();
-          this._stopPoll = poll(function () { self.loadStatus(); }, 4000);
-          this._onVisible = function () { if (!document.hidden) self.loadStatus(); };
+          // the list too: a change made elsewhere (another admin, the files) shows without a reload of the page
+          this._stopPoll = poll(function () { self.loadStatus(); self.load(true); }, 4000);
+          this._onVisible = function () { if (!document.hidden) { self.loadStatus(); self.load(true); } };
           document.addEventListener("visibilitychange", this._onVisible);
         },
         destroy: function () {

@@ -3836,3 +3836,16 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 **Check.** `tests/streams_e2e.rs` runs a real engine: a template stream counts messages, a `jq` stream is an error with its reason, a disabled stream is listed, a reload after disabling a stream stops it, and `streams.enabled: false` stops them all. A unit test covers the event feed.
 
 **Not done.** The outbox and the MQTT sink (the stream sends nothing yet), system tags and Prometheus for the counters, test-publish and pause/resume (the next steps of RFC 0006 P1).
+
+## D-430: the Streams page shows what the streams are doing (UI, on GET /api/v1/streams/_status)
+
+**Decision.** The Streams page reads `GET /api/v1/streams/_status` (any token, so viewers see it too) and shows, per stream, a state
+(`running`, `idle` shown as "waiting for data", `disabled`, `error`), the numbers since the last reload (frames, messages
+**produced**, skipped, filtered, errors, selected tags) and, for an error, the engine's `reason` and `last_error` verbatim with their
+time; when `running` is false a line above the table says so with the engine's `reason`. "Messages produced" is the honest label:
+until the delivery PR the sink only counts. The status and the list are read again every 4 s while the page is open and visible
+(`poll` skips hidden tabs) and at once when the tab becomes visible again, so a change made elsewhere shows without reloading the
+page; an engine without the route shows no status. The numbers describe the configuration loaded at the last reload (as the route says):
+a stream saved but not yet reloaded shows as it was. Tested against the real route: a running stream's counters rising, an error
+stream with its text, the node line after disabling every stream and reloading, polling (2 calls in 9 s visible, none hidden).
+
