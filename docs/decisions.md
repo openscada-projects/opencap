@@ -3857,7 +3857,7 @@ a stream saved but not yet reloaded shows as it was. Tested against the real rou
 stream with its text, the node line after disabling every stream and reloading, polling (2 calls in 9 s visible, none hidden).
 
 
-## D-421 PLC writes on a project v2: the whole path is tested with the real binary, and a grant is authored by hand
+## D-421: PLC writes on a project v2: the whole path is tested with the real binary, and a grant is authored by hand
 
 **Decision.** The v2 write path is proven end to end against the Modbus TCP and the Logix simulators, with a counting proxy
 on the wire: request, preview, confirm, two-person approval (the requester cannot approve, a viewer cannot), a
