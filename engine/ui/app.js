@@ -1639,7 +1639,7 @@
           if (this.devDlg.mode === "new" && old !== nu && !this.devDlg.f.paramsTouched) f.params = "";
           this.devDlg.lastDriver = nu;
         },
-        // the driver's settings as form rows (booleans, choices, numbers, text); lists and objects stay in the JSON box
+        // the driver's settings as form rows (booleans, choices, numbers, text, lists of numbers or words typed with commas); objects stay in the JSON box
         pvFields: function () {
           var info = this.dvInfo(), props = info && info.params_schema && info.params_schema.properties, out = [];
           if (!props) return out;
@@ -1648,6 +1648,7 @@
             if (sc.enum) kind = "enum"; else if (types.indexOf("boolean") >= 0) kind = "bool";
             else if (types.indexOf("integer") >= 0 || types.indexOf("number") >= 0) kind = "num";
             else if (types.indexOf("string") >= 0) kind = "text";
+            else if (types.indexOf("array") >= 0 && sc.items && ["integer", "number", "string"].indexOf([].concat(sc.items.type || [])[0]) >= 0) kind = "list";
             if (!kind) return;
             out.push({ key: k, kind: kind, def: sc.default === undefined || sc.default === null ? "" : String(sc.default), desc: sc.description || "", sc: sc });
           });
@@ -1674,6 +1675,15 @@
           else if (p.kind === "num") {
             if (!/^-?[0-9]+(\.[0-9]+)?$/.test(raw)) { d.errors.params = tr("ws.drv_bad_number", { key: p.key }); return; }
             o[p.key] = Number(raw);
+          } else if (p.kind === "list") {
+            var it = p.sc.items, isNum = [].concat(it.type || [])[0] !== "string", bad = false, list = raw.split(/[\s,;]+/).filter(Boolean).map(function (x) {
+              if (!isNum) return x;
+              var n = Number(x);
+              if (!/^-?[0-9]+(\.[0-9]+)?$/.test(x) || (it.type === "integer" && !Number.isInteger(n)) || (it.minimum !== undefined && n < it.minimum) || (it.maximum !== undefined && n > it.maximum)) bad = true;
+              return n;
+            });
+            if (bad) { d.errors.params = tr("ws.drv_bad_list", { key: p.key }); return; }
+            o[p.key] = list;
           } else if (p.kind === "bool") o[p.key] = raw === "true";
           else if (p.kind === "enum") { v = (p.sc.enum || []).filter(function (e) { return String(e) === raw; })[0]; o[p.key] = v === undefined ? raw : v; }
           else o[p.key] = raw;

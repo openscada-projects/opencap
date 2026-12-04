@@ -128,7 +128,8 @@ async function main() {
         await page.selectOption("#al-dlg select[name=al-tag]", "SPARE");
         check((await page.inputValue("#al-dlg input[name=al-id]")) === "spare", "an id is proposed from the tag");
         await page.click("#al-save");
-        check((await page.locator("#al-dlg").innerText()).includes("at least one limit"), "a limit alarm without a limit is refused in the page");
+        await waitFor(async () => (await page.locator("#al-dlg").innerText()).includes("at least one limit"), "the page's refusal of a limit alarm without a limit", 10000);
+        check(true, "a limit alarm without a limit is refused in the page");
         await page.check("#al-dlg input[name=al-on-hi]");
         await page.fill("#al-dlg input[name=al-value-hi]", "50");
         await page.fill("#al-dlg input[name=al-msg-hi]", "Spare input high");

@@ -3763,3 +3763,43 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 **Check.** `tests/import_merge.rs`, `tests/import_merge_props.rs` (idempotent re-import, operator edits survive, additions and removals), `tests/import_project.rs` (the sanitized `kep_real_shape.json` re-imported with a device added, removed, an address changed and a rename; 428/412; audit failure; base write failure), `opencap-engine/tests/import_into_cli.rs` (dry run writes nothing, exit codes, kill during apply), the API test `the_kep_import_merges_into_a_project_v2_through_the_api` (auth on every verb), and `tests/ui/import_merge.js` (English and pseudo-language, screenshots in `docs/ui/screenshots/import/`).
 
 **Not done.** The reference scan for derived tags, alarms, streams and log groups is by path strings; globs are not expanded, so a stream selected by a pattern does not protect a device. A rename is never applied automatically.
+
+## D-413: A driver setting that is a list of numbers or words is a typed field, not only a JSON edit
+
+**Context.** The New Device wizard and the device dialog render a driver's `params_schema` as form rows (booleans and choices as selects, numbers and text as inputs). A list was left to the JSON box, so the IEC 104 `common_addresses` could only be typed as `[47, 48]` inside JSON. Every other parameter of `iec104`, `ads`, `snmp` and `bacnet_ip` (AMS NetId and ports, SNMP version, security level and protocols, BACnet device instance, read method) already had a row.
+
+**Decision.** `pvFields` also renders a property of `type: array` whose items are integers, numbers or strings, as one text input (`kind: list`): values separated by commas, spaces or semicolons, the catalogue default as the placeholder. Integer items are checked against the schema's `minimum`, `maximum` and `integer`; a bad entry shows the same params error as a bad number and writes nothing; an empty field removes the key. It is the same mechanism for both the wizard and the dialog (no per-driver code), and the JSON box stays and stays in step. Objects (none in the catalogue today) still use the JSON box.
+
+**Check.** `tests/ui/iec104.js` types the stations (refusals of `0` and of a word, then `48`, the JSON box shows `[48]`, the created device has `common_addresses: [48]`); `ads.js` (AMS NetId, AMS port, source port), `snmp.js` (version, security level, authentication protocol, repetitions) and `bacnet.js` (read method set and put back to the default, segmentation) type their settings in the wizard and read them back from the saved device; English and pseudo language; screenshots `07-wizard-communications.png` of the four drivers.
+
+**Not done.** No conditional rows (the SNMP v3 fields are shown for v1 and v2c as well, as KEPServerEX shows its tabs); an SNMP `username_env` that names an unset variable makes a browse of an unsaved device fail even for v2c (seen while writing the test, not changed).
+
+## D-414: The import merge expands the patterns of a `select` when it asks what still uses a device
+
+**Context.** D-412 kept a device or tag the export dropped when a derived tag, alarm, stream or log group named its path, but a pattern (`Plant/**`) was skipped, so a stream or log group selected by a pattern did not protect its device. The engine has no stream resolver yet (D-412: no build runs a stream), so the one definition of a pattern is RFC 0006 section 3.
+
+**Decision.** `config::streams::path_pattern_matches` implements it (`*` and `?` inside a level, a `**` level across any number of levels, case-sensitive) and `Protect::from_project` takes the channels of the project, so it can expand `select.include` of streams and log groups against the devices and tags that exist: the `group:` prefix selects the tags `Group.Tag`, `device:` the devices, `event:` nothing; `select.exclude` takes tags (and `group:`/`device:` entries) out; a pattern that selects no tag of a device that has no tags yet still protects the device when it could name something below it. Exact paths work as before. Also fixed: the exact entries of `select.exclude` no longer count as a use, and the keys of `columns` of a wide log group (its tag paths) do count. The kept device or tag is reported as `removed_by_import` with `still used by stream s1` as before.
+
+**Check.** `tests/import_merge.rs` (patterns with `**`, `*`, `?`, excludes, `device:`, `group:`, column keys, a device without tags), `path_patterns_follow_the_rfc` in `streams.rs`, and the property test, which now passes the channels.
+
+**Not done.** When the engine gets its stream resolver, it should share `path_pattern_matches`. An exclude never removes the protection of a device that has no tags.
+
+## D-415: The pseudo-language check follows a marker pair across the text nodes of a rich string
+
+**Context.** D-412 dropped the `<code>` and `<strong>` of `import.intro`, `import.stubs_text_v2` and `import.env_heading`, because `tests/ui/live_world.js` judged each text node alone: with the markers around a string, the text inside an element of an `x-rich` string is a node of its own, in the middle of the pair, and was reported as untranslated.
+
+**Decision.** The strings have their markup again (the `x-rich` renderer of the page already built it; no new key, no split strings). `untranslated` in `live_world.js` keeps the marker depth running from one text node to the next, as `browser_smoke.js` always did.
+
+**Check.** `tests/ui/import_merge.js` asserts the file names and the command of the intro and the file name of the SubDeviceId note are `<code>` elements, in English and in the pseudo language (where the whole page still has no string outside the table).
+
+**Not done.** The `<strong>` of `import.env_heading` shows only when an import carries credentials; the test export has none, so that one is not checked in a browser.
+
+## D-416: The browser tests run in CI; the kill-during-apply test is shown to run on Windows
+
+**Context.** The Playwright tests of `tests/ui` ran only on a developer's machine, so a change of the UI or the engine could break them unseen. The crash-safety test of the import (`killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision`, D-412) is not `cfg`'d for any platform and the Windows job runs `cargo test`, but nothing would have shown if a platform filter or an `ignore` had silenced it there.
+
+**Decision.** `tests/ui/run_all.sh` is the one list of the browser tests and of the simulator each needs; `.github/workflows/ui-tests.yml` builds the engine and the testkit examples, installs Playwright (`1.63.0`, pinned) with `npx playwright install --with-deps chromium`, and runs it on pull requests and pushes that touch `engine/**` or `tests/ui/**`. Each test starts its own engine on free ports and runs in English (with screenshots) and, where it supports one, in the pseudo language. On a failure the job uploads the logs, the screenshots, a screenshot of each page still open, and a Playwright trace (`UI_TRACE_DIR`; `live_world.js` keeps them). There are no retries: a test that is flaky is a failure. The Windows job runs the kill test by name with `--nocapture` and fails unless it reports `ok` and the kill points it reached.
+
+**Check.** The first CI run found a race in `alarms.js` (the page's refusal was read right after the click; it now waits for it). After that the suite passed three times at once on one 4-core machine and the CI job passed twice. On Windows the kill test ran in the plain `cargo test` and in its own step (kill points reached there: 29 old, 2 project only, 9 new of 40), so the atomic replace by rename and `TerminateProcess` behave as on Linux; no change to the writer was needed. `tests/ui/browser_smoke.js` is not in the list: it was written for the removed Python test harness (a fake poller that changes `FLOW_1`, sets identities and a demoted state) and needs a rewrite for the engine; it stays as it is, unrun.
+
+**Not done.** Firefox and WebKit; Windows or macOS browsers; a PostgreSQL destination for the logger page.

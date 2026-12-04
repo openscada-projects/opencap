@@ -236,8 +236,7 @@ impl ConfigWriter {
                 "{BASE_FILE} cannot be read ({why}): treated as if there were no previous import, so the project is kept as it is"
             ));
         }
-        let ids: Vec<String> = project.channels.iter().flat_map(|c| c.devices.iter().map(|d| d.id.clone())).collect();
-        let protect = Protect::from_project(&old_doc, &ids);
+        let protect = Protect::from_project(&old_doc, &project.channels);
         let base_side = match &base {
             BaseState::Found(b) => Some(Side { channels: &b.channels, excluded: &b.excluded }),
             _ => None,

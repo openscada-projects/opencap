@@ -114,6 +114,12 @@ async function scenario(pseudo) {
   await page.fill("input[name=wiz-host]", "127.0.0.1");
   await page.fill("input[name=wiz-port]", String(world.simPort));
   await page.waitForSelector("#ws-wzdlg input[name=wiz-drv-community_env]");
+  await page.selectOption("select[name=wiz-drv-version]", "3");
+  await page.selectOption("select[name=wiz-drv-security_level]", "authNoPriv");
+  await page.selectOption("select[name=wiz-drv-auth_protocol]", "sha256");
+  await page.fill("input[name=wiz-drv-bulk_repetitions]", "7");
+  await page.locator("input[name=wiz-drv-bulk_repetitions]").blur();
+  await page.selectOption("select[name=wiz-drv-version]", "2c");   // back to a version the simulator answers
   await translated("#ws-wzdlg", "wizard, communications page");
   await shot(page, "07-wizard-communications");
   await next();
@@ -137,6 +143,8 @@ async function scenario(pseudo) {
   await page.waitForSelector("#ws-wzdlg", { state: "hidden" });
   const made = (await http(port, "GET", "/api/v1/devices/NET/SW2", ADMIN)).json.device;
   check(made.driver === "snmp" && made.tags.length === 1 && !JSON.stringify(made.params).includes("public"), "Finish created the device with its tag and no secret");
+  check(made.params.version === "2c" && made.params.security_level === "authNoPriv" && made.params.auth_protocol === "sha256" && made.params.bulk_repetitions === 7,
+    "and the version, security level and protocol chosen in the fields: " + JSON.stringify(made.params));
 
   await browser.close();
   check(problems.length === 0, "no console error, no CSP violation" + (problems.length ? ": " + problems.join(" | ") : ""));

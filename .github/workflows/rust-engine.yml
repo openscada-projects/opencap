@@ -159,6 +159,16 @@ jobs:
         run: cargo build --locked --all-targets
       - name: Test
         run: cargo test --locked
+      # The kill-during-apply crash-safety test (D-412, D-416) is not `cfg`'d out on Windows, but a plain `cargo test` would not
+      # notice if it were filtered or ignored: run it by name and require that it ran and that the kills landed on both sides
+      # of the commit (TerminateProcess in the middle of a rename over an existing file is what Windows adds to the test).
+      - name: Kill during import apply (crash safety) really ran
+        shell: bash
+        run: |
+          cargo test --locked -p opencap-engine --test import_into_cli killing_an_import_at_any_moment -- --nocapture --test-threads=1 | tee kill.log
+          # with --nocapture the test's own line is cut by its output, so look at the summary: one test ran, passed, was not ignored
+          grep -q "^test result: ok\. 1 passed; 0 failed; 0 ignored" kill.log || { echo "the kill test did not run or did not pass"; exit 1; }
+          grep -q "kill points reached:" kill.log || { echo "no kill points were reported"; exit 1; }
       # The native Windows service (#57): install, start against a simulator, /health, stop
       # (exit 0, poller_stopped, event log), uninstall (tests/windows_service.rs). The runner is an
       # elevated session.

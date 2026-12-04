@@ -104,6 +104,8 @@ async function main() {
         await page.goto(base + "/ui/#/import");
       }
       await page.waitForSelector("#import-form");
+      check((await page.locator("#view-import p.muted code").allInnerTexts()).join("|").includes("project.json|devices.json|opencap import-kep|devices_map.yaml"),
+        "the intro shows the file names and the command in monospace (x-rich)");
       await translated("#view-import", "the upload step");
       if (!pseudo) await shot(page, "02-upload");
 
@@ -130,6 +132,7 @@ async function main() {
         check(await page.locator("#import-stubs").count() === 1, "a new device gets a SubDeviceId to confirm");
         check(await page.isDisabled("#import-result >> text=Apply import"), "apply waits for that confirmation");
       }
+      check((await page.locator("#view-import p.small code").allInnerTexts()).includes("project.json"), "the SubDeviceId note shows project.json in monospace");
       await translated("#view-import", "the merge review");
       if (!pseudo) await shot(page, "03-merge-review");
 

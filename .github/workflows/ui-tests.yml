@@ -1,0 +1,69 @@
+name: UI browser tests
+
+# tests/ui/*.js (Playwright, a real Chromium) against a real engine and the testkit simulators, run by tests/ui/run_all.sh
+# (D-416): every test once in English with screenshots and, where it supports one, once in the pseudo language that checks that
+# every visible string comes from the string table. Linux only. A failure uploads the logs, the screenshots, a screenshot of every
+# open page and a Playwright trace of the failed run.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/**"
+      - "tests/ui/**"
+      - ".github/workflows/ui-tests.yml"
+  pull_request:
+    paths:
+      - "engine/**"
+      - "tests/ui/**"
+      - ".github/workflows/ui-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  PLAYWRIGHT_VERSION: "1.63.0"
+
+jobs:
+  ui:
+    name: web UI in Chromium (English and pseudo language)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - name: Build the engine and the simulators
+        working-directory: engine
+        # `--examples` alone builds no binary, so the engine is built by its own command
+        run: |
+          cargo build --locked -p opencap-engine --bin opencap-engine
+          cargo build --locked -p opencap-testkit --examples
+      - name: Install Playwright and Chromium
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm install --prefix "$RUNNER_TEMP/pw" --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          node "$RUNNER_TEMP/pw/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Run the browser tests
+        env:
+          NODE_PATH: ${{ runner.temp }}/pw/node_modules
+        run: tests/ui/run_all.sh engine/target/debug "$RUNNER_TEMP/ui-out"
+      - name: Keep the logs, screenshots and traces of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-test-output
+          path: ${{ runner.temp }}/ui-out
+          retention-days: 14
+          if-no-files-found: ignore

@@ -117,6 +117,9 @@ async function scenario(pseudo) {
   await page.waitForSelector("#ws-wzdlg input[name=wiz-drv-device_instance]");
   await page.fill("input[name=wiz-drv-device_instance]", "1234");
   await page.locator("input[name=wiz-drv-device_instance]").blur();
+  await page.selectOption("select[name=wiz-drv-read_method]", "single");
+  await page.selectOption("select[name=wiz-drv-segmentation]", "false");
+  await page.selectOption("select[name=wiz-drv-read_method]", "");   // back to the default: the key is removed
   await translated("#ws-wzdlg", "wizard, communications page");
   await shot(page, "07-wizard-communications");
   await next();
@@ -139,6 +142,7 @@ async function scenario(pseudo) {
   await page.waitForSelector("#ws-wzdlg", { state: "hidden" });
   const made = (await http(port, "GET", "/api/v1/devices/BMS/AHU2", ADMIN)).json.device;
   check(made.driver === "bacnet_ip" && made.params.device_instance === 1234 && made.tags.length === 2, "Finish created the device with its settings and tags");
+  check(made.params.segmentation === false && !("read_method" in made.params), "and the choices made in the fields, a default one removed again: " + JSON.stringify(made.params));
   check(made.tags[1].description === "OutsideTemp description [°C]", "and the descriptions the browse found: " + made.tags[1].description);
 
   await browser.close();

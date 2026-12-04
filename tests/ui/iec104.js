@@ -112,8 +112,22 @@ async function scenario(pseudo) {
   await page.fill("input[name=wiz-host]", "127.0.0.1");
   await page.fill("input[name=wiz-port]", String(world.simPort));
   await page.waitForSelector("#ws-wzdlg input[name=wiz-drv-time_zone]");
+  // the list of stations is a typed field (a list of integers within the schema's range), not a JSON edit
+  const cas = "input[name=wiz-drv-common_addresses]";
+  await page.waitForSelector(cas);
+  check((await page.getAttribute(cas, "placeholder")) === "1", "the stations field shows the catalogue default");
+  await page.fill(cas, "48, 0");
+  await page.locator(cas).blur();
+  await waitFor(async () => /common_addresses must be a list of whole numbers/.test(await page.locator("#ws-wzdlg").innerText()), "the refusal of the address 0", 5000);
+  check(true, "an address outside 1 to 65534 is refused with the reason");
+  await page.fill(cas, "48 abc");
+  await page.locator(cas).blur();
+  check(/common_addresses must be a list/.test(await page.locator("#ws-wzdlg").innerText()), "a word in the list is refused");
+  await page.fill(cas, "48");
+  await page.locator(cas).blur();
   await page.click("#ws-wzdlg details.drv-json summary");
-  await page.fill("textarea[name=wiz-params]", '{"common_addresses": [48]}');   // a list stays in the JSON box
+  await waitFor(async () => JSON.parse((await page.inputValue("textarea[name=wiz-params]")) || "{}").common_addresses?.[0] === 48, "the JSON box to show the list typed in the field", 5000);
+  check(JSON.parse(await page.inputValue("textarea[name=wiz-params]")).common_addresses.length === 1, "the field wrote the list [48] into the settings");
   await translated("#ws-wzdlg", "wizard, communications page");
   await shot(page, "07-wizard-communications");
   await next();
@@ -137,6 +151,7 @@ async function scenario(pseudo) {
   await page.waitForSelector("#ws-wzdlg", { state: "hidden" });
   const made = (await http(port, "GET", "/api/v1/devices/PLC/T2", ADMIN)).json.device;
   check(made.driver === "iec104" && made.tags.length === 1 && made.tags[0].address === "48.1", "Finish created the device with its tag");
+  check(JSON.stringify(made.params.common_addresses) === "[48]", "and the stations typed in the field: " + JSON.stringify(made.params));
 
   await browser.close();
   check(problems.length === 0, "no console error, no CSP violation" + (problems.length ? ": " + problems.join(" | ") : ""));
