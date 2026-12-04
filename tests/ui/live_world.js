@@ -223,9 +223,28 @@ function stopWorld() {
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* busy */ }
 }
 // a browser context in English, or in the pseudo language (every string of en.json wrapped in markers)
+const contexts = [];
 async function newContext(browser, pseudo) {
   const en = JSON.parse(fs.readFileSync(path.join(__dirname, "../../engine/ui/i18n/en.json"), "utf8"));
-  return pseudo ? pseudoContext(browser, en) : browser.newContext({ viewport: { width: 1360, height: 900 } });
+  const ctx = await (pseudo ? pseudoContext(browser, en) : browser.newContext({ viewport: { width: 1360, height: 900 } }));
+  // CI keeps what a failed run looked like: a Playwright trace (UI_TRACE_DIR) and a screenshot of every open page
+  if (process.env.UI_TRACE_DIR) { try { await ctx.tracing.start({ screenshots: true, snapshots: true }); } catch (e) { /* tracing is optional */ } }
+  contexts.push({ ctx, pseudo: !!pseudo });
+  return ctx;
+}
+async function keepFailure() {
+  const dir = process.env.UI_TRACE_DIR || shots;
+  if (!dir) return;
+  fs.mkdirSync(dir, { recursive: true });
+  const name = path.basename(process.argv[1] || "ui", ".js");
+  let n = 0;
+  for (const { ctx, pseudo } of contexts) {
+    n += 1;
+    for (const [i, page] of ctx.pages().entries()) {
+      try { await page.screenshot({ path: path.join(dir, `FAILED-${name}-${pseudo ? "pseudo" : "en"}-${n}-${i}.png`), timeout: 5000 }); } catch (e) { /* page gone */ }
+    }
+    if (process.env.UI_TRACE_DIR) { try { await ctx.tracing.stop({ path: path.join(dir, `FAILED-${name}-${pseudo ? "pseudo" : "en"}-${n}.trace.zip`) }); } catch (e) { /* not started */ } }
+  }
 }
 async function launch() {
   const opts = { headless: true };
@@ -249,8 +268,12 @@ function translator(page, data, pseudo) {
     check(left.length === 0, "every visible string comes from the table: " + what);
   };
 }
-function cleanup(code) { stopWorld(); process.exit(code); }
+function cleanup(code) {
+  // a failed run first keeps screenshots and traces (what the open pages show now), within 20 s
+  const done = code === 0 ? Promise.resolve() : Promise.race([keepFailure(), new Promise((r) => setTimeout(r, 20000))]);
+  done.catch(() => {}).then(() => { stopWorld(); process.exit(code); });
+}
 function dump() { for (const c of children) console.error(`--- ${c.name}\n${c.out.slice(-1500)}`); }
 
 module.exports = { fs, os, path, net, shots, simBin, ADMIN, VIEWER, problems, check, freePort, spawnLogged, waitFor, http, nodeConfig, startEngine, setShooting, shot, watch,
-  pseudoContext, untranslated, collectData, makeTmp, startWorld, startBacnetWorld, startSnmpWorld, startAdsWorld, startIec104World, stopWorld, newContext, launch, login, translator, cleanup, dump };
+  pseudoContext, untranslated, keepFailure, collectData, makeTmp, startWorld, startBacnetWorld, startSnmpWorld, startAdsWorld, startIec104World, stopWorld, newContext, launch, login, translator, cleanup, dump };

@@ -39,6 +39,8 @@ function project() {
   };
 }
 
+const holder = { page: null };
+
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencap-ui-derived-"));
   fs.mkdirSync(path.join(dir, "cfg"));
@@ -68,6 +70,7 @@ async function run(base) {
   const browser = await chromium.launch({ channel: process.env.PW_CHANNEL || undefined });
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   const page = await context.newPage();
+  holder.page = page;
   page.on("console", (m) => { if ((m.type() === "error" || m.type() === "warning") && !/status of 4\d\d/.test(m.text())) problems.push(`console ${m.type()}: ${m.text()}`); });
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   await page.goto(base + "/ui/");
@@ -157,4 +160,9 @@ async function run(base) {
   await browser.close();
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch(async (e) => {
+  console.error(e);
+  const dir = process.env.UI_TRACE_DIR || shots;
+  if (dir && holder.page) { try { fs.mkdirSync(dir, { recursive: true }); await holder.page.screenshot({ path: path.join(dir, "FAILED-derived.png"), timeout: 5000 }); } catch (e2) { /* page gone */ } }
+  process.exit(1);
+});

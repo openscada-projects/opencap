@@ -42,6 +42,7 @@ tests, the whole Linux test step is 1.6 min and that binary is most of it; `open
 | `snmp-peer.yml` the SNMP driver against net-snmp `snmpd` (D-362) | only when the SNMP driver, the testkit agent, `driver.rs`, `deny.toml` or the workflow change | same paths | |
 | `ads-peer.yml` the ADS driver against the pyads test server and ads-rs (D-383) | only when the ADS driver, the testkit device, `driver.rs`, `deny.toml`, the ADS vectors or the workflow change | same paths | |
 | `iec104-peer.yml` the IEC 104 driver against a lib60870-C station built on the runner (GPL-3.0, separate process, test only; D-348) | only when the IEC 104 driver or codec, the testkit station, `driver.rs`, `deny.toml`, the IEC 104 vectors or the workflow change | same paths | |
+| `ui-tests.yml` the web UI in Chromium (Playwright): every `tests/ui/*.js` against a real engine and the testkit simulators, English and the pseudo language, by `tests/ui/run_all.sh`; logs, screenshots and a trace are uploaded when it fails (D-416) | when `engine/**`, `tests/ui/**` or the workflow change | same paths | |
 | `bacnet-peer.yml` the BACnet driver against rusty-bacnet (D-301) | only when the BACnet crates, `driver.rs`, `deny.toml` or the workflow change | same paths | |
 
 `cancel-in-progress` is on for every pull-request run of every workflow (concurrency groups in each file). `rust-engine.yml`

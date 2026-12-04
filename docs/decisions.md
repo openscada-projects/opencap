@@ -3793,3 +3793,13 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 **Check.** `tests/ui/import_merge.js` asserts the file names and the command of the intro and the file name of the SubDeviceId note are `<code>` elements, in English and in the pseudo language (where the whole page still has no string outside the table).
 
 **Not done.** The `<strong>` of `import.env_heading` shows only when an import carries credentials; the test export has none, so that one is not checked in a browser.
+
+## D-416: The browser tests run in CI; the kill-during-apply test is shown to run on Windows
+
+**Context.** The Playwright tests of `tests/ui` ran only on a developer's machine, so a change of the UI or the engine could break them unseen. The crash-safety test of the import (`killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision`, D-412) is not `cfg`'d for any platform and the Windows job runs `cargo test`, but nothing would have shown if a platform filter or an `ignore` had silenced it there.
+
+**Decision.** `tests/ui/run_all.sh` is the one list of the browser tests and of the simulator each needs; `.github/workflows/ui-tests.yml` builds the engine and the testkit examples, installs Playwright (`1.63.0`, pinned) with `npx playwright install --with-deps chromium`, and runs it on pull requests and pushes that touch `engine/**` or `tests/ui/**`. Each test starts its own engine on free ports and runs in English (with screenshots) and, where it supports one, in the pseudo language. On a failure the job uploads the logs, the screenshots, a screenshot of each page still open, and a Playwright trace (`UI_TRACE_DIR`; `live_world.js` keeps them). There are no retries: a test that is flaky is a failure. The Windows job runs the kill test by name with `--nocapture` and fails unless it reports `ok` and the kill points it reached.
+
+**Check.** The suite was run repeatedly locally and the job twice in CI before the merge (see the PR). `tests/ui/browser_smoke.js` is not in the list: it was written for the removed Python test harness (a fake poller that changes `FLOW_1`, sets identities and a demoted state) and needs a rewrite for the engine; it stays as it is, unrun.
+
+**Not done.** Firefox and WebKit; Windows or macOS browsers; a PostgreSQL destination for the logger page.
