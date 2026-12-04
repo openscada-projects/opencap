@@ -60,7 +60,20 @@ The review is the same report as the command's (counts, drivers, excluded device
 | IoT Gateway MQTT agent | `poller.yaml` `mqtt` and `devices_map.yaml`; payloads: [MQTT and payload](../northbound/index.md) |
 | OPC UA server | [OPC UA server](../northbound/opcua-server/index.md) |
 
-Not carried over: Advanced Tags (the plug-in's channel is listed in the report as excluded, with the pointer to derived tags, [spec](../spec/derived-tags.md); its property names are not mapped yet because no exported project was available to read them from), alarms, the data logger, IoT Gateway REST agents and the user manager.
+Not carried over: aliases, Advanced Tags, Custom Alarms, the Data Logger, IoT Gateway REST agents and the user manager. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; opencap serves the tag under its own `<channel>.<device>.<tag>` id).
+
+### Advanced Tags and Custom Alarms in a real export
+
+A real export (KEPServerEX 6.x, Save as JSON) holds the Advanced Tags plug-in as `_advancedtags` and the Alarms & Events plug-in as `_customalarms`. Each is a container with its default group (`AutoResetGroup`, `Area1`) and `common.ALLTYPES_HASHED_LEGACY_BLOB` byte arrays: an **opaque, hashed legacy blob**, not property lists. An export with a project that really uses derived (Advanced) tags or alarms does not expose their expressions, tag references, limits or deadbands as JSON properties either, so **no converter can be built from it**: the importer counts the containers and the blobs and leaves it at that. What a converter would need, and what to do until then:
+
+* from the export, per Advanced Tag: name, group, type (Average, Derived, Min/Max, Reset, Summary, Timer ...), the referenced input tags and, for derived tags, the expression text; per alarm: name, area, the monitored tag, type (level, deviation, rate of change, digital), limit values, deadband, delay, severity and message text. Whether another KEPServerEX version or another export route exposes those as readable properties is unverified (only one export was available); a file that does would be passed through `scripts/sanitize_kep_export.py` and added as a second fixture.
+* until then: list the Advanced Tags and alarms from the KEPServerEX configuration screens and re-create them as [derived tags](../spec/derived-tags.md) and [alarms](../northbound/index.md). Anything that was a value the SCADA read stays reachable through the device tags it came from.
+
+### Test fixture from a real export
+
+`scripts/sanitize_kep_export.py SOURCE.json OUT.json` makes a reduced, anonymised copy of a real export (names, hosts, secrets, hashes, DSN and paths replaced, structure kept, a few hundred KB). The committed `tests/fixtures/kep_real_shape.json` is such a copy; `engine/crates/opencap-core/tests/kep_real_shape.rs` pins its counts, exclusions, problem list and idempotent re-import, and checks that no `CANARY_*` secret of the fixture reaches any output. The source export itself is never committed.
+
+What the importer reported for the full 141-channel, 157-device, 22,412-tag export it was checked against: 22,200 tags in 153 devices included; 4 devices excluded with their reason (MQTT client, simulator, data collection off) and one channel without devices; 29 problems, all expected (serial DF1 devices waiting for a `serial_ports` mapping and their unverified error-check and station-id notes, OPC UA credentials not copied, test channels kept, one trailing-space host, one Mitsubishi model note, two "request all data at scan rate" devices); 21,488 tags that ask for 10 or 100 ms (the KEPServerEX tag default is 100 ms) while the devices say "no faster than 1000 ms", so they are polled at 1000 ms as in KEPServerEX; 1,075 same-address groups of which 281 are suspect and look like copy-paste address errors in the source project (for example a pair of "start" and "stop" tags on one coil) and 794 are aliases.
 
 ## Moving over safely
 

@@ -1,0 +1,54 @@
+name: E2E cross-feature
+
+# tests/e2e/cross_feature.py: a real engine against a real mosquitto broker with fault injection (kill -9, a full
+# tmpfs, libfaketime clock jumps), and two engines talking OPC UA to each other (D-411). Linux only; every scenario
+# that lacks its tool says SKIP, and CI installs them all, so a SKIP in the log is a failure of this workflow.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/**"
+      - "tests/e2e/**"
+      - ".github/workflows/e2e-cross-feature.yml"
+  pull_request:
+    paths:
+      - "engine/**"
+      - "tests/e2e/**"
+      - ".github/workflows/e2e-cross-feature.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-cross-feature-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  e2e:
+    name: engine, broker and fault injection
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install mosquitto and faketime
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mosquitto mosquitto-clients faketime
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - name: Build the engine
+        working-directory: engine
+        run: cargo build --locked -p opencap-engine
+      - name: "Run the scenarios (as root, a tmpfs is mounted for the full-disk case)"
+        run: |
+          sudo systemctl stop mosquitto || true
+          sudo -E env "PATH=$PATH" python3 tests/e2e/cross_feature.py | tee e2e.log
+          if grep -q '^SKIP' e2e.log; then echo "a scenario was skipped"; exit 1; fi

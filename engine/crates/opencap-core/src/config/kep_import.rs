@@ -421,6 +421,30 @@ impl ImportResult {
                 n(&s["min_scan_ms"])
             ));
         }
+        if let Some(ni) = s["not_imported"].as_object() {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(a) = ni.get("aliases") {
+                parts.push(format!("aliases: {}", n(&a["count"])));
+            }
+            if let Some(a) = ni.get("advanced_tags") {
+                parts.push(format!(
+                    "Advanced Tags ({} groups, {} opaque blobs)",
+                    n(&a["groups"]),
+                    n(&a["opaque_blobs"])
+                ));
+            }
+            if let Some(a) = ni.get("custom_alarms") {
+                parts.push(format!("Custom Alarms ({} areas, {} opaque blobs)", n(&a["areas"]), n(&a["opaque_blobs"])));
+            }
+            if let Some(a) = ni.get("data_logger") {
+                parts.push(format!(
+                    "Data Logger ({} log groups, {} log items)",
+                    n(&a["log_groups"]),
+                    n(&a["log_items"])
+                ));
+            }
+            lines.push(format!("  not imported: {} (docs/import)", parts.join(", ")));
+        }
         if let Some(out) = s["outputs"]["devices_map"].as_str() {
             lines.push(format!("  devices_map.yaml: {out}"));
         }
@@ -1884,7 +1908,8 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
         c.1 += e.tags;
     }
     let sa_count = |f: &dyn Fn(&SameAddressRow) -> bool| same_address.iter().filter(|r| f(r)).count();
-    let summary = json!({
+    let not_imported = not_imported_parts(&project);
+    let mut summary = json!({
         "source": {
             "file": file_name,
             "channels": channels_raw.len(),
@@ -1916,7 +1941,59 @@ pub fn import_kep(project_path: &Path, defaults: &DeviceDefaults) -> Result<Impo
         "min_scan_ms": defaults.min_scan_ms,
         "tags_below_min_scan": below_min,
     });
+    if !not_imported.is_empty() {
+        summary["not_imported"] = Json::Object(not_imported);
+    }
     Ok(ImportResult { devices_file, same_address, summary, problems })
+}
+
+/// What the export holds that this importer does not convert, so it is never dropped without a word: aliases,
+/// Advanced Tags, Custom Alarms and the Data Logger. Only parts that are present are listed. The Advanced Tags
+/// and Custom Alarms of a real export are opaque `*_HASHED_LEGACY_BLOB` containers, so only their group counts
+/// can be reported (docs/import/index.md).
+fn not_imported_parts(project: &Obj) -> Map<String, Json> {
+    fn nodes(v: &Json, key: &str) -> usize {
+        match v {
+            Json::Object(o) => o
+                .iter()
+                .map(|(k, x)| usize::from(k == key && x.is_array()) * x.as_array().map_or(0, Vec::len) + nodes(x, key))
+                .sum(),
+            Json::Array(a) => a.iter().map(|x| nodes(x, key)).sum(),
+            _ => 0,
+        }
+    }
+    fn blobs(v: &Json) -> usize {
+        match v {
+            Json::Object(o) => o.iter().map(|(k, x)| usize::from(k.ends_with("_HASHED_LEGACY_BLOB")) + blobs(x)).sum(),
+            Json::Array(a) => a.iter().map(blobs).sum(),
+            _ => 0,
+        }
+    }
+    let list = |k: &str| project.get(k).filter(|v| v.as_array().is_some_and(|a| !a.is_empty())).cloned();
+    let mut out = Map::new();
+    if let Some(Json::Array(a)) = list("aliases") {
+        let names: Vec<Json> = a.iter().filter_map(|x| x.get(K_NAME).cloned()).collect();
+        out.insert("aliases".into(), json!({"count": a.len(), "names": names}));
+    }
+    if let Some(v) = list("_advancedtags") {
+        out.insert(
+            "advanced_tags".into(),
+            json!({"groups": nodes(&v, "advanced_tag_groups"), "opaque_blobs": blobs(&v), "converted": false}),
+        );
+    }
+    if let Some(v) = list("_customalarms") {
+        out.insert(
+            "custom_alarms".into(),
+            json!({"areas": nodes(&v, "areas"), "opaque_blobs": blobs(&v), "converted": false}),
+        );
+    }
+    if let Some(v) = list("_datalogger") {
+        out.insert(
+            "data_logger".into(),
+            json!({"log_groups": nodes(&v, "log_groups"), "log_items": nodes(&v, "log_items"), "converted": false}),
+        );
+    }
+    out
 }
 
 // --- outputs --------------------------------------------------------------------------------

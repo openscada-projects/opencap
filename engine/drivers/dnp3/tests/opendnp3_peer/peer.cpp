@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -140,8 +141,24 @@ int main(int argc, char* argv[])
     }
     const auto port = static_cast<uint16_t>(std::atoi(argv[1]));
     DNP3Manager manager(1);
-    auto channel = manager.AddTCPServer("peer", levels::NOTHING, ServerAcceptMode::CloseExisting,
-                                        IPEndpoint("127.0.0.1", port), nullptr);
+    // opendnp3 binds in AddTCPServer and throws when the port is taken: say so on stderr and exit 3, so the test
+    // that started this peer on a port it had only probed can try another one
+    std::shared_ptr<IChannel> channel;
+    try
+    {
+        channel = manager.AddTCPServer("peer", levels::NOTHING, ServerAcceptMode::CloseExisting,
+                                       IPEndpoint("127.0.0.1", port), nullptr);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "cannot listen on 127.0.0.1:" << port << ": " << e.what() << std::endl;
+        return 3;
+    }
+    catch (...)
+    {
+        std::cerr << "cannot listen on 127.0.0.1:" << port << ": unknown error" << std::endl;
+        return 3;
+    }
     OutstationStackConfig config(database());
     config.outstation.eventBufferConfig = EventBufferConfig::AllTypes(static_cast<uint16_t>(std::atoi(argv[4])));
     config.outstation.params.allowUnsolicited = true;
