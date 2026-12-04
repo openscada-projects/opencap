@@ -95,16 +95,19 @@ pub fn cp56_utc(t: &Cp56, zone: Tz) -> Option<DateTime<Utc>> {
     if t.invalid || !t.is_plausible() {
         return None;
     }
-    let naive = NaiveDate::from_ymd_opt(2000 + i32::from(t.year), u32::from(t.month), u32::from(t.day))?.and_hms_milli_opt(
-        u32::from(t.hour),
-        u32::from(t.minute),
-        u32::from(t.millis / 1000),
-        u32::from(t.millis % 1000),
-    )?;
+    let naive = NaiveDate::from_ymd_opt(2000 + i32::from(t.year), u32::from(t.month), u32::from(t.day))?
+        .and_hms_milli_opt(
+            u32::from(t.hour),
+            u32::from(t.minute),
+            u32::from(t.millis / 1000),
+            u32::from(t.millis % 1000),
+        )?;
     match zone.from_local_datetime(&naive) {
         chrono::LocalResult::Single(d) => Some(d.with_timezone(&Utc)),
         // the hour that occurs twice: SU says whether it is the summer (earlier) one
-        chrono::LocalResult::Ambiguous(first, second) => Some(if t.summer { first } else { second }.with_timezone(&Utc)),
+        chrono::LocalResult::Ambiguous(first, second) => {
+            Some(if t.summer { first } else { second }.with_timezone(&Utc))
+        }
         chrono::LocalResult::None => None,
     }
 }
@@ -160,7 +163,10 @@ fn value_of(element: &Element) -> (PointValue, asdu::Quality, u8, bool) {
         Element::Float { value, quality } => (PointValue::Float(f64::from(value)), quality, quality.octet(), false),
         Element::Counter { value, sequence, carry, adjusted, invalid } => {
             let q = asdu::Quality { invalid, ..Default::default() };
-            let flags = sequence | if carry { 0x20 } else { 0 } | if adjusted { 0x40 } else { 0 } | if invalid { 0x80 } else { 0 };
+            let flags = sequence
+                | if carry { 0x20 } else { 0 }
+                | if adjusted { 0x40 } else { 0 }
+                | if invalid { 0x80 } else { 0 };
             (PointValue::Int(i64::from(value)), q, flags, invalid)
         }
     }
@@ -265,7 +271,11 @@ impl Station {
             }
             Body::Unsupported => {
                 if (asdu::cot::UNKNOWN_TYPE..=asdu::cot::UNKNOWN_OBJECT_ADDRESS).contains(&h.cause) {
-                    return vec![Notice::Negative { type_id: h.type_id, common_address: h.common_address, cause: h.cause }];
+                    return vec![Notice::Negative {
+                        type_id: h.type_id,
+                        common_address: h.common_address,
+                        cause: h.cause,
+                    }];
                 }
                 self.counters.unknown_types += 1;
                 vec![Notice::UnknownType(h.type_id)]
@@ -327,9 +337,7 @@ pub fn quality_of(point: &Point) -> Quality {
         Quality::BadDecode
     } else if q.not_topical {
         Quality::Stale
-    } else if q.overflow {
-        Quality::BadDecode
-    } else if matches!(point.value, PointValue::Float(x) if !x.is_finite()) {
+    } else if q.overflow || matches!(point.value, PointValue::Float(x) if !x.is_finite()) {
         Quality::BadDecode
     } else {
         Quality::Good
@@ -384,6 +392,7 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
+    #[allow(clippy::too_many_arguments)]
     fn cp56(day: u8, month: u8, year: u8, hour: u8, minute: u8, millis: u16, summer: bool, invalid: bool) -> Cp56 {
         Cp56 { millis, minute, invalid, hour, summer, day, weekday: 0, month, year }
     }
@@ -391,7 +400,10 @@ mod tests {
     #[test]
     fn cp56_in_utc_and_in_a_zone() {
         let t = cp56(15, 6, 26, 12, 30, 1500, false, false);
-        assert_eq!(cp56_utc(&t, Tz::UTC), Some(Utc.with_ymd_and_hms(2026, 6, 15, 12, 30, 1).unwrap() + Duration::milliseconds(500)));
+        assert_eq!(
+            cp56_utc(&t, Tz::UTC),
+            Some(Utc.with_ymd_and_hms(2026, 6, 15, 12, 30, 1).unwrap() + Duration::milliseconds(500))
+        );
         // Berlin is UTC+2 in June
         assert_eq!(cp56_utc(&t, Tz::Europe__Berlin).unwrap().format("%H:%M").to_string(), "10:30");
         assert_eq!(cp56_utc(&cp56(15, 6, 26, 12, 30, 0, false, true), Tz::UTC), None);
@@ -418,7 +430,10 @@ mod tests {
         let t = Cp24 { millis: 0, minute: 59, invalid: false };
         assert_eq!(cp24_utc(&t, now, Tz::UTC), Some(Utc.with_ymd_and_hms(2026, 6, 15, 11, 59, 0).unwrap()));
         let t = Cp24 { millis: 500, minute: 3, invalid: false };
-        assert_eq!(cp24_utc(&t, now, Tz::UTC).unwrap(), Utc.with_ymd_and_hms(2026, 6, 15, 12, 3, 0).unwrap() + Duration::milliseconds(500));
+        assert_eq!(
+            cp24_utc(&t, now, Tz::UTC).unwrap(),
+            Utc.with_ymd_and_hms(2026, 6, 15, 12, 3, 0).unwrap() + Duration::milliseconds(500)
+        );
         assert_eq!(cp24_utc(&Cp24 { millis: 0, minute: 3, invalid: true }, now, Tz::UTC), None);
     }
 

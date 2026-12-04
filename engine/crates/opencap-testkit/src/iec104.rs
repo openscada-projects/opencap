@@ -401,7 +401,11 @@ impl Conn {
             let st = lock(&self.shared);
             let n = if st.behaviour.objects_per_asdu == 0 { 8 } else { st.behaviour.objects_per_asdu };
             (
-                st.points.range((ca, 0)..=(ca, u32::MAX)).filter(|(_, p)| wanted(p)).map(|((_, a), p)| (*a, *p)).collect(),
+                st.points
+                    .range((ca, 0)..=(ca, u32::MAX))
+                    .filter(|(_, p)| wanted(p))
+                    .map(|((_, a), p)| (*a, *p))
+                    .collect(),
                 n,
                 st.behaviour.sequence,
             )

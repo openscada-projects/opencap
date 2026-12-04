@@ -50,7 +50,9 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterrogationError {
     /// The station answered with a negative confirmation (cause 7 with P/N) or an error cause (44..=47).
-    Refused { cause: u8 },
+    Refused {
+        cause: u8,
+    },
     /// No confirmation within the time allowed.
     Timeout,
     Lost(String),

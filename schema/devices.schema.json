@@ -59,7 +59,8 @@
             "dnp3",
             "bacnet_ip",
             "snmp",
-            "ads"
+            "ads",
+            "iec104"
           ],
           "title": "Driver",
           "type": "string"

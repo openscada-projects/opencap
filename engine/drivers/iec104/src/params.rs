@@ -56,7 +56,9 @@ fn int(p: &Map<String, Json>, key: &str, lo: i64, hi: i64, default: i64) -> Resu
 fn seconds(p: &Map<String, Json>, key: &str, hi: f64, default: f64) -> Result<Duration, String> {
     let s = match get(p, key) {
         None => default,
-        Some(v) => v.as_f64().ok_or_else(|| format!("iec104 param {key}={}: expected a number of seconds", py_repr_json(v)))?,
+        Some(v) => {
+            v.as_f64().ok_or_else(|| format!("iec104 param {key}={}: expected a number of seconds", py_repr_json(v)))?
+        }
     };
     if !(0.05..=hi).contains(&s) {
         return Err(format!("iec104 param {key}={s}: must be 0.05..{hi} seconds"));
@@ -110,10 +112,12 @@ impl Iec104Params {
         }
         let time_zone = match get(p, "time_zone") {
             None => Tz::UTC,
-            Some(v) => v
-                .as_str()
-                .and_then(|s| Tz::from_str(s).ok())
-                .ok_or_else(|| format!("iec104 param time_zone={}: not an IANA zone name such as UTC or Europe/Berlin", py_repr_json(v)))?,
+            Some(v) => v.as_str().and_then(|s| Tz::from_str(s).ok()).ok_or_else(|| {
+                format!(
+                    "iec104 param time_zone={}: not an IANA zone name such as UTC or Europe/Berlin",
+                    py_repr_json(v)
+                )
+            })?,
         };
         Ok(Self {
             common_addresses,
@@ -173,7 +177,10 @@ mod tests {
 
     #[test]
     fn zones_lists_and_fractions() {
-        let p = Iec104Params::from_device(&device(json!({"time_zone": "Europe/Berlin", "common_addresses": [5, 2, 5], "t1_s": 0.5, "t2_s": 0.1}))).unwrap();
+        let p = Iec104Params::from_device(&device(
+            json!({"time_zone": "Europe/Berlin", "common_addresses": [5, 2, 5], "t1_s": 0.5, "t2_s": 0.1}),
+        ))
+        .unwrap();
         assert_eq!(p.time_zone, Tz::Europe__Berlin);
         assert_eq!(p.common_addresses, [2, 5]);
         assert_eq!(p.t1, Duration::from_millis(500));

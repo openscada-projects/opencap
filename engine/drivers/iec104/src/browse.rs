@@ -25,7 +25,8 @@ fn type_name(point: &Point) -> &'static str {
 
 fn node(ca: u16, ioa: u32, point: &Point) -> BrowseNode {
     let address = format!("{ca}.{ioa}");
-    let mut n = BrowseNode::tag(address.clone(), Some(ca.to_string()), ioa.to_string(), address, Some(dtype_of(point.family)));
+    let mut n =
+        BrowseNode::tag(address.clone(), Some(ca.to_string()), ioa.to_string(), address, Some(dtype_of(point.family)));
     let now = match point.value {
         PointValue::Bool(b) => b.to_string(),
         PointValue::Double(s) => format!("state {s}"),
@@ -64,7 +65,9 @@ pub fn browse(station: &Station, request: &BrowseRequest) -> Result<BrowseResult
         }
         Some(parent) => {
             let Some(ca) = parent.parse::<u16>().ok().filter(|c| cas.contains(c)) else {
-                return Err(format!("no node {parent:?}: the folders are the common addresses of the station ({cas:?})"));
+                return Err(format!(
+                    "no node {parent:?}: the folders are the common addresses of the station ({cas:?})"
+                ));
             };
             for (c, ioa, point) in station.points().filter(|(c, _, _)| *c == ca) {
                 if !sink.push(node(c, ioa, point)) {

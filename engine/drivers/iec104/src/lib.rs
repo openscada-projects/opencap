@@ -182,7 +182,8 @@ impl Iec104Driver {
     /// Any enabled tag asks for integrated totals.
     fn reads_counters(&self) -> bool {
         self.device.tags.iter().filter(|t| t.enabled).any(|t| {
-            parse_address(&t.address, t.dtype, self.default_ca).is_ok_and(|a| a.family == Some(Family::IntegratedTotals))
+            parse_address(&t.address, t.dtype, self.default_ca)
+                .is_ok_and(|a| a.family == Some(Family::IntegratedTotals))
         })
     }
 
@@ -200,9 +201,10 @@ impl Iec104Driver {
                       "iec104.interrogation_refused");
                 Ok(())
             }
-            Err(InterrogationError::Timeout) => {
-                Err(DriverError::Comm(format!("{w}: {what} of common address {ca}: no answer within {} s (check the common address)", self.params.gi_timeout.as_secs_f64())))
-            }
+            Err(InterrogationError::Timeout) => Err(DriverError::Comm(format!(
+                "{w}: {what} of common address {ca}: no answer within {} s (check the common address)",
+                self.params.gi_timeout.as_secs_f64()
+            ))),
             Err(InterrogationError::Lost(e)) => {
                 self.session = None;
                 Err(DriverError::ConnectionLost(format!("{w}: {what}: connection lost: {e}")))
@@ -386,7 +388,10 @@ impl Driver for Iec104Driver {
         let station = lock(&self.station);
         let c = station.counters;
         let mut out = Map::new();
-        out.insert("common_addresses".into(), Json::from(self.common_addresses().iter().map(|c| Json::from(*c)).collect::<Vec<_>>()));
+        out.insert(
+            "common_addresses".into(),
+            Json::from(self.common_addresses().iter().map(|c| Json::from(*c)).collect::<Vec<_>>()),
+        );
         out.insert("objects".into(), Json::from(station.len()));
         out.insert("asdus".into(), Json::from(c.asdus));
         out.insert("spontaneous".into(), Json::from(c.spontaneous));

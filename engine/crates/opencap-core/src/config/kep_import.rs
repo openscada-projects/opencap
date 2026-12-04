@@ -79,6 +79,8 @@ const KEP_SNMP: &str = "SNMP";
 // the Beckhoff TwinCAT driver of KEPServerEX (PTC / Kepware: "Beckhoff TwinCAT"); the other names are taken in case an
 // export spells it out. Not verified against a real export.
 const KEP_ADS: [&str; 3] = ["Beckhoff TwinCAT", "Beckhoff TwinCAT ADS", "Beckhoff TwinCAT Ethernet"];
+// the IEC 60870-5-104 Client driver of KEPServerEX (PTC / Kepware); not verified against a real export.
+const KEP_IEC104: [&str; 3] = ["IEC 60870-5-104 Client", "IEC 60870-5-104", "IEC 60870-5-104 Master"];
 const KEP_SIMULATOR: &str = "Simulator";
 const KEP_MQTT: &str = "MQTT Client";
 const KEP_UCON: &str = "U-CON (user-configurable)";
@@ -1458,6 +1460,40 @@ fn map_ads(_ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     Ok(Mapped { driver: "ads", host, port: 48898, params, source: Obj::new(), problems })
 }
 
+/// A KEPServerEX IEC 60870-5-104 Client device: the channel holds the endpoint (host, port), the device is one station
+/// (sector), named by its common address. None of the properties' keys is verified against a real export, so the host,
+/// port and common address are read by key suffix and the operator is told to check them; the tag addresses are kept
+/// as they are and read `bad_config` unless they are in opencap's form (`<CA>.<IOA>`): PTC's address syntax is not
+/// known here. Timers and windows are left at the standard values.
+fn map_iec104(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
+    let mut problems = Vec::new();
+    let id = dev.get(K_ID).map_or_else(String::new, pystr).trim().to_string();
+    let host = dnp_prop(ch, dev, &["DESTINATION_HOST", "DESTINATION_IP_ADDRESS", "_HOST_NAME", "IP_ADDRESS"])
+        .map(|v| pystr(v).trim().to_string())
+        .filter(|h| !h.is_empty() && h != "None")
+        .or_else(|| id.parse::<std::net::Ipv4Addr>().ok().map(|_| id.clone()))
+        .ok_or_else(|| excl(REASON_NO_HOST))?;
+    let port =
+        int(dnp_prop(ch, dev, &["DESTINATION_PORT", "PORT_NUMBER"]), Some(2404)).filter(|p| *p != 0).unwrap_or(2404);
+    let mut params = Obj::new();
+    let ca = int(dnp_prop(ch, dev, &["COMMON_ADDRESS", "ASDU_ADDRESS", "SECTOR_ADDRESS"]), None)
+        .or_else(|| if is_digits(&id) { id.parse().ok() } else { None })
+        .filter(|c| (1..=65534).contains(c));
+    match ca {
+        Some(ca) => {
+            params.insert("common_addresses".into(), json!([ca]));
+        }
+        None => problems.push(format!("{dev_id}: no common address found: set params.common_addresses (default 1)")),
+    }
+    problems.push(format!(
+        "{dev_id}: IEC 60870-5-104 properties are read by key suffix (not verified against a real export): check host {host}, port {port} and the common address; k, w and t0 to t3 are at the standard values"
+    ));
+    problems.push(format!(
+        "{dev_id}: IEC 104 tag addresses are kept as they are; opencap reads <CA>.<IOA> (for example 47.1001, 47.1001.M_ME_NC_1): an address in another form reads bad_config. Browse the device to generate the tags. Commands and set points are never sent"
+    ));
+    Ok(Mapped { driver: "iec104", host, port, params, source: Obj::new(), problems })
+}
+
 type Mapper = fn(&Obj, &Obj, &str) -> Result<Mapped, Exclude>;
 
 fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
@@ -1474,6 +1510,7 @@ fn driver_mapper(kep_driver: &str) -> Option<Mapper> {
         KEP_BACNET => map_bacnet,
         KEP_SNMP => map_snmp,
         d if KEP_ADS.contains(&d) => map_ads,
+        d if KEP_IEC104.contains(&d) => map_iec104,
         _ => return None,
     })
 }

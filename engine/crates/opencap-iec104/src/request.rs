@@ -92,10 +92,7 @@ mod tests {
 
     #[test]
     fn the_general_interrogation_bytes() {
-        assert_eq!(
-            Request::station_interrogation(47, 0).asdu(),
-            [100, 1, 6, 0, 47, 0, 0, 0, 0, 20]
-        );
+        assert_eq!(Request::station_interrogation(47, 0).asdu(), [100, 1, 6, 0, 47, 0, 0, 0, 0, 20]);
     }
 
     #[test]
@@ -107,7 +104,10 @@ mod tests {
 
     #[test]
     fn the_read_command_has_the_address_only() {
-        assert_eq!(Request::Read { common_address: 2, originator: 0, ioa: 0x010203 }.asdu(), [102, 1, 5, 0, 2, 0, 3, 2, 1]);
+        assert_eq!(
+            Request::Read { common_address: 2, originator: 0, ioa: 0x010203 }.asdu(),
+            [102, 1, 5, 0, 2, 0, 3, 2, 1]
+        );
     }
 
     #[test]

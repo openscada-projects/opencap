@@ -165,27 +165,61 @@ impl Quality {
 
     /// The quality octet (without any value bits).
     pub fn octet(&self) -> u8 {
-        [(self.invalid, Self::IV), (self.not_topical, Self::NT), (self.substituted, Self::SB), (self.blocked, Self::BL), (self.overflow, Self::OV)]
-            .into_iter()
-            .filter(|(on, _)| *on)
-            .fold(0, |a, (_, m)| a | m)
+        [
+            (self.invalid, Self::IV),
+            (self.not_topical, Self::NT),
+            (self.substituted, Self::SB),
+            (self.blocked, Self::BL),
+            (self.overflow, Self::OV),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .fold(0, |a, (_, m)| a | m)
     }
 }
 
 /// The information element of one object.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Element {
-    Single { on: bool, quality: Quality },
+    Single {
+        on: bool,
+        quality: Quality,
+    },
     /// State 0 intermediate, 1 off, 2 on, 3 indeterminate.
-    Double { state: u8, quality: Quality },
-    Step { value: i8, transient: bool, quality: Quality },
-    Bits { value: u32, quality: Quality },
+    Double {
+        state: u8,
+        quality: Quality,
+    },
+    Step {
+        value: i8,
+        transient: bool,
+        quality: Quality,
+    },
+    Bits {
+        value: u32,
+        quality: Quality,
+    },
     /// `quality` is `None` for M_ME_ND_1, which has none.
-    Normalized { value: i16, quality: Option<Quality> },
-    Scaled { value: i16, quality: Quality },
-    Float { value: f32, quality: Quality },
+    Normalized {
+        value: i16,
+        quality: Option<Quality>,
+    },
+    Scaled {
+        value: i16,
+        quality: Quality,
+    },
+    Float {
+        value: f32,
+        quality: Quality,
+    },
     /// Binary counter reading: `invalid`, `carry` and `adjusted` are the IV, CY and CA bits.
-    Counter { value: i32, sequence: u8, carry: bool, adjusted: bool, invalid: bool },
+    Counter {
+        value: i32,
+        sequence: u8,
+        carry: bool,
+        adjusted: bool,
+        invalid: bool,
+    },
 }
 
 impl Element {
@@ -472,7 +506,10 @@ mod tests {
         let Body::Objects(o) = parse_asdu(&b).unwrap().body else { panic!() };
         assert_eq!(
             o[0].element,
-            Element::Float { value: 231.5, quality: Quality { overflow: true, not_topical: true, ..Quality::default() } }
+            Element::Float {
+                value: 231.5,
+                quality: Quality { overflow: true, not_topical: true, ..Quality::default() }
+            }
         );
 
         let mut b = header(15, false, 1, 37, 1);
@@ -480,7 +517,10 @@ mod tests {
         b.extend((-3i32).to_le_bytes());
         b.push(0x65); // sequence 5, CY, CA
         let Body::Objects(o) = parse_asdu(&b).unwrap().body else { panic!() };
-        assert_eq!(o[0].element, Element::Counter { value: -3, sequence: 5, carry: true, adjusted: true, invalid: false });
+        assert_eq!(
+            o[0].element,
+            Element::Counter { value: -3, sequence: 5, carry: true, adjusted: true, invalid: false }
+        );
 
         let mut b = header(5, false, 1, 3, 1);
         b.extend([7, 0, 0, 0xC0 | 0x7F, 0x00]); // transient, value -1 (7-bit 0x7F)
@@ -492,7 +532,17 @@ mod tests {
     fn time_tags() {
         let mut b = header(30, false, 1, 3, 1);
         b.extend([1, 0, 0, 1]);
-        let t = Cp56 { millis: 1500, minute: 3, invalid: false, hour: 4, summer: false, day: 5, weekday: 2, month: 6, year: 26 };
+        let t = Cp56 {
+            millis: 1500,
+            minute: 3,
+            invalid: false,
+            hour: 4,
+            summer: false,
+            day: 5,
+            weekday: 2,
+            month: 6,
+            year: 26,
+        };
         b.extend(t.encode());
         let Body::Objects(o) = parse_asdu(&b).unwrap().body else { panic!() };
         assert_eq!(o[0].time, Some(Time::Cp56(t)));
@@ -508,10 +558,7 @@ mod tests {
     fn end_of_initialisation_and_mirrors() {
         let mut b = header(70, false, 1, 4, 1);
         b.extend([0, 0, 0, 0x81]);
-        assert_eq!(
-            parse_asdu(&b).unwrap().body,
-            Body::EndOfInitialisation { cause: 1, local_change: true }
-        );
+        assert_eq!(parse_asdu(&b).unwrap().body, Body::EndOfInitialisation { cause: 1, local_change: true });
         let mut b = header(100, false, 1, 7, 1);
         b.extend([0, 0, 0, 20]);
         assert_eq!(parse_asdu(&b).unwrap().body, Body::Interrogation { qoi: 20 });

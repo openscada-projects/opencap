@@ -159,7 +159,9 @@ fn attribute_of(token: &str) -> Option<Attribute> {
 }
 
 fn number(token: &str) -> Option<u64> {
-    (!token.is_empty() && token.len() <= 10 && token.bytes().all(|b| b.is_ascii_digit())).then(|| token.parse().ok()).flatten()
+    (!token.is_empty() && token.len() <= 10 && token.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| token.parse().ok())
+        .flatten()
 }
 
 fn is_integer(d: DType) -> bool {
@@ -178,8 +180,12 @@ fn dtype_ok(address: &PointAddress, dtype: DType) -> Result<(), AddressError> {
                 return Err(bad("a value"));
             }
             match address.family {
-                Some(Family::SinglePoint | Family::DoublePoint) if is_float(dtype) => Err(bad("a single or double point")),
-                Some(Family::StepPosition | Family::Bitstring | Family::Scaled | Family::IntegratedTotals) if dtype == DType::Bool => {
+                Some(Family::SinglePoint | Family::DoublePoint) if is_float(dtype) => {
+                    Err(bad("a single or double point"))
+                }
+                Some(Family::StepPosition | Family::Bitstring | Family::Scaled | Family::IntegratedTotals)
+                    if dtype == DType::Bool =>
+                {
                     Err(bad("a number"))
                 }
                 Some(Family::Normalized | Family::Float) if dtype == DType::Bool => Err(bad("a measurand")),
@@ -206,15 +212,24 @@ pub fn parse_address(text: &str, dtype: DType, default_ca: u16) -> Result<PointA
         return Err(if WRITE_WORDS.contains(&word.as_str()) {
             err(Reason::Write, format!("{word}: is a write; this driver only reads (a station is never commanded)"))
         } else {
-            err(Reason::Syntax, format!("{text:?}: no ':' in an IEC 104 address, write <CA>.<IOA>, for example 47.1001"))
+            err(
+                Reason::Syntax,
+                format!("{text:?}: no ':' in an IEC 104 address, write <CA>.<IOA>, for example 47.1001"),
+            )
         });
     }
     let tokens: Vec<&str> = text.split('.').collect();
     if tokens.iter().any(|t| t.is_empty() || t.contains(char::is_whitespace)) {
-        return Err(err(Reason::Syntax, format!("{text:?}: empty or blank part: write <CA>.<IOA>[.<TYPE>][.<ATTRIBUTE>]")));
+        return Err(err(
+            Reason::Syntax,
+            format!("{text:?}: empty or blank part: write <CA>.<IOA>[.<TYPE>][.<ATTRIBUTE>]"),
+        ));
     }
     let Some(first) = number(tokens[0]) else {
-        return Err(err(Reason::Syntax, format!("{text:?}: starts with {:?}, which is not a number (the common address or the IOA)", tokens[0])));
+        return Err(err(
+            Reason::Syntax,
+            format!("{text:?}: starts with {:?}, which is not a number (the common address or the IOA)", tokens[0]),
+        ));
     };
     // CA.IOA, or a bare IOA followed by a type or an attribute
     let (ca, ioa_token, rest): (Option<u64>, u64, &[&str]) = match tokens.get(1).and_then(|t| number(t)) {
@@ -225,7 +240,10 @@ pub fn parse_address(text: &str, dtype: DType, default_ca: u16) -> Result<PointA
         None => default_ca,
         Some(n) if (1..=65534).contains(&n) => n as u16,
         Some(n) => {
-            return Err(err(Reason::CommonAddress, format!("common address {n}: must be 1..65534 (0 is unused, 65535 is the global address)")))
+            return Err(err(
+                Reason::CommonAddress,
+                format!("common address {n}: must be 1..65534 (0 is unused, 65535 is the global address)"),
+            ))
         }
     };
     if ioa_token > 0x00FF_FFFF {

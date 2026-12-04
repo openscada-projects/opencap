@@ -12,7 +12,10 @@ fn sources() -> Vec<(String, String)> {
     for entry in std::fs::read_dir(dir).expect("src") {
         let path = entry.expect("entry").path();
         if path.extension().is_some_and(|e| e == "rs") {
-            out.push((path.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&path).unwrap()));
+            out.push((
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read_to_string(&path).unwrap(),
+            ));
         }
     }
     assert!(out.len() >= 5);
@@ -91,10 +94,42 @@ fn every_request_is_an_interrogation_or_a_read() {
 /// The names of the command, set point, clock, reset, parameter and file ASDUs, and their type ids as the standard
 /// numbers them. Neither may appear in the code of the crate.
 const FORBIDDEN_NAMES: [&str; 36] = [
-    "C_SC_", "C_DC_", "C_RC_", "C_SE_", "C_BO_", "C_TS_", "C_CS_", "C_RP_", "C_CD_", "C_RT_", "P_ME_", "P_AC_", "F_FR_",
-    "F_SR_", "F_SC_", "F_LS_", "F_AF_", "F_SG_", "F_DR_", "F_SC", "CLOCK_SYNC", "ClockSync", "ResetProcess", "SetPoint",
-    "SetPoint", "SingleCommand", "DoubleCommand", "StepCommand", "Bitstring32Command", "ParameterLoad", "FreezeCounter",
-    "FileTransfer", "TestCommand", "Freeze::", "frz: 1", "frz: 2",
+    "C_SC_",
+    "C_DC_",
+    "C_RC_",
+    "C_SE_",
+    "C_BO_",
+    "C_TS_",
+    "C_CS_",
+    "C_RP_",
+    "C_CD_",
+    "C_RT_",
+    "P_ME_",
+    "P_AC_",
+    "F_FR_",
+    "F_SR_",
+    "F_SC_",
+    "F_LS_",
+    "F_AF_",
+    "F_SG_",
+    "F_DR_",
+    "F_SC",
+    "CLOCK_SYNC",
+    "ClockSync",
+    "ResetProcess",
+    "SetPoint",
+    "SetPoint",
+    "SingleCommand",
+    "DoubleCommand",
+    "StepCommand",
+    "Bitstring32Command",
+    "ParameterLoad",
+    "FreezeCounter",
+    "FileTransfer",
+    "TestCommand",
+    "Freeze::",
+    "frz: 1",
+    "frz: 2",
 ];
 
 #[test]
@@ -107,8 +142,10 @@ fn no_source_names_a_command() {
         // type ids 45..=51, 58..=64, 103..=113 and 120..=127 as a constant or in a `type_id::` path
         let compact: String = c.chars().filter(|ch| !ch.is_whitespace()).collect();
         for id in (45..=51).chain(58..=64).chain(103..=113).chain(120..=127) {
-            assert!(!compact.contains(&format!("type_id::{id}")) && !compact.contains(&format!("pubconst_:u8={id};")),
-                "{name} defines type id {id}");
+            assert!(
+                !compact.contains(&format!("type_id::{id}")) && !compact.contains(&format!("pubconst_:u8={id};")),
+                "{name} defines type id {id}"
+            );
         }
     }
 }

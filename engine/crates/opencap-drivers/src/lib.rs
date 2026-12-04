@@ -104,6 +104,14 @@ pub static DRIVERS: &[DriverEntry] = &[
         create: None,
     },
     DriverEntry {
+        name: "iec104",
+        feature: "driver-iec104",
+        #[cfg(feature = "driver-iec104")]
+        create: Some(|d| Ok(Box::new(opencap_driver_iec104::Iec104Driver::new(d)?))),
+        #[cfg(not(feature = "driver-iec104"))]
+        create: None,
+    },
+    DriverEntry {
         name: "simulator",
         feature: "driver-simulator",
         #[cfg(feature = "driver-simulator")]

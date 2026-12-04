@@ -166,12 +166,27 @@ async fn quality_bits_map_to_the_five_qualities() {
 #[tokio::test]
 async fn time_tags_become_source_ts_in_the_devices_zone() {
     let sim = Iec104Sim::start().await.unwrap();
-    let t = |hour, invalid| Time::Cp56 { millis: 1500, minute: 30, hour, day: 15, month: 6, year: 26, summer: false, invalid };
+    let t = |hour, invalid| Time::Cp56 {
+        millis: 1500,
+        minute: 30,
+        hour,
+        day: 15,
+        month: 6,
+        year: 26,
+        summer: false,
+        invalid,
+    };
     sim.set(1, 1, Point::new(Data::Float(1.0)).with_tag(t(12, false)));
     sim.set(1, 2, Point::new(Data::Float(2.0)).with_tag(t(12, true)));
     sim.set(1, 3, Point::new(Data::Single(true)).with_tag(Time::Cp24 { millis: 0, minute: 0, invalid: false }));
-    let tags = vec![tag("a", "1.1", DType::Float32), tag("b", "1.2", DType::Float32), tag("c", "1.3", DType::Bool), tag("t", "1.1.TIME", DType::String)];
-    let mut berlin = Iec104Driver::new(&device(sim.port(), json!({"time_zone": "Europe/Berlin"}), tags.clone())).unwrap();
+    let tags = vec![
+        tag("a", "1.1", DType::Float32),
+        tag("b", "1.2", DType::Float32),
+        tag("c", "1.3", DType::Bool),
+        tag("t", "1.1.TIME", DType::String),
+    ];
+    let mut berlin =
+        Iec104Driver::new(&device(sim.port(), json!({"time_zone": "Europe/Berlin"}), tags.clone())).unwrap();
     berlin.connect().await.unwrap();
     let v = read(&mut berlin, &tags).await.unwrap();
     assert_eq!(v["a"].source_ts.unwrap().to_rfc3339(), "2026-06-15T10:30:01.500+00:00");
@@ -184,7 +199,11 @@ async fn time_tags_become_source_ts_in_the_devices_zone() {
     plain.connect().await.unwrap();
     let v = read(&mut plain, &tags).await.unwrap();
     assert!(age(&v["a"]) < 30, "use_device_time false stamps the arrival");
-    assert_eq!(v["t"].value, Some(Value::Str("2026-06-15T12:30:01.500Z".into())), "the time attribute still reads the tag");
+    assert_eq!(
+        v["t"].value,
+        Some(Value::Str("2026-06-15T12:30:01.500Z".into())),
+        "the time attribute still reads the tag"
+    );
 }
 
 #[tokio::test]
@@ -200,7 +219,8 @@ async fn several_common_addresses_and_one_that_does_not_exist() {
     assert_eq!(v["c"].quality, Quality::BadConfig, "its common address was refused (COT 46)");
     assert_eq!(sim.seen().interrogations.len(), 3);
     // a station the tags do not name but the device lists is interrogated too
-    let mut d = Iec104Driver::new(&device(sim.port(), json!({"common_addresses": [1, 2]}), vec![tags[0].clone()])).unwrap();
+    let mut d =
+        Iec104Driver::new(&device(sim.port(), json!({"common_addresses": [1, 2]}), vec![tags[0].clone()])).unwrap();
     d.connect().await.unwrap();
     assert_eq!(sim.seen().interrogations.len(), 5);
     let b = d.browse(&BrowseRequest { depth: 2, ..BrowseRequest::default() }).await.unwrap();
@@ -299,7 +319,8 @@ async fn an_unanswered_testfr_closes_the_connection_after_t1() {
     let sim = Iec104Sim::start().await.unwrap();
     sim.set(1, 1, Point::new(Data::Float(0.0)));
     let tags = vec![tag("a", "1.1", DType::Float32)];
-    let mut d = Iec104Driver::new(&device(sim.port(), json!({"t3_s": 0.2, "t1_s": 0.6, "t2_s": 0.2}), tags.clone())).unwrap();
+    let mut d =
+        Iec104Driver::new(&device(sim.port(), json!({"t3_s": 0.2, "t1_s": 0.6, "t2_s": 0.2}), tags.clone())).unwrap();
     d.connect().await.unwrap();
     sim.set_behaviour(|b| b.ignore_testfr = true);
     wait_for("the connection to be given up", || !d.connected()).await;
@@ -359,7 +380,8 @@ async fn an_acknowledgement_of_frames_never_sent_closes_the_connection() {
     sim.set_behaviour(|b| b.bad_ack = true);
     // the station's next S frame comes after the client's next I frame: provoke one
     sim.restart(1);
-    wait_for("the end of initialisation to be taken in", || d.station().lock().unwrap().counters.initialisations == 1).await;
+    wait_for("the end of initialisation to be taken in", || d.station().lock().unwrap().counters.initialisations == 1)
+        .await;
     let _ = read(&mut d, &tags).await;
     wait_for("the sequence error", || !d.connected()).await;
 }
@@ -489,7 +511,12 @@ async fn frames_split_into_single_bytes_and_sequences_are_read() {
 #[tokio::test]
 async fn a_type_that_is_not_what_the_address_says_is_bad_decode() {
     let sim = station().await;
-    let tags = vec![tag("a", "1.100.NC", DType::Float32), tag("b", "1.106.NC", DType::Bool), tag("c", "1.105.NB", DType::Int16), tag("d", "1.106", DType::Int16)];
+    let tags = vec![
+        tag("a", "1.100.NC", DType::Float32),
+        tag("b", "1.106.NC", DType::Bool),
+        tag("c", "1.105.NB", DType::Int16),
+        tag("d", "1.106", DType::Int16),
+    ];
     let refs: Vec<&Tag> = tags.iter().collect();
     let mut d = Iec104Driver::new(&device(sim.port(), json!({}), tags.clone())).unwrap();
     let plan = d.plan(&refs);
@@ -506,7 +533,9 @@ async fn a_type_that_is_not_what_the_address_says_is_bad_decode() {
 async fn the_station_sees_only_interrogations() {
     let sim = station().await;
     let tags = all_tags();
-    let mut d = Iec104Driver::new(&device(sim.port(), json!({"gi_interval_s": 1, "counter_interval_s": 1}), tags.clone())).unwrap();
+    let mut d =
+        Iec104Driver::new(&device(sim.port(), json!({"gi_interval_s": 1, "counter_interval_s": 1}), tags.clone()))
+            .unwrap();
     d.connect().await.unwrap();
     for _ in 0..3 {
         read(&mut d, &tags).await.unwrap();
