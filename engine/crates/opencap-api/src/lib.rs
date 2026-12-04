@@ -727,13 +727,9 @@ async fn v1_auth_info(State(st): St) -> Response {
 
 async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>) -> Response {
     let (name, role) = principal.map_or(("unknown".to_string(), Role::Viewer), |p| (p.0.name, p.0.role));
-    // writable: the configuration API has a directory, the project is a v1 one (a v2 project cannot be
-    // changed through the API yet) and the caller is an admin
+    // writable: the configuration API has a directory (v1 files or a project v2) and the caller is an admin
     let (writable, reason) = match (&st.config, role) {
         (None, _) => (false, Some("the API runs without a config directory")),
-        (Some(c), _) if opencap_core::config::is_v2(c.dir()) => {
-            (false, Some("this is a project v2 (project.json); it cannot be changed through the API yet"))
-        }
         (Some(_), Role::Viewer | Role::Operator) => (
             false,
             Some(if st.auth.is_open() {
@@ -2106,11 +2102,11 @@ mod tests {
         let (_, v) = call(&open, "GET", "/api/v1/whoami", None).await;
         assert_eq!(v["config_writable"], false);
         assert!(v["config_writable_reason"].as_str().unwrap().contains("api.tokens"), "{v}");
-        // a project v2
+        // a project v2 is as writable as a v1 config
         std::fs::write(d.join("project.json"), "{}").unwrap();
         let (_, v) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
-        assert_eq!(v["config_writable"], false);
-        assert!(v["config_writable_reason"].as_str().unwrap().contains("v2"), "{v}");
+        assert_eq!(v["config_writable"], true, "{v}");
+        assert!(v.get("config_writable_reason").is_none(), "{v}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2765,12 +2761,16 @@ mod tests {
             StatusCode::NOT_FOUND
         );
 
-        // channels, devices and tags of a v2 project keep refusing; whoami says what is writable
-        let (st, _, _, _) =
+        // channels of a v2 project are edited in project.json and the streams stay as they are
+        let (st, made, _, _) =
             send_body("POST", "/api/v1/channels".into(), "adm", Some(rev5.clone()), r#"{"name":"B"}"#.into()).await;
-        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(st, StatusCode::CREATED, "{made}");
+        assert_eq!(made["files"], json!(["project.json"]));
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(d.join("project.json")).unwrap()).unwrap();
+        assert!(file["channels"].as_array().unwrap().iter().any(|c| c["name"] == "B"), "{file}");
+        assert_eq!(file["streams"].as_array().map(Vec::len), Some(1), "the streams are untouched: {file}");
         let (_, me) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
-        assert_eq!((me["config_writable"].clone(), me["streams_writable"].clone()), (json!(false), json!(true)));
+        assert_eq!((me["config_writable"].clone(), me["streams_writable"].clone()), (json!(true), json!(true)));
         assert_eq!(me["import_writable"], json!(true), "a project v2 can be imported into (the merge)");
         let (_, me) = call(&a, "GET", "/api/v1/whoami", Some("view")).await;
         assert_eq!((me["streams_writable"].clone(), me["import_writable"].clone()), (json!(false), json!(false)));
@@ -2782,7 +2782,7 @@ mod tests {
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|e| e["action"].as_str().map(String::from))
             .collect();
-        assert_eq!(actions, ["stream.create", "stream.update", "stream.create", "stream.delete"]);
+        assert_eq!(actions, ["stream.create", "stream.update", "stream.create", "stream.delete", "channel.create"]);
         assert!(audit.contains("\"who\":\"ops\""));
         std::fs::remove_dir_all(&d).unwrap();
     }
