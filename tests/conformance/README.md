@@ -35,6 +35,8 @@ tests/conformance/
   snmp/frames/*.json       SNMP v2c replies captured from net-snmp's snmpd and what they decode to (D-362)
   ads/addresses/*.json     ADS symbol, index group and offset, and `%M` addresses; refused write prefixes (D-382)
   ads/values/*.json        ADS values to opencap values and quality (D-384)
+  iec104/addresses/*.json  IEC 104 `[CA.]IOA[.TYPE][.ATTR]` addresses; refused write prefixes (D-343)
+  iec104/frames/*.json     IEC 104 ASDUs to decoded objects: captured from lib60870-C 2.4.1 (`lib60870.json`), hand-laid-out types, SQ, quality bits, CP24/CP56 edge cases, control ASDUs, unreadable ones, and APCI frames (D-342, D-348)
   ads/frames/*.json        ADS request frames as Beckhoff's AdsLib builds them, and pyads server replies with what they decode to (D-383)
   dnp3/addresses/*.json    DNP3 point addresses, opencap and KEPServerEX forms (D-325); see dnp3/README.md
   dnp3/decode/*.json       DNP3 response fragments captured from opendnp3 and their points (D-321)

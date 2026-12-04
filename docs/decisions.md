@@ -3511,6 +3511,62 @@ The banner "Configuration editing is off" is hidden on the pages that edit throu
 
 **Decision.** GET goes in chunks of `max_per_request` (10); on tooBig the chunk is halved and the limit kept per device (as the BACnet and FINS drivers do). A v1 `noSuchName` is pinned to the object named by the error index and the rest is asked again. After a timeout or a reply that does not match, the socket is replaced, so a late answer cannot be taken for the next request. `connect()` sends one `sysUpTime.0` GET. `identity` returns `model` (sysDescr), `object_id`, `uptime_s`, `contact`, `name`, `location` and `snmp_version`.
 
+## D-340: the `iec104` driver: a native codec and controlling station; lib60870 only as a CI peer (ADR-0017 accepted); the OSS-first check
+
+**Decision.** `engine/crates/opencap-iec104` (codec, no I/O: APCI, ASDU, CP24/CP56, the closed `Request` type) and `engine/drivers/iec104` (`opencap-driver-iec104`) implement the client subset of IEC 60870-5-104 natively (ADR-0017, ADR-0018 order: the permissive Rust crates of the spike are pre-1.0 and one-author, lib60870-C is GPL-3.0 and ADR-0007 keeps copyleft out of the engine). The driver is a controlling station: STARTDT/STOPDT/TESTFR, general and counter interrogation, spontaneous, periodic and background values, 25 monitor types with and without CP24/CP56 times, k/w and t0 to t3, several common addresses, reconnect, browse. **Owner decision (2026-12-04):** lib60870-C may be a CI test peer, as a separate process built from source and never linked, vendored, copied or shipped; no GPL crate is in `Cargo.toml`, so `cargo deny` stays clean; `NOTICE` and `oss-reuse.md` say so (D-348).
+
+**Why.** A client needs a few frame types; the standard's remaining surface (commands, parameters, files) is where a station gets changed. Owning a small codec that two independent peers check is cheaper than trusting a young dependency.
+
+## D-341: IEC 104 is read-only by construction
+
+**Decision.** `opencap_iec104::request::Request` is `GeneralInterrogation` (C_IC_NA_1, 100), `CounterInterrogation` (C_CI_NA_1, 101; FRZ is always 0, so it never freezes or resets a counter) and `Read` (C_RD_NA_1, 102); `SENDABLE_TYPE_IDS` is `[100, 101, 102]` and there is no constructor for another type. Layers of test: the codec's `tests/read_only.rs` (every request the encoder can make, the enum, the type ids, the source scan with comments and strings blanked), the driver's `tests/read_only.rs` (no command, set-point, clock, reset or parameter type is named; one `write_all(` in `conn.rs`, which frames only what `Request::asdu()` returns; U frames are link control only; an address with a write prefix is refused), and the simulator, the lib60870 peer and the engine test, which count what arrived: an ASDU other than 100 or 101 fails them. The simulator answers any other type with a negative confirmation and counts it.
+
+## D-342: IEC 104 tests: the testkit station, vectors, fault cases, property tests
+
+**Decision.** `opencap-testkit` gets `Iec104Sim` (several common addresses, every monitor type with and without time tags and any quality bits, interrogation, counter interrogation, spontaneous and periodic reports, end of initialisation, fault switches; an encoder of its own, not the codec's) and an `iec104_sim` example for the UI test. `drivers/iec104/tests/sim.rs` covers values, quality, time zones, the k/w window, t1 and t3, bad sequence numbers, an unknown ASDU type, a truncated frame, a refused common address, a missing ACT_TERM, reconnects and browse; `tests/fuzz.rs` (codec and driver) fuzzes the decoders and the address parser with proptest. `tests/conformance/iec104/` holds the vectors in format 1: `frames/lib60870.json` (ASDUs captured from lib60870-C by `capture_frames.py`, expected from what the peer was told to send), `frames/types.json`, `time.json`, `control.json`, `errors.json` (laid out by hand with a Python script that shares no code with opencap), `frames/apci.json` and `addresses/grammar.json`; `tests/conformance.rs` runs them and checks that every one of the 25 monitor types has a vector.
+
+## D-343: IEC 104 addresses: `[CA.]IOA[.TYPE][.ATTRIBUTE]`
+
+**Decision.** `47.1001` is common address 47, object 1001; a bare `1001` uses the device's first common address. An optional type (`SP`, `DP`, `ST`, `BO`, `NA`, `NB`, `NC`, `IT`, or any monitor type name; a time-tagged name means the same measurand) makes a point of another kind `bad_decode`. An attribute reads `VALUE`, `FLAGS` (the quality octet), one quality bit (`IV`, `NT`, `SB`, `BL`, `OV`, a `bool`) or `TIME`. CA is 1 to 65534, IOA 0 to 16777215. `write:`, `set:`, `select:`, `cmd:`, `sync:`, `reset:`, `freeze:` and eleven more prefixes are refused with reason `write`, as the other drivers do. A number longer than ten digits is a syntax error, which is how an overflow is avoided.
+
+**Not verified.** That this is the syntax of KEPServerEX's "IEC 60870-5-104 Client" driver (the PTC site could not be read); the importer keeps tag addresses as they are and says so.
+
+## D-344: IEC 104 values and quality
+
+**Decision.** Quality in priority order: IV is `bad_decode`; NT is `stale`; OV (and an invalid counter, and a float that is not finite) is `bad_decode`; SB and BL are information and stay `good`, readable through `.SB` and `.BL`. A point missing after a complete interrogation is `bad_config`, before one `stale`, one of another type than the address names `bad_decode`. A number must fit the tag's dtype or the tag is `bad_decode`. Normalised values are raw / 32768. A double point is `bool` (on = state 2) or `uint16` (the state).
+
+**Why.** The spike's table (§5.1) mapped five bits to five qualities; SB and BL say how the value was obtained, not that it is wrong, and a SCADA engineer who needs them reads the bit.
+
+## D-345: IEC 104 time stamps
+
+**Decision.** CP56Time2a is converted with the device's `time_zone` (IANA name, default UTC: the standard does not say which zone a station uses); the SU bit resolves the repeated autumn hour. A time with IV, or a field out of range, is replaced by the arrival time and counted (`device_time_rejected`). CP24Time2a has minutes only and takes the hour nearest to now (plus or minus 30 minutes). `use_device_time: false` always uses the arrival time. The engine counts staleness from the read (`stale_by_read_time`), as for DNP3 (D-323).
+
+## D-346: IEC 104 connection: the APCI state machine
+
+**Decision.** `conn.rs` owns the socket: TCP connect within t0, STARTDT act and its confirmation within t1, I frames numbered modulo 32768 with k outstanding at most, an S frame after w received frames or t2, TESTFR after t3 idle, t1 on every unacknowledged frame. A frame out of order, an acknowledgement of a frame never sent, more than k unacknowledged, a STOPDT from the station, a framing error or t1 expiring closes the connection (`ConnectionLost`); the next scan reconnects. Defaults are the standard's (k 12, w 8, t0 30, t1 15, t2 10, t3 20 s); `w <= k` and `t2 < t1` are checked, and fractions of a second down to 0.05 are accepted so the tests stay fast.
+
+## D-347: IEC 104 reading: the latest value per object, interrogation when due
+
+**Decision.** A session task owns the socket and a shared `Station` (the latest value per (CA, IOA)); `read` returns from it without asking the station. A general interrogation (QOI 20) is sent per common address, one at a time, at connect, every `gi_interval_s` (3600; 0: only at connect and after an end of initialisation), and again after M_EI_NA_1. A counter interrogation (RQT 5, FRZ 0) is sent only when a tag reads integrated totals, at connect and every `counter_interval_s` (0: only at connect). A refusal of every common address blocks the device; of one, makes its tags `bad_config`; an interrogation with no answer within `gi_timeout_s` is a communication error; a missing ACT_TERM is accepted after that time with the objects in. `identity` returns counters, so a station's behaviour is visible.
+
+## D-348: IEC 104 test peer: lib60870-C 2.4.1, a separate GPL process, CI only
+
+**Decision.** `engine/drivers/iec104/tests/lib60870_peer/peer.c` is ours and only calls lib60870's API; `build.sh` clones the pinned tag (commit `7a388e3e`) on the CI runner, builds the library and `peer.c` into one throwaway executable, and `.github/workflows/iec104-peer.yml` runs `tests/peer.rs`, which starts it as a separate process on a free port and talks to it over TCP. `OPENCAP_REQUIRE_IEC104_PEER` makes a missing peer fail instead of skipping. The peer serves two common addresses (floats with IV and NT, CP56 and CP24 times, double point, step, normalised, scaled, bitstring, a single point with SB and BL, a counter, one spontaneous float per second), refuses an unknown common address with COT 46, and prints every message it receives; the test requires that the only I frames it received were types 100 and 101 and that it never printed `FORBIDDEN`. It found nothing to fix in the driver, which is what an independent peer is for; it does not cover redundancy groups, TLS, or a real device's habits. The codec was written before the lib60870 headers were opened (only the API names were read from them); the frames in `lib60870.json` are what it sent.
+
+**Licence.** lib60870 is GPL-3.0. It is never linked, vendored or copied into the repository, never shipped, and no GPL crate is in `Cargo.toml`; `NOTICE`, `oss-reuse.md` and ADR-0017 §6 say so.
+
+## D-349: IEC 104 browse and tag generation
+
+**Decision.** Browse lists what the station reported in its general interrogation: a folder per common address (with the object count), an entry per object whose address is `CA.IOA`, whose dtype follows the family (`bool`, `uint16` for a double point, `int16`, `uint32`, `float32`, `int16`, `int32`) and whose description is the type name, the current value and the quality. Browse forces a counter interrogation so counters appear. An object the device has a tag for is marked. Screenshots: `docs/ui/screens.md`, `tests/ui/iec104.js` (English with screenshots, and a pseudo language where every visible string must come from the table).
+
+## D-350: IEC 104 in the KEPServerEX import
+
+**Decision.** A device of the driver "IEC 60870-5-104 Client" (also "IEC 60870-5-104" and "... Master") maps to `iec104` with port 2404 unless the properties name one. The host, the port and the common address are read by property key suffix (`DESTINATION_HOST`, `DESTINATION_PORT`, `COMMON_ADDRESS` and the like); the report says that this is not verified against a real export, asks to check the common address when none is found, and says that tag addresses are kept as they are and one not in the `CA.IOA` form reads `bad_config`. k, w and the timers stay at the standard values.
+
+## D-351: IEC 104: what is not done
+
+**Not done.** The server side (north) for SCADA; redundancy groups (several connections to one station, one started) and TLS (IEC 62351-3); commands, set points, clock synchronisation, reset process, parameter loading and file transfer (forbidden by D-341); types outside the 25 monitor types, M_EI_NA_1 and the three interrogation ASDUs (protection events, packed status, other profiles) are counted and ignored; the wizard has no field for the list of common addresses (it is typed in the JSON box). **Unverified:** everything about a real RTU or relay (its time zone, how it terminates an interrogation, which quality bits it sets, how it numbers objects); the KEPServerEX property and address syntax; behaviour of a station that allows only one client at a time when two opencap instances connect.
+
 ## D-380: the `ads` driver: a native codec, `ads` (ads-rs) not adopted (ADR-0020); the OSS-first check
 
 **Decision.** `engine/drivers/ads` (`opencap-driver-ads`) speaks AMS/TCP on port 48898 with a codec of its own. The order of ADR-0018 was followed: the `ads` crate 0.4.4 (MIT/Apache-2.0) passes `cargo deny` but is a blocking client whose API includes `write`, `write_control` and notifications, so the read-only rule would sit on a wrapper; it is a development dependency, used as a test oracle. No C library was considered. Registered like the other drivers: `KNOWN_DRIVERS`, `NEEDS_PORT`, the catalogue, both schemas, `api/openapi.json` (1.16.0), the UI driver list and default port 48898, the `driver-ads` feature (default).
