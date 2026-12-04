@@ -1,0 +1,16 @@
+{
+ "format": 1,
+ "area": "iec104/frames",
+ "description": "ASDUs that cannot be read, and why.",
+ "vectors": [
+  {"id":"no-header","description":"fewer than 6 octets","input":{"asdu":"0d0103"},"expected":{"error":"no_header"}},
+  {"id":"truncated-object","description":"two objects announced, one present","input":{"asdu":"0d02030001000100000000803f00"},"expected":{"error":"truncated"}},
+  {"id":"truncated-sq","description":"SQ = 1 with three elements announced, two present","input":{"asdu":"0b8314000100010000010000020000"},"expected":{"error":"truncated"}},
+  {"id":"trailing","description":"an octet after the last object","input":{"asdu":"0d01030001000100000000803f0000"},"expected":{"error":"trailing"}},
+  {"id":"zero-objects","description":"an object count of 0","input":{"asdu":"0d0003000100"},"expected":{"error":"empty"}},
+  {"id":"bad-time","description":"day 0 and month 0 in a time that claims to be valid","input":{"asdu":"1e01030001000100000100000000000000"},"expected":{"error":"bad_time"}},
+  {"id":"cut-time","description":"CP56Time2a cut after 4 octets","input":{"asdu":"1e01030001000100000100000000"},"expected":{"error":"truncated"}},
+  {"id":"m-ei-cut","description":"M_EI_NA_1 without its qualifier","input":{"asdu":"460104000100000000"},"expected":{"error":"truncated"}},
+  {"id":"gi-cut","description":"C_IC_NA_1 without its qualifier","input":{"asdu":"640107000100000000"},"expected":{"error":"truncated"}}
+ ]
+}
