@@ -9,6 +9,7 @@ members = [
     "crates/opencap-serial",
     "crates/opencap-bacnet",          # BACnet/IP codec, no I/O, read services only (ADR-0016)
     "crates/opencap-dnp3",            # DNP3 codec, no I/O (ADR-0015)
+    "crates/opencap-iec104",          # IEC 60870-5-104 codec, no I/O, read-only controlling station (ADR-0017)
     "crates/opencap-plctag-sys",      # vendored libplctag, read-only FFI (ADR-0018)
     "crates/opencap-ab-server",       # libplctag ab_server simulator, test tool only
     "crates/opencap-conformance",     # shared conformance-vector harness (#40, ADR-0014)
@@ -37,6 +38,7 @@ opencap-api = { path = "crates/opencap-api" }
 opencap-serial = { path = "crates/opencap-serial" }
 opencap-bacnet = { path = "crates/opencap-bacnet" }
 opencap-dnp3 = { path = "crates/opencap-dnp3" }
+opencap-iec104 = { path = "crates/opencap-iec104" }
 opencap-driver-modbus-tcp = { path = "drivers/modbus_tcp" }
 opencap-driver-melsec-mc = { path = "drivers/melsec_mc" }
 opencap-driver-s7 = { path = "drivers/s7" }
@@ -48,6 +50,7 @@ opencap-driver-ab-pccc-eip = { path = "drivers/ab_pccc_eip" }
 opencap-driver-bacnet-ip = { path = "drivers/bacnet_ip" }
 opencap-driver-snmp = { path = "drivers/snmp" }
 opencap-driver-ads = { path = "drivers/ads" }
+opencap-driver-iec104 = { path = "drivers/iec104" }
 opencap-plctag-sys = { path = "crates/opencap-plctag-sys" }
 
 anyhow = "1"
