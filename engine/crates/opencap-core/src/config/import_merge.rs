@@ -235,9 +235,8 @@ impl Protect {
         let excluded_group = |group: &str| {
             excludes.iter().any(|e| e.strip_prefix("group:").is_some_and(|g| path_pattern_matches(g, group)))
         };
-        let excluded_device = |id: &str| {
-            excludes.iter().any(|e| e.strip_prefix("device:").is_some_and(|g| path_pattern_matches(g, id)))
-        };
+        let excluded_device =
+            |id: &str| excludes.iter().any(|e| e.strip_prefix("device:").is_some_and(|g| path_pattern_matches(g, id)));
         for d in channels.iter().flat_map(|c| &c.devices) {
             if excluded_device(&d.id) && kind != "tag" {
                 continue;

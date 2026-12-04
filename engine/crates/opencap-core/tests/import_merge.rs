@@ -1,6 +1,8 @@
 //! The three-way merge of an import into a project (`config::import_merge`): a table of the cases.
 
-use opencap_core::config::import_merge::{merge_import, merge_import_with, MergeOptions, Merged, Prefer, Protect, Side};
+use opencap_core::config::import_merge::{
+    merge_import, merge_import_with, MergeOptions, Merged, Prefer, Protect, Side,
+};
 use opencap_core::config::Channel;
 use serde_json::{json, Value};
 
@@ -304,7 +306,9 @@ fn kept_reasons(m: &Merged) -> Vec<(String, String)> {
 
 #[test]
 fn a_stream_that_selects_by_pattern_keeps_the_device_and_the_tag_it_selects() {
-    for (pattern, device_kept) in [("A/**", true), ("A/P2/*", true), ("A/*/X", true), ("A/P?/X", true), ("A/P1/*", false), ("B/**", false)] {
+    for (pattern, device_kept) in
+        [("A/**", true), ("A/P2/*", true), ("A/*/X", true), ("A/P?/X", true), ("A/P1/*", false), ("B/**", false)]
+    {
         let m = merge_dropping_with(json!({"streams": [{"id": "s1", "select": {"include": [pattern]}}]}));
         assert_eq!(host_of(&m, "A/P2").is_some(), device_kept, "{pattern}");
         if device_kept {
@@ -322,11 +326,14 @@ fn a_stream_that_selects_by_pattern_keeps_the_device_and_the_tag_it_selects() {
 
 #[test]
 fn an_exclude_takes_a_tag_out_of_what_a_pattern_protects() {
-    let m = merge_dropping_with(json!({"streams": [{"id": "s1", "select": {"include": ["A/**"], "exclude": ["A/P2/X", "**/T2"]}}]}));
+    let m = merge_dropping_with(
+        json!({"streams": [{"id": "s1", "select": {"include": ["A/**"], "exclude": ["A/P2/X", "**/T2"]}}]}),
+    );
     assert!(host_of(&m, "A/P2").is_none(), "the only tag of the device is excluded");
     assert_eq!(tags_of(&m, "A/P1").len(), 1);
     // an exact path in `exclude` is not a use
-    let m = merge_dropping_with(json!({"streams": [{"id": "s1", "select": {"include": ["Z/**"], "exclude": ["A/P2/X"]}}]}));
+    let m =
+        merge_dropping_with(json!({"streams": [{"id": "s1", "select": {"include": ["Z/**"], "exclude": ["A/P2/X"]}}]}));
     assert!(host_of(&m, "A/P2").is_none());
 }
 
@@ -338,9 +345,13 @@ fn log_groups_by_device_group_and_column_keys_keep_their_device() {
         assert!(host_of(&m, "A/P2").is_some(), "{sel}");
     }
     // a wide group names its tags as the keys of `columns`
-    let m = merge_dropping_with(json!({"log_groups": [{"id": "wide", "select": {"include": ["A/P2/X"]}, "columns": {"A/P2/X": "x"}}]}));
+    let m = merge_dropping_with(
+        json!({"log_groups": [{"id": "wide", "select": {"include": ["A/P2/X"]}, "columns": {"A/P2/X": "x"}}]}),
+    );
     assert!(kept_reasons(&m).iter().any(|(p, n)| p == "A/P2" && n.contains("log group wide")));
-    let m = merge_dropping_with(json!({"log_groups": [{"id": "wide", "select": {"include": []}, "columns": {"A/P2/X": "x"}}]}));
+    let m = merge_dropping_with(
+        json!({"log_groups": [{"id": "wide", "select": {"include": []}, "columns": {"A/P2/X": "x"}}]}),
+    );
     assert!(host_of(&m, "A/P2").is_some(), "the column key alone protects");
     // a group (`Group.Tag`) pattern
     let mut ours = base();
@@ -349,7 +360,8 @@ fn log_groups_by_device_group_and_column_keys_keep_their_device() {
     theirs[0]["devices"].as_array_mut().unwrap().remove(1);
     let (b, o, t) = (chans(ours.clone()), chans(ours), chans(theirs));
     for (sel, kept) in [("group:A/P2/Pump*", true), ("group:A/P2/Pumps", true), ("group:A/P2/Nope*", false)] {
-        let protect = Protect::from_project(&json!({"alarms": [], "streams": [{"id": "g", "select": {"include": [sel]}}]}), &o);
+        let protect =
+            Protect::from_project(&json!({"alarms": [], "streams": [{"id": "g", "select": {"include": [sel]}}]}), &o);
         let m = merge_import_with(
             Some(Side { channels: &b, excluded: &[] }),
             Side { channels: &o, excluded: &[] },

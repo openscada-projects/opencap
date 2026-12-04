@@ -888,7 +888,12 @@ mod tests {
         assert!(m("Plant B/PLC1/FLOW_*", "Plant B/PLC1/FLOW_IN") && !m("Plant B/PLC1/FLOW_*", "Plant B/PLC1/OTHER"));
         assert!(!m("Plant A/*", "Plant A/PLC1/T1"), "* stays inside one level");
         assert!(m("Plant A/*/T?", "Plant A/PLC1/T1") && !m("Plant A/*/T?", "Plant A/PLC1/T12"));
-        assert!(m("**/_Debug*", "Plant A/PLC1/_Debug7") && m("**/T1", "A/B/T1") && m("a/**/z", "a/z") && m("a/**/z", "a/b/c/z"));
+        assert!(
+            m("**/_Debug*", "Plant A/PLC1/_Debug7")
+                && m("**/T1", "A/B/T1")
+                && m("a/**/z", "a/z")
+                && m("a/**/z", "a/b/c/z")
+        );
         assert!(!m("plant a/**", "Plant A/PLC1/T1"), "case-sensitive");
         assert!(m("A/B/*x*y", "A/B/zzxqqy") && !m("A/B/*x*y", "A/B/zzyqqx") && m("A/B/a*", "A/B/a"));
         assert!(m("A/B/c.*", "A/B/c.t") && !m("A/B/c.*", "A/B/ct"), "a dot is a dot");
@@ -897,7 +902,9 @@ mod tests {
     #[test]
     fn a_pattern_reaches_a_device_with_no_tag_yet() {
         let r = path_pattern_reaches;
-        assert!(r("Plant A/**", "Plant A/PLC1") && r("Plant A/PLC1/*", "Plant A/PLC1") && r("*/PLC1/T", "Plant A/PLC1"));
+        assert!(
+            r("Plant A/**", "Plant A/PLC1") && r("Plant A/PLC1/*", "Plant A/PLC1") && r("*/PLC1/T", "Plant A/PLC1")
+        );
         assert!(!r("Plant B/**", "Plant A/PLC1") && !r("Plant A/PLC2/*", "Plant A/PLC1"));
         assert!(!r("Plant A/PLC1", "Plant A/PLC1"), "a pattern that ends at the device names no tag below it");
     }
