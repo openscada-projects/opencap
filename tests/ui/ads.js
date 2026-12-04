@@ -117,6 +117,12 @@ async function scenario(pseudo) {
   await page.fill("input[name=wiz-host]", "127.0.0.1");
   await page.fill("input[name=wiz-port]", String(world.simPort));
   await page.waitForSelector("#ws-wzdlg input[name=wiz-drv-ams_net_id]");
+  await page.fill("input[name=wiz-drv-ams_net_id]", "127.0.0.1.1.1");
+  await page.locator("input[name=wiz-drv-ams_net_id]").blur();
+  await page.fill("input[name=wiz-drv-ams_port]", "851");
+  await page.locator("input[name=wiz-drv-ams_port]").blur();
+  await page.fill("input[name=wiz-drv-source_port]", "32999");
+  await page.locator("input[name=wiz-drv-source_port]").blur();
   await translated("#ws-wzdlg", "wizard, communications page");
   await shot(page, "07-wizard-communications");
   await next();
@@ -140,6 +146,7 @@ async function scenario(pseudo) {
   await page.waitForSelector("#ws-wzdlg", { state: "hidden" });
   const made = (await http(port, "GET", "/api/v1/devices/PLC/T2", ADMIN)).json.device;
   check(made.driver === "ads" && made.tags.length === 1 && made.tags[0].address === "GVL.sName", "Finish created the device with its tag");
+  check(made.params.ams_net_id === "127.0.0.1.1.1" && made.params.ams_port === 851 && made.params.source_port === 32999, "and the AMS settings typed in the fields: " + JSON.stringify(made.params));
 
   await browser.close();
   check(problems.length === 0, "no console error, no CSP violation" + (problems.length ? ": " + problems.join(" | ") : ""));

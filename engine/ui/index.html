@@ -355,8 +355,8 @@
             <template x-for="p in pvFields()" :key="p.key">
               <label class="field" :title="p.desc">
                 <span x-text="p.key"></span>
-                <template x-if="p.kind === 'num' || p.kind === 'text'">
-                  <input type="text" autocomplete="off" :name="'drv-' + p.key" :value="pvGet(p)" :placeholder="p.def" @change="pvSet(p, $event)">
+                <template x-if="p.kind === 'num' || p.kind === 'text' || p.kind === 'list'">
+                  <input type="text" autocomplete="off" :name="'drv-' + p.key" :value="pvGet(p)" :placeholder="p.def" :title="p.kind === 'list' ? t('ws.drv_list_hint') : ''" @change="pvSet(p, $event)">
                 </template>
                 <template x-if="p.kind === 'bool' || p.kind === 'enum'">
                   <select :name="'drv-' + p.key" @change="pvSet(p, $event)">
@@ -550,8 +550,8 @@
                 <template x-for="p in pvFields()" :key="p.key">
                   <label class="field" :title="p.desc">
                     <span x-text="p.key"></span>
-                    <template x-if="p.kind === 'num' || p.kind === 'text'">
-                      <input type="text" autocomplete="off" :name="'wiz-drv-' + p.key" :value="pvGet(p)" :placeholder="p.def" @change="pvSet(p, $event)">
+                    <template x-if="p.kind === 'num' || p.kind === 'text' || p.kind === 'list'">
+                      <input type="text" autocomplete="off" :name="'wiz-drv-' + p.key" :value="pvGet(p)" :placeholder="p.def" :title="p.kind === 'list' ? t('ws.drv_list_hint') : ''" @change="pvSet(p, $event)">
                     </template>
                     <template x-if="p.kind === 'bool' || p.kind === 'enum'">
                       <select :name="'wiz-drv-' + p.key" @change="pvSet(p, $event)">
