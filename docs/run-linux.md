@@ -34,22 +34,23 @@ The web UI is at `http://127.0.0.1:8080/ui/`.
 
 ## The config directory
 
-A directory the engine reads and never writes: `poller.yaml` (MQTT, API, payload; every key optional),
-`devices.json` (channels, devices, tags), `devices_map.yaml` (publish names and topics) and optionally
-`overrides.yaml`. A project v2 (`project.json` + `node.yaml`) works too. Copy `example-config/` and edit it.
-Device ids are `<channel>/<device>`.
+A project: `project.json` (channels, devices, tags and the publish names) and `node.yaml` (MQTT, API, payload;
+every key optional). Start with `opencap-engine init --config mycfg` (an empty project) or copy a `config-*`
+folder, then add devices in the web UI or edit `project.json`. The engine reads the files at start and on reload;
+the web UI and the config API write `project.json` (keeping `project.json.bak`), so the directory must be
+writable for the user that runs the engine. Device ids are `<channel>/<device>`.
 
 ## Your PLC over Modbus TCP
 
-In a copy of `example-config`, replace the devices in `devices.json` with one like this, and give the same id a
-`sub_device_id` in `devices_map.yaml`:
+In `mycfg/project.json`, put a device like this in a channel's `devices` (with its `sub_device_id` in `publish`),
+or create it in the web UI:
 
 ```json
 {"id": "Plant/PLC1", "channel": "Plant", "name": "PLC1", "driver": "modbus_tcp",
  "host": "192.0.2.20", "port": 502, "params": {},
  "scan_ms": 1000, "min_scan_ms": 500, "timeout_ms": 3000, "retries": 2,
  "demote_after": 3, "demote_for_ms": 30000, "enabled": true,
- "publish": {"mode": "interval", "interval_ms": 2000, "heartbeat_ms": 300000, "env": "test", "format": "subdevice_json"},
+ "publish": {"sub_device_id": "PLANT_PLC_1", "mode": "interval", "interval_ms": 2000, "heartbeat_ms": 300000, "env": "test", "format": "subdevice_json"},
  "tags": [{"name": "Reg1", "address": "400001", "dtype": "uint16"},
           {"name": "Reg2", "address": "400002", "dtype": "int16"}]}
 ```
@@ -73,7 +74,7 @@ policy `None` is the tested path, secure policies against a real PLC are unteste
 ## MQTT broker
 
 ```yaml
-# poller.yaml
+# node.yaml
 mqtt:
   host: 192.0.2.10      # the broker
   port: 1883              # 8883 with tls: true

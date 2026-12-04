@@ -16,7 +16,7 @@ STEP 0, no PLC needed (checks the build works on your machine)
   Stop with Ctrl-C.
 
 STEP 1, your PLC over Modbus TCP
-  1. Edit config-modbus/devices.json: replace PLC_IP_HERE with the PLC address; set the tags
+  1. Edit config-modbus/project.json (or use the web UI): replace PLC_IP_HERE with the PLC address; set the tags
      (address 400001 = holding register 1, dtype uint16 | int16 | uint32 | float32 ...).
   2. ./opencap-engine check --config config-modbus -v          (shows the read plan)
   3. ./opencap-engine read "Plant/PLC1" --config config-modbus (one read, no MQTT)

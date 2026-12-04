@@ -2,7 +2,7 @@
 # "Rust engine (opencap-engine) as a service".
 #
 #   /usr/local/bin/opencap-engine   the engine binary (a release build, or from the release page)
-#   /etc/opencap/                   poller.yaml, devices.json, devices_map.yaml, overrides.yaml
+#   /etc/opencap/                   project.json, node.yaml (opencap-engine init --config /etc/opencap)
 #   /etc/opencap/opencap.env        secrets (OPENCAP_MQTT_PASSWORD, OPENCAP_API_TOKEN, ...), mode 0640
 #   /var/lib/opencap/               working directory: data/saf.sqlite (store-and-forward outbox)
 #

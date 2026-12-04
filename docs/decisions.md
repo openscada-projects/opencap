@@ -3822,4 +3822,6 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 
 **Check.** `config::init` unit test; `tests/v2_edit_e2e.rs` starts a real `opencap-engine run` on an `init` directory, builds a channel, a device and tags over the API, reloads, edits, restarts and deletes, with the simulator's values flowing and the audit chain verified.
 
-**Not done.** The docs (next step); a first `run` on an empty directory does not create the files by itself (it names `init`).
+**Also.** `demo/config` (shipped as `example-config`, the Windows starter config) is a project v2 too; the deployment, install, run, user-guide and Windows pages describe `project.json` + `node.yaml` and the writable config directory (the web UI and the API write `project.json`). Legacy v1 files stay loadable and `config migrate` stays.
+
+**Not done.** A first `run` on an empty directory does not create the files by itself (it names `init`).

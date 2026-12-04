@@ -68,7 +68,7 @@ Without a service: `opencap-engine.exe run --config example-config` in a termina
 | What | Where |
 |---|---|
 | Program | `C:\Program Files\OpenCap\opencap-engine.exe` |
-| Project and `poller.yaml` | `C:\ProgramData\opencap\config` |
+| Project (`project.json`) and `node.yaml` | `C:\ProgramData\opencap\config` |
 | Outbox, alarm store | `C:\ProgramData\opencap\data` |
 | Log (JSON lines; rotate or trim it yourself) | `C:\ProgramData\opencap\logs\opencap-engine.log` |
 | Secrets (`KEY=VALUE` lines) | `C:\ProgramData\opencap\opencap.env` |

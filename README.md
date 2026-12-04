@@ -86,7 +86,7 @@ Open <http://127.0.0.1:8080/ui/> and log in with the token.
 <img src="docs/assets/guide/t-check.png" width="640" alt="opencap-engine check output">
 
 <img src="docs/assets/guide/t-mqtt.png" width="640" alt="A data message on MQTT">
- To connect a real PLC, copy `example-config`, edit `devices.json`,
+ To connect a real PLC, copy `quickstart/config-modbus` (or run `opencap-engine init`), edit `project.json` or use the web UI,
 and try it with `./opencap-engine read "<channel>/<device>" --config <dir>` before `run`. The
 [user guide](https://openscada-projects.github.io/opencap/user-guide/) walks through it; running as a service (systemd,
 Windows service, Docker) is in [Install and run](https://openscada-projects.github.io/opencap/install/).

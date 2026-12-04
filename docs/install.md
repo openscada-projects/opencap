@@ -2,8 +2,8 @@
 
 opencap is one program, `opencap-engine`. It needs:
 
-- **a config directory** with `poller.yaml`, `devices.json`, `devices_map.yaml` and optionally
-  `overrides.yaml` ([Configuration](configuration/index.md));
+- **a config directory** with `project.json` and `node.yaml` ([Configuration](configuration/index.md));
+  `opencap-engine init --config <dir>` writes a new one;
 - **a writable working directory** for the store-and-forward outbox. `saf.path` defaults to
   `data/saf.sqlite`, relative to the working directory. Keep it on persistent storage: it holds every
   message the broker has not acknowledged yet;
@@ -125,7 +125,7 @@ the default command is `run --config /opencap/config`.
 | `/opencap/data` | the outbox `saf.sqlite` and the audit log; a named volume or a directory owned by uid 10001 |
 
 - **API inside a container.** `api.bind: 127.0.0.1` is reachable only from inside the container.
-  To publish the port set `api.bind: 0.0.0.0` in `poller.yaml` **and** `OPENCAP_API_TOKEN`; the engine
+  To publish the port set `api.bind: 0.0.0.0` in `node.yaml` **and** `OPENCAP_API_TOKEN`; the engine
   refuses a non-loopback address without a token. Publish the port on the host's loopback or a
   VPN address only.
 - **Editing in the web UI** needs a writable config mount: `sudo chown -R 10001:10001 config` and
