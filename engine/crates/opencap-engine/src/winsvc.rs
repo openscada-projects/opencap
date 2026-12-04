@@ -142,7 +142,7 @@ fn run_tool(program: &str, args: &[String]) -> Result<()> {
 }
 
 /// `%ProgramData%\opencap` with `config`, `data` and `logs`, the ACLs of RT-05 and, if the default config
-/// directory has no `poller.yaml`, a starter project. Idempotent: run again on an upgrade, it only
+/// directory has no configuration, a starter project v2. Idempotent: run again on an upgrade, it only
 /// re-applies the ACLs and never overwrites a file.
 fn prepare_layout(account: &Account) -> Result<()> {
     let base = program_data();
@@ -153,9 +153,11 @@ fn prepare_layout(account: &Account) -> Result<()> {
         run_tool("icacls", &call).context("set the folder permissions")?;
     }
     let config = base.join("config");
-    if !config.join("poller.yaml").exists() && !config.join("devices.json").exists() {
-        std::fs::write(config.join("poller.yaml"), svcplan::STARTER_POLLER_YAML)?;
-        std::fs::write(config.join("devices.json"), svcplan::STARTER_DEVICES_JSON)?;
+    let has_config =
+        ["node.yaml", "project.json", "poller.yaml", "devices.json"].iter().any(|f| config.join(f).exists());
+    if !has_config {
+        std::fs::write(config.join("node.yaml"), svcplan::STARTER_NODE_YAML)?;
+        std::fs::write(config.join("project.json"), svcplan::STARTER_PROJECT_JSON)?;
     }
     Ok(())
 }
@@ -164,8 +166,11 @@ fn install(config: &Path, account: &Account, password: Option<String>) -> Result
     if matches!(account, Account::Named(_)) && password.is_none() {
         eprintln!("note: no --password for the account; fine for a managed service account, otherwise the service cannot start");
     }
-    if !config.join("poller.yaml").is_file() && config != program_data().join("config") {
-        eprintln!("note: {} has no poller.yaml yet; the service will fail to start until it does", config.display());
+    if !config.join("node.yaml").is_file()
+        && !config.join("poller.yaml").is_file()
+        && config != program_data().join("config")
+    {
+        eprintln!("note: {} has no node.yaml yet; the service will fail to start until it does", config.display());
     }
     if config != program_data().join("config") && account.icacls_name().is_some() {
         eprintln!(
