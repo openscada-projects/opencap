@@ -298,10 +298,10 @@ pub fn load_config(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
         )
     } else {
         format!(
-            "{dir}: this is a configuration of the old layout ({}), which this version does not read: opencap uses a \
-             project ({PROJECT_FILE} + {NODE_FILE}). Convert it with `opencap-engine config migrate` of the last release \
-             that has it (see the release notes), or start a project with `opencap-engine init --config {dir}` and \
-             import your KEPServerEX export again",
+            "{dir}: this is an old (pre-release) configuration layout ({}), which this version does not read: opencap uses a \
+             project ({PROJECT_FILE} + {NODE_FILE}). Start fresh with `opencap-engine init --config {dir}`, or import \
+             your KEPServerEX export again with `opencap-engine import-kep <export> -c {dir}`. The old files are left \
+             untouched",
             old.join(", ")
         )
     }))
@@ -530,7 +530,8 @@ mod tests {
         write(&d, "devices.json", "{}");
         write(&d, "poller.yaml", "instance: t\n");
         let e = load_config(&d).unwrap_err().to_string();
-        assert!(e.contains("old layout (poller.yaml, devices.json)") && e.contains("config migrate"), "{e}");
+        assert!(e.contains("old (pre-release) configuration layout (poller.yaml, devices.json)"), "{e}");
+        assert!(e.contains("import-kep") && e.contains("left untouched") && !e.contains("migrate"), "{e}");
         assert!(e.contains("init --config"), "{e}");
         // and a project next to old files loads, saying the old ones are not read
         write(&d, PROJECT_FILE, &project(channels()).to_string());

@@ -2037,7 +2037,7 @@ pub struct V2Import {
 }
 
 /// `result` as a project v2: `publish.sub_device_id` is the stub id the v1 flow writes into `devices_map.yaml`,
-/// default topics and unmapped serial devices stay for the load (as `config migrate` leaves them), tags carry no
+/// default topics and unmapped serial devices stay for the load, tags carry no
 /// `write` block, so an import can never create a grant.
 pub fn v2_from_import(result: &ImportResult) -> V2Import {
     let mut stubs = Vec::new();
@@ -2073,15 +2073,14 @@ pub fn project_v2_text(project: &super::models::ProjectV2) -> String {
     devices_json_text(&without_nulls(serde_json::to_value(project).unwrap_or(Json::Null)))
 }
 
-/// `opencap-engine import-kep --format v2` into an **empty** config directory: writes `project.json` (and a
-/// `node.yaml` when there is none) and the review reports. A directory that holds a project or a v1 config is
-/// refused: re-importing is the merge (`import-kep --format v2 --into <dir>`, the API; D-412), converting a v1 config is
-/// `config migrate`.
+/// `opencap-engine import-kep` into an **empty** config directory: writes `project.json` (and a `node.yaml` when
+/// there is none) and the review reports. A directory that holds a project or files of the old layout is refused:
+/// re-importing is the merge (`import-kep --into <dir>`, the API; D-412).
 pub fn write_outputs_v2(result: &mut ImportResult, config_dir: &Path, reports_dir: &Path) -> io::Result<Vec<PathBuf>> {
     for name in ["project.json", "devices.json", "devices_map.yaml", "overrides.yaml"] {
         if config_dir.join(name).exists() {
             return Err(io::Error::other(format!(
-                "{} exists: --format v2 writes a new project into an empty directory (a v1 config converts with `config migrate`; to re-import into a project use `--into <dir>`, or the API)",
+                "{} exists: an import writes a new project into an empty directory (to import into a project use `--into <dir>`, or the API)",
                 config_dir.join(name).display()
             )));
         }
