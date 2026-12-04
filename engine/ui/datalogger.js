@@ -157,6 +157,7 @@
     }
 
     var inflight = false;
+    var outboxAsked = 0, outboxShown = 0;   // the order of the reads of /api/v1/outboxes (see dlOutboxes)
 
     return {
       tab: "groups",
@@ -374,10 +375,16 @@
       },
 
       // ---- store and forward: the outbox of every agent that sends data north (docs/northbound, plan 11)
+      // Two readers run at once (the page's poll and the read after a pause, resume or purge). An answer that was asked for
+      // before one already shown is dropped: applied late it would put the old state back (Running and Pause after Paused
+      // and Resume had been shown) until the next poll.
       dlOutboxes: function () {
-        var self = this;
-        return call("GET", "/api/v1/outboxes").then(function (r) { self.ob.items = r.items || []; self.ob.loaded = true; })
-          .catch(function (e) { self.ob.loaded = true; if (e.status !== 404) self.ob.error = e.message; });
+        var self = this, mine = (outboxAsked += 1);
+        return call("GET", "/api/v1/outboxes").then(function (r) {
+          if (mine < outboxShown) return;
+          outboxShown = mine;
+          self.ob.items = r.items || []; self.ob.loaded = true;
+        }).catch(function (e) { self.ob.loaded = true; if (e.status !== 404) self.ob.error = e.message; });
       },
       dlMayControl: function () { return Alpine.store("app").role === "admin"; },
       dlOutboxRows: function () {
