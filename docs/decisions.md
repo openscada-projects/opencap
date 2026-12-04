@@ -3875,6 +3875,15 @@ changes or drops a grant is refused with 422 and the file is byte-for-byte uncha
 **Not covered.** Nothing here ran on a real PLC (the live check is `docs/plan/writes-live-check.md`), and there is no fence
 between two nodes (ADR-0012 is not built): enable writes on one node per plant.
 
+## D-422: A stream's messages go through the outbox of its connection to the broker; the link is per connection (RFC 0006 P1 step 3b)
+
+**Context.** The streams task shaped messages and counted them (D-419) but sent nothing.
+
+**Decision.** For every connection of `node.yaml` an enabled stream sends to, the runtime opens one MQTT link (`MqttLink`, credentials by environment variable, TLS as configured) with its **own outbox** `<streams.outbox_dir>/<connection>.sqlite`, agent `streams-<connection>`. The outbox is the same store-and-forward as the other agents' (degraded mode, disk reserve, capacity = the sum of the streams' `delivery.max_bytes`), so `/api/v1/outboxes`, `/api/v1/north/streams-<connection>/outbox[/pause|resume|purge]`, the metrics and the system tags (`_System._North.streams-<connection>`) cover it with no new code. A link of a stream connection belongs to somebody else's broker, so it publishes no `online`/`offline` status and leaves no will on the node's status topic (`LinkOptions.status_topic`). Each message carries the stream's QoS and retain flag (`MqttLink::publish_qos`) and the topic its template rendered. The sink only appends: `delivery.rate_limit` is a token bucket that drops what exceeds it (counted `rate_limited`), `drop: newest` refuses a message when the outbox is full (counted `refused`), the default `drop: oldest` is the outbox's own policy, and `delivery.retry` sets the link's reconnect backoff. A link whose settings did not change survives a reload with what is in its outbox; one that is not wanted any more is stopped and its outbox closed (the file stays). `GET /api/v1/streams/_status` adds `queued`, `rate_limited`, `refused`, `delivery_error`, `connection` per stream and `connections[]` (name, outbox agent, connected, last error).
+
+**Check.** `tests/streams_e2e.rs` runs a real engine against a small MQTT broker of the test (`tests/common/minibroker.rs`, no installed broker needed): messages queue while the broker is away, arrive in order with the stream's topic, QoS and retain flag once it is up, the node's own status topic is not touched, and a paused outbox sends nothing and sends its backlog when resumed.
+
+**Not done.** `delivery.durable: false` is treated as durable (every stream has an outbox); test-publish, a per-stream pause/resume, stream counters as system tags and Prometheus (the next PR); other sinks than MQTT.
 ## D-432: the first release's streams are templates only: the jq and JavaScript shape tabs are disabled in the editor (UI)
 
 **Decision.** Following the owner's decision that the first release ships streams with templates only, the stream form opens on the

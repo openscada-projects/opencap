@@ -2,6 +2,8 @@
 //! with an admin `ada`, operators `olga` and `omar` and a viewer `vera`, driven over plain HTTP.
 #![allow(dead_code)] // each test file uses part of it
 
+pub mod minibroker;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;

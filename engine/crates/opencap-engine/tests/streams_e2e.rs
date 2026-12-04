@@ -1,10 +1,11 @@
 //! The output streams of a real `opencap-engine run` (RFC 0006 P1): a project v2 with streams over a simulator
 //! device is started, the streams' numbers are read from `/api/v1/streams/_status`, and a reload changes what runs.
-//! The sink only counts at this step; nothing here reaches a broker.
+//! Messages go through the outbox of the stream's connection to a small MQTT broker of the test.
 
 use serde_json::{json, Value};
 
 mod common;
+use common::minibroker::MiniBroker;
 use common::Node;
 
 fn project() -> Value {
@@ -91,4 +92,58 @@ fn streams_run_report_their_numbers_and_follow_a_reload() {
     assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
     wait_for("the switch", || status(&n, "vera")["running"] == json!(false));
     assert!(status(&n, "vera")["reason"].as_str().unwrap().contains("streams.enabled"));
+}
+
+/// The broker is away when the stream starts: its messages wait in the connection's outbox (`streams-<name>`), and
+/// reach the broker, with the stream's topic, QoS and retain flag, once it is there. The outbox shows in the outbox
+/// API; paused, nothing is sent.
+#[test]
+fn a_message_waits_in_the_outbox_until_the_broker_is_there() {
+    let port = common::free_port();
+    let mut p = project();
+    p["streams"] = json!([{"id": "to-hist", "select": {"include": ["Plant/**"]},
+        "trigger": {"kind": "interval", "every_ms": 200},
+        "shape": {"kind": "template", "content_type": "json", "template": "{\"v\":{{value | json}}}"},
+        "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/{{device.name | slug}}/level", "qos": 1, "retain": true},
+        "delivery": {"retry": {"initial_ms": 100, "max_ms": 500}}}]);
+    let mut n = Node::prepare("streams-outbox", p, false);
+    let node = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(&node, format!("{text}connections:\n  hist: {{type: mqtt, host: 127.0.0.1, port: {port}}}\n"))
+        .unwrap();
+    n.start();
+
+    // no broker: the messages are queued, and the connection says it is not connected
+    wait_for("queued messages", || stream(&status(&n, "vera"), "to-hist")["queued"].as_u64().unwrap_or(0) >= 3);
+    let st = status(&n, "vera");
+    assert_eq!(st["connections"][0]["agent"], json!("streams-hist"), "{st}");
+    assert_eq!(st["connections"][0]["connected"], json!(false));
+    let ob = n.http("GET", "/api/v1/north/streams-hist/outbox", "vera", None).1;
+    assert!(ob["messages"].as_u64().unwrap() >= 3, "{ob}");
+    assert_eq!(ob["kind"], json!("streams"));
+
+    // the broker comes up: everything queued arrives, in order, with the stream's topic, QoS and retain flag
+    let broker = MiniBroker::start(port);
+    wait_for("delivery", || broker.published().len() >= 3);
+    let got = broker.published();
+    assert!(got.iter().all(|m| m.topic == "plant/pump1/level" && m.qos == 1 && m.retain), "{got:?}");
+    assert!(got.iter().all(|m| m.client_id.ends_with("-hist")), "{:?}", got[0]);
+    assert!(got.iter().all(|m| serde_json::from_slice::<Value>(&m.payload).unwrap()["v"].is_number()));
+    // and not the node's own status: this broker is somebody else's
+    assert!(got.iter().all(|m| !m.topic.contains("status")), "{got:?}");
+    wait_for("the outbox to drain", || {
+        n.http("GET", "/api/v1/north/streams-hist/outbox", "vera", None).1["messages"].as_u64() == Some(0)
+    });
+    assert_eq!(status(&n, "vera")["connections"][0]["connected"], json!(true));
+
+    // paused, the outbox keeps what the stream makes and sends none of it
+    assert_eq!(n.http("POST", "/api/v1/north/streams-hist/outbox/pause", "ada", None).0, 200);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let sent = broker.published().len();
+    wait_for("messages to wait", || {
+        n.http("GET", "/api/v1/north/streams-hist/outbox", "vera", None).1["messages"].as_u64().unwrap_or(0) >= 2
+    });
+    assert_eq!(broker.published().len(), sent, "a paused outbox sends nothing");
+    assert_eq!(n.http("POST", "/api/v1/north/streams-hist/outbox/resume", "ada", None).0, 200);
+    wait_for("the backlog to go out", || broker.published().len() >= sent + 2);
 }

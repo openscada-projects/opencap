@@ -7167,6 +7167,35 @@
             "items": {
               "$ref": "#/components/schemas/StreamRunStatus"
             }
+          },
+          "connections": {
+            "type": "array",
+            "description": "The output connections of the running streams; `agent` names the outbox in `/api/v1/north/{agent}/outbox`.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": "string"
+                },
+                "connected": {
+                  "type": "boolean"
+                },
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "agent",
+                "connected"
+              ]
+            }
           }
         },
         "required": [
@@ -7221,6 +7250,26 @@
                 "type": "string"
               }
             }
+          },
+          "connection": {
+            "type": "string",
+            "description": "The node connection the stream sends to."
+          },
+          "queued": {
+            "type": "integer",
+            "description": "Messages put into the connection's outbox."
+          },
+          "rate_limited": {
+            "type": "integer",
+            "description": "Messages dropped by the stream's rate limit."
+          },
+          "refused": {
+            "type": "integer",
+            "description": "Messages the outbox or the topic refused."
+          },
+          "delivery_error": {
+            "type": "string",
+            "description": "The last reason a message was refused."
           }
         },
         "required": [
@@ -7233,7 +7282,7 @@
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.19.0"
+    "version": "1.20.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -20363,7 +20412,7 @@
       "get": {
         "operationId": "streams_status_api_v1_streams__status_get",
         "summary": "Streams Status",
-        "description": "The running output streams (RFC 0006): per stream its state (`running`, `idle`, `disabled` or `error` with the reason) and the numbers since the last reload: frames made, messages shaped, skipped, filtered, errors and the last error. `running` is false with a `reason` while no stream runs (none enabled, or `streams.enabled` is false). Any token. Describes the configuration loaded at the last reload.",
+        "description": "The running output streams (RFC 0006): per stream its state (`running`, `idle`, `disabled` or `error` with the reason) and the numbers since the last reload: frames made, messages shaped, skipped, filtered, errors and the last error, and what the sink did (queued, rate-limited, refused). `connections` lists the output connections with their outbox agent (`streams-<name>`). `running` is false with a `reason` while no stream runs (none enabled, or `streams.enabled` is false). Any token. Describes the configuration loaded at the last reload.",
         "responses": {
           "200": {
             "description": "Successful Response",

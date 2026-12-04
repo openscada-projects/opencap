@@ -2672,11 +2672,10 @@ mod tests {
         );
         assert_eq!((etag, loc.as_deref()), (Some(format!("\"{rev2}\"")), Some("/api/v1/streams/plant-a")));
         assert_eq!(made["data"]["delivery"]["durable"], json!(true), "defaults are filled in");
-        assert!(made["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w.as_str().unwrap().contains("does not deliver streams")));
+        assert!(
+            !made["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("stream ")),
+            "a stream that runs is no warning: {made}"
+        );
         assert_eq!(post(Some(rev2.clone()), "adm", body.clone()).await.0, StatusCode::CONFLICT);
         let (st, got, etag, _) = send_body("GET", "/api/v1/streams/plant-a".into(), "view", None, String::new()).await;
         assert_eq!((st, got["id"].clone(), etag), (StatusCode::OK, json!("plant-a"), Some(format!("\"{rev2}\""))));
