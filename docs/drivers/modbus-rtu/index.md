@@ -1,5 +1,9 @@
 # Modbus RTU
 
+![Modbus RTU settings in the New Device wizard](../../assets/drivers/modbus-rtu.png)
+*The Modbus RTU settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 Every `modbus_tcp` key above applies unchanged (`unit_id`, `zero_based`, word/byte order, `max_holding`, ...): same
 parser, planner and decoder. Plus the serial keys above and:
 

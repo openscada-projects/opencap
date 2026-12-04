@@ -1,5 +1,9 @@
 # Allen-Bradley DF1
 
+![Allen-Bradley DF1 settings in the New Device wizard](../../assets/drivers/ab-df1.png)
+*The Allen-Bradley DF1 settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 Addresses, block planning and decoding are `ab_pccc`'s, so `max_elements` (100), `max_gap` (4) and `request_size`
 (232, ≤ 255) mean the same. Plus the serial keys above and:
 

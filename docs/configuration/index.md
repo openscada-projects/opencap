@@ -1,5 +1,12 @@
 # Configuration
 
+![The Config tab of the web UI](../assets/guide/21-config.png)
+*The **Config** tab shows the configuration as the engine sees it, and whether a reload is pending.*
+
+![The Project window](../assets/guide/03-project-tree.png)
+*Most of this configuration can also be changed in the Project window.*
+
+
 opencap reads one config directory (`--config DIR`, default `./config`). A starting point is
 `example-config/` in the release archive; `opencap-engine check --config DIR -v` validates it and
 prints the read plan.

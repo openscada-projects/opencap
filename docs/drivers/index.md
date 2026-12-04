@@ -1,5 +1,13 @@
 # Drivers
 
+![The driver page of the New Channel wizard](../assets/guide/08-wizard-driver.png)
+*In the web UI wizard you pick the driver; picking one fills in its usual port and shows its own settings.*
+
+![opencap-engine drivers](../assets/guide/t-drivers.png)
+*`opencap-engine drivers` lists the drivers in your build.*
+
+See the [roadmap](../roadmap.md) for the status of each driver and the drivers that are planned.
+
 Each device in `devices.json` names a `driver`; each tag's `address` is written in that driver's
 syntax. `opencap-engine drivers` prints the drivers your build includes.
 

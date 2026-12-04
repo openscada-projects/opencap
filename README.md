@@ -22,6 +22,7 @@ designed as an open alternative to KEPServerEX.
   estimated cycle time before anything goes on the wire.
 - **Web UI and API:** a Configuration window (project tree, properties, live values, Quick Client, diagnostics, event log), with
   add, edit and delete of channels, devices and tags, an audit log, health endpoints and Prometheus metrics.
+- **Alarms, derived tags and a data logger:** limit, digital and rate-of-change alarms; tags computed from other tags; logging to CSV, SQLite or PostgreSQL.
 - **Reads only:** opencap never writes a value to a PLC.
 
 ## Drivers
@@ -46,6 +47,21 @@ designed as an open alternative to KEPServerEX.
 
 Parameters and address syntax for each driver are in the [driver pages](https://openscada-projects.github.io/opencap/drivers/).
 
+## Screenshots
+
+<table>
+<tr>
+<td width="50%"><a href="docs/assets/guide/27-device-tag-table.png"><img src="docs/assets/guide/27-device-tag-table.png" alt="Project window: channels, devices and tags with live values"></a><br><sub><b>Project window</b>: channels, devices and tags with live values.</sub></td>
+<td width="50%"><a href="docs/assets/guide/16-quick-client.png"><img src="docs/assets/guide/16-quick-client.png" alt="Quick Client"></a><br><sub><b>Quick Client</b>: live values and quality, read-only.</sub></td>
+</tr>
+<tr>
+<td width="50%"><a href="docs/assets/guide/09-wizard-communications.png"><img src="docs/assets/guide/09-wizard-communications.png" alt="New Channel wizard"></a><br><sub><b>Wizard</b>: add a channel and device; each driver shows its own settings.</sub></td>
+<td width="50%"><a href="docs/assets/guide/31-dark-theme.png"><img src="docs/assets/guide/31-dark-theme.png" alt="Dark theme"></a><br><sub><b>Dark theme</b>, and a phone-width layout.</sub></td>
+</tr>
+</table>
+
+The [user guide](https://openscada-projects.github.io/opencap/user-guide/) shows every step with screenshots, from install to the first device.
+
 ## Install and quick start
 
 Download the Linux archive from the [releases page](https://github.com/openscada-projects/opencap/releases) (a Windows MSI that installs the service, a Windows zip,
@@ -65,7 +81,12 @@ mosquitto_sub -h 127.0.0.1 -t '#' -v        # the data
 curl localhost:8080/health/ready            # 200 once every device has finished a cycle
 ```
 
-Open <http://127.0.0.1:8080/ui/> and log in with the token. To connect a real PLC, copy `example-config`, edit `devices.json`,
+Open <http://127.0.0.1:8080/ui/> and log in with the token.
+
+<img src="docs/assets/guide/t-check.png" width="640" alt="opencap-engine check output">
+
+<img src="docs/assets/guide/t-mqtt.png" width="640" alt="A data message on MQTT">
+ To connect a real PLC, copy `example-config`, edit `devices.json`,
 and try it with `./opencap-engine read "<channel>/<device>" --config <dir>` before `run`. The
 [user guide](https://openscada-projects.github.io/opencap/user-guide/) walks through it; running as a service (systemd,
 Windows service, Docker) is in [Install and run](https://openscada-projects.github.io/opencap/install/).
@@ -80,12 +101,14 @@ From the team behind [OpenEMST](https://openemst.com/open-source/):
 
 ## Roadmap
 
-Planned, in no fixed order:
+15 drivers are built (14 protocols and the simulator, table above); none has been validated on field equipment yet.
+Planned, in no fixed order (the full page, with every driver and feature, is the
+[roadmap](https://openscada-projects.github.io/opencap/roadmap/); the engineering version is [ROADMAP.md](ROADMAP.md)):
 
-- **Configuration:** edit the device map and overrides in the web UI; import a KEPServerEX project (again, as a three-way merge into an existing project v2: your edits stay, conflicts are listed).
-- **Drivers:** generic EtherNet/IP; OPC UA client subscriptions.
+- **Drivers:** field checks of the built drivers first; generic EtherNet/IP; OPC UA client subscriptions; an OPC DA client on Windows.
+- **Configuration:** edit the device map and overrides in the web UI.
 - **Servers for SCADA:** Modbus TCP, DNP3 and IEC 104 servers; an OPC DA bridge on Windows.
-- **Data features:** derived tags, alarms, a data logger (SQL, CSV).
+- **Data features:** time-window aggregates for derived tags; more import coverage.
 - **Operations:** redundancy (active and warm standby); deb and rpm packages.
 - **Writes:** off by default, with an audit record of every write, once designed and reviewed. They do not exist today.
 

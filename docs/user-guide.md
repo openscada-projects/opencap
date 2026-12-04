@@ -10,6 +10,8 @@ opencap is an open-source industrial data collector. It polls PLCs (programmable
 
 ## 2. Quick start with no PLC (simulator)
 
+The whole walk-through below takes about five minutes. Each step shows what you should see.
+
 The simulator produces computed values, so you can check the whole chain before you touch a PLC.
 
 **You need:** a Linux x86_64 machine and an MQTT broker. On Debian or Ubuntu, install mosquitto on the same machine:
@@ -37,6 +39,9 @@ The folder holds the `opencap-engine` binary and ready-made config folders such 
 
 This prints the read plan and a cycle-time estimate for each device.
 
+![Output of opencap-engine check](assets/guide/t-check.png)
+*`check` validates the config and prints each device's read plan before anything goes on the wire.*
+
 **Run it:**
 
 ```bash
@@ -44,6 +49,10 @@ OPENCAP_API_TOKEN=change-me ./opencap-engine run --config config-sim
 ```
 
 `OPENCAP_API_TOKEN` is the admin token for the web UI and API; without it they are limited to localhost and cannot change the configuration. Pick your own secret.
+
+`./opencap-engine drivers` lists the drivers in your build; every driver of this release should be there:
+
+![Output of opencap-engine drivers](assets/guide/t-drivers.png)
 
 **In a second terminal, watch the data and check the health endpoint:**
 
@@ -54,9 +63,26 @@ curl localhost:8080/health/ready
 
 You should see messages on topics such as `opencap/water_plant/tank1/data` (the topic layout is explained in [section 4](#4-what-gets-published-to-mqtt)). `/health/ready` returns 200 once every polled device has finished one cycle, and 503 with the devices still waiting until then.
 
+![MQTT message and health check](assets/guide/t-mqtt.png)
+*One data message per device, as SubDevice JSON.*
+
+![Health endpoint answering 200](assets/guide/t-health.png)
+
 **Open the web UI** at <http://localhost:8080/ui/> and log in with the token. The [web UI guide](web-ui.md) walks through the screens.
 
 The web UI is laid out like an industrial configuration tool: a project tree on the left, a table for the selected node on the right, an event log at the bottom. [Web UI guide](web-ui.md) has the details and screenshots.
+
+![Login page](assets/guide/01-login.png)
+*Paste the token you set in `OPENCAP_API_TOKEN`. It stays in that browser tab only.*
+
+![The Project window](assets/guide/03-project-tree.png)
+*The Project window after login: channels and devices on the left, the selected node on the right, the event log below.*
+
+![Live values of a device](assets/guide/05-device-live-values.png)
+*Select a device to see its state, live values with quality, its identity and its read plan.*
+
+![Quick Client](assets/guide/16-quick-client.png)
+*The Quick Client shows live values as they are polled. It never writes to a PLC.*
 
 Stop `run` with Ctrl-C. It shuts down cleanly.
 
@@ -169,6 +195,41 @@ api:
 
 **Register numbering.** The quickstart describes `400001` as holding register 1. The `zero_based` parameter of `modbus_tcp` (default `true`, see the [Modbus TCP page](drivers/modbus-tcp/index.md)) decides how these numbers map to the registers your device uses. Compare one read with a value you know from the PLC before you trust the numbers.
 
+### Add your device in the web UI
+
+You can also create the channel and device in the browser instead of editing `devices.json`. In the **Project** tab choose **New Channel** (the **+** in the toolbar). An admin token is needed. The wizard has eight pages.
+
+![New Channel wizard, channel page](assets/guide/06-wizard-channel.png)
+*1. Name the channel (a group of devices that share a connection).*
+
+![New Channel wizard, identification page](assets/guide/07-wizard-device.png)
+*2. Name the first device.*
+
+![New Channel wizard, driver page](assets/guide/08-wizard-driver.png)
+*3. Pick the driver. Picking one fills in its usual port.*
+
+![New Channel wizard, communications page](assets/guide/09-wizard-communications.png)
+*4. Host, port and the driver's own settings, each with its default and a hint.*
+
+![New Channel wizard, timing page](assets/guide/10-wizard-timing.png)
+*5. Scan rate, timeout and retries.*
+
+![New Channel wizard, test page](assets/guide/11-wizard-test.png)
+*6. **Test connection** connects with the unsaved device and reads its tags once. Nothing is stored.*
+
+![New Channel wizard, tags page](assets/guide/12-wizard-tags.png)
+*7. One tag per line: `name, address[, data type]`. Drivers that can list their tags have a **Browse** button.*
+
+![New Channel wizard, summary page](assets/guide/13-wizard-summary.png)
+*8. Check the summary and press **Finish**. The channel, device and tags are written as one audited change.*
+
+A device created in the UI starts polling after the next reload (**Runtime**, or `POST /api/v1/reload`); the engine says so in a banner.
+
+![The new device in the project tree](assets/guide/14-new-device-tree.png)
+
+![The new device with live values](assets/guide/15-new-device-values.png)
+*After the reload the new device polls and shows live values.*
+
 ### Check, read, run
 
 Run these from the unpacked folder:
@@ -204,6 +265,9 @@ For the complete topic and quality rules, see the [payload spec](northbound/payl
 
 ### Derived tags
 
+![Derived Tags in the project tree](assets/features/derived-tree.png)
+
+
 A derived tag is computed from other tags: a sum, an average, a bit of a status word, a scaled value, a totalizer. In the
 Configuration window it is the **Derived Tags** branch of the project tree; **New derived tag** opens a dialog with the
 inputs (pick a device and a tag, give the input a name), an editor for the expression, and a live preview that shows the
@@ -221,7 +285,12 @@ This test shows that data survives a broker outage. Run it with a device that is
 3. Start the broker again: `sudo systemctl start mosquitto`.
 4. The messages from the gap arrive at the subscriber after the reconnect. Duplicates are possible with QoS 1.
 
-To see the queue while the broker is down, open the **Data Logger** page, **Status** tab: the **Store and forward** table shows the messages waiting, their size and the age of the oldest. An admin can pause, resume or purge an outbox there. If the outbox cannot be written (a bad directory, a full disk), opencap keeps running, `/health` says `degraded`, and the table says why; see [Northbound: store-and-forward](northbound/index.md#store-and-forward). `./opencap-engine check` warns when the outbox is too small for a 24 hour outage.
+To see the queue while the broker is down, open the **Data Logger** page, **Status** tab: the **Store and forward** table shows the messages waiting, their size and the age of the oldest.
+
+![Store and forward table](assets/features/outbox-running.png)
+*The Store and forward table of the Data Logger page.*
+
+ An admin can pause, resume or purge an outbox there. If the outbox cannot be written (a bad directory, a full disk), opencap keeps running, `/health` says `degraded`, and the table says why; see [Northbound: store-and-forward](northbound/index.md#store-and-forward). `./opencap-engine check` warns when the outbox is too small for a 24 hour outage.
 
 ## 6. Troubleshooting
 
@@ -245,13 +314,19 @@ The engine writes logs as JSON lines on stdout.
 
 Read the output before you post it anywhere public.
 
-## 7. Limits of this version
+## 7. Where to go next
 
-- **Early release (0.1.0).** Some drivers have not yet been tried against real equipment: S7, MELSEC, FINS and OPC UA are the first to check on a bench.
+- Every driver and what its status is: [Roadmap](roadmap.md) and [Drivers](drivers/index.md).
+- Day-to-day use of the browser UI: [Web UI guide](web-ui.md).
+- Alarms, the data logger and the OPC UA server for SCADA: [Alarms](configuration/alarms.md), [Data logger](configuration/data-logger.md), [OPC UA server](northbound/opcua-server/index.md).
+
+## 8. Limits of this version
+
+- **Early release (0.1.0).** No driver has been validated on field equipment yet; the [roadmap](roadmap.md) lists each driver's status. S7, MELSEC, FINS, DNP3, BACnet/IP, SNMP, IEC 104, ADS and OPC UA are simulator-tested only, so check them on a bench first.
 - **opencap reads, it does not write.** There is no way to write a value to a PLC. When writes arrive they will be off by default and every write will be recorded in an audit log.
 - **OPC UA client:** polled reads only, no subscriptions. Security policy `None` is the tested path; secure policies are untested against a real PLC.
 - **OPC UA server** (for SCADA clients) is off by default and read-only; see [OPC UA server](northbound/opcua-server/index.md).
 - **Serial lines:** give `modbus_rtu` and `ab_df1` devices `transport: tcp` (a serial-over-TCP gateway) or `transport: serial` (a local port) in their `params`. See [Serial lines](drivers/serial/index.md).
 - **Web UI:** you can add, edit and delete channels, devices and tags. The device map and overrides are not editable in the UI yet; edit those files and reload (see [Configuration](configuration/index.md)).
-- **KEPServerEX import** is not available in this engine yet; see [Import from KEPServerEX](import/index.md).
+- **KEPServerEX import** is available (`opencap-engine import-kep` and the **Import** tab) for the drivers listed on the [import page](import/index.md); it never creates a write grant and never copies credentials.
 - **Open endpoints:** `/health`, `/health/ready`, `/health/live`, `/metrics`, `/api/v1/about` and `/api/v1/support` need no token. With no token configured, the rest of the API is read-only and answers only requests from localhost.

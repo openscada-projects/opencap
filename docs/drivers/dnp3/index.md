@@ -1,5 +1,12 @@
 # DNP3
 
+![DNP3 settings in the New Device wizard](../../assets/drivers/dnp3.png)
+*The DNP3 settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+![DNP3 live values](../../assets/drivers/dnp3-values.png)
+*The DNP3 device with live values in the web UI.*
+
+
 A read-only **DNP3 master over TCP** (IEEE 1815), for RTUs, IEDs, relays and meters. It does what
 KEPServerEX's "DNP3 Client" driver does for reading.
 

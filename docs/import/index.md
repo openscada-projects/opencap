@@ -75,6 +75,15 @@ conflict table and the probable renames before Apply; File > Import KEPServerEX 
 
 ## In the web UI (the staged import)
 
+![Import page](../assets/features/import-upload.png)
+*Upload the export.*
+
+![Import review](../assets/features/import-review.png)
+*Review what would change before anything is written.*
+
+![Import applied](../assets/features/import-applied.png)
+
+
 The import page uploads the export, shows a review and writes it only when you apply it (an admin token, a v1 config):
 
 ```

@@ -1,5 +1,16 @@
 # OPC UA server
 
+![OPC UA Server settings](../../assets/features/opcua-general.png)
+*The OPC UA Server tab: status, endpoint and limits.*
+
+![OPC UA Server security](../../assets/features/opcua-security.png)
+
+![OPC UA clients](../../assets/features/opcua-clients.png)
+*Connected clients.*
+
+![Trusted clients](../../assets/features/opcua-trusted.png)
+
+
 opencap can serve its values to SCADA and other OPC UA clients. In `poller.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
 client changes only its endpoint URL. Every write is answered `Bad_NotWritable`; method calls
 and node changes are refused. Scaled tags carry `EURange` and `EngineeringUnits` as properties (D-402), and a tag

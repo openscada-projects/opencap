@@ -1,5 +1,9 @@
 # Omron FINS
 
+![Omron FINS settings in the New Device wizard](../../assets/drivers/omron-fins.png)
+*The Omron FINS settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 Addresses use KEPServerEX's "Omron FINS Ethernet" syntax : `D100`, `CIO10.05`,
 `W3`, `H5`, `A100`, `E00:00100` (EM bank, decimal), `E00200` (current bank), `T5`/`C7` (present value), `TS5`/`CS7`
 (completion flag), `TK1`, `IR2`, `DR3`, `D0D` (BCD), `D200.10H`/`L`/`D`/`E` (strings), `D300[4]`, `D310[2][3]`.

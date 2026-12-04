@@ -79,6 +79,13 @@ worst case). The running node's own figure is `outage_covered_s` in `GET /api/v1
 
 ### Looking at it
 
+![Store and forward running](../assets/features/outbox-running.png)
+*A healthy outbox.*
+
+![Store and forward degraded](../assets/features/outbox-degraded.png)
+*An outbox that cannot be written: opencap keeps running in memory and says why.*
+
+
 - `GET /api/v1/outboxes` and `GET /api/v1/north/{agent}/outbox` (any token): `state` (`ok`, `paused`, `disk_low`,
   `degraded`), `messages`, `bytes`, `oldest_age_s`, `capacity_bytes`, `disk_usable_bytes`, `dropped`, `dropped_disk`,
   `memory_messages`, `last_error`, `outage_covered_s`.

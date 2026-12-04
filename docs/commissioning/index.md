@@ -23,6 +23,13 @@
 
 ## Commands to start with
 
+![Output of read](../assets/guide/t-read.png)
+*`read` does one read of a device and prints each tag with its quality.*
+
+![Device diagnostics](../assets/ui/diag-device.png)
+*The Diagnostics tab of a device in the web UI.*
+
+
 ```bash
 ./opencap-engine check --config DIR -v          # config errors, driver not built in, read plan
 ./opencap-engine read "Plant/PLC1" --config DIR # does one read work?

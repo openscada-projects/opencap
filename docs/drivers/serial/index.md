@@ -1,5 +1,9 @@
 # Serial lines
 
+![Modbus RTU settings in the web UI](../../assets/drivers/modbus-rtu.png)
+*The serial settings of `modbus_rtu` in the New Device wizard.*
+
+
 A serial PLC is reached through `params.transport`:
 
 | `transport` | reached at | notes |

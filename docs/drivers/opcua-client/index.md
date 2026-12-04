@@ -1,5 +1,9 @@
 # OPC UA client
 
+![OPC UA client settings in the New Device wizard](../../assets/drivers/opcua-client.png)
+*The OPC UA client settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 | key | type | default | Notes (KEPServerEX source) |
 |---|---|---|---|
 | `endpoint` | str | `opc.tcp://<host>:<port>` | `opcuaclient.CHANNEL_UA_SERVER_ENDPOINT_URL` (channel level) |

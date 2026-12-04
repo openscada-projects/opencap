@@ -44,6 +44,19 @@ The archive holds the binary, `LICENSE`, `NOTICE` and `example-config/` (two sim
 You also need an MQTT broker; for a test, `sudo apt install mosquitto mosquitto-clients`.
 Open <http://127.0.0.1:8080/ui/> for the web UI. Stop with Ctrl-C.
 
+![Output of opencap-engine drivers](assets/guide/t-drivers.png)
+*`drivers` lists what this build can talk to.*
+
+![Output of opencap-engine check](assets/guide/t-check.png)
+*`check` before `run`: the read plan and cycle-time estimate.*
+
+![Health endpoint](assets/guide/t-health.png)
+*Once `run` is up, `/health/ready` answers 200.*
+
+![Login page](assets/guide/01-login.png)
+*The web UI asks for the token.*
+
+
 `OPENCAP_API_TOKEN` is the admin token. Without it the API and web UI answer only on localhost and
 cannot change the configuration. See [the web UI guide](web-ui.md#tokens-and-roles).
 
@@ -88,6 +101,11 @@ unless you pass `REMOVEDATA=1`. Everything, including accounts, ACLs, logs, the 
 `opencap-engine.exe service start|stop|status`: [Install on Windows](install-windows.md).
 
 ## Docker
+
+After the container is up, the web UI is at `http://<host>:8080/ui/`:
+
+![The web UI after login](assets/guide/03-project-tree.png)
+
 
 ```bash
 docker run -d --name opencap --restart unless-stopped \
