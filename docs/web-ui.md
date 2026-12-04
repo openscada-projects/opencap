@@ -131,7 +131,7 @@ says so (Tools, Writes…: "this build of the engine has no write support") and 
 
 **Streams** in the top bar lists the output streams of the project (RFC 0006) and opens one form per stream: general (id,
 name, enabled), select (tag patterns, exceptions, quality, system tags), trigger (on change, interval, quality change,
-device event, batch), shape (**Template**, **jq** or **JavaScript** tabs; the JavaScript tab is the script editor below),
+device event, batch), shape (**Template**; the **jq** and **JavaScript** tabs are shown but disabled, "coming after the first release", because the engine runs templates only; a stream that already has one keeps its tab so you can see and change it; the JavaScript tab is the script editor below),
 sink (a connection of `node.yaml` and a topic, QoS, retain) and delivery (outbox, retry, rate limit). Admins (when the node reports `streams_writable`) create, edit,
 enable, disable and delete; everyone else sees the list and the forms read-only. The page uses the stream routes of the
 engine with `If-Match`, so a change made by someone else since the page loaded is refused and the page says so. A trigger
