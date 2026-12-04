@@ -784,7 +784,7 @@ mod tests {
         std::fs::write(d.join(DEVICES_FILE), j.to_string()).unwrap();
         let e = load_config(&d).unwrap_err().to_string();
         assert!(e.contains("Site 001/8 PUMP: driver: Input should be 'modbus_tcp', 'ab_logix'"), "{e}");
-        assert!(e.contains("'snmp' or 'ads' (got 'profibus')"), "{e}");
+        assert!(e.contains("'ads' or 'iec104' (got 'profibus')"), "{e}");
     }
 
     #[test]

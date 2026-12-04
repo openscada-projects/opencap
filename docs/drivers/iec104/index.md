@@ -1,0 +1,163 @@
+# IEC 60870-5-104
+
+Driver `iec104`: a read-only **controlling station** (client) for RTUs, substation gateways and protection relays that speak
+IEC 60870-5-104 over TCP (port 2404). It starts data transfer, interrogates the station, and keeps the latest value of every
+information object the station reports, whether the station sends it spontaneously, periodically or in answer to an
+interrogation.
+
+!!! warning "Field-untested"
+    The driver is tested against opencap's own station simulator, against **lib60870-C 2.4.1** (a mature CS 104 server
+    written by someone else, run as a separate process in CI), and with frames captured from that server. **Nothing has
+    run against a real RTU or relay.** Compare a value with the one the device shows before relying on the numbers. The
+    KEPServerEX address syntax of the "IEC 60870-5-104 Client" driver has not been checked against a real export.
+
+opencap never controls anything. The only ASDUs it sends are the general interrogation (C_IC_NA_1), the counter
+interrogation (C_CI_NA_1, always with FRZ = 0: read, never freeze or reset) and the read command (C_RD_NA_1), besides the
+link frames STARTDT, STOPDT, TESTFR and the S frame that acknowledges. Single, double and regulating-step commands, set
+points, clock synchronisation, reset process and parameter commands cannot be built, and a test fails if the source names
+them (ADR-0017, D-341).
+
+## A device
+
+```json
+{
+  "id": "RTU/Feeder1", "channel": "RTU", "name": "Feeder1", "driver": "iec104",
+  "host": "10.0.0.20", "port": 2404,
+  "params": {"common_addresses": [47], "time_zone": "Europe/Berlin"},
+  "scan_ms": 1000,
+  "tags": [
+    {"name": "Voltage", "address": "47.1001", "dtype": "float32"},
+    {"name": "Breaker", "address": "47.1003.SP", "dtype": "bool"},
+    {"name": "Energy", "address": "47.1005.IT", "dtype": "int32"}
+  ]
+}
+```
+
+`host` and `port` are the station's TCP address. `common_addresses` lists the stations (ASDU common addresses) behind that
+address; every one is interrogated, the common addresses the tags name are added to the list, and an address without a
+common address means the first of the list (default `[1]`).
+
+## Addresses
+
+`[<CA>.]<IOA>[.<TYPE>][.<ATTRIBUTE>]`
+
+- `CA` is the common address, 1 to 65534 (0 is unused, 65535 is the global address). `IOA` is the information object
+  address, 0 to 16777215.
+- `TYPE` says what the point must be: `SP`, `DP`, `ST`, `BO`, `NA`, `NB`, `NC`, `IT`, or an ASDU type name such as
+  `M_ME_NC_1` (a name with a time tag, `M_ME_TF_1`, means the same measurand). A point of another kind reads as
+  `bad_decode`. Without a type the point is read as whatever the station sends.
+- `ATTRIBUTE`: `VALUE` (default), `FLAGS` (the quality octet), `IV`, `NT`, `SB`, `BL`, `OV` (one quality bit, a `bool`)
+  and `TIME` (the station's time tag: epoch milliseconds in an `int64` or `float64` tag, ISO text in a `string` tag).
+
+| Address | Meaning |
+|---|---|
+| `47.1001` | common address 47, object 1001, whatever type the station sends |
+| `47.1001.M_ME_NC_1` or `47.1001.NC` | the same, which must be a short float |
+| `1001.SP` | object 1001 of the device's first common address, which must be a single point |
+| `47.1001.NT` | the "not topical" bit of that object (`bool`) |
+| `47.1001.FLAGS` | the quality octet (an integer tag) |
+| `47.1001.TIME` | the object's time tag |
+
+`write:`, `set:`, `select:`, `cmd:`, `sync:`, `reset:`, `freeze:` and similar prefixes are refused when the address is
+checked, with the reason ("this driver only reads"). The address vectors are `tests/conformance/iec104/addresses/`.
+
+## Types, values and quality
+
+| ASDU types | Family | Usual dtype | Value |
+|---|---|---|---|
+| 1, 2, 30 `M_SP_*` | single point | `bool` | on / off |
+| 3, 4, 31 `M_DP_*` | double point | `bool` or `uint16` | `bool`: on (state 2); `uint16`: the state, 0 intermediate, 1 off, 2 on, 3 indeterminate |
+| 5, 6, 32 `M_ST_*` | step position | `int16` | -64 to +63 |
+| 7, 8, 33 `M_BO_*` | bitstring | `uint32` | the 32 bits |
+| 9, 10, 34 `M_ME_*A/D` and 21 `M_ME_ND_1` | normalised | `float32`, `float64` | raw / 32768, -1.0 to 0.99997 |
+| 11, 12, 35 `M_ME_*B/E` | scaled | `int16` | the 16-bit integer |
+| 13, 14, 36 `M_ME_*C/F` | short float | `float32`, `float64` | IEEE 754 |
+| 15, 16, 37 `M_IT_*` | integrated totals | `int32` | the counter reading |
+
+Objects with `SQ = 1` (a run of consecutive addresses) are read like the others. M_EI_NA_1 (end of initialisation) makes the
+driver interrogate again. Any other type is counted (`unknown_types` in the identity) and ignored.
+
+| Station says | Tag quality |
+|---|---|
+| IV (invalid), OV (overflow), an invalid counter, a value that is not a finite number | `bad_decode` |
+| NT (not topical) | `stale` |
+| SB (substituted), BL (blocked) | `good` (the bits are available as `.SB` and `.BL`) |
+| the point has a different type than the address names, or does not fit the dtype | `bad_decode` |
+| the station finished a full interrogation and never reported the object | `bad_config` |
+| no interrogation has finished yet | `stale` |
+| the station refused the common address (COT 46) | `bad_config` for that station's tags |
+
+### Time
+
+An ASDU with a time tag gives the tag `source_ts` (CP56Time2a is converted with `time_zone`, UTC unless the setting says
+otherwise: the standard does not say which zone a station uses, so ask the vendor). The SU bit tells which hour of the
+repeated autumn hour it is. A time tag with its IV bit, or an implausible one, is replaced by the arrival time and counted
+(`device_time_rejected`). CP24Time2a holds minutes only: the hour nearest to now is used (plus or minus 30 minutes).
+`use_device_time: false` always uses the arrival time. The engine counts a tag's staleness from the read, not from the
+station's time (`stale_by_read_time`).
+
+## Parameters
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `common_addresses` | list of int 1-65534 | `[1]` | the stations that are interrogated |
+| `originator_address` | int 0-255 | 0 | originator address sent in every request |
+| `k` | int | 12 | most I frames sent and not yet acknowledged |
+| `w` | int | 8 | received I frames after which an S frame is sent (not above `k`) |
+| `t0_s` | seconds | 30 | establishing the TCP connection |
+| `t1_s` | seconds | 15 | an I frame, STARTDT or TESTFR must be acknowledged within this time, or the connection is closed |
+| `t2_s` | seconds | 10 | received I frames are acknowledged after this long (smaller than `t1_s`) |
+| `t3_s` | seconds | 20 | idle time before a TESTFR is sent |
+| `gi_interval_s` | int | 3600 | seconds between general interrogations (0: only at connect and after an end of initialisation) |
+| `counter_interval_s` | int | 0 | seconds between counter interrogations (0: only at connect); sent only when a tag reads integrated totals |
+| `gi_timeout_s` | seconds | 30 | an interrogation must be confirmed and terminated within this time |
+| `time_zone` | IANA name | `UTC` | the zone of the station's time tags |
+| `use_device_time` | bool | true | use the station's time tags as `source_ts` |
+
+The timers have the names and the defaults of IEC 60870-5-104 (k, w, t0 to t3). Fractions of a second down to 0.05 are
+accepted for tests. The device's `timeout_ms` is not used by the link: t1 is.
+
+## How it reads
+
+- One connection per device. After TCP connects the driver sends STARTDT act and waits for the confirmation (t1), then
+  sends a general interrogation (QOI 20) for each common address, one at a time. The station answers with ACT_CON, the
+  objects (cause 20) and ACT_TERM; a missing ACT_TERM is accepted once `gi_timeout_s` has passed with the objects in.
+- The station's values are kept as they arrive: spontaneous (3), periodic (1), background (2) and interrogation (20 to 36,
+  37 to 41 for counters) are all stored, so a read returns the latest value without asking the station. The next general
+  interrogation is due after `gi_interval_s`.
+- Sequence numbers are checked: a frame out of order, an acknowledgement for a frame that was never sent, more than `k`
+  unacknowledged frames, or a STOPDT from the station closes the connection. The next scan reconnects.
+- The `w` window and t2 decide when an S frame goes out; t3 sends TESTFR on an idle line; t1 expiry (nothing acknowledged)
+  closes the connection.
+- A station that refuses every common address blocks the device (a configuration error). One that refuses a common address
+  makes that station's tags `bad_config`.
+- `opencap-engine identity` (and **Test connection**) returns the common addresses, the number of objects known, and counters:
+  `asdus`, `spontaneous`, `periodic`, `interrogations`, `counter_interrogations`, `initialisations`, `unknown_types`,
+  `undecodable`, `device_time_rejected`.
+
+## Browsing and generating tags
+
+**Browse tags** (and **Auto-generate tags**), or `opencap-engine browse RTU/Feeder1`, list what the station reported in its
+general interrogation: a folder per common address, an entry per information object with its type, current value and
+quality in the description. A tag generated from it has the address `CA.IOA` and a dtype that follows the family (`bool`,
+`uint16` for a double point, `int16`, `uint32`, `float32`, `int16`, `int32`). Browsing asks for a counter interrogation too,
+so counters are listed. An object the device already has a tag for is marked. The station is the only source: an object
+that is not in its interrogation answer cannot be found.
+
+## Importing from KEPServerEX
+
+A device of the KEPServerEX driver "IEC 60870-5-104 Client" is imported as `iec104` (port 2404 unless it names another).
+The host, the port and the common address are read by the suffix of their property key, and the report says that this is
+**not verified against a real export**. Tag addresses are kept as they are; one that is not in the `CA.IOA` form reads
+`bad_config`, and the report says so. Browse the device to generate tags instead.
+
+## Limits
+
+- Controlling station only (client). The IEC 104 server for SCADA is a separate step.
+- No commands of any kind, no clock synchronisation, no parameter loading, no file transfer, no reset process.
+- No redundancy groups (one connection per device) and no TLS (IEC 62351-3). A station that allows one TCP connection
+  from one client is fine; one that needs a redundancy group is not covered.
+- Not read: types outside the table above (protection events 38 to 40, packed status 20, 31's variants of other profiles,
+  commands echoed by a station); they are counted and ignored.
+- Tested against the simulator and lib60870-C only; a real device may differ in its time zone, in how it terminates an
+  interrogation, in the quality bits it sets and in the object addresses it exposes.

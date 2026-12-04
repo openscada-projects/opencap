@@ -1,0 +1,22 @@
+{
+ "format": 1,
+ "area": "iec104/frames",
+ "description": "ASDUs lib60870-C 2.4.1 sent from engine/drivers/iec104/tests/lib60870_peer/peer.c (capture_frames.py); the expected values are what peer.c was told to send.",
+ "vectors": [
+  {"id":"gi-act-con","description":"ACT_CON of a general interrogation of station 1","input":{"asdu":"64010700010000000014"},"expected":{"type":100,"cause":7,"negative":false,"ca":1,"objects":[],"qoi":20}},
+  {"id":"gi-floats-with-iv-and-nt","description":"three M_ME_NC_1 in one ASDU, the second invalid, the third not topical","input":{"asdu":"0d031400010064000000806743006500000000803f806600000000004040"},"expected":{"type":13,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":100,"kind":"float","value":231.5,"quality":[]},{"ioa":101,"kind":"float","value":1.0,"quality":["IV"]},{"ioa":102,"kind":"float","value":2.0,"quality":["NT"]}]}},
+  {"id":"gi-float-cp56","description":"M_ME_TF_1 with CP56Time2a 2026-06-15 12:30:01.500","input":{"asdu":"2401140001006700000000504000dc051e0c0f061a"},"expected":{"type":36,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":103,"kind":"float","value":3.25,"quality":[],"time":{"cp56":"2026-06-15T12:30:01.500"}}]}},
+  {"id":"gi-float-cp24","description":"M_ME_TC_1 with CP24Time2a minute 30, 1.500 s","input":{"asdu":"0e01140001006e00000000904000dc051e"},"expected":{"type":14,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":110,"kind":"float","value":4.5,"quality":[],"time":{"cp24":"30:01.500"}}]}},
+  {"id":"gi-double-point","description":"M_DP_NA_1 on","input":{"asdu":"03011400010068000002"},"expected":{"type":3,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":104,"kind":"double","state":2,"quality":[]}]}},
+  {"id":"gi-step","description":"M_ST_NA_1 -5","input":{"asdu":"0501140001006900007b00"},"expected":{"type":5,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":105,"kind":"step","value":-5,"transient":false,"quality":[]}]}},
+  {"id":"gi-normalized","description":"M_ME_NA_1 0.5","input":{"asdu":"0901140001006a0000004000"},"expected":{"type":9,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":106,"kind":"normalized","raw":16384,"quality":[]}]}},
+  {"id":"gi-scaled","description":"M_ME_NB_1 -1234","input":{"asdu":"0b01140001006b00002efb00"},"expected":{"type":11,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":107,"kind":"scaled","value":-1234,"quality":[]}]}},
+  {"id":"gi-bitstring","description":"M_BO_NA_1 0xDEADBEEF","input":{"asdu":"0701140001006c0000efbeadde00"},"expected":{"type":7,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":108,"kind":"bits","value":3735928559,"quality":[]}]}},
+  {"id":"gi-single-sb-bl","description":"M_SP_NA_1 on, substituted and blocked","input":{"asdu":"0101140001006d000031"},"expected":{"type":1,"cause":20,"negative":false,"ca":1,"objects":[{"ioa":109,"kind":"single","on":true,"quality":["SB","BL"]}]}},
+  {"id":"gi-act-term","description":"ACT_TERM","input":{"asdu":"64010a00010000000014"},"expected":{"type":100,"cause":10,"negative":false,"ca":1,"objects":[],"qoi":20}},
+  {"id":"gi-unknown-ca","description":"an interrogation of a common address the station does not have: cause 46 with P/N","input":{"asdu":"64016e00090000000014"},"expected":{"type":100,"cause":46,"negative":true,"ca":9,"objects":[],"qoi":20}},
+  {"id":"ci-act-con","description":"ACT_CON of a counter interrogation (RQT 5, FRZ 0)","input":{"asdu":"65010700010000000005"},"expected":{"type":101,"cause":7,"negative":false,"ca":1,"objects":[],"rqt":5,"frz":0}},
+  {"id":"ci-counter","description":"M_IT_NA_1 with cause 37","input":{"asdu":"0f0125000100c8000040e2010003"},"expected":{"type":15,"cause":37,"negative":false,"ca":1,"objects":[{"ioa":200,"kind":"counter","value":123456,"sequence":3,"carry":false,"adjusted":false,"invalid":false}]}},
+  {"id":"spontaneous-float","description":"a spontaneous M_ME_NC_1 (the value counts up from 232.5)","input":{"asdu":"0d010300010064000000806a4300"},"expected":{"type":13,"cause":3,"negative":false,"ca":1,"objects":[{"ioa":100,"kind":"float","value":234.5,"quality":[]}]}}
+ ]
+}

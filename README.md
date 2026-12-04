@@ -39,6 +39,7 @@ designed as an open alternative to KEPServerEX.
 | `dnp3` | DNP3 master over TCP, read-only | RTUs, IEDs, relays, meters | simulator and opendnp3 only, **field-untested** |
 | `bacnet_ip` | BACnet/IP (reads, COV) | building controllers, gateways, routers | simulator and a second BACnet stack only, **field-untested** |
 | `snmp` | SNMP v1, v2c, v3 (GET, GETNEXT, walk; read-only) | switches, UPSs, meters, any SNMP agent | simulator and net-snmp `snmpd` only, **field-untested** |
+| `iec104` | IEC 60870-5-104 controlling station over TCP (interrogation, spontaneous values, quality and time tags; read-only) | RTUs, substation gateways, protection relays | simulator and lib60870-C only, **field-untested**; no redundancy groups or TLS |
 | `ads` | Beckhoff ADS / TwinCAT (reads by symbol or index group; read-only) | TwinCAT 2 and 3 PLCs, CX controllers | simulator, pyads test server and ads-rs only, **field-untested**; symbol upload not checked against an independent server |
 | `opcua_client` | OPC UA, polled reads | any OPC UA server | simulator only, **field-untested**; no subscriptions yet, secure policies untested |
 | `simulator` | none (computed values) | demos and testing | built in |
@@ -82,7 +83,7 @@ From the team behind [OpenEMST](https://openemst.com/open-source/):
 Planned, in no fixed order:
 
 - **Configuration:** edit the device map and overrides in the web UI; import a KEPServerEX project.
-- **Drivers:** BACnet/IP, DNP3, IEC 60870-5-104, generic EtherNet/IP; OPC UA client subscriptions.
+- **Drivers:** generic EtherNet/IP; OPC UA client subscriptions.
 - **Servers for SCADA:** Modbus TCP, DNP3 and IEC 104 servers; an OPC DA bridge on Windows.
 - **Data features:** derived tags, alarms, a data logger (SQL, CSV).
 - **Operations:** redundancy (active and warm standby); deb and rpm packages.

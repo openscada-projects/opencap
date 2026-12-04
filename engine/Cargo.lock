@@ -2099,6 +2099,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencap-driver-iec104"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "chrono-tz",
+ "opencap-conformance",
+ "opencap-core",
+ "opencap-iec104",
+ "opencap-testkit",
+ "proptest",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "opencap-driver-melsec-mc"
 version = "0.1.0"
 dependencies = [
@@ -2219,6 +2236,7 @@ dependencies = [
  "opencap-driver-ads",
  "opencap-driver-bacnet-ip",
  "opencap-driver-dnp3",
+ "opencap-driver-iec104",
  "opencap-driver-melsec-mc",
  "opencap-driver-modbus-rtu",
  "opencap-driver-modbus-tcp",
@@ -2258,6 +2276,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows-service",
+]
+
+[[package]]
+name = "opencap-iec104"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

@@ -949,6 +949,17 @@ No new screen: the New Device wizard and the browse dialog serve `dnp3` as they 
 [a wrong outstation address](screenshots/dnp3/05-dnp3-wizard-browse-wrong-address.png),
 [the summary](screenshots/dnp3/06-dnp3-wizard-summary.png), [the polled tags](screenshots/dnp3/07-dnp3-device-tags.png).
 
+## The IEC 104 driver in the project tree and the wizard (D-349)
+
+No new screen: the project tree, the browse dialog, the address help and the New Device wizard serve `iec104` as they are.
+Screenshots from `tests/ui/iec104.js`: [values in the tree](screenshots/iec104/01-device-values.png),
+[browsing the station: a folder per common address, an object with its type, value and quality](screenshots/iec104/02-browse-objects.png),
+[objects ticked](screenshots/iec104/03-browse-selected.png), [the review before adding](screenshots/iec104/04-browse-review.png),
+[the address help](screenshots/iec104/05-address-help.png), [the driver page of the wizard](screenshots/iec104/06-wizard-driver.png),
+[communications and the driver's settings](screenshots/iec104/07-wizard-communications.png),
+[browsing an unsaved station](screenshots/iec104/08-wizard-browse.png), [the tag list](screenshots/iec104/09-wizard-tags.png).
+A list setting such as `common_addresses` is typed in the wizard's JSON box.
+
 ## Alarms & Events (D-283)
 
 **`#/alarms`**, in the manner of the KEPServerEX Alarms & Events plug-in (`docs/spec/alarms.md`); also a node of the project

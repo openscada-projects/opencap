@@ -190,7 +190,7 @@ plug-in (manual p. 86–95).
 - **Decision:** Adapt — generation is an operator action that produces a reviewed tag list, never an
   automatic rewrite of the project on start: `Driver.browse()` and `opencap browse` (#11), merged
   into the project through the audited API. Duplicate handling becomes explicit merge options.
-- **Status:** Done (D-240: `Driver::browse()` for ab_logix and opcua_client, `opencap-engine browse`, `tags:generate` with `on_duplicate`; D-324: dnp3, from the points of the integrity poll; D-304: bacnet_ip lists the device's object list; D-305: a node's description becomes the tag's; D-365: snmp walks the agent's tree; D-387: ads lists the PLC's symbol table)
+- **Status:** Done (D-240: `Driver::browse()` for ab_logix and opcua_client, `opencap-engine browse`, `tags:generate` with `on_duplicate`; D-324: dnp3, from the points of the integrity poll; D-304: bacnet_ip lists the device's object list; D-305: a node's description becomes the tag's; D-365: snmp walks the agent's tree; D-387: ads lists the PLC's symbol table; D-349: iec104 lists what the station reported in its interrogation, a folder per common address)
 - **Requirements:**
   - `Driver.browse()` (read/list services only) for `ab_logix` first (#11), then `opcua_client` and
     others; `opencap browse <device-id> --out tags.json|tags.csv`.
@@ -205,7 +205,7 @@ plug-in (manual p. 86–95).
   to UTC.
 - **Decision:** Defer — M5, with the first driver that delivers device timestamps in local time
   (DNP3, IEC 104 or a flow-computer driver). Internally all timestamps stay UTC (ADR-0006).
-- **Status:** Not started (DNP3 event times are taken as UTC, as the standard says; KEPServerEX's "DNP Server Uses UTC = No" has no equivalent yet, D-323)
+- **Status:** Not started (IEC 104 has its own `time_zone` driver setting, D-345; DNP3 event times are taken as UTC, as the standard says; KEPServerEX's "DNP Server Uses UTC = No" has no equivalent yet, D-323)
 - **Requirements:**
   - `params.device_timezone` (IANA name or fixed offset) used only to convert device-supplied
     timestamps into `source_ts`; absent means the device reports UTC.

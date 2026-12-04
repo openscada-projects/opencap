@@ -411,3 +411,28 @@ fn a_twincat_channel_maps_to_ads_devices_by_net_id_or_address() {
     assert!(r.problems.iter().any(|p| p.contains("PLC/A") && p.contains("AMS NetId")), "{:?}", r.problems);
     assert!(r.problems.iter().any(|p| p.contains("PLC/C") && p.contains("params.ams_net_id")), "{:?}", r.problems);
 }
+
+#[test]
+fn an_iec104_channel_maps_to_iec104_devices_and_says_what_it_did_not_verify() {
+    let tag = |name: &str, address: &str| json!({"common.ALLTYPES_NAME": name, "servermain.TAG_ADDRESS": address, "servermain.TAG_DATA_TYPE": 8});
+    let project = json!({"project": {"channels": [{
+        "common.ALLTYPES_NAME": "RTU", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+        "iec_60870_5_104_client.CHANNEL_DESTINATION_HOST": "192.0.2.50",
+        "iec_60870_5_104_client.CHANNEL_DESTINATION_PORT": 2405,
+        "devices": [
+            {"common.ALLTYPES_NAME": "S47", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+             "servermain.DEVICE_ID_STRING": "47", "tags": [tag("U", "47.1001")]},
+            {"common.ALLTYPES_NAME": "S0", "servermain.MULTIPLE_TYPES_DEVICE_DRIVER": "IEC 60870-5-104 Client",
+             "servermain.DEVICE_ID_STRING": "x", "tags": []}]}]}});
+    let r = import_text("iec104", &project);
+    let channels = serde_json::to_value(&r.devices_file.channels).unwrap();
+    let devices = channels[0]["devices"].as_array().unwrap();
+    let a = devices.iter().find(|d| d["name"] == "S47").unwrap();
+    assert_eq!(
+        (a["driver"].as_str(), a["host"].as_str(), a["port"].as_i64()),
+        (Some("iec104"), Some("192.0.2.50"), Some(2405))
+    );
+    assert_eq!(a["params"], json!({"common_addresses": [47]}));
+    assert!(r.problems.iter().any(|p| p.contains("RTU/S47") && p.contains("not verified")), "{:?}", r.problems);
+    assert!(r.problems.iter().any(|p| p.contains("RTU/S0") && p.contains("no common address")), "{:?}", r.problems);
+}

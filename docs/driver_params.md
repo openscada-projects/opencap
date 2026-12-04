@@ -184,6 +184,31 @@ There is no secret: the PLC needs a route for this client's AMS NetId.
 dtypes: the integer and float types, `bool`, `string`. KEPServerEX import: driver `Beckhoff TwinCAT`, the identifier as an
 AMS NetId or IP address, port 48898; the other properties are not read.
 
+## iec104  (IEC 60870-5-104 controlling station over TCP; read-only)
+Addresses `[<CA>.]<IOA>[.<TYPE>][.<ATTRIBUTE>]` (`47.1001`, `47.1001.M_ME_NC_1`, `1001.SP`, `47.1001.NT`, `47.1001.TIME`;
+[driver page](drivers/iec104/index.md)). `host`/`port` are the station's TCP address (2404). There is no secret. Only
+interrogations are sent (general, counter with FRZ 0, read): never a command, set point, clock sync or reset.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `common_addresses` | list of int 1-65534 | `[1]` | the stations interrogated (the common addresses the tags name are added) |
+| `originator_address` | int 0-255 | 0 | originator address sent in every request |
+| `k` | int 1-32767 | 12 | most I frames sent and not yet acknowledged |
+| `w` | int 1-`k` | 8 | received I frames after which an S frame is sent |
+| `t0_s` | seconds | 30 | establishing the TCP connection |
+| `t1_s` | seconds | 15 | an I frame, STARTDT or TESTFR must be acknowledged within this time or the connection is closed |
+| `t2_s` | seconds | 10 | received I frames are acknowledged after this long (smaller than `t1_s`) |
+| `t3_s` | seconds | 20 | idle time before a TESTFR |
+| `gi_interval_s` | int 0-2592000 | 3600 | seconds between general interrogations (0: at connect and after an end of initialisation) |
+| `counter_interval_s` | int 0-2592000 | 0 | seconds between counter interrogations (0: at connect); only when a tag reads integrated totals |
+| `gi_timeout_s` | seconds | 30 | an interrogation must be confirmed and terminated within this time |
+| `time_zone` | IANA name | `UTC` | the zone of the station's CP24/CP56 time tags |
+| `use_device_time` | bool | true | the station's time tags become `source_ts` (false: arrival time) |
+
+Quality: IV, OV, an invalid counter or a non-finite float is `bad_decode`; NT is `stale`; SB and BL stay `good`. dtypes:
+`bool`, the integer and float types, `string` (for `.TIME`). KEPServerEX import: driver "IEC 60870-5-104 Client",
+properties read by key suffix and not verified; tag addresses are kept as they are.
+
 ## opcua_client
 | key | type | default | KEPServer source |
 |---|---|---|---|

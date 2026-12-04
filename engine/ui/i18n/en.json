@@ -454,6 +454,7 @@
  "gen.to": "To (included)",
  "gen.unit_bits": "Bits per address unit (auto step)",
  "gen.width": "Zero-pad to",
+ "help.addr_iec104": "The common address of the station and the information object address, as the RTU documents them: 47.1001 (common address 47, object 1001). Add the type to check it, 47.1001.M_ME_NC_1 or 47.1001.NC (SP, DP, ST, BO, NA, NB, NC, IT), and a quality bit or the time to read those instead of the value: 47.1001.NT, 47.1001.IV, 47.1001.FLAGS, 47.1001.TIME. A bare 1001 uses the first common address of the device. Browse tags lists what the station reports in its general interrogation. Read only: write:, select:, cmd: and sync: are refused, and no command is ever sent.",
  "help.addr_ab_df1": "Data table addresses of an SLC or MicroLogix over DF1: file type and number, then the element: N7:0, F8:3, B3:0/5, T4:0.ACC, ST10:0.",
  "help.addr_ab_logix": "A tag name of the controller, as in the project: Pump1_Speed, Program:MainProgram.Counter, a structure member Motor1.Status.Running, an array element Recipe[3], or a bit of an integer Flags.5. Browse tags lists what the controller has.",
  "help.addr_ab_pccc": "Data table addresses of an SLC, MicroLogix or PLC-5: file type and number, then the element: N7:0, F8:3, L9:2, B3:0/5, T4:0.ACC, ST10:0, I:0/3.",

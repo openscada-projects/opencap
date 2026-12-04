@@ -1,0 +1,18 @@
+{
+ "format": 1,
+ "area": "iec104/frames",
+ "description": "End of initialisation, the answers to an interrogation (negative, unknown type, cause and address), flags in the header, and types the codec leaves alone.",
+ "vectors": [
+  {"id":"end-of-init","description":"M_EI_NA_1, cause 4, COI 1 (remote reset)","input":{"asdu":"46010400010000000001"},"expected":{"type":70,"cause":4,"negative":false,"ca":1,"objects":[],"coi":1,"local_change":false}},
+  {"id":"end-of-init-local","description":"M_EI_NA_1 after a local parameter change","input":{"asdu":"46010400010000000080"},"expected":{"type":70,"cause":4,"negative":false,"ca":1,"objects":[],"coi":0,"local_change":true}},
+  {"id":"gi-act-con-neg","description":"negative ACT_CON of a general interrogation","input":{"asdu":"64014700050000000014"},"expected":{"type":100,"cause":7,"negative":true,"ca":5,"objects":[],"qoi":20}},
+  {"id":"gi-unknown-type","description":"the station does not know C_IC_NA_1: cause 44","input":{"asdu":"64016c00050000000014"},"expected":{"type":100,"cause":44,"negative":true,"ca":5,"objects":[],"qoi":20}},
+  {"id":"gi-unknown-cause","description":"cause 45","input":{"asdu":"64016d00050000000014"},"expected":{"type":100,"cause":45,"negative":true,"ca":5,"objects":[],"qoi":20}},
+  {"id":"gi-unknown-ioa","description":"cause 47","input":{"asdu":"64016f00050000000014"},"expected":{"type":100,"cause":47,"negative":true,"ca":5,"objects":[],"qoi":20}},
+  {"id":"ci-act-term","description":"ACT_TERM of a counter interrogation","input":{"asdu":"65010a00010000000005"},"expected":{"type":101,"cause":10,"negative":false,"ca":1,"objects":[],"rqt":5,"frz":0}},
+  {"id":"test-bit-and-originator","description":"T bit and an originator address are read","input":{"asdu":"0d01830901000900000000803f00"},"expected":{"type":13,"cause":3,"negative":false,"ca":1,"objects":[{"ioa":9,"kind":"float","value":1.0,"quality":[]}],"test":true,"originator":9}},
+  {"id":"unsupported-command-echo","description":"a single command echoed by a station (type 45) is not read","input":{"asdu":"2d010700010088130001"},"expected":{"type":45,"cause":7,"negative":false,"ca":1,"objects":[],"unsupported":true}},
+  {"id":"unsupported-clock-sync","description":"clock synchronisation (103) is not read","input":{"asdu":"670107000100000000dc051e0c0f061a"},"expected":{"type":103,"cause":7,"negative":false,"ca":1,"objects":[],"unsupported":true}},
+  {"id":"unsupported-unknown","description":"a type nobody defined (200)","input":{"asdu":"c8010300010001000000"},"expected":{"type":200,"cause":3,"negative":false,"ca":1,"objects":[],"unsupported":true}}
+ ]
+}
