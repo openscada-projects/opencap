@@ -44,7 +44,7 @@ after the broker returned all 12 were delivered in order, 2 s apart with no gap.
 
 ## Files
 
-`config/devices.json` (the devices and tags, `driver: simulator`), `config/devices_map.yaml`
-(SubDeviceIds), `config/poller.yaml` (broker, API). The simulator driver is described in
+`config/project.json` (the devices, their tags and SubDeviceIds, `driver: simulator`) and `config/node.yaml`
+(broker, API). The simulator driver is described in
 `docs/driver_params.md`. Swap a device's `driver`, `host`, `port` and addresses for a real PLC to use
 the same setup against hardware; opencap is read-only toward PLCs by design.
