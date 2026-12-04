@@ -40,6 +40,17 @@ tag.
 
 ## In the web UI
 
+![Current alarms](../assets/features/alarms-current.png)
+*Current alarms, with an Acknowledge button.*
+
+![Alarm definitions](../assets/features/alarms-definitions.png)
+
+![Alarm editor](../assets/features/alarms-editor.png)
+*The alarm editor of one tag.*
+
+![Alarm history](../assets/features/alarms-history.png)
+
+
 **Alarms & Events** (top menu, and a node of the project tree) shows the current alarms with an **Acknowledge** button,
 the event history, and the definitions. **New alarm…**, or the **Alarms…** button of a tag selected in the project tree,
 opens the alarm editor of that tag. Reload after saving.

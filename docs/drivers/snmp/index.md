@@ -1,5 +1,15 @@
 # SNMP
 
+![SNMP settings in the New Device wizard](../../assets/drivers/snmp.png)
+*The SNMP settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+![SNMP live values](../../assets/drivers/snmp-values.png)
+*The SNMP device with live values in the web UI.*
+
+![Browsing a SNMP device](../../assets/drivers/snmp-browse.png)
+*Browse tags: tick what you want and opencap writes the tag list for you.*
+
+
 Driver `snmp`: a read-only SNMP manager for network devices and anything else that has an SNMP agent
 (switches, UPSs, power meters, PDUs, chillers, gateways, servers). It reads single values with GET, can
 read the object after one with GETNEXT, and lists an agent's tree by walking it so tags can be generated

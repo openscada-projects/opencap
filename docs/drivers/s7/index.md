@@ -1,5 +1,9 @@
 # Siemens S7
 
+![Siemens S7 settings in the New Device wizard](../../assets/drivers/s7.png)
+*The Siemens S7 settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 | key | type | default | Notes (KEPServerEX source) |
 |---|---|---|---|
 | `rack` | int | 0 | `siemens_tcpip_ethernet.DEVICE_S7_COMMUNICATIONS_CPU_RACK` (0..7) |

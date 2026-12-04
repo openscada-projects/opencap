@@ -1,5 +1,9 @@
 # API reference
 
+![Health endpoint](../assets/guide/t-health.png)
+*`/health/ready` and `/health/live` need no token.*
+
+
 The engine serves an HTTP API on `api.bind:api.port` (default `127.0.0.1:8080`), the web UI under `/ui/`, and the routes below.
 
 Bind the API to localhost or a VPN address only. `/health` and `/metrics` are open, for

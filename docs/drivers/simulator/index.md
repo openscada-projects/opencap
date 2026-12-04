@@ -1,5 +1,9 @@
 # Simulator
 
+![Simulator settings in the New Device wizard](../../assets/drivers/simulator.png)
+*The Simulator settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 No socket is opened and no protocol library is used; `host` and `port` are required by the device model but
 ignored (write `"host": "sim", "port": 0`). Values are computed from the address and the clock, so a run is
 deterministic for a given clock, `epoch` and seed. Memory registers return their

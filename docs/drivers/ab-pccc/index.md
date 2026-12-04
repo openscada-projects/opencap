@@ -1,5 +1,9 @@
 # Allen-Bradley PCCC (SLC 500, MicroLogix, PLC-5)
 
+![Allen-Bradley PCCC settings in the New Device wizard](../../assets/drivers/ab-pccc.png)
+*The Allen-Bradley PCCC settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 | key | type | default | Notes (KEPServerEX source) |
 |---|---|---|---|
 | `path` | str \| null | null | CIP route after the IP, if any |

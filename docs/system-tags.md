@@ -1,5 +1,9 @@
 # System tags
 
+![System tags in the web UI](assets/guide/32-system-tags.png)
+*The `_System` node of the project tree lists every system tag with its value and quality.*
+
+
 Besides your own tags, opencap serves diagnostic values about itself, its channels and its devices. They appear in the web
 UI under `_System`, in `GET /api/v1/system/tags` (and in a device's values with `?include_system=true`), in the OPC UA
 server next to the device's tags, and in the MQTT payload when a device sets `publish.include_system_tags: true`.

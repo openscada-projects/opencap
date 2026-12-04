@@ -1,5 +1,9 @@
 # Mitsubishi MELSEC MC
 
+![Mitsubishi MC settings in the New Device wizard](../../assets/drivers/melsec-mc.png)
+*The Mitsubishi MC settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 | key | type | default | Notes (KEPServerEX source) |
 |---|---|---|---|
 | `plc_type` | "Q" \| "L" \| "QnA" \| "iQ-L" \| "iQ-R" | "Q" | `mitsubishi_ethernet.DEVICE_CPU` / `DEVICE_MODEL` (only "iQ-R" changes the frames) |

@@ -9,6 +9,13 @@ oldest rows are dropped and counted.
 
 The logger only reads tags. It needs a project v2.
 
+![Data Logger status](../assets/features/logger-status.png)
+*The Data Logger Status tab: destinations, backlog and the Store and forward table.*
+
+![Log groups](../assets/features/logger-groups.png)
+
+![Table mapping](../assets/features/logger-mapping.png)
+
 ## 1. Say where data may go (`node.yaml`)
 
 ```yaml

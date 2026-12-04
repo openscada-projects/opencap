@@ -1,5 +1,9 @@
 # IoT Gateway JSON payload
 
+![A data message on MQTT](../assets/guide/t-mqtt.png)
+*One data message per device, captured with `mosquitto_sub`.*
+
+
 Set `publish.format: iotgw_json` on a device to publish the shape of the KEPServerEX IoT Gateway MQTT client's standard template.
 
 ## Selecting the format

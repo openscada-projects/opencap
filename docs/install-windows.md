@@ -1,5 +1,9 @@
 # Install on Windows
 
+![The web UI after login](assets/guide/03-project-tree.png)
+*The web UI is the same on Windows. The service starts the engine; open <http://127.0.0.1:8080/ui/> after installing. (Screenshots of the MSI itself are not included: it is built and tested on Windows in CI.)*
+
+
 The engine runs on Windows (x64) as a service named `opencap-engine`: it starts with the machine, needs no
 logged-on user, restarts after a failure and stops cleanly when Windows stops it. CI installs it on the current
 `windows-latest` runner; no other Windows version has been tested, and the oldest supported one is still to be

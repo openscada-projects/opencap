@@ -1,5 +1,15 @@
 # IEC 60870-5-104
 
+![IEC 60870-5-104 settings in the New Device wizard](../../assets/drivers/iec104.png)
+*The IEC 60870-5-104 settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+![IEC 60870-5-104 live values](../../assets/drivers/iec104-values.png)
+*The IEC 60870-5-104 device with live values in the web UI.*
+
+![Browsing a IEC 60870-5-104 device](../../assets/drivers/iec104-browse.png)
+*Browse tags: tick what you want and opencap writes the tag list for you.*
+
+
 Driver `iec104`: a read-only **controlling station** (client) for RTUs, substation gateways and protection relays that speak
 IEC 60870-5-104 over TCP (port 2404). It starts data transfer, interrogates the station, and keeps the latest value of every
 information object the station reports, whether the station sends it spontaneously, periodically or in answer to an

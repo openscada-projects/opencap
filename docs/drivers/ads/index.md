@@ -1,5 +1,15 @@
 # Beckhoff ADS (TwinCAT)
 
+![Beckhoff ADS settings in the New Device wizard](../../assets/drivers/ads.png)
+*The Beckhoff ADS settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+![Beckhoff ADS live values](../../assets/drivers/ads-values.png)
+*The Beckhoff ADS device with live values in the web UI.*
+
+![Browsing a Beckhoff ADS device](../../assets/drivers/ads-browse.png)
+*Browse tags: tick what you want and opencap writes the tag list for you.*
+
+
 Driver `ads`: a read-only client for Beckhoff TwinCAT PLCs (and other ADS devices) over ADS/AMS on TCP port 48898. It
 reads variables by their TwinCAT name, by index group and offset, or by absolute `%M` address, reads the device's
 state, and lists the PLC's symbol table so tags can be generated from what the program has.

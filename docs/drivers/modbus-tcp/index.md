@@ -1,5 +1,9 @@
 # Modbus TCP
 
+![Modbus TCP settings in the New Device wizard](../../assets/drivers/modbus-tcp.png)
+*The Modbus TCP settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 | key | type | default | Notes (KEPServerEX source) |
 |---|---|---|---|
 | `unit_id` | int | 0 | `servermain.DEVICE_ID_STRING` `<ip>.N` → N |

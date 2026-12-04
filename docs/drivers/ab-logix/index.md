@@ -1,5 +1,9 @@
 # Allen-Bradley Logix (ControlLogix, CompactLogix, Micro800)
 
+![Allen-Bradley Logix settings in the New Device wizard](../../assets/drivers/ab-logix.png)
+*The Allen-Bradley Logix settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+
 | key | type | default | Notes (KEPServerEX source) |
 |---|---|---|---|
 | `micro800` | bool | false | true when the KEPServer driver is "Allen-Bradley Micro800 Ethernet" |

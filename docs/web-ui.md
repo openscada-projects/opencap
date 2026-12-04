@@ -24,6 +24,13 @@ is read-only. Bind the API to localhost or a VPN address only.
 
 ## The Project (Configuration) window
 
+![Project window with a device's tag table](assets/guide/27-device-tag-table.png)
+*Select a device in the tree to see its tags with live values.*
+
+![Tag properties](assets/guide/28-tag-properties.png)
+*Double-click a tag, or press Enter or F2, for its properties.*
+
+
 - **Left, the project tree:** Connectivity (channels, devices, and tags grouped by their dotted names), `_System`
   ([system tags](system-tags.md)), Aliases, Advanced Tags and Event Log. Arrow keys move; Right and Left expand and
   collapse. The filter box searches channels, devices and tags.
@@ -119,6 +126,9 @@ says so (Tools, Writes…: "this build of the engine has no write support") and 
 
 ## Streams (preview)
 
+![Streams tab](assets/guide/17-streams.png)
+
+
 **Streams** in the top bar lists the output streams of the project (RFC 0006) and opens one form per stream: general (id,
 name, enabled), select (tag patterns, exceptions, quality, system tags), trigger (on change, interval, quality change,
 device event, batch), shape (**Template**, **jq** or **JavaScript** tabs; the JavaScript tab is the script editor below),
@@ -138,6 +148,10 @@ styles only); the rest of the UI keeps the strict policy. Monaco's own menus are
 
 ## Quick Client
 
+![Quick Client with a device selected](assets/guide/16-quick-client.png)
+*Live values as they are polled. Nothing here writes to a PLC.*
+
+
 **Tools > Quick Client** (or the Quick Client tab) shows live values of the tags you pick, with quality and timestamp,
 updated every second or two. Type an address such as `Water Plant.Tank1.Level_pct` to add one. It reads from the
 engine's cache; it does not add load to the PLC.
@@ -154,10 +168,23 @@ carry the same numbers ([system tags](system-tags.md)).
 
 ## Event Log
 
+![Event log](assets/guide/33-event-log.png)
+
+
 The Event Log pane lists the engine's recent events, newest first: device connect and state changes, MQTT, reloads and
 errors. Filter by severity. The same list is available from `GET /api/v1/events`.
 
 ## Other tabs
+
+![Dashboard](assets/guide/24-dashboard.png)
+*Dashboard: every device with its state, last good read and error count.*
+
+![Config tab](assets/guide/21-config.png)
+*Config: the configuration as the engine sees it, and whether a reload is pending.*
+
+![Audit tab](assets/guide/23-audit.png)
+*Audit: who changed what and when.*
+
 
 - **Dashboard:** every channel and device with state, last good, errors and cycle time, the MQTT link and the outbox size.
 - **Config:** the configuration as the engine sees it, validation results and the pending-reload status.
@@ -166,6 +193,9 @@ errors. Filter by severity. The same list is available from `GET /api/v1/events`
 Languages: the UI follows the browser's language and falls back to English.
 
 ## Desktop app
+
+![The desktop app](assets/features/desktop-app.png)
+
 
 The desktop app (Linux AppImage and deb, Windows MSI) keeps **connection profiles** (a name and an engine address) and
 opens each engine's UI in its own window. It shows each engine's health and says plainly when the engine is

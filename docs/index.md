@@ -8,13 +8,17 @@ outage loses no data. It is a single program (`opencap-engine`) with a built-in 
 - **Install and run:** unpack a tarball, or run the container image, or install the desktop app.
   No language runtime is needed.
 - **Many protocols:** Modbus TCP and RTU, Allen-Bradley (Logix, PCCC, DF1), Siemens S7,
-  Mitsubishi MELSEC MC, Omron FINS and OPC UA, plus a built-in simulator for trying things out.
+  Mitsubishi MELSEC MC, Omron FINS, DNP3, BACnet/IP, SNMP, IEC 60870-5-104, Beckhoff ADS and OPC UA, plus a
+  built-in simulator for trying things out. See the [roadmap](roadmap.md) for what is built and what is next.
 - **Checked before it runs:** `opencap-engine check` validates your configuration and prints each
   device's read plan and estimated cycle time before anything goes on the wire.
 - **Operated from a browser:** the web UI shows channels, devices, tags and live values, and
   edits channels and devices.
 - **Observable:** health endpoints, Prometheus metrics, an event log and an audit log of every
   configuration change.
+
+![The opencap Project window with live values](assets/guide/27-device-tag-table.png)
+*The web UI: channels, devices and tags on the left, live values on the right.*
 
 ## Where to start
 
@@ -27,6 +31,7 @@ outage loses no data. It is a single program (`opencap-engine`) with a built-in 
 | use the web UI | [Web UI guide](web-ui.md) |
 | move from KEPServerEX | [Import from KEPServerEX](import/index.md) |
 | find out why something does not work | [Troubleshooting](commissioning/index.md) |
+| see what is built and what is planned | [Roadmap](roadmap.md) |
 
 ## Status
 

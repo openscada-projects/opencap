@@ -1,5 +1,15 @@
 # BACnet/IP
 
+![BACnet/IP settings in the New Device wizard](../../assets/drivers/bacnet-ip.png)
+*The BACnet/IP settings in the web UI: **New Channel** or **New Device**, Communications page. Each setting shows its default and a hint.*
+
+![BACnet/IP live values](../../assets/drivers/bacnet-ip-values.png)
+*The BACnet/IP device with live values in the web UI.*
+
+![Browsing a BACnet/IP device](../../assets/drivers/bacnet-ip-browse.png)
+*Browse tags: tick what you want and opencap writes the tag list for you.*
+
+
 Driver `bacnet_ip`: a read-only client for BACnet/IP devices (building controllers, chillers, meters,
 BACnet gateways). It reads analog, binary and multistate objects (and any other property you name), takes
 changes of value (COV), and lists a device's objects so tags can be generated from them.
