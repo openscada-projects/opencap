@@ -1,0 +1,26 @@
+{
+ "format": 1,
+ "area": "iec104/frames",
+ "description": "APCI frames: U functions, I and S sequence numbers up to 32767, and frames that are not valid.",
+ "vectors": [
+  {"id":"u-startdt_act","description":"U frame startdt_act (control octet 0x07)","input":{"apdu":"680407000000"},"expected":{"frame":"U","function":"startdt_act"}},
+  {"id":"u-startdt_con","description":"U frame startdt_con (control octet 0x0b)","input":{"apdu":"68040b000000"},"expected":{"frame":"U","function":"startdt_con"}},
+  {"id":"u-stopdt_act","description":"U frame stopdt_act (control octet 0x13)","input":{"apdu":"680413000000"},"expected":{"frame":"U","function":"stopdt_act"}},
+  {"id":"u-stopdt_con","description":"U frame stopdt_con (control octet 0x23)","input":{"apdu":"680423000000"},"expected":{"frame":"U","function":"stopdt_con"}},
+  {"id":"u-testfr_act","description":"U frame testfr_act (control octet 0x43)","input":{"apdu":"680443000000"},"expected":{"frame":"U","function":"testfr_act"}},
+  {"id":"u-testfr_con","description":"U frame testfr_con (control octet 0x83)","input":{"apdu":"680483000000"},"expected":{"frame":"U","function":"testfr_con"}},
+  {"id":"i-0-0","description":"I frame, send 0 recv 0","input":{"apdu":"680d00000000640106000100000014"},"expected":{"frame":"I","send":0,"recv":0,"asdu":"640106000100000014"}},
+  {"id":"i-5-9","description":"I frame, send 5 recv 9","input":{"apdu":"680d0a001200640106000100000014"},"expected":{"frame":"I","send":5,"recv":9,"asdu":"640106000100000014"}},
+  {"id":"i-max","description":"I frame at the 15-bit limit (32767)","input":{"apdu":"680dfefffeff640106000100000014"},"expected":{"frame":"I","send":32767,"recv":32767,"asdu":"640106000100000014"}},
+  {"id":"i-256","description":"I frame, send 256 recv 255 (second octet in use)","input":{"apdu":"680d0002fe01640106000100000014"},"expected":{"frame":"I","send":256,"recv":255,"asdu":"640106000100000014"}},
+  {"id":"s-0","description":"S frame, recv 0","input":{"apdu":"680401000000"},"expected":{"frame":"S","recv":0}},
+  {"id":"s-8","description":"S frame, recv 8","input":{"apdu":"680401001000"},"expected":{"frame":"S","recv":8}},
+  {"id":"s-max","description":"S frame, recv 32767","input":{"apdu":"68040100feff"},"expected":{"frame":"S","recv":32767}},
+  {"id":"bad-start","description":"first octet is not 0x68","input":{"apdu":"690407000000"},"expected":{"error":"bad_frame"}},
+  {"id":"length-3","description":"length below 4","input":{"apdu":"6803070000"},"expected":{"error":"bad_frame"}},
+  {"id":"length-254","description":"length above 253","input":{"apdu":"68fe0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},"expected":{"error":"bad_frame"}},
+  {"id":"s-long","description":"an S frame carrying data","input":{"apdu":"6806010000000000"},"expected":{"error":"bad_frame"}},
+  {"id":"u-two-functions","description":"a U frame with STARTDT and TESTFR both set","input":{"apdu":"680447000000"},"expected":{"error":"bad_frame"}},
+  {"id":"u-none","description":"a U frame with no function","input":{"apdu":"680403000000"},"expected":{"error":"bad_frame"}}
+ ]
+}
