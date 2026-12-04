@@ -7,12 +7,10 @@ out again and fails when the result has a key the schema does not list, or lacks
 
 | File | Model | Document |
 |---|---|---|
-| `devices.schema.json` | `DevicesFile` | `config/devices.json` |
-| `poller.schema.json` | `PollerConfig` | `config/poller.yaml` |
-| `devices_map.schema.json` | `DeviceMap` | `config/devices_map.yaml` |
-| `overrides.schema.json` | `Overrides` | `config/overrides.yaml` |
-| `project.schema.json` | `ProjectV2` | `config/project.json` (project v2, ADR-0013) |
-| `node.schema.json` | `NodeConfig` | `config/node.yaml` (project v2) |
+| `project.schema.json` | `ProjectV2` | `config/project.json` (the project, ADR-0013) |
+| `node.schema.json` | `NodeConfig` | `config/node.yaml` (this node) |
+| `devices.schema.json` | `DevicesFile` | the `channels` and `excluded` of a project, the shape the config writer validates |
+| `poller.schema.json` | `PollerConfig` | the node settings (the same model as `node.schema.json`, kept for the conformance fixtures) |
 
 JSON Schema 2020-12; each file has `$id` and a top-level `version` (the schema contract version, bumped on a
 non-additive config change together with a migration). Output is deterministic (sorted keys). Unknown keys are
@@ -35,7 +33,7 @@ Both engines must enforce these; each has an invalid fixture marked `"semantic":
 ## Conformance fixtures
 
 `tests/conformance/config/valid/*.json` and `invalid/*.json`. Each file is
-`{"document": "devices|poller|devices_map|overrides", "data": {...}}`; invalid files add `expected_error` (a
+`{"document": "devices|poller|node|project", "data": {...}}`; invalid files add `expected_error` (a
 substring of the error message from the Python engine; other engines match on the failing field) and
 `semantic` (true = the JSON Schema accepts it, only the semantic rules above reject it). All data is synthetic
 (RFC 5737 addresses, `192.0.2.x`).

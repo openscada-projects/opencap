@@ -40,7 +40,7 @@ A write goes through only when **all** of these are on, and the first one that i
 | the person | a token whose role (`operator` or `admin`) the tag's `write.roles` lists | viewers never write |
 | the audit log | `api.audit_log` set and writable: no audit line, no write | |
 
-A v1 project (`devices.json`) cannot hold grants, so a node that writes must use a project v2 (`project.json` +
+A node that writes keeps its grants in the project (`project.json` +
 `node.yaml`). Grants are edited in the file on the node and take effect on reload; the configuration API cannot
 create them.
 
@@ -79,7 +79,7 @@ The example makes one Modbus TCP holding register, `40121`, a speed setpoint tha
       interfaces: [rest]
     ```
 
-2. **The device switch and the tag's grant** in `project.json` (a project v2; a v1 `devices.json` refuses grants). The
+2. **The device switch and the tag's grant** in `project.json`, written by hand (the API and an import cannot create a grant). The
    device says `writes.enabled` and pins `identity: "none"` (Modbus has no identity to pin); the tag has its own `write` block.
 
     ```json

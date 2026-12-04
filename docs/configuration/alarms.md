@@ -7,7 +7,7 @@ plug-in. OPC AE is not offered.
 
 **Alarms never write to a PLC.** An acknowledgement is stored in opencap only.
 
-Alarms need a project v2 (`project.json`); a v1 configuration is converted with `opencap-engine config migrate`.
+Alarms are part of the project (`project.json`).
 
 ## Define an alarm
 

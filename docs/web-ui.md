@@ -7,7 +7,7 @@ installation and works at phone width. The [desktop app](#desktop-app) opens the
 
 ## Tokens and roles
 
-Name your tokens in `poller.yaml`; each secret lives in an environment variable:
+Name your tokens in `node.yaml`; each secret lives in an environment variable:
 
 ```yaml
 api:
@@ -94,7 +94,7 @@ them; an address only to the tag you edited. Double-click any other cell to open
 ![Edit tag](assets/ui/tag-edit.png)
 
 Every change is validated the way the engine will load it (each error is shown next to its field), written atomically,
-and recorded in the audit log. The previous file is kept as `devices.json.bak`. The engine does not parse a tag's address
+and recorded in the audit log. The previous file is kept as `project.json.bak`. The engine does not parse a tag's address
 when saving: a wrong address shows as `bad_config` and `opencap-engine check` lists it.
 
 !!! note
@@ -103,8 +103,7 @@ when saving: a wrong address shows as `bad_config` and `opencap-engine check` li
     configuration since you opened it, the save is refused (`412`): the window refreshes, then apply your change again. If
     the config directory is read-only, the UI turns editing off.
 
-The device map and `overrides.yaml` are edited in the files for now (see [Configuration](configuration/index.md)). A tag that
-has an entry in `overrides.yaml` cannot be renamed or deleted in the window (the engine answers `409`).
+A device's publish settings (SubDeviceId, topic, mode) are part of the device in the window. The project file is described in [Configuration](configuration/index.md).
 
 ## Changing a value in a PLC
 

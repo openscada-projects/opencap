@@ -349,6 +349,6 @@ Read the output before you post it anywhere public.
 - **OPC UA client:** polled reads only, no subscriptions. Security policy `None` is the tested path; secure policies are untested against a real PLC.
 - **OPC UA server** (for SCADA clients) is off by default and read-only; see [OPC UA server](northbound/opcua-server/index.md).
 - **Serial lines:** give `modbus_rtu` and `ab_df1` devices `transport: tcp` (a serial-over-TCP gateway) or `transport: serial` (a local port) in their `params`. See [Serial lines](drivers/serial/index.md).
-- **Web UI:** you can add, edit and delete channels, devices and tags. The device map and overrides are not editable in the UI yet; edit those files and reload (see [Configuration](configuration/index.md)).
+- **Web UI:** you can add, edit and delete channels, devices and tags. A device's publish settings are part of the device. The project file is described in [Configuration](configuration/index.md).
 - **KEPServerEX import** is available (`opencap-engine import-kep` and the **Import** tab) for the drivers listed on the [import page](import/index.md); it never creates a write grant and never copies credentials.
 - **Open endpoints:** `/health`, `/health/ready`, `/health/live`, `/metrics`, `/api/v1/about` and `/api/v1/support` need no token. With no token configured, the rest of the API is read-only and answers only requests from localhost.

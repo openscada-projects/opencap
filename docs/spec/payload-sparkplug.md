@@ -160,7 +160,7 @@ Sparkplug 3.0.
 
 ## 8. Edge node
 
-### 8.1 Configuration (`poller.yaml`)
+### 8.1 Configuration (`node.yaml`)
 
 ```yaml
 sparkplug:

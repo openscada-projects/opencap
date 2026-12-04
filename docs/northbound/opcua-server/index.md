@@ -11,7 +11,7 @@
 ![Trusted clients](../../assets/features/opcua-trusted.png)
 
 
-opencap can serve its values to SCADA and other OPC UA clients. In `poller.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
+opencap can serve its values to SCADA and other OPC UA clients. In `node.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
 client changes only its endpoint URL. Every write is answered `Bad_NotWritable`; method calls
 and node changes are refused. Scaled tags carry `EURange` and `EngineeringUnits` as properties (D-402), and a tag
 description is the node's `Description`. Arrays and structures are not served (the tag types have none); what is and is not
@@ -32,7 +32,7 @@ done is in [gaps.md](gaps.md). Secure by default:
   be trusted; there is no switch that accepts every certificate. `trusted_certs_dir` (without `pki_dir`) is a folder that is
   mirrored into the trust list and is changed there, not through the API;
 - behind NAT or a container port mapping, `advertised_endpoint` is the URL clients are given;
-- limits (D-395), all keys of `opcua_server`, defaults in the annotated `poller.yaml` template: `max_sessions`,
+- limits (D-395), all keys of `opcua_server`, defaults in the annotated `node.yaml` template: `max_sessions`,
   `max_subscriptions_per_session`, `max_monitored_items` (server-wide, over every session),
   `max_monitored_items_per_subscription`, `min_publishing_interval_ms`, `min_sampling_interval_ms`, `max_queue_size`
   (1 to 100), `max_notifications_per_publish`, `max_queued_notifications`, `max_session_timeout_s` and
@@ -62,7 +62,7 @@ on a tag that has a range (without one the stack answers `BadDeadbandFilterInval
 ## Enabling it
 
 ```yaml
-# poller.yaml
+# node.yaml
 opcua_server:
   enabled: true
   endpoint: opc.tcp://127.0.0.1:4840/opencap   # the default; loopback only

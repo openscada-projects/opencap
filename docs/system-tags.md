@@ -14,7 +14,7 @@ called `_System` or `_Statistics`.
 
 | Tags | Meaning |
 |---|---|
-| `_ProductName`, `_ProductVersion`, `_Version`, `_Engine`, `_Instance` | what is running (`_Instance` is `poller.yaml` `instance`) |
+| `_ProductName`, `_ProductVersion`, `_Version`, `_Engine`, `_Instance` | what is running (`_Instance` is `node.yaml` `instance`) |
 | `_ProjectName`, `_ProjectTitle`, `_ProjectRevision` | the loaded configuration and its revision |
 | `_StartTime`, `_UptimeS` | when the process started and for how long it has run |
 | `_DateTime`, `_DateTimeLocal`, `_Date`, `_Time`, `_Date_Day`, `_Date_DayOfWeek`, `_Date_Month`, `_Date_Year2`, `_Date_Year4`, `_Time_Hour`, `_Time_Hour24`, `_Time_Minute`, `_Time_Second`, `_Time_PM` | the clock; local values use `payload.timezone` |

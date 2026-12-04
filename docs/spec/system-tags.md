@@ -139,7 +139,7 @@ counters are `uint64` and never wrap. `float64` values are not rounded except wh
 | `_ProductVersion` | string | | config | package version, e.g. `"0.1.0"` | same name |
 | `_Version` | string | | config | `"opencap-" + _ProductVersion`, the SubDevice JSON `FirmVersion` | — |
 | `_Engine` | string | | config | `"python"` or `"rust"` | — |
-| `_Instance` | string | | config | `poller.yaml` `instance` | — |
+| `_Instance` | string | | config | `node.yaml` `instance` | — |
 | `_ProjectName` | string | | config | name of the config directory (v1) or the project document's `name` (v2, #37) | same name |
 | `_ProjectTitle` | string | | config | `""` in v1; the project document's `title` in v2 | same name |
 | `_ProjectRevision` | string | | config | the config revision (the API's `revision`/ETag) | — |
@@ -151,7 +151,7 @@ counters are `uint64` and never wrap. `float64` values are not rounded except wh
 ### 5.2 Clock
 
 All clock tags are `tick`. `now` is the computation time; *local* means `now` in
-`poller.yaml` `payload.timezone` (the zone SubDevice JSON already uses), with daylight saving
+`node.yaml` `payload.timezone` (the zone SubDevice JSON already uses), with daylight saving
 applied by the IANA tz database.
 
 | Tag | dtype | Value | Example (`2026-11-18T10:15:42.250Z`, `Asia/Kolkata`) |
@@ -251,7 +251,7 @@ names them. KEPServerEX shows this information in its `_ThingWorx` folder under 
 
 ### 7.1 `<Channel>._System.*`
 
-All `config` class, read-only mirrors of the effective config (overrides applied).
+All `config` class, read-only mirrors of the effective config.
 
 | Tag | dtype | Present | Value | KEPServerEX |
 |---|---|---|---|---|
@@ -421,8 +421,7 @@ instead of `BadNodeIdUnknown`.
 
 ### 10.1 Config schema change
 
-`PublishCfg.include_system_tags: bool = false` (`devices.json` device `publish`, the map and
-overrides `publish` blocks). Additive (ADR-0003): both engines' models, the JSON schema and a
+`PublishCfg.include_system_tags: bool = false` (a device's `publish` block). Additive (ADR-0003): both engines' models, the JSON schema and a
 config conformance fixture (`tests/conformance/config/valid/`) change in the same PR.
 
 ## 11. One source: tags against metrics, health and status

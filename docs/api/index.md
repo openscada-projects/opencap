@@ -48,7 +48,7 @@ removes a key).
 | `POST /api/v1/north/{agent}/outbox/pause`, `/resume`, `/purge` | hold back, release or delete an outbox (admin, audited; purge needs `If-Match: <messages seen>`); see [store-and-forward](../northbound/index.md#store-and-forward) |
 | `GET /api/v1/events` | the engine's recent log lines, newest first. Query: `since` (RFC 3339), `severity` (`debug`, `info`, `warning`, `error`), `source`, `limit` (default 100, max 1000), `before` (the previous page's `next_before`) |
 | `GET /api/v1/drivers` · `GET /api/v1/drivers/{name}` | the drivers this build can poll: name, transport, `supports_identity`, `supports_browse`; the entry adds the JSON Schema of the device's `params`, the dtypes and address examples. An unknown or not compiled-in driver is 404 |
-| `GET /api/v1/project/schema` | the JSON Schemas of `channel`, `device`, `tag`, `map_entry`, `map_defaults` and `device_override` (each with its `$defs`), the same documents as `schema/*.json` |
+| `GET /api/v1/project/schema` | the JSON Schemas of `channel`, `device`, `tag` and `publish` (each with its `$defs`), the same documents as `schema/*.json` |
 | `GET /api/v1/channels`, `/channels/{channel}`, `/devices` | read channels and devices |
 | `POST /api/v1/channels` · `PATCH`, `DELETE /api/v1/channels/{channel}` | create, change (`enabled`) and delete channels |
 | `POST /api/v1/devices/{id}/tags` (one tag or a list) · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}/tags/{tag}` | create, replace, merge-patch and delete tags (a rename or delete of a tag that has an override answers 409) |
@@ -56,8 +56,6 @@ removes a key).
 | `POST /api/v1/devices/{id}/tags` (one tag or a list) · `PUT`, `PATCH`, `DELETE /api/v1/devices/{id}/tags/{tag}` | create, replace, merge-patch and delete tags; admin, `If-Match`, audited. A tag name the device has is 409; renaming or deleting a tag that has an override answers 409 for now. The device's driver plans the tag first: an address or dtype it cannot read is 422 with its message and nothing is stored |
 | `GET /api/v1/devices/{id}/status`, `/values`, `/plan`, `/identity`, `/tags` · `POST …/read-once` | the running device; `/values?include_system=true` adds the system tags |
 | `GET /api/v1/system/tags` | all [system tags](../system-tags.md) |
-| `GET /api/v1/map`, `/overrides` | `devices_map.yaml` and `overrides.yaml` (read-only for now) |
-| `PUT /api/v1/map/defaults` · `PUT`, `PATCH`, `DELETE /api/v1/map/devices/{id}` · `PUT`, `PATCH`, `DELETE /api/v1/overrides/devices/{id}` and `/overrides/channels/{channel}` | change the map and overrides (admin, `If-Match`, audited). The YAML is rewritten without its comments; the answer says `comments_lost` and the audit line records it |
 | `GET /api/v1/project[?download=true]`, `/project/status`, `/project/pending`, `/project/revisions` | the whole config; summary and warnings; pending-reload status; revisions |
 | `GET /api/v1/audit` | the audit log (who, when, what) |
 | `POST /api/v1/reload` | apply the config; only changed channels restart |
