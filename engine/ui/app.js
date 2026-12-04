@@ -347,7 +347,7 @@
       include: "", exclude: "", quality: "any", system: false,
       tkind: "on_change", per: "tag", db_kind: "none", db_val: "", heartbeat: "", every: "1000", align: "none", offset: "0", to: "any",
       ev_status: true, ev_values: false, flush: "window", max_samples: "", window: "",
-      skind: "script", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
+      skind: "template", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
       connection: "", topic: "", qos: "1", retain: false,
       durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: ""
     };
@@ -3398,7 +3398,7 @@
     Alpine.data("streamEditView", function () {
       return Object.assign({}, helpers, {
         isNew: false, id: "", form: blankStream(), keep: {}, connections: null, revision: "", loaded: false, loadError: "",
-        tab: "script", errors: {}, general: [], busy: false, problems: [], frameReady: false, _onMessage: null,
+        tab: "template", origKind: "", errors: {}, general: [], busy: false, problems: [], frameReady: false, _onMessage: null,
         pv: { busy: false, data: null, note: "", off: false, frameText: "" }, _pvTimer: 0, _pvToken: 0,
         init: function () {
           var self = this;
@@ -3424,7 +3424,7 @@
           this.isNew = r.name === "streamnew";
           this.id = this.isNew ? "" : r.arg;
           this.loaded = false; this.loadError = ""; this.errors = {}; this.general = []; this.problems = []; this.keep = {};
-          this.form = blankStream(); this.tab = "script";
+          this.form = blankStream(); this.tab = "template"; this.origKind = "";
           call("GET", "/api/v1/streams").then(function (res) {
             self.revision = res.revision || "";
             if (!self.isNew) {
@@ -3433,7 +3433,9 @@
               self.form = streamToForm(found);
               if (found.trigger && found.trigger.kind === "any_of") self.keep.trigger = found.trigger;
               if (found.shape && (found.shape.kind === "preset" || found.shape.file)) self.keep.shape = found.shape;
-              self.tab = found.shape && found.shape.kind === "jq" ? "jq" : found.shape && found.shape.kind === "template" ? "template" : "script";
+              self.tab = found.shape && found.shape.kind === "jq" ? "jq" : found.shape && found.shape.kind === "script" && !found.shape.file ? "script" : "template";
+              // a stream that already has a jq or JavaScript shape keeps its tab (its text stays editable); nobody can pick one for a new shape
+              self.origKind = self.tab === "template" ? "" : self.tab;
             }
             self.loaded = true;
             if (self.tab === "script") {
@@ -3518,8 +3520,13 @@
         has: function (l) { return l.length > 0; },
         heading: function () { return this.isNew ? tr("streams.new_title") : tr("streams.edit_title", { id: this.id }); },
         showFrame: function () { setTimeout(function () { makeEditorFrame("stream-script-host"); }, 0); },
+        // the first release runs templates only: the jq and JavaScript tabs are for streams that already have one
+        tabDisabled: function (name) { return name !== "template" && this.origKind !== name; },
+        tabTitle: function (name) { return this.tabDisabled(name) ? tr("streams.tab_later") : ""; },
+        laterNote: function () { return !this.keep.shape && (this.tabDisabled("jq") || this.tabDisabled("script")); },
+        usesLater: function () { return !this.keep.shape && this.origKind !== "" && this.tab !== "template"; },
         pickTab: function (name) {
-          if (this.keep.shape) return;
+          if (this.keep.shape || this.tabDisabled(name)) return;
           this.tab = name; this.form.skind = name;
           if (name === "script") this.showFrame();
         },

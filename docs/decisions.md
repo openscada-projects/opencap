@@ -3884,3 +3884,14 @@ between two nodes (ADR-0012 is not built): enable writes on one node per plant.
 **Check.** `tests/streams_e2e.rs` runs a real engine against a small MQTT broker of the test (`tests/common/minibroker.rs`, no installed broker needed): messages queue while the broker is away, arrive in order with the stream's topic, QoS and retain flag once it is up, the node's own status topic is not touched, and a paused outbox sends nothing and sends its backlog when resumed.
 
 **Not done.** `delivery.durable: false` is treated as durable (every stream has an outbox); test-publish, a per-stream pause/resume, stream counters as system tags and Prometheus (the next PR); other sinks than MQTT.
+## D-432: the first release's streams are templates only: the jq and JavaScript shape tabs are disabled in the editor (UI)
+
+**Decision.** Following the owner's decision that the first release ships streams with templates only, the stream form opens on the
+Template tab and the **jq** and **JavaScript** tabs are disabled, with the title "Coming after the first release" and a note under
+the tabs ("Templates only for now ... the engine does not run them yet"), so nobody picks one by mistake. A stream that already has a
+jq or script shape (from the files or an older build) keeps its own tab enabled, so its text stays visible and editable, with a
+warning that it will not send anything until it is switched to a template; the other tab stays disabled. The Monaco editor document
+(D-212) is not loaded unless such a stream is opened. The editor, the preview's "not available in this build" notice and the `script` shape in the
+schema stay as they are: this is the UI hiding a choice, not removing the code. Tested on a real engine: a new stream (both tabs
+disabled, clicks ignored, no editor frame), a template stream, a jq stream (jq tab on, JavaScript off, warning, gone when switched to Template).
+
