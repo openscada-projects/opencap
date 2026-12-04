@@ -39,7 +39,7 @@
   </select>
 </header>
 <div class="banner info" x-show="app().open" x-cloak x-rich="rich('shell.open_mode_banner')"></div>
-<div class="banner warn" id="readonly-config" x-show="app().name && isAdmin() && !app().writable && !streamsPage()" x-cloak x-text="t('shell.readonly_config', {reason: app().writableReason})"></div>
+<div class="banner warn" id="readonly-config" x-show="app().name && isAdmin() && !app().writable" x-cloak x-text="t('shell.readonly_config', {reason: app().writableReason})"></div>
 <div class="banner warn" id="pending" x-show="pendingShown()" x-cloak>
   <span x-text="pendingText()"></span>
   <button class="primary small" x-show="canReload()" @click="reload()" x-text="t('shell.reload_now')"></button>
@@ -171,7 +171,7 @@
           <button type="button" class="small" name="generate-many" :disabled="!canEdit()" :title="brGenBlocked()" @click="openGenerate()" x-text="t('gen.menu')"></button>
         </span>
         <a class="button small" id="ws-tag-alarms" x-show="alTagHref()" :href="alTagHref()" x-text="t('alarms.tag_button')"></a>
-        <button type="button" class="primary small" id="drv-new" x-show="isPane('advanced') && drvMay() && drv.supported" @click="drvNew()" x-text="t('derived.new')"></button>
+        <button type="button" class="primary small" id="drv-new" x-show="isPane('advanced') && drvMay()" @click="drvNew()" x-text="t('derived.new')"></button>
         <input type="search" class="ws-pane-filter" x-show="isPane('tags') || isPane('channels') || isPane('devices') || isPane('sys') || isPane('advanced')" :placeholder="t('ws.filter_items')" :aria-label="t('ws.filter_items')" x-model="paneFilter">
       </div>
       <p class="error ws-note" x-show="deviceError()" x-text="deviceError()"></p>
@@ -1097,14 +1097,13 @@
   <h2><span x-text="t('common.channels')"></span> <small class="muted" x-text="t('config.counts', {channels: counts().channels, devices: counts().devices, tags: counts().tags, excluded: counts().excluded})"></small></h2>
   <div class="table-wrap">
     <table class="responsive">
-      <thead><tr><th x-text="t('config.channel_site')"></th><th x-text="t('common.enabled')"></th><th x-text="t('common.devices')"></th><th x-text="t('common.override_title')"></th></tr></thead>
+      <thead><tr><th x-text="t('config.channel_site')"></th><th x-text="t('common.enabled')"></th><th x-text="t('common.devices')"></th></tr></thead>
       <tbody>
         <template x-for="c in channels" :key="c.name">
           <tr>
             <td :data-label="t('common.channel')"><a :href="channelHref(c.name)" x-text="c.name"></a></td>
             <td :data-label="t('common.enabled')" x-text="yesNo(c.enabled)"></td>
             <td :data-label="t('common.devices')" x-text="c.devices"></td>
-            <td :data-label="t('common.override_title')" x-text="overrideText(c)"></td>
           </tr>
         </template>
       </tbody>
@@ -1115,17 +1114,6 @@
     <div class="error-box" x-show="has(general)"><strong x-text="t('common.not_saved')"></strong><ul><template x-for="(g, i) in general" :key="i"><li x-text="g"></li></template></ul></div>
     <label><span x-text="t('config.new_channel')"></span> <input name="name" x-model="newChannel" :placeholder="t('config.plant_a')" required><span class="field-error" x-show="err('name')" x-text="err('name')"></span></label>
     <button type="submit" x-text="t('config.add_channel')"></button>
-  </form>
-
-  <h2><span x-text="t('config.publish_defaults')"></span> <small class="muted" x-rich="rich('config.defaults_note')"></small></h2>
-  <form id="map-defaults" class="stack" @submit.prevent="saveDefaults()">
-    <fieldset :disabled="!canEdit()">
-      <div class="error-box" x-show="has(defaultsErrors)"><strong x-text="t('common.not_saved')"></strong><ul><template x-for="(e, i) in defaultsErrors" :key="i"><li x-text="e"></li></template></ul></div>
-      <p class="flash flash-ok inline" x-show="defaultsNote" x-text="defaultsNote"></p>
-      <label><span x-text="t('config.defaults_json_publish_settings')"></span>
-        <textarea name="defaults" rows="3" spellcheck="false" :placeholder="t('config.env_prod')" x-model="defaultsText"></textarea></label>
-      <button type="submit" x-show="canEdit()" x-text="t('config.save_defaults')"></button>
-    </fieldset>
   </form>
 
   <template x-if="has(warnings())">
@@ -1152,10 +1140,6 @@
       <p class="flash flash-ok inline" x-show="note" x-text="note"></p>
       <label><span x-text="t('common.name')"></span> <input name="name" x-model="form.name" required><span class="field-error" x-show="err('name')" x-text="err('name')"></span></label>
       <div class="field"><label class="check"><input type="checkbox" name="enabled" x-model="form.enabled"> <span x-text="t('channel.enabled_devices_json')"></span></label></div>
-      <label><span x-text="t('channel.override_overrides_yaml')"></span>
-        <select name="override" x-model="form.override">
-          <option value="" x-text="t('common.none')"></option><option value="true" x-text="t('channel.force_enabled')"></option><option value="false" x-text="t('channel.force_disabled')"></option>
-        </select></label>
       <div class="buttons" x-show="canEdit()"><button type="submit" x-text="t('channel.save_channel')"></button></div>
     </fieldset>
   </form>
@@ -1166,7 +1150,7 @@
       <tbody>
         <template x-for="d in devices()" :key="d.id">
           <tr>
-            <td :data-label="t('common.device')"><a :href="editHref(d.id)" x-text="d.name"></a> <span class="badge small" x-show="d.has_override" x-text="t('common.override')"></span></td>
+            <td :data-label="t('common.device')"><a :href="editHref(d.id)" x-text="d.name"></a></td>
             <td :data-label="t('common.driver')" x-text="d.driver"></td>
             <td :data-label="t('common.host')" x-text="d.host + ':' + d.port"></td>
             <td :data-label="t('common.tags')" x-text="d.tags"></td>
@@ -1228,6 +1212,12 @@
       <label><span x-text="t('edit.demote_for_ms')"></span> <input name="demote_for_ms" x-model="form.demote_for_ms" inputmode="numeric"><span class="field-error" x-show="err('demote_for_ms')" x-text="err('demote_for_ms')"></span></label>
       <label class="wide"><span x-text="t('common.params_json_see_docs')"></span>
         <textarea name="params" rows="4" spellcheck="false" x-model="form.params"></textarea><span class="field-error" x-show="err('params')" x-text="err('params')"></span></label>
+      <h3 class="wide" x-text="t('edit.publishing')"></h3>
+      <label><span x-text="t('common.subdeviceid')"></span> <input name="sub_device_id" x-model="pub.sub_device_id"></label>
+      <label><span x-text="t('edit.topic')"></span> <input name="topic" x-model="pub.topic" :placeholder="t('edit.default_data')"></label>
+      <label><span x-text="t('edit.env')"></span> <input name="env" x-model="pub.env" :placeholder="t('edit.default')"></label>
+      <label><span x-text="t('edit.publish_mode')"></span> <select name="mode" x-model="pub.mode"><option value="interval" x-text="t('edit.mode_interval')"></option><option value="on_change" x-text="t('edit.mode_on_change')"></option></select></label>
+      <span class="field-error wide" x-show="err('publish')" x-text="err('publish')"></span>
       <div class="buttons" x-show="canEdit()"><button type="submit" class="primary" x-text="t('edit.save_device')"></button></div>
     </fieldset>
   </form>
@@ -1241,7 +1231,7 @@
         <template x-for="tag in tags" :key="tag.name">
           <tr :class="isEditing(tag) ? 'editing' : rowClass(tag)">
             <template x-if="!isEditing(tag)">
-              <td><code x-text="tag.name"></code> <span class="badge small" x-show="hasTagOverride(tag)" :title="tagOverrideText(tag)" x-text="t('common.override')"></span></td>
+              <td><code x-text="tag.name"></code></td>
             </template>
             <template x-if="isEditing(tag)">
               <td><input name="name" :aria-label="t('edit.aria_name')" x-model="tagEdit.name"><span class="field-error" x-show="tagErr('name')" x-text="tagErr('name')"></span></td>
@@ -1281,33 +1271,6 @@
     <div class="buttons"><button type="submit" x-text="t('edit.add_tag')"></button></div>
   </form>
 
-  <h2><span x-text="t('edit.publish_map')"></span> <small class="muted" x-text="t('edit.devices_map_yaml')"></small></h2>
-  <form id="map-form" class="grid-form" @submit.prevent="saveMap()">
-    <fieldset :disabled="!canEdit()">
-      <div class="error-box" x-show="has(mapGeneral)"><strong x-text="t('common.not_saved')"></strong><ul><template x-for="(g, i) in mapGeneral" :key="i"><li x-text="g"></li></template></ul></div>
-      <p class="flash flash-ok inline" x-show="mapNote" x-text="mapNote"></p>
-      <p class="muted wide" x-show="!hasMap" x-text="t('edit.no_entry_the_device')"></p>
-      <label><span x-text="t('common.subdeviceid')"></span> <input name="sub_device_id" x-model="map.sub_device_id"><span class="field-error" x-show="mapErr('sub_device_id')" x-text="mapErr('sub_device_id')"></span></label>
-      <label><span x-text="t('edit.topic')"></span> <input name="topic" x-model="map.topic" :placeholder="t('edit.default_data')"><span class="field-error" x-show="mapErr('topic')" x-text="mapErr('topic')"></span></label>
-      <label><span x-text="t('edit.env')"></span> <input name="env" x-model="map.env" :placeholder="t('edit.default')"><span class="field-error" x-show="mapErr('env')" x-text="mapErr('env')"></span></label>
-      <div class="field"><label class="check"><input type="checkbox" name="stub" x-model="map.stub"> <span x-text="t('edit.stub_generated_guess_confirm')"></span></label></div>
-      <div class="buttons" x-show="canEdit()">
-        <button type="submit" x-text="t('edit.save_map_entry')"></button>
-        <button type="button" class="danger" x-show="hasMap" @click="removeMap()" x-text="t('edit.remove_entry')"></button>
-      </div>
-    </fieldset>
-  </form>
-
-  <h2><span x-text="t('common.override_title')"></span> <small class="muted" x-text="t('edit.overrides_yaml_survives_a')"></small></h2>
-  <form id="override-form" class="stack" @submit.prevent="saveOverride()">
-    <fieldset :disabled="!canEdit()">
-      <div class="error-box" x-show="has(ovErrors)"><strong x-text="t('common.not_saved')"></strong><ul><template x-for="(e, i) in ovErrors" :key="i"><li x-text="e"></li></template></ul></div>
-      <p class="flash flash-ok inline" x-show="ovNote" x-text="ovNote"></p>
-      <label><span x-text="t('edit.override_json_fields_enabled')"></span>
-        <textarea name="override" rows="8" spellcheck="false" :placeholder="t('edit.timeout_ms_2000_tags')" x-model="overrideText"></textarea></label>
-      <button type="submit" x-show="canEdit()" x-text="t('edit.save_override')"></button>
-    </fieldset>
-  </form>
   </div>
 </section>
 </template>
@@ -1368,39 +1331,10 @@
 <section x-data="streamsView" id="view-streams">
   <div class="toolbar">
     <h1 x-text="t('streams.title')"></h1>
-    <div class="actions"><a class="button primary" id="streams-new" x-show="mayEdit() && supported" href="#/streamnew" x-text="t('streams.new')"></a></div>
+    <div class="actions"><a class="button primary" id="streams-new" x-show="mayEdit()" href="#/streamnew" x-text="t('streams.new')"></a></div>
   </div>
   <p class="muted" x-rich="rich('streams.intro')"></p>
   <p class="error" role="alert" id="streams-error" x-show="error" x-text="error"></p>
-  <section class="stack" id="streams-unsupported" x-show="unsupported()">
-    <h2 x-text="t('streams.v2_title')"></h2>
-    <p x-rich="rich('streams.v2_what')"></p>
-    <p x-rich="rich('streams.v2_now')"></p>
-    <p class="muted" x-rich="rich('streams.v2_convert')"></p>
-    <div class="buttons"><button type="button" class="primary" id="streams-convert" x-show="canConvert()" @click="openConvert()" x-text="t('streams.convert_button')"></button></div>
-    <p class="muted small" id="streams-convert-admin" x-show="cannotConvert()" x-text="t('streams.convert_admin_only')"></p>
-  </section>
-  <div class="ws-modal" x-show="cv.open" x-cloak>
-    <div id="ws-cvdlg" class="ws-dlg ws-ddlg" role="dialog" aria-modal="true" :aria-label="t('streams.convert_title')" tabindex="-1" @keydown.escape="closeConvert()">
-      <div class="ws-dlg-head"><h2 x-text="t('streams.convert_title')"></h2><button type="button" class="link close" @click="closeConvert()" :aria-label="t('shell.close')">×</button></div>
-      <div class="ws-dlg-body stack">
-        <p class="muted" id="cv-checking" x-show="cvChecking()" x-text="t('streams.convert_checking')"></p>
-        <div class="stack" x-show="cvAtPlan()">
-          <p id="cv-summary"><strong x-text="cvSummary()"></strong></p>
-          <h3 x-text="t('streams.convert_files')"></h3>
-          <ul class="small" id="cv-files"><template x-for="f in cvFiles()" :key="f.id"><li><code x-text="f.text"></code></li></template></ul>
-          <ul class="small" id="cv-warnings"><template x-for="w in cvWarnings()" :key="w.id"><li class="warn" x-text="w.text"></li></template></ul>
-          <p class="small ok" id="cv-same" x-show="cvSame()" x-text="cvSame()"></p>
-          <p class="small" id="cv-keeps" x-text="t('streams.convert_keeps')"></p>
-        </div>
-        <p class="error" role="alert" id="cv-error" x-show="cv.error" x-text="cv.error"></p>
-      </div>
-      <div class="ws-dlg-foot">
-        <button type="button" @click="closeConvert()" :disabled="cv.busy" x-text="t('ws.cancel')"></button>
-        <button type="button" class="primary" id="cv-apply" x-show="cvAtPlan()" :disabled="cv.busy" @click="applyConvert()" x-text="cvApplyLabel()"></button>
-      </div>
-    </div>
-  </div>
   <p class="banner info" id="streams-node-off" x-show="nodeLine()" x-text="nodeLine()"></p>
   <p class="muted" id="streams-empty" x-show="none()" x-text="t('streams.empty')"></p>
   <div class="error-box" id="streams-confirm" x-show="askDelete">
@@ -1711,8 +1645,7 @@
         <template x-if="has(stubs())">
           <div id="import-stubs" class="stubs">
             <h3 x-text="t('import.stubs_heading', {n: count(stubs())})"></h3>
-            <p class="small" x-show="!isMerge()" x-rich="rich('import.stubs_text')"></p>
-            <p class="small" x-show="isMerge()" x-rich="rich('import.stubs_text_v2')"></p>
+            <p class="small" x-rich="rich('import.stubs_text_v2')"></p>
             <ul><template x-for="id in stubs()" :key="id"><li><code x-text="id"></code></li></template></ul>
             <label class="check" x-show="step === 2"><input type="checkbox" name="stubs_ok" x-model="stubsOk"> <span x-text="t('import.stubs_confirm')"></span></label>
           </div>
@@ -1955,7 +1888,7 @@
         </tbody>
       </table>
     </div>
-    <p class="muted small" x-show="lg.supported && lg.list.length" x-text="t('logger.reload_note')"></p>
+    <p class="muted small" x-show="lg.list.length" x-text="t('logger.reload_note')"></p>
   </div>
 
   <div x-show="dlTabMapping()" id="dl-mapping">

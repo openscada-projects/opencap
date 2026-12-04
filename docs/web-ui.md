@@ -63,7 +63,7 @@ With an admin token you can create, change and delete channels, devices and tags
 4. Edit with **Edit device** or **Edit tag**; delete with **Delete** or the Del key. A tag's name cannot be changed.
 5. **Duplicate Device…** (Edit menu or right-click on a device) opens the New Device dialog filled in from the selected
    device, with all its tags, for the same channel or another one: change the name and host and press **Create**. The
-   device map entry (`SubDeviceId`) and overrides are not copied.
+   publishing settings are copied too, so give the copy its own SubDeviceId in the device editor (**Publishing**) before two devices publish under one id.
 
 **Wizards.** **New Channel…** and **New Device…** (the toolbar, the File and Edit menus, right-click) are wizards in the style of
 KEPServerEX: pages for the channel, the device's name, its driver, communications (address, port and the driver's settings), scan
@@ -103,7 +103,7 @@ when saving: a wrong address shows as `bad_config` and `opencap-engine check` li
     configuration since you opened it, the save is refused (`412`): the window refreshes, then apply your change again. If
     the config directory is read-only, the UI turns editing off.
 
-A device's publish settings (SubDeviceId, topic, mode) are part of the device in the window. The project file is described in [Configuration](configuration/index.md).
+How a device is published (SubDeviceId, topic, env, mode) is part of the device: the device editor has a **Publishing** section.
 
 ## Changing a value in a PLC
 
@@ -135,7 +135,7 @@ sink (a connection of `node.yaml` and a topic, QoS, retain) and delivery (outbox
 enable, disable and delete; everyone else sees the list and the forms read-only. The page uses the stream routes of the
 engine with `If-Match`, so a change made by someone else since the page loaded is refused and the page says so. A trigger
 of kind `any_of`, a preset shape or a script kept in a file is shown but not editable here: it is saved unchanged.
-Below the form a **live preview** asks the engine what the stream would do with the current form (a second after you stop typing): how many tags match and which, the frame (and whether it was made from the live values, made up or supplied), the messages the shape produces (topic, content type, size, payload), warnings, and errors by stage. You can paste a frame of your own (a JSON object with a `samples` array) to shape instead of the live values. An error in the script with a line and column is also underlined in the editor. A shape the engine cannot run yet (jq, for now) is shown as a notice, not an error. On a node that still uses the v1 files the page explains what a project v2 is; an admin can press **Convert to project v2**, read what would be created and which v1 files are kept as `.bak`, and confirm: the node then reloads and the page shows the streams. Streams exist only in a v2. The **Running** column shows what each stream is doing (running, waiting for data, disabled, or an error with the engine's reason) with its counters since the last reload; "messages produced" counts what the shape made, in this build nothing is delivered yet. A line above the table says when no stream runs on the node. The page refreshes every few seconds while it is open.
+Below the form a **live preview** asks the engine what the stream would do with the current form (a second after you stop typing): how many tags match and which, the frame (and whether it was made from the live values, made up or supplied), the messages the shape produces (topic, content type, size, payload), warnings, and errors by stage. You can paste a frame of your own (a JSON object with a `samples` array) to shape instead of the live values. An error in the script with a line and column is also underlined in the editor. A shape the engine cannot run yet (jq, for now) is shown as a notice, not an error. The **Running** column shows what each stream is doing (running, waiting for data, disabled, or an error with the engine's reason) with its counters since the last reload; "messages produced" counts what the shape made, in this build nothing is delivered yet. A line above the table says when no stream runs on the node. The page refreshes every few seconds while it is open.
 
 ## Script editor (preview)
 

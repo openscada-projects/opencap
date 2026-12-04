@@ -82,7 +82,7 @@
     }
 
     return {
-      drv: { loaded: false, supported: true, list: [], revision: "", values: {}, state: { running: false, problems: [], tags: [] }, error: "", ask: "", busy: false },
+      drv: { loaded: false, list: [], revision: "", values: {}, state: { running: false, problems: [], tags: [] }, error: "", ask: "", busy: false },
       dd: { open: false, mode: "", orig: "", f: blank(), inputs: [], errors: {}, general: [], busy: false, problems: [], frameReady: false,
             pv: { busy: false, data: null, note: "" }, pick: { device: "", tag: "", name: "", tags: [], loading: false } },
       drvDtypes: DTYPES,
@@ -113,7 +113,7 @@
       drvLoad: function () {
         var self = this;
         return call("GET", "/api/v1/derived").then(function (r) {
-          self.drv.list = r.derived || []; self.drv.revision = r.revision || ""; self.drv.supported = r.supported !== false; self.drv.loaded = true; self.drv.error = "";
+          self.drv.list = r.derived || []; self.drv.revision = r.revision || ""; self.drv.loaded = true; self.drv.error = "";
           var devices = {};
           self.drv.list.forEach(function (s) { var p = s.path.split("/"); if (p.length >= 3) devices[p[0] + "/" + p[1]] = true; });
           var jobs = Object.keys(devices).map(function (id) {
@@ -147,7 +147,6 @@
       },
       drvEmptyText: function () {
         if (!this.drv.loaded) return "";
-        if (!this.drv.supported) return tr("derived.v1");
         if (this.drv.error) return this.drv.error;
         return this.drv.list.length ? "" : tr("derived.empty");
       },

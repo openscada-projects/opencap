@@ -3145,7 +3145,7 @@ only when the engine gave none); 409, 412, 422 and other messages were already s
 
 **Not done.** Renaming a device, a channel or a tag (it must rename the same entries; still a 409 "not implemented"), and a tag *rename* that keeps its override.
 
-## D-231: "Convert to project v2" on the Streams page (UI)
+## D-231: "Convert to project v2" on the Streams page (UI; withdrawn by D-434)
 
 **Decision.** On a v1 node, an admin sees **Convert to project v2** on the Streams page (everyone else is told it needs an admin). It
 calls `POST /api/v1/project/migrate` in two steps: with `{dry_run: true}` (no `If-Match`, nothing written) the dialog shows the
@@ -3902,6 +3902,8 @@ disabled, clicks ignored, no editor frame), a template stream, a jq stream (jq t
 
 **Decision.** `project.json` + `node.yaml` is the only configuration. Removed: the loader of `poller.yaml`, `devices.json`, `devices_map.yaml` and `overrides.yaml` (a directory that holds only those files, or nothing, fails to load with one message: the folder is an old pre-release layout, start fresh with `opencap-engine init` or import the export again with `import-kep`, the old files are left untouched; no release ever had the old layout, so none is named); `opencap-engine config migrate` and `POST /api/v1/project/migrate`; the v1 staged import and `import-kep`'s v1 output and `--format` flag (an import writes a project, or merges into one with `--into`); the writer's YAML branches; the routes `GET /api/v1/map`, `/overrides` and every `PUT/PATCH/DELETE` under `/api/v1/map` and `/api/v1/overrides` (a device's SubDeviceId, topic and settings are fields of the device, `PUT/PATCH /api/v1/devices/{id}`); the `serial_ports` mapping (a serial device carries its transport, host and port); the `map_entry`, `override` and `has_override` fields of the channel, device and tag resources and `map_entry`, `map_defaults` and `device_override` of `GET /api/v1/project/schema` (it has `channel`, `device`, `tag` and `publish`). The OpenAPI file is 2.0.0 because fields and routes were removed. `config_revision` covers `project.json` and `node.yaml`. The desktop app writes a project on its first start and leaves an old directory alone. `opencap-engine init` creates a project (D-418).
 
+**Grants and replacements.** A `PUT` of a device or a tag (a replacement) that does not mention `writes` / `write` keeps the existing grant, so an editor that does not know about grants neither loses one nor is refused (422); a body that sets a different grant, or `null`, is still refused (RFC 0002 section 14.2).
+
 **Check.** The workspace tests run on projects only; `tests/import_stage.rs` covers the staged import into a project; the loader test names the old files.
 
 **Not done.** The web UI still calls the removed routes in its device editor and has a Convert button (the UI worker removes them).
@@ -3926,3 +3928,21 @@ state text instead of reading them once. After the fix: 16 of 16 parallel runs p
 **Check.** `tests/streams_e2e.rs`: an operator token gets 403, a test message reaches the in-test broker, a paused stream sends nothing and keeps the pause over a reload, resume sends again, and the audit chain verifies.
 
 **Not done.** The counters as system tags.
+
+## D-434: the UI drops project v1 (owner decision: v2 only): no Convert flow, no map or override screens, no v1 notices
+
+**Decision.** With the engine reading project v2 only, the UI no longer has: **Convert to project v2** (the button, the dry-run dialog, `POST /api/v1/project/migrate`
+calls; D-231 is withdrawn), the Streams "needs a project v2" state, the "needs a project v2" notices of log groups, derived tags and alarms (their
+`supported` flags are gone), the channel override select and the override column of the Config page, the "publish defaults" form (`/api/v1/map`), the
+device editor's publish-map and override forms and the override badges (`/api/v1/map/...`, `/api/v1/overrides/...`, `map_entry`, `override`, `has_override`).
+How a device is published is part of the device: the device editor has a **Publishing** section (SubDeviceId, topic, env, mode) that is the device's
+`publish` block. The UI no longer reads or sends a removed route or field, so the engine can drop them (#421). Texts that named `devices.json`,
+`devices_map.yaml`, `overrides.yaml` or `poller.yaml` now say `project.json` and `node.yaml`; the import page describes the merge only.
+**A bug fixed on the way:** the device editor saved with a PUT of the whole device read back from the API. A PUT replaces the device, and a write
+grant read back is not the stored one, so a device with grants could not be saved ("write grants cannot be added or changed through the API"). The
+editor now sends a PATCH of what the form edits (`mergeDiff` of `params` and `publish`, null for a removed key); the tags and their grants are not
+touched. Left as it is, not part of this change: the inline tag edit of that page still PUTs a tag without its `write` block.
+Tests: `import_merge.js` asserts the file name `project.json` in the intro (the v1 names are gone); the Chromium suites for alarms, data logger,
+derived tags, OPC UA server and the import merge pass on an engine that still has the old routes; the device, channel and config pages were checked by hand
+against a v2 node (no request to a removed route, a device with grants saves, Publishing round-trips, clearing SubDeviceId and topic removes them).
+

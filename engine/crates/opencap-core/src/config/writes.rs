@@ -498,6 +498,33 @@ impl ConfigWriter {
         }
     }
 
+    /// A replacement device (PUT): the grants the old device had (its `writes`, the `write` of each tag it still names)
+    /// are carried over where the body does not mention them. The API cannot add, change or drop a grant, so an
+    /// editor that does not know about them does not lose them (and is not refused for it).
+    fn keep_grants(old: &Json, body: &Json) -> Json {
+        let mut new = body.clone();
+        let Some(o) = new.as_object_mut() else { return new };
+        if let (false, Some(w)) = (o.contains_key("writes"), old.get("writes").filter(|w| !w.is_null())) {
+            o.insert("writes".into(), w.clone());
+        }
+        let old_tags = old["tags"].as_array().cloned().unwrap_or_default();
+        if let Some(tags) = o.get_mut("tags").and_then(Json::as_array_mut) {
+            for t in tags {
+                let Some(t) = t.as_object_mut() else { continue };
+                if t.contains_key("write") {
+                    continue;
+                }
+                let name = t.get("name").cloned().unwrap_or(Json::Null);
+                if let Some(w) =
+                    old_tags.iter().find(|ot| ot["name"] == name).map(|ot| &ot["write"]).filter(|w| !w.is_null())
+                {
+                    t.insert("write".into(), w.clone());
+                }
+            }
+        }
+        new
+    }
+
     /// RFC 7386: objects merge, `null` removes a key, anything else replaces.
     fn merge_patch(target: &Json, patch: &Json) -> Json {
         let Some(p) = patch.as_object() else { return patch.clone() };
@@ -586,7 +613,7 @@ impl ConfigWriter {
                 })
                 .ok_or_else(|| WriteFailure::new(404, format!("unknown device {id:?}")))?;
             let old = Self::channels(doc)[ci]["devices"][di].clone();
-            let mut merged = if partial { Self::merge_patch(&old, body) } else { body.clone() };
+            let mut merged = if partial { Self::merge_patch(&old, body) } else { Self::keep_grants(&old, body) };
             let m = merged.as_object_mut().expect("a merged device is an object");
             if m.get("id").is_some_and(|v| v != &json!(id)) {
                 return Err(WriteFailure::invalid(format!("the id is derived from channel and name: {id:?}"), &["id"]));
@@ -732,6 +759,10 @@ impl ConfigWriter {
             } else {
                 let mut b = body.as_object().cloned().unwrap_or_default();
                 b.entry("name").or_insert_with(|| json!(tag));
+                // the API cannot touch a grant: a replacement that does not mention it keeps it
+                if let (false, Some(w)) = (b.contains_key("write"), old.get("write").filter(|w| !w.is_null())) {
+                    b.insert("write".into(), w.clone());
+                }
                 Json::Object(b)
             };
             Self::tag_checked(&new, &[])?;
@@ -1319,15 +1350,40 @@ mod tests {
         let o = w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &with, true, Some(&rev)).unwrap();
         assert!(fs::read_to_string(d.join("project.json")).unwrap().contains("\"address\":\"9\""));
         let without = json!({"name": "T1", "address": "9", "dtype": "int16"});
+        // a PUT that does not mention the grant keeps it (an editor that does not know grants is not refused)
+        let put = w
+            .update_tag(
+                &audit,
+                &actor(),
+                "Site 001/PUMP",
+                "T1",
+                &json!({"address": "8", "dtype": "int16"}),
+                false,
+                Some(&o.revision),
+            )
+            .unwrap();
+        let text = fs::read_to_string(d.join("project.json")).unwrap();
+        assert!(text.contains("\"address\":\"8\"") && text.contains("\"write\""), "{text}");
+        let dev_put = json!({"id": "Site 001/PUMP", "channel": "Site 001", "name": "PUMP", "driver": "simulator", "host": "192.0.2.2", "port": 502,
+            "tags": [{"name": "T1", "address": "8", "dtype": "int16"}]});
+        let dp = w.update_device(&audit, &actor(), "Site 001/PUMP", &dev_put, false, Some(&put.revision)).unwrap();
+        assert!(
+            fs::read_to_string(d.join("project.json")).unwrap().contains("\"write\""),
+            "a device PUT keeps the tag grants"
+        );
         // a patch that does not mention the grant leaves it alone
-        let _patched =
-            w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &without, true, Some(&o.revision)).unwrap();
+        let patched =
+            w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &without, true, Some(&dp.revision)).unwrap();
         assert!(fs::read_to_string(d.join("project.json")).unwrap().contains("\"write\""));
-        let e = w.update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &without, false, Some(&o.revision)).unwrap_err();
+        // dropping it on purpose is refused
+        let dropped = json!({"name": "T1", "address": "9", "dtype": "int16", "write": null});
+        let e = w
+            .update_tag(&audit, &actor(), "Site 001/PUMP", "T1", &dropped, false, Some(&patched.revision))
+            .unwrap_err();
         assert_eq!(e.status, 422, "{e:?}");
         assert!(e.message.contains("cannot be removed"), "{e:?}");
         // deleting the device takes its grants with it
-        w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&o.revision)).unwrap();
+        w.delete_device(&audit, &actor(), "Site 001/PUMP", Some(&patched.revision)).unwrap();
         assert!(!fs::read_to_string(d.join("project.json")).unwrap().contains("\"write\""));
         fs::remove_dir_all(&d).unwrap();
     }
