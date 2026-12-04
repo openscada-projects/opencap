@@ -3179,6 +3179,17 @@
               }
             ],
             "title": "Staged"
+          },
+          "format": {
+            "description": "`project_v2` for an import into a project v2 (a merge), absent for a v1 config",
+            "title": "Format",
+            "type": "string"
+          },
+          "merge": {
+            "additionalProperties": true,
+            "description": "project v2: the merge. base (recorded, missing or unreadable), base_imported_at, prefer, project_changes, base_recorded, summary (devices_added, devices_removed, devices_changed, devices_kept_yours, channels_added, channels_removed, tags_added, tags_removed, tags_changed, excluded_added, excluded_removed), conflicts_total, conflicts_by_kind, conflicts (at most 500: kind field, removed_by_import or removed_by_you, path, base, ours, theirs, kept, note), renames (from, to, tags_matching, tags_from, tags_to), notes, errors (a merge with errors is not written: 422), excluded (the count)",
+            "title": "Merge",
+            "type": "object"
           }
         },
         "required": [
@@ -4133,6 +4144,11 @@
             "type": "boolean",
             "title": "Streams Writable",
             "description": "The caller may create, replace and delete streams (admin, with a config directory). True for a project v2 too, where config_writable is false: streams are the one part of a v2 project the API changes."
+          },
+          "import_writable": {
+            "type": "boolean",
+            "title": "Import Writable",
+            "description": "The caller may import a KEPServerEX export (admin, with a config directory). True for a project v2 too (the import is a three-way merge there, D-228), where config_writable is false."
           }
         },
         "required": [
@@ -7133,7 +7149,7 @@
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.17.0"
+    "version": "1.18.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -14139,7 +14155,7 @@
     },
     "/api/v1/project/import": {
       "post": {
-        "description": "A KEPServerEX project.json or an opencap export (GET /api/v1/project). Dry run by default;\n`stage=true` keeps the result in the config directory for an hour (see `imports.py`).",
+        "description": "A KEPServerEX project.json or an opencap export (GET /api/v1/project). Dry run by default;\n`stage=true` keeps the result in the config directory for an hour (see `imports.py`).\n\nInto a **project v2** (project.json) the import is a three-way merge (D-228): base = the last import (`config/.import-base.json`), theirs = this export, ours = the project. Your edits win a field conflict (`prefer=yours`, the default; `prefer=import` takes the export's value); what the export dropped goes only when you never edited it and no derived tag, alarm, stream or log group uses it; what you added, the streams, derived tags, alarms, log groups and every write grant are never touched. The report then has `format: project_v2` and a `merge` object (summary, conflicts, probable renames, notes, errors); `devices_json` is the diff of `project.json`. Applying writes project.json (a new revision, `.bak`, audit `config.import_kep`) and records the base.",
         "operationId": "project_import_api_v1_project_import_post",
         "parameters": [
           {
@@ -14178,6 +14194,21 @@
               "description": "reload right after the write",
               "title": "Apply",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "project v2: who wins a field both you and the export changed (`yours` default, or `import`)",
+            "in": "query",
+            "name": "prefer",
+            "required": false,
+            "schema": {
+              "default": "yours",
+              "enum": [
+                "yours",
+                "import"
+              ],
+              "title": "Prefer",
+              "type": "string"
             }
           },
           {

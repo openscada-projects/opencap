@@ -62,3 +62,7 @@ config migrate [--dry-run]`, which refuses to write unless v2 loads `Device`-equ
 --format v2`. Until part 2 (the `ProjectStore` protocol and the v2 store with revisions), the config API
 answers 409 on a v2 project for every store-backed route. North agents stay in `node.yaml` (today's
 `poller.yaml` fields) until ADR-0005's north plug-in model exists. D-089.
+
+## Status after the import merge (D-412)
+
+Re-import into an existing project v2 is built: three-way merge against `config/.import-base.json`, through the normal write path, in the CLI (`--into`), the staged API and the UI.

@@ -82,7 +82,7 @@ From the team behind [OpenEMST](https://openemst.com/open-source/):
 
 Planned, in no fixed order:
 
-- **Configuration:** edit the device map and overrides in the web UI; import a KEPServerEX project.
+- **Configuration:** edit the device map and overrides in the web UI; import a KEPServerEX project (again, as a three-way merge into an existing project v2: your edits stay, conflicts are listed).
 - **Drivers:** generic EtherNet/IP; OPC UA client subscriptions.
 - **Servers for SCADA:** Modbus TCP, DNP3 and IEC 104 servers; an OPC DA bridge on Windows.
 - **Data features:** derived tags, alarms, a data logger (SQL, CSV).

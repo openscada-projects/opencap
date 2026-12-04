@@ -748,12 +748,15 @@ async fn v1_whoami(State(st): St, principal: Option<axum::Extension<Principal>>)
     };
     // streams (RFC 0006) are the one part of a project v2 the API may change: admin, with a config directory
     let streams_writable = st.config.is_some() && role == Role::Admin;
+    // the KEPServerEX import works on a v1 config and, as a merge, on a project v2 (D-412): admin, with a config directory
+    let import_writable = st.config.is_some() && role == Role::Admin;
     let mut body = json!({
         "name": name,
         "role": role_name(role),
         "open": st.auth.is_open(),
         "config_writable": writable,
         "streams_writable": streams_writable,
+        "import_writable": import_writable,
     });
     if let Some(r) = reason {
         body["config_writable_reason"] = json!(r);
@@ -2768,8 +2771,9 @@ mod tests {
         assert_eq!(st, StatusCode::CONFLICT);
         let (_, me) = call(&a, "GET", "/api/v1/whoami", Some("adm")).await;
         assert_eq!((me["config_writable"].clone(), me["streams_writable"].clone()), (json!(false), json!(true)));
+        assert_eq!(me["import_writable"], json!(true), "a project v2 can be imported into (the merge)");
         let (_, me) = call(&a, "GET", "/api/v1/whoami", Some("view")).await;
-        assert_eq!(me["streams_writable"], json!(false));
+        assert_eq!((me["streams_writable"].clone(), me["import_writable"].clone()), (json!(false), json!(false)));
 
         // the audit log has each change, with who and the old and new stream
         let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
@@ -3105,6 +3109,131 @@ mod tests {
         assert_eq!(audit.lines().count(), 1);
         assert!(audit.contains("config.import_kep") && audit.contains("plant.json"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// D-412: the KEP import into a project v2 is the three-way merge, through the same routes: roles, dry run, staging,
+    /// `If-Match`, the reload, `prefer`, and the recorded base.
+    #[tokio::test]
+    async fn the_kep_import_merges_into_a_project_v2_through_the_api() {
+        let d = std::env::temp_dir().join(format!("opencap-api-import-v2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let sample = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/project_sample.json"),
+        )
+        .unwrap();
+        // the project made by an earlier import of the sample
+        {
+            use opencap_core::config::kep_import::{import_kep, write_outputs_v2};
+            let src = d.join("first.json");
+            std::fs::write(&src, &sample).unwrap();
+            let mut r = import_kep(&src, &opencap_core::config::PollerConfig::default().defaults).unwrap();
+            write_outputs_v2(&mut r, &d, &d.join("reports")).unwrap();
+        }
+        let auth = Auth::new(
+            None,
+            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
+            env(&[("OPS", "adm"), ("WALL", "view")]),
+        )
+        .unwrap();
+        let fake = Arc::new(FakePoller::default());
+        let a = router_with_audit(fake.clone(), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
+        let send =
+            |method: &'static str, path: String, token: Option<&'static str>, im: Option<String>, body: Vec<u8>| {
+                let a = a.clone();
+                async move {
+                    let mut req = Request::builder().method(method).uri(path).header("Host", "127.0.0.1");
+                    if let Some(t) = token {
+                        req = req.header("Authorization", format!("Bearer {t}"));
+                    }
+                    if let Some(im) = im {
+                        req = req.header("If-Match", im);
+                    }
+                    let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+                    let st = resp.status();
+                    let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20).await.unwrap();
+                    (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+                }
+            };
+        let all_files = |d: &std::path::Path| -> Vec<(String, Vec<u8>)> {
+            let mut v: Vec<_> = std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| (e.file_name().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap()))
+                .collect();
+            v.sort();
+            v
+        };
+        // auth: no token 401, viewer 403, for every verb of the import
+        for (m, p) in [
+            ("POST", "/api/v1/project/import"),
+            ("POST", "/api/v1/project/import?stage=true"),
+            ("GET", "/api/v1/project/import/00000000000000000000000000000000"),
+            ("POST", "/api/v1/project/import/00000000000000000000000000000000/apply"),
+            ("DELETE", "/api/v1/project/import/00000000000000000000000000000000"),
+        ] {
+            assert_eq!(send(m, p.into(), None, None, sample.clone()).await.0, StatusCode::UNAUTHORIZED, "{m} {p}");
+            assert_eq!(send(m, p.into(), Some("view"), None, sample.clone()).await.0, StatusCode::FORBIDDEN, "{m} {p}");
+        }
+        // the export changes: one device's host
+        let mut next: Value = serde_json::from_slice(sample.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&sample)).unwrap();
+        let changed = {
+            let mut found = false;
+            for ch in next["project"]["channels"].as_array_mut().unwrap() {
+                for dev in ch["devices"].as_array_mut().into_iter().flatten() {
+                    if !found && dev.get("servermain.DEVICE_ID_STRING").is_some() {
+                        dev["servermain.DEVICE_ID_STRING"] = json!("192.0.2.222");
+                        found = true;
+                    }
+                }
+            }
+            found
+        };
+        assert!(changed);
+        let next = serde_json::to_vec(&next).unwrap();
+        let before = all_files(&d);
+        // a dry run: the merge report, nothing written
+        let (st, dry) =
+            send("POST", "/api/v1/project/import?filename=plant2.json".into(), Some("adm"), None, next.clone()).await;
+        assert_eq!(st, StatusCode::OK, "{dry}");
+        assert_eq!(
+            (dry["format"].clone(), dry["dry_run"].clone(), dry["merge"]["base"].clone()),
+            (json!("project_v2"), json!(true), json!("recorded"))
+        );
+        assert_eq!(dry["merge"]["summary"]["devices_changed"].as_array().unwrap().len(), 1, "{dry}");
+        assert_eq!(all_files(&d), before, "a dry run writes nothing");
+        // a bad prefer
+        assert_eq!(
+            send("POST", "/api/v1/project/import?prefer=mine".into(), Some("adm"), None, next.clone()).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        // stage, review, apply with the reload
+        let (st, rep) = send("POST", "/api/v1/project/import?stage=true".into(), Some("adm"), None, next.clone()).await;
+        assert_eq!(st, StatusCode::OK, "{rep}");
+        let (id, rev) = (rep["import_id"].as_str().unwrap().to_string(), rep["revision"].as_str().unwrap().to_string());
+        let apply = format!("/api/v1/project/import/{id}/apply");
+        assert_eq!(send("POST", apply.clone(), Some("adm"), None, vec![]).await.0, StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(
+            send("POST", apply.clone(), Some("adm"), Some("old".into()), vec![]).await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(fake.reloads.load(Ordering::SeqCst), 0);
+        let (st, done) = send("POST", format!("{apply}?apply=true"), Some("adm"), Some(rev.clone()), vec![]).await;
+        assert_eq!(st, StatusCode::OK, "{done}");
+        assert_eq!(done["files"], json!(["project.json", ".import-base.json"]));
+        assert_eq!(fake.reloads.load(Ordering::SeqCst), 1);
+        assert_ne!(done["revision"].as_str().unwrap(), rev);
+        assert!(d.join("project.json.bak").is_file());
+        assert!(std::fs::read_to_string(d.join("project.json")).unwrap().contains("192.0.2.222"));
+        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
+        assert!(audit.contains("config.import_kep") && audit.contains("project_v2"), "{audit}");
+        // the same export again is no change
+        let rev2 = done["revision"].as_str().unwrap().to_string();
+        let (st, again) =
+            send("POST", "/api/v1/project/import?dry_run=false".into(), Some("adm"), Some(rev2.clone()), next).await;
+        assert_eq!((st, again["files"].clone()), (StatusCode::OK, json!([])), "{again}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// RFC 0006: a v1 config becomes a project v2 through the API (so it can have streams).

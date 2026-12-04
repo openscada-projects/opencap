@@ -3172,7 +3172,7 @@ on disk (`project.json`, `node.yaml`, three `.bak`), a viewer without the button
 
 **Privacy and safety.** Staging is `config/.import-staging/<id>/` (0700, `staged.json` 0600 on Unix), never the system temp directory; the upload exists only as a 0600 file the importer reads and is removed before the report is returned; what is kept is the importer's output (environment-variable names, never the credentials: a test checks the sample's dummy secrets are absent). Ids are 32 hex characters from the system random source; anything else is a 404 before a path is built. A staged import is removed when applied, discarded or after an hour (swept on every call). Apply is one atomic write of `devices.json`, `devices_map.yaml` (stubs appended below the existing text, comments kept; `devices_map.stubs.yaml` when appending is unsafe) and `overrides.yaml` (the template, only when missing), each with `.bak`; the load of the new files is probed before and the report carries its warnings; an audit line that cannot be written puts every file back (a file the import created is removed); the audit line is `config.import_kep` with who, files, the diff summary and the stubs. **An import never creates a write grant**: `devices.json` tags have no `write` block (checked), and v1 files cannot hold one.
 
-**Scope.** KEPServerEX `project.json` only (a top-level `project` object). The opencap export format (`GET /api/v1/project`) answers 422 with that said; a project v2 answers 409 (re-import into a v2 needs the three-way merge of ADR-0013, not built: migrate to v2 after importing). `kep_import::plan_devices_map` is the CLI's `update_devices_map` split into a pure planner and the writer (the differential tests against the Python importer still pass). Body limit: D-222.
+**Scope.** KEPServerEX `project.json` only (a top-level `project` object). The opencap export format (`GET /api/v1/project`) answers 422 with that said; a project v2 is merged since D-412 (it answered 409 before; the three-way merge of ADR-0013 was not built: migrate to v2 after importing). `kep_import::plan_devices_map` is the CLI's `update_devices_map` split into a pure planner and the writer (the differential tests against the Python importer still pass). Body limit: D-222.
 
 **Not done.** The export format, v2 targets, a timer for the sweep (it runs on every import call and on staging reads).
 
@@ -3744,7 +3744,7 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 
 **Why.** The new features were each tested alone. Fault injection and the broker were not.
 
-## D-227 — Import into an existing project is a pure three-way merge (ADR-0013 step 2)
+## D-227: Import into an existing project is a pure three-way merge (ADR-0013 step 2)
 
 **Context.** A re-import of the same KEP export must not overwrite what the owner confirmed in the project (SubDeviceIds, hosts, renamed tags), yet must bring in what changed in the export.
 
@@ -3752,4 +3752,14 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 
 **Check.** `tests/import_merge.rs` holds the case table (13 cases, including idempotence).
 
-**Not done.** The staged import on a v2 project that uses it (step 3).
+**Not done.** Wired in D-412.
+
+## D-412: Importing into an existing project v2 is the three-way merge, written through the normal project write (ADR-0013 step 2)
+
+**Context.** D-226 writes a project v2 into an empty directory; D-227 is a pure merge that nothing called. Importing a new KEPServerEX export into a project that the owner has since edited must keep those edits and still bring in what KEPServerEX changed.
+
+**Decision.** `config::import_project` runs `import_merge` with base = `config/.import-base.json` (the channels and excluded list of the last import, written by `--format v2` and by every merge; no credentials, 0600, not part of the config revision), ours = `project.json`, theirs = the new import, and writes the result as one new revision: validation, `.bak`, revision +1, `If-Match` (428/412), audit `config.import_kep`, an unaudited change is put back. `project.json` is written first and the base second; a failure of the base write puts the project back, so a crash never leaves a new base with an old project. The CLI (`import-kep --format v2 --into <dir> [--dry-run] [--prefer yours|import]`), the staged API (`POST /project/import`, `?prefer=`) and the UI import page call the same code. Conflict policy: the operator's value wins (`prefer=yours`, default), the export wins with `prefer=import`; either way the conflict is reported with both values. Streams, derived tags, alarms, log groups, `node.yaml` and write grants are never touched, and the merge fails (422, nothing written) if a grant would change or a merged channel cannot be read back (the #375 review: it was silently dropped before). A device or tag that something in the project still names is kept when the export drops it, with the reason. Probable renames (same driver, host, port, params, at least 80 percent of the addresses) are reported only. The excluded list is merged three-way and entries for devices that are in the project are dropped. Without a base the project wins and only new devices are added. `GET /whoami` has `import_writable`; OpenAPI 1.18.0.
+
+**Check.** `tests/import_merge.rs`, `tests/import_merge_props.rs` (idempotent re-import, operator edits survive, additions and removals), `tests/import_project.rs` (the sanitized `kep_real_shape.json` re-imported with a device added, removed, an address changed and a rename; 428/412; audit failure; base write failure), `opencap-engine/tests/import_into_cli.rs` (dry run writes nothing, exit codes, kill during apply), the API test `the_kep_import_merges_into_a_project_v2_through_the_api` (auth on every verb), and `tests/ui/import_merge.js` (English and pseudo-language, screenshots in `docs/ui/screenshots/import/`).
+
+**Not done.** The reference scan for derived tags, alarms, streams and log groups is by path strings; globs are not expanded, so a stream selected by a pattern does not protect a device. A rename is never applied automatically.

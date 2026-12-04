@@ -1011,7 +1011,8 @@ fn truthy_param(p: &HashMap<String, String>, key: &str, default: bool) -> bool {
 
 /// `POST /api/v1/project/import`: a KEPServerEX `project.json` (the body). `?stage=true` keeps the importer's output
 /// for an hour and answers with an `import_id`; otherwise a dry run (the default) answers the report and keeps
-/// nothing, and `dry_run=false` with `If-Match` writes it.
+/// nothing, and `dry_run=false` with `If-Match` writes it. Into a project v2 it is the three-way merge (D-412):
+/// `?prefer=yours|import` says who wins a field conflict (default yours).
 #[allow(clippy::too_many_arguments)] // the extractors axum hands a handler
 async fn project_import(
     Extension(w): Extension<Writes>,
@@ -1031,14 +1032,29 @@ async fn project_import(
     let filename = p.get("filename").cloned();
     let (stage, dry_run, reload) =
         (truthy_param(&p, "stage", false), truthy_param(&p, "dry_run", true), truthy_param(&p, "apply", false));
+    let prefer = match p.get("prefer").map(String::as_str) {
+        None | Some("") => opencap_core::config::import_merge::Prefer::Yours,
+        Some(text) => match opencap_core::config::import_merge::Prefer::parse(text) {
+            Some(p) => p,
+            None => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"detail": [{"loc": ["query", "prefer"], "msg": "prefer must be yours or import", "type": "value_error"}]})),
+                )
+                    .into_response();
+            }
+        },
+    };
     let name = who.clone();
     let out = tokio::task::spawn_blocking(move || {
         if stage {
-            writer.stage_import(&body, filename.as_deref(), &name).map(|r| (r, false))
+            writer.stage_import_with(&body, filename.as_deref(), &name, prefer).map(|r| (r, false))
         } else if dry_run {
-            writer.import_dry_run(&body, filename.as_deref()).map(|r| (r, false))
+            writer.import_dry_run_with(&body, filename.as_deref(), prefer).map(|r| (r, false))
         } else {
-            writer.import_now(&audit, &actor, &body, filename.as_deref(), if_match.as_deref()).map(|r| (r, true))
+            writer
+                .import_now_with(&audit, &actor, &body, filename.as_deref(), if_match.as_deref(), prefer)
+                .map(|r| (r, true))
         }
     })
     .await;
