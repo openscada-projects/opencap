@@ -190,6 +190,18 @@ enum Cmd {
         #[arg(long, default_value = "yours", value_parser = ["yours", "import"])]
         prefer: String,
     },
+    /// Start a new configuration: writes `project.json` (a project v2 with no channels yet) and `node.yaml` into
+    /// an empty directory. Devices, tags and the rest are then added in the web UI or through the API.
+    Init {
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+        /// The node's name (the `instance` of `node.yaml`; also in the MQTT status topic)
+        #[arg(long, default_value = "opencap-1")]
+        instance: String,
+        /// The project's title (system tag `_ProjectTitle`)
+        #[arg(long, default_value = "")]
+        title: String,
+    },
     /// Configuration maintenance.
     Config {
         #[command(subcommand)]
@@ -839,6 +851,22 @@ fn main() {
                 None => cmd_import_kep(&project, &config, &reports, &format),
             },
             Cmd::Config { cmd: ConfigCmd::Migrate { config, apply } } => cmd_migrate(&config, apply),
+            Cmd::Init { config, instance, title } => match opencap_core::config::init::init(&config, &instance, &title) {
+                Ok(files) => {
+                    for f in files {
+                        println!("wrote {}", f.display());
+                    }
+                    println!(
+                        "next: OPENCAP_API_TOKEN=<a secret> opencap-engine run --config {}, then open http://127.0.0.1:8080/ui/ to add devices",
+                        config.display()
+                    );
+                    Ok(0)
+                }
+                Err(e) => {
+                    eprintln!("init: {e}");
+                    Ok(1)
+                }
+            },
             Cmd::AuditVerify { config, file } => {
                 let path = match file {
                     Some(f) => f,

@@ -201,7 +201,7 @@ fn explain_yaml11_bool(msg: String) -> String {
 pub fn load_devices(path: &Path) -> Result<DevicesFile, ConfigError> {
     if !path.exists() {
         return Err(ConfigError::NotFound(format!(
-            "{} not found: write it by hand, or start from `example-config/` in a release archive (see the user guide)",
+            "{} not found: there is no configuration here: `opencap-engine init --config <dir>` creates one, or start from a `config-*` folder of a release archive (see the user guide)",
             path.display()
         )));
     }
