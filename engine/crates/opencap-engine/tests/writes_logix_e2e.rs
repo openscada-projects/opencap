@@ -61,6 +61,9 @@ fn project(port: u16, s: &Setup) -> Value {
         json!({"name": "Mode", "address": "Mode", "dtype": "int32", "write": grant(json!({"min": 0, "max": 10, "max_step": 20}))}),
         // a bit of an integer
         json!({"name": "SPBit", "address": "SP.3", "dtype": "bool", "write": grant(json!({}))}),
+        // the full flow: a second person must approve; a maintenance window must be open
+        json!({"name": "Two", "address": "Two", "dtype": "int32", "write": grant(json!({"min": 0, "max": 1000, "max_step": 2000, "confirm": "two_person"}))}),
+        json!({"name": "Maint", "address": "Maint", "dtype": "int32", "write": grant(json!({"min": 0, "max": 1000, "max_step": 2000, "maintenance_only": true}))}),
     ];
     let pin = if s.pin_matches {
         json!({"product_name": "1756-L83E/B", "revision": "32.11"})
@@ -88,6 +91,8 @@ async fn rig(name: &str, s: Setup) -> Rig {
         ("Flow", Atomic::Real),
         ("Run", Atomic::Bool),
         ("Mode", Atomic::Int),
+        ("Two", Atomic::Dint),
+        ("Maint", Atomic::Dint),
     ])
     .await
     .unwrap();
@@ -274,4 +279,73 @@ async fn on_the_wire_a_frame_appears_if_and_only_if_every_layer_is_on() {
         assert_eq!(writes_seen(&r), want, "mask {mask:06b}");
         assert_eq!(r.sim.dint("SP") == 500, all_on, "mask {mask:06b}");
     }
+}
+
+/// The same full path as for Modbus, on a Logix controller: two-person, a maintenance window, the kill switch that a restart
+/// does not undo, and the audit chain. Each write is one Write Tag (0x4D) on the wire; everything refused is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_full_v2_path_two_person_maintenance_kill_switch_and_audit() {
+    let mut r = rig("lx-full", Setup::all_on()).await;
+    let (code, p) = ask(&r, "olga", "Two", json!(321));
+    assert_eq!((code, p["state"].clone()), (202, json!("pending")), "{p}");
+    let id = p["request_id"].as_str().unwrap().to_string();
+    assert!(writes_seen(&r).is_empty(), "a pending request is not on the wire");
+    let approve = |r: &Rig, who: &str| r.node.http("POST", &format!("/api/v1/writes/{id}/approve"), who, None);
+    assert_eq!(approve(&r, "olga").1["reason"], "write.same_principal");
+    assert_eq!(approve(&r, "vera").0, 403);
+    assert!(writes_seen(&r).is_empty());
+    let (code, done) = approve(&r, "omar");
+    assert_eq!(
+        (code, done["state"].clone(), done["approver"].clone()),
+        (200, json!("written"), json!("omar")),
+        "{done}"
+    );
+    assert_eq!(r.sim.dint("Two"), 321);
+    assert_eq!(writes_seen(&r), [WRITE_TAG]);
+
+    assert_eq!(ask(&r, "ada", "Maint", json!(5)).1["reason"], "write.maintenance_closed");
+    let win = |r: &Rig, who: &str, hours: f64| {
+        r.node.http(
+            "POST",
+            "/api/v1/writes/maintenance",
+            who,
+            Some(&json!({"device": DEV, "hours": hours, "reason": "e2e"})),
+        )
+    };
+    assert_eq!(win(&r, "olga", 1.0).0, 403);
+    assert_eq!(win(&r, "ada", 8.5).0, 422);
+    assert_eq!(ask(&r, "ada", "Maint", json!(5)).1["reason"], "write.maintenance_closed");
+    assert_eq!(writes_seen(&r), [WRITE_TAG]);
+    assert_eq!(win(&r, "ada", 8.0).0, 200);
+    let (code, done) = ask(&r, "olga", "Maint", json!(5));
+    assert_eq!((code, done["state"].clone()), (200, json!("written")), "{done}");
+    assert_eq!(r.sim.dint("Maint"), 5);
+    assert_eq!(writes_seen(&r), [WRITE_TAG, WRITE_TAG]);
+    let closed = r.node.http("POST", "/api/v1/writes/maintenance/close", "ada", Some(&json!({"device": DEV})));
+    assert_eq!(closed.0, 200, "{}", closed.1);
+    assert_eq!(ask(&r, "olga", "Maint", json!(6)).1["reason"], "write.maintenance_closed");
+
+    assert_eq!(r.node.http("POST", "/api/v1/writes/off", "omar", Some(&json!({"reason": "e2e"}))).0, 200);
+    assert_eq!(ask(&r, "olga", "SP", json!(500)).1["reason"], "write.killswitch");
+    r.node.stop();
+    r.node.start();
+    assert_eq!(ask(&r, "olga", "SP", json!(500)).1["reason"], "write.killswitch");
+    assert_eq!(ask(&r, "ada", "SP", json!(500)).1["reason"], "write.killswitch", "not even an admin");
+    assert_eq!(writes_seen(&r), [WRITE_TAG, WRITE_TAG], "nothing went out after the kill switch");
+    assert_eq!(r.sim.dint("SP"), 100);
+    std::fs::remove_file(r.node.dir.join("cfg/writes.disabled")).unwrap();
+    assert_eq!(ask(&r, "olga", "SP", json!(500)).0, 200);
+    assert_eq!(writes_seen(&r), [WRITE_TAG, WRITE_TAG, WRITE_TAG]);
+
+    assert!(r.node.audit_verify());
+    let lines = r.node.audit_lines();
+    let has = |a: &str| lines.iter().any(|l| l["action"] == a);
+    for a in
+        ["write.request", "write.sending", "write.done", "write.refused", "write.maintenance_open", "write.killswitch"]
+    {
+        assert!(has(a), "no {a} line");
+    }
+    assert!(lines
+        .iter()
+        .any(|l| l["action"] == "write.done" && l["who"] == "olga" && l["detail"]["approver"] == "omar"));
 }

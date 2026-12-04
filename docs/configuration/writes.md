@@ -26,7 +26,7 @@ A write goes through only when **all** of these are on, and the first one that i
 
 | Layer | Where | Default |
 |---|---|---|
-| the build | `--features writes` | off |
+| the build | the `writes` feature, compiled into every build ([§1](#1-a-build-that-can-write)) | on |
 | the node | `writes.enabled: true` in `node.yaml` (and `writes.interfaces: [rest]`) | off |
 | the kill switch | no file `writes.disabled` next to `node.yaml` | (file absent) |
 | the device | `writes: {enabled: true, identity: ...}` in `project.json` | off |
@@ -49,6 +49,64 @@ writes:
   enabled: true
   interfaces: [rest]
 ```
+
+### Authoring a grant: a worked example
+
+A grant is written **by hand, in the files on the node**. No API route, UI screen or import creates, changes or
+removes one: the configuration API refuses an edit that does (`422 write grants cannot be added or changed through the
+API; set them in project.json on the node`), and an edit that does not mention a grant leaves it untouched. So a device
+or tag can be edited in the UI without losing its grants, and a grant is changed only by someone who can edit the file.
+
+The example makes one Modbus TCP holding register, `40121`, a speed setpoint that an operator may write between 0 and
+60 in steps of at most 5, after a confirmation.
+
+1. **Tokens and node switch** in `node.yaml`. A principal is a token's `name`; the roles are `viewer`, `operator`, `admin`.
+
+    ```yaml
+    api:
+      tokens:
+        - {name: olga, role: operator, token_env: OPENCAP_TOKEN_OLGA}
+        - {name: ada,  role: admin,    token_env: OPENCAP_TOKEN_ADA}
+      audit_log: data/audit.jsonl
+    writes:
+      enabled: true
+      interfaces: [rest]
+    ```
+
+2. **The device switch and the tag's grant** in `project.json` (a project v2; a v1 `devices.json` refuses grants). The
+   device says `writes.enabled` and pins `identity: "none"` (Modbus has no identity to pin); the tag has its own `write` block.
+
+    ```json
+    {"id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1", "driver": "modbus_tcp", "host": "192.0.2.10", "port": 502,
+     "params": {"unit_id": 1}, "scan_ms": 1000, "publish": {"sub_device_id": "PLC1"},
+     "writes": {"enabled": true, "identity": "none"},
+     "tags": [
+       {"name": "SPEED_FB", "address": "400122", "dtype": "uint16"},
+       {"name": "SPEED_SP", "address": "400121", "dtype": "uint16",
+        "write": {"roles": ["operator", "admin"], "interfaces": ["rest"],
+                  "min": 0, "max": 60, "max_step": 5, "max_per_minute": 6,
+                  "confirm": "single", "interlocks": ["SPEED_FB != 255"], "read_back": true}}]}
+    ```
+
+    The address `400121` is the holding register at PLC address 40121 (the tag's address follows the driver's
+    addressing for reads; the Modbus write goes to the same register, FC06 for a 16-bit register). `min` and `max` are required for a number
+    and are in engineering units; `max_step` is checked against the **current good value**, so the tag must be polled and fresh.
+    An interlock names another good, fresh tag on the same device; `SPEED_FB != 255` here is the "not faulted" test of this example.
+
+3. **Check it** without starting anything: `opencap-engine check --config <dir>`. It loads both files and prints every
+   problem (a grant on a disabled tag, a role that does not exist, `interfaces` the node does not list, a tag whose scale
+   cannot be inverted, a driver that cannot write). Fix until it is quiet.
+
+4. **Load it**: restart the node, or `POST /api/v1/reload` (admin). A reload that fails keeps the old configuration. Then
+   `GET /api/v1/writes/status` shows `enabled: true`, and `GET /api/v1/whoami` tells each token whether it can write.
+
+5. **Write**: request, then confirm (§3). Each layer you leave out refuses with its own reason: no `writes.enabled` on the
+   node `write.node_disabled`, no device switch `write.device_disabled`, no grant `write.no_grant`, a role not in `roles`
+   `write.role`. To take a grant away, delete the `write` block from the file and reload. To stop everything at once, use the
+   [kill switch](#4-the-kill-switch).
+
+Keep `project.json` under version control or back it up before editing: the node keeps the file as it was before each
+API change in `project.json.bak`, but not before your own edit.
 
 ## 3. Writing over REST
 
