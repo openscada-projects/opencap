@@ -3895,3 +3895,11 @@ warning that it will not send anything until it is switched to a template; the o
 schema stay as they are: this is the UI hiding a choice, not removing the code. Tested on a real engine: a new stream (both tabs
 disabled, clicks ignored, no editor frame), a template stream, a jq stream (jq tab on, JavaScript off, warning, gone when switched to Template).
 
+
+## D-423: A running stream can be paused, resumed and test-published; its counters are in `/metrics` (RFC 0006 P1 step 3c)
+
+**Decision.** `POST /api/v1/streams/{id}/pause|resume` (admin, audited, the audit record written first) stops and restarts what a running stream sends: while paused what it makes is dropped and counted (`paused_dropped`), the state in `/streams/_status` is `paused`, a reload keeps the pause and a restart does not. `POST /api/v1/streams/{id}/test-publish` (admin, audited) shapes one message of the saved definition from the live values, as the preview does, and queues it through the stream's own connection with its topic, QoS and retain flag, also while paused; 409 when the stream is not running, 422 when the dry run makes no message. The counters of every stream are the gauge `stream_count{stream,counter}` of `/metrics`. The OpenAPI file is 1.21.0.
+
+**Check.** `tests/streams_e2e.rs`: an operator token gets 403, a test message reaches the in-test broker, a paused stream sends nothing and keeps the pause over a reload, resume sends again, and the audit chain verifies.
+
+**Not done.** The counters as system tags.

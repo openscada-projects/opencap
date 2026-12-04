@@ -79,6 +79,8 @@ struct StreamsRun {
     /// Every stream of the project with its `enabled` flag, in the project's order.
     declared: Vec<(String, bool)>,
     delivery: HashMap<String, Arc<crate::streams_sink::DeliveryStats>>,
+    /// The sink the running streams deliver through (test-publish goes through its routes).
+    sink: Option<Arc<crate::streams_sink::RoutingSink>>,
     /// The stream's connection, for every declared stream.
     connection_of: HashMap<String, String>,
 }
@@ -111,6 +113,8 @@ pub struct Poller {
     streams_status: StdMutex<StreamsRun>,
     /// The streams' output connections by name (agent `streams-<name>`), kept across reloads while unchanged.
     stream_links: StdMutex<HashMap<String, StreamLink>>,
+    /// Streams an operator paused: kept across a reload, not across a restart.
+    paused_streams: StdMutex<std::collections::HashSet<String>>,
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
@@ -176,6 +180,7 @@ impl Poller {
             streams_task: tokio::sync::Mutex::new(None),
             streams_status: StdMutex::new(StreamsRun::default()),
             stream_links: StdMutex::new(HashMap::new()),
+            paused_streams: StdMutex::new(std::collections::HashSet::new()),
             opcua: tokio::sync::Mutex::new((None, None)),
             opcua_status: StdMutex::new(None),
             alarms: OnceLock::new(),
@@ -328,6 +333,30 @@ impl Poller {
     /// One snapshot of every outbox: the API, `/metrics`, the system tags and `/health` all read these.
     fn outbox_statuses(&self) -> Vec<(&'static str, SafStatus)> {
         self.outboxes().into_iter().map(|(_, kind, o)| (kind, lock(&o).status())).collect()
+    }
+
+    /// Set `stream_count{stream,counter}` from what the running streams have done (RFC 0006).
+    fn refresh_stream_metrics(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let g = &opencap_core::metrics::METRICS.stream_count;
+        g.reset();
+        let run = lock(&self.streams_status);
+        let set = |stream: &str, counter: &str, n: u64| {
+            g.with_label_values(&[stream, counter]).set(i64::try_from(n).unwrap_or(i64::MAX));
+        };
+        for (id, st) in &run.stats {
+            set(id, "frames", st.get(&st.frames));
+            set(id, "messages", st.get(&st.messages));
+            set(id, "skipped", st.get(&st.skipped));
+            set(id, "filtered", st.get(&st.filtered));
+            set(id, "errors", st.get(&st.errors));
+        }
+        for (id, d) in &run.delivery {
+            set(id, "queued", d.queued.load(Relaxed));
+            set(id, "rate_limited", d.rate_limited.load(Relaxed));
+            set(id, "refused", d.refused.load(Relaxed));
+            set(id, "paused_dropped", d.paused_dropped.load(Relaxed));
+        }
     }
 
     /// Set the per-agent gauges of `/metrics` from one snapshot (SAF-14).
@@ -601,7 +630,15 @@ impl Poller {
         let events = self.stream_events();
         let links = self.reconcile_stream_links(&specs).await;
         let (routing, delivery) = crate::streams_sink::RoutingSink::new(&specs, &links);
+        {
+            let paused = lock(&self.paused_streams);
+            for (id, d) in &delivery {
+                d.paused.store(paused.contains(id), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         run.delivery = delivery;
+        let routing = Arc::new(routing);
+        run.sink = Some(routing.clone());
         run.connection_of = specs
             .iter()
             .map(|s| {
@@ -609,7 +646,7 @@ impl Poller {
                 (s.id.clone(), connection.clone())
             })
             .collect();
-        let sink: Arc<dyn opencap_streams::engine::MessageSink> = Arc::new(routing);
+        let sink: Arc<dyn opencap_streams::engine::MessageSink> = routing;
         let clock: opencap_streams::engine::Clock = Arc::new(chrono::Utc::now);
         let plugin = opencap_streams::engine::StreamsPlugin::build(&specs, catalog, sink, clock, Some(events));
         run.stats = plugin.stats();
@@ -1335,6 +1372,47 @@ impl EngineView for Poller {
         Value::Array(out)
     }
 
+    fn stream_control(
+        &self,
+        id: &str,
+        op: &opencap_api::StreamOp,
+        audit: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, opencap_api::StreamFailure> {
+        use opencap_api::{StreamFailure as Fail, StreamOp as Op};
+        use std::sync::atomic::Ordering::Relaxed;
+        let (delivery, sink) = {
+            let run = lock(&self.streams_status);
+            if !run.declared.iter().any(|(s, _)| s == id) {
+                return Err(Fail::NotFound);
+            }
+            (run.delivery.get(id).cloned(), run.sink.clone())
+        };
+        let (Some(delivery), Some(sink)) = (delivery, sink) else {
+            return Err(Fail::Unavailable(format!(
+                "the stream {id:?} is not running (disabled, not built, or streams are off): fix that and reload"
+            )));
+        };
+        match op {
+            Op::Pause | Op::Resume => {
+                let pause = matches!(op, Op::Pause);
+                audit(&json!({"stream": id, "action": op.name()})).map_err(Fail::Audit)?;
+                if pause {
+                    lock(&self.paused_streams).insert(id.to_string());
+                } else {
+                    lock(&self.paused_streams).remove(id);
+                }
+                delivery.paused.store(pause, Relaxed);
+                Ok(json!({"stream": id, "paused": pause}))
+            }
+            Op::TestPublish { topic, payload } => {
+                audit(&json!({"stream": id, "action": op.name(), "topic": topic, "bytes": payload.len()}))
+                    .map_err(Fail::Audit)?;
+                sink.test_publish(id, topic, payload).map_err(Fail::Invalid)?;
+                Ok(json!({"stream": id, "topic": topic, "bytes": payload.len(), "queued": true}))
+            }
+        }
+    }
+
     fn streams_status(&self) -> Value {
         let run = lock(&self.streams_status);
         let selected: HashMap<&str, usize> = run.selected.iter().map(|(k, n)| (k.as_str(), *n)).collect();
@@ -1345,10 +1423,13 @@ impl EngineView for Poller {
             .declared
             .iter()
             .map(|(id, enabled)| {
+                let paused =
+                    run.delivery.get(id.as_str()).is_some_and(|d| d.paused.load(std::sync::atomic::Ordering::Relaxed));
                 let state = match (enabled, problems.contains_key(id.as_str()), run.idle.is_some()) {
                     (false, _, _) => "disabled",
                     (_, true, _) => "error",
                     (_, _, true) => "idle",
+                    _ if paused => "paused",
                     _ => "running",
                 };
                 let mut v = json!({"id": id, "state": state});
@@ -1370,6 +1451,7 @@ impl EngineView for Poller {
                     v["queued"] = json!(d.queued.load(std::sync::atomic::Ordering::Relaxed));
                     v["rate_limited"] = json!(d.rate_limited.load(std::sync::atomic::Ordering::Relaxed));
                     v["refused"] = json!(d.refused.load(std::sync::atomic::Ordering::Relaxed));
+                    v["paused_dropped"] = json!(d.paused_dropped.load(std::sync::atomic::Ordering::Relaxed));
                     if let Some(e) = d.last_error() {
                         v["delivery_error"] = json!(e);
                     }
@@ -1527,6 +1609,7 @@ impl EngineView for Poller {
 
     fn metrics(&self) -> String {
         self.refresh_outbox_metrics();
+        self.refresh_stream_metrics();
         opencap_core::metrics::render()
     }
 

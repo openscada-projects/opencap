@@ -32,6 +32,10 @@ pub struct Metrics {
     pub north_dropped: IntCounterVec,
     pub saf_dropped_disk: IntCounterVec,
     pub saf_dropped_memory: IntCounterVec,
+    /// What each output stream has done since the last reload (RFC 0006), set when `/metrics` is read: labelled by
+    /// `stream` and `counter` (`frames`, `messages`, `skipped`, `filtered`, `errors`, `queued`, `rate_limited`,
+    /// `refused`, `paused_dropped`).
+    pub stream_count: IntGaugeVec,
 }
 
 /// The gauges of one outbox (`north_backlog_*`, `saf_*`), labelled by agent.
@@ -148,6 +152,12 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     for c in [&north_dropped, &saf_dropped_disk, &saf_dropped_memory] {
         registry.register(Box::new(c.clone())).expect("register");
     }
+    let stream_count = IntGaugeVec::new(
+        Opts::new("stream_count", "What an output stream has done since the last reload, by counter"),
+        &["stream", "counter"],
+    )
+    .expect("metric");
+    registry.register(Box::new(stream_count.clone())).expect("register");
     registry.register(Box::new(driver_panics.clone())).expect("register");
     registry.register(Box::new(north_lagged.clone())).expect("register");
     registry.register(Box::new(poll_requests.clone())).expect("register");
@@ -174,6 +184,7 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         north_dropped,
         saf_dropped_disk,
         saf_dropped_memory,
+        stream_count,
     }
 });
 
