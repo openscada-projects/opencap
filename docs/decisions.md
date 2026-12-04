@@ -3145,7 +3145,7 @@ only when the engine gave none); 409, 412, 422 and other messages were already s
 
 **Not done.** Renaming a device, a channel or a tag (it must rename the same entries; still a 409 "not implemented"), and a tag *rename* that keeps its override.
 
-## D-231: "Convert to project v2" on the Streams page (UI)
+## D-231: "Convert to project v2" on the Streams page (UI; withdrawn by D-434)
 
 **Decision.** On a v1 node, an admin sees **Convert to project v2** on the Streams page (everyone else is told it needs an admin). It
 calls `POST /api/v1/project/migrate` in two steps: with `{dry_run: true}` (no `If-Match`, nothing written) the dialog shows the
@@ -3916,3 +3916,21 @@ state text instead of reading them once. After the fix: 16 of 16 parallel runs p
 **Check.** `tests/streams_e2e.rs`: an operator token gets 403, a test message reaches the in-test broker, a paused stream sends nothing and keeps the pause over a reload, resume sends again, and the audit chain verifies.
 
 **Not done.** The counters as system tags.
+
+## D-434: the UI drops project v1 (owner decision: v2 only): no Convert flow, no map or override screens, no v1 notices
+
+**Decision.** With the engine reading project v2 only, the UI no longer has: **Convert to project v2** (the button, the dry-run dialog, `POST /api/v1/project/migrate`
+calls; D-231 is withdrawn), the Streams "needs a project v2" state, the "needs a project v2" notices of log groups, derived tags and alarms (their
+`supported` flags are gone), the channel override select and the override column of the Config page, the "publish defaults" form (`/api/v1/map`), the
+device editor's publish-map and override forms and the override badges (`/api/v1/map/...`, `/api/v1/overrides/...`, `map_entry`, `override`, `has_override`).
+How a device is published is part of the device: the device editor has a **Publishing** section (SubDeviceId, topic, env, mode) that is the device's
+`publish` block. The UI no longer reads or sends a removed route or field, so the engine can drop them (#421). Texts that named `devices.json`,
+`devices_map.yaml`, `overrides.yaml` or `poller.yaml` now say `project.json` and `node.yaml`; the import page describes the merge only.
+**A bug fixed on the way:** the device editor saved with a PUT of the whole device read back from the API. A PUT replaces the device, and a write
+grant read back is not the stored one, so a device with grants could not be saved ("write grants cannot be added or changed through the API"). The
+editor now sends a PATCH of what the form edits (`mergeDiff` of `params` and `publish`, null for a removed key); the tags and their grants are not
+touched. Left as it is, not part of this change: the inline tag edit of that page still PUTs a tag without its `write` block.
+Tests: `import_merge.js` asserts the file name `project.json` in the intro (the v1 names are gone); the Chromium suites for alarms, data logger,
+derived tags, OPC UA server and the import merge pass on an engine that still has the old routes; the device, channel and config pages were checked by hand
+against a v2 node (no request to a removed route, a device with grants saves, Publishing round-trips, clearing SubDeviceId and topic removes them).
+

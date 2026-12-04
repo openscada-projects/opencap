@@ -104,8 +104,8 @@ async function main() {
         await page.goto(base + "/ui/#/import");
       }
       await page.waitForSelector("#import-form");
-      check((await page.locator("#view-import p.muted code").allInnerTexts()).join("|").includes("project.json|devices.json|opencap import-kep|devices_map.yaml"),
-        "the intro shows the file names and the command in monospace (x-rich)");
+      check((await page.locator("#view-import p.muted code").allInnerTexts()).join("|").includes("project.json"),
+        "the intro shows the file name in monospace (x-rich)");
       await translated("#view-import", "the upload step");
       if (!pseudo) await shot(page, "02-upload");
 
