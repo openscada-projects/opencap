@@ -155,8 +155,8 @@ TAG-15/API-24 (group objects, #117), PRJ-13 (naming rules, #112), SYS-03 (`_Syst
 RT-12 (pending indicator).
 
 **Data shown.**
-- Channels: name, enabled, override badge, driver summary (#103), device count, tag count (#103).
-- Devices: name, driver, state dot (ok, offline, demoted, not polled), tag count, stub-map badge.
+- Channels: name, enabled, driver summary (#103), device count, tag count (#103).
+- Devices: name, driver, state dot (ok, offline, demoted, not polled), tag count.
 - Groups: the dotted prefix of tag names (`LTI002.Pv` → group `LTI002`), with tag count.
 - Tags: name, dtype, enabled. Clicking a tag opens the tag table filtered to it.
 - Totals at the top: channels, devices, tags, devices excluded by the last import.
@@ -211,7 +211,7 @@ In opencap the driver belongs to the device, so the wizard always creates the fi
 #107), CH-16 (device discovery, #110), RT-12 (defaults, reset, unsaved-edit warning). CH-15 (write
 optimizations) is out of scope.
 
-**Data and fields.** Name, enabled, override (`overrides.yaml` enabled on/off/unset), description
+**Data and fields.** Name, enabled, description
 (#103), `inter_device_delay_ms` 0–60000 (#105), `serialization_group` and `transactions_per_turn`
 1–99 (#104). Devices of the channel with driver, host and state. A "shared line" note when two
 channels use the same serial port (#68).
@@ -238,13 +238,13 @@ on the left, the current one marked and a page with an engine error marked red:
 ![New Channel: the tags page, after browsing the device](screenshots/browse/27-wizard-tags.png)
 ![New Channel: the summary](screenshots/browse/28-wizard-summary.png)
 
-**Actions (editor).** Save (PATCH name and enabled; the override separately); delete with a
-confirmation that lists devices, map entries and overrides; discover devices (CH-16, #110: an
+**Actions (editor).** Save (PATCH name and enabled); delete with a
+confirmation that lists its devices and tags; discover devices (CH-16, #110: an
 engineer starts it, it sends read-only identity requests, then lists candidates to add);
 **Diagnostics** opens the channel's frame capture (screen 6).
 
 **API.**
-- ✓ `GET/PATCH/DELETE /api/v1/channels/{c}`, `PUT/DELETE /api/v1/overrides/channels/{c}`,
+- ✓ `GET/PATCH/DELETE /api/v1/channels/{c}`,
   `POST /api/v1/channels` (with `devices`), `GET /api/v1/project/validate`.
 - ✓ `GET /api/v1/drivers`, `GET /api/v1/drivers/{name}` (API-16, #129).
 - ✗ `description`, `inter_device_delay_ms`, serialization fields in the channel model (#103,
@@ -274,8 +274,8 @@ New channel                                   1 Name · 2 Driver · 3 Connection
 
 ## 3. Device editor and new-device wizard
 
-**Purpose.** Every device property, including the driver parameters as a form, the publish-map
-entry and the device override. The wizard adds a device to an existing channel, with an optional
+**Purpose.** Every device property, including the driver parameters as a form and how the device is published
+(its `publish` block). The wizard adds a device to an existing channel, with an optional
 read-only **Test** step (UI-05).
 
 **Plan.** DEV-01, DEV-02 (description, #103), DEV-03 (data collection), DEV-04 (simulated mode, #12),
@@ -287,20 +287,18 @@ the device for tags, #11), API-16 (driver catalogue, #129), PRJ-05 (validation).
 sync) is out of scope.
 
 **Sections.**
-1. **Identity:** name, channel (moving a device keeps its map entry and override), driver,
+1. **Identity:** name, channel, driver,
    description, enabled. KEPServerEX provenance (`source`) shown read-only.
 2. **Connection:** host (and alternate hosts, #113), port, transport fields, bind address (#106).
 3. **Driver parameters:** the generated form (as in the wizard). The JSON stays available behind
    "Edit as JSON".
 4. **Timing:** `scan_ms`, `min_scan_ms`, `timeout_ms`, `retries` (shown as "attempts = retries +
    1"), `connect_timeout_ms`, inter-request delay, `demote_after`, `demote_for_ms`. Each shows its
-   default and a **reset to default** link, and the effective value when an override applies.
+   default and a **reset to default** link.
 5. **Scan mode** (#111): all tags at their own rates, demand only (tags stay `stale` between
    reads), client-driven (later).
-6. **Publish map:** `sub_device_id`, `topic`, `env`, `stub` (a stub entry is highlighted until
-   confirmed).
-7. **Override** (`overrides.yaml`): the fields it changes, as a diff against the device.
-8. **Tags:** the tag table (screen 4).
+6. **Publishing:** `sub_device_id`, `topic`, `env`, `mode` (the device's `publish` block).
+7. **Tags:** the tag table (screen 4).
 
 **Wizard steps** (done, D-242). Identification → driver → communications → scan and timing → **Test
 connection** (optional) → tags (optional, with Browse tags) → summary: the pages of screen 2 without the channel page,
@@ -310,7 +308,6 @@ Reload"). Not built: the per-host rate limit of the test and the plan estimate i
 
 **API.**
 - ✓ `GET/PUT/PATCH/DELETE /api/v1/devices/{id}`, `POST /api/v1/channels/{c}/devices`,
-  `PUT/PATCH/DELETE /api/v1/map/devices/{id}`, `PUT/PATCH/DELETE /api/v1/overrides/devices/{id}`;
   request bodies are typed in the contract (#89).
 - ✓ Driver catalogue `GET /api/v1/drivers[/{name}]` (#129).
 - ✓ `POST /api/v1/devices/test` (UI-05), `GET|POST /api/v1/devices/{id}/browse` and `POST /api/v1/devices/browse` (API-29,
@@ -330,8 +327,7 @@ SITE MODBUS / Device1                                    [Save] [Delete] [Quick 
  Connection  host [192.0.2.10  ]  port [502 ]  transport (•) tcp ( ) serial ( ) rfc2217
  Parameters  unit_id [1 ]  zero_based [x]  first_word_low [x]  max_holding [32 ]   Edit as JSON
  Timing      scan_ms [1000] default 1000 · timeout_ms [1000] · attempts 3 (retries [2])
- Publish map sub_device_id [OL_SITE_MODBUS ]  (stub: confirm the real id)       [Save map]
- Override    timeout_ms 1000 → 2500                                             [Edit]
+ Publishing  sub_device_id [OL_SITE_MODBUS ]  topic [ ]  env [ ]  mode (•) interval ( ) on change
  Tags (9)    … screen 4 …
 ```
 
@@ -348,7 +344,7 @@ API-21 (a POSTed list is all-or-nothing), UI-07 (address help, done). TAG-06 (re
 scope.
 
 **Data shown.** Name, group, address, dtype, scan rate (and the effective rate), enabled, scaling
-summary, description, override badge, `bad_config` marker with the planner's reason. Large devices
+summary, description, `bad_config` marker with the planner's reason. Large devices
 are paged (100 rows) with a filter and sortable columns.
 
 **Actions.**

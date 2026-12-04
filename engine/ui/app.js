@@ -40,7 +40,6 @@
     if (opts.rev) headers["If-Match"] = '"' + opts.rev + '"';
     if (opts.headers) Object.keys(opts.headers).forEach(function (k) { headers[k] = opts.headers[k]; });
     return fetch(BASE + path, { method: method, headers: headers, body: body, cache: "no-store" }).then(function (resp) {
-      if (opts.onResponse) opts.onResponse(resp);
       return resp.text().then(function (text) {
         var data = null;
         if (text) { try { data = JSON.parse(text); } catch (e) { data = { detail: text }; } }
@@ -480,13 +479,6 @@
     return ev.data;
   }
   function toEditor(msg) { var f = document.getElementById("script-frame"); if (f && f.contentWindow) f.contentWindow.postMessage(msg, location.origin); }
-  // the caller's flags again (a converted project changes what may be written)
-  function refreshMe() {
-    return call("GET", "/api/v1/whoami").then(function (me) {
-      var s = Alpine.store("app");
-      s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable; s.importWritable = !!me.import_writable;
-    }).catch(function () { /* the next page load asks again */ });
-  }
   function darkNow() {
     var t = document.documentElement.getAttribute("data-theme");
     return t ? t === "dark" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -521,7 +513,6 @@
           this.stopPending = poll(function () { self.loadPending(); }, 30000);
         },
         app: function () { return Alpine.store("app"); },
-        streamsPage: function () { var s = Alpine.store("app"); return s.streamsWritable && ["streams", "stream", "streamnew", "alarms", "logger", "opcua"].indexOf(s.route.name) !== -1; },
         view: function (name) { return Alpine.store("app").ready && Alpine.store("app").route.name === name; },
         active: function (names) { return names.split(" ").indexOf(Alpine.store("app").route.name) !== -1; },
         whoami: function () {        // the caller, or null when a login is needed
@@ -2493,7 +2484,7 @@
           var s = this.sel, t = this.dlg.tab, self = this, rows = [];
           function add(label, value) { rows.push({ label: label, value: value === null || value === undefined || value === "" ? "—" : String(value), cls: "" }); }
           var cd = s.id ? (this.cfg[s.id] || this.cfgDevices[s.id]) : null, cc = s.kind === "channel" ? this.cfgChannels[s.id] : null;
-          if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); add(tr("common.override_title"), cc.override ? this.short(cc.override, 300) : tr("common.none")); }
+          if (t === "advanced" && cc) { add(tr("common.enabled"), this.yesNo(cc.enabled)); }
           else if (t === "scan_mode" && cd) {
             add(tr("tree.scan"), cd.scan_ms ? this.ms(cd.scan_ms) : null); add(tr("tree.min_scan"), cd.min_scan_ms ? this.ms(cd.min_scan_ms) : null);
             var own = ((this.cfg[s.id] && this.cfg[s.id].tags) || []).filter(function (x) { return x.scan_ms; }).length;
@@ -2804,7 +2795,6 @@
                 ch.devices.forEach(function (d) { var cd = self.cfgDevices[d.id]; if (cd) { tagsN += cd.tags; if (cd.enabled) enabledDevs += 1; } });
                 add(tr("common.enabled"), this.yesNo(cc.enabled)); add(tr("common.tags"), tagsN);
                 add(tr("tree.devices_enabled"), enabledDevs + " / " + ch.devices.length);
-                if (cc.override) add(tr("common.override_title"), this.short(cc.override, 200));
               }
             }
           } else if (s.kind === "device") {
@@ -2940,21 +2930,18 @@
     // ------------------------------------------------------------ config overview
     Alpine.data("configView", function () {
       return Object.assign({}, helpers, {
-        summary: null, channels: [], rev: "", defaultsText: "", defaultsErrors: [], defaultsNote: "",
+        summary: null, channels: [], rev: "",
         newChannel: "", errors: {}, general: [], loadError: "",
         init: function () { this.load(); },
         load: function () {
           var self = this;
-          return Promise.all([call("GET", "/api/v1/project/status"), call("GET", "/api/v1/channels").catch(function () { return { channels: [] }; }),
-                              call("GET", "/api/v1/map")]).then(function (r) {
+          return Promise.all([call("GET", "/api/v1/project/status"), call("GET", "/api/v1/channels").catch(function () { return { channels: [] }; })]).then(function (r) {
             self.summary = r[0]; self.rev = r[0].revision; self.channels = r[1].channels;
-            self.defaultsText = pretty(r[2].defaults);
           }).catch(function (e) { self.loadError = e.message; });
         },
         counts: function () { return (this.summary && this.summary.counts) || {}; },
         warnings: function () { return (this.summary && this.summary.warnings) || []; },
         diskErrors: function () { return ((this.summary && this.summary.errors) || []).slice(0, 20).map(function (e) { return (e.loc || []).join(".") + ": " + e.msg; }); },
-        overrideText: function (c) { return c.override ? tr("config.override_enabled", { value: c.override.enabled }) : "—"; },
         addChannel: function () {
           var self = this;
           this.errors = {}; this.general = [];
@@ -2974,15 +2961,6 @@
             setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
           }).catch(function (e) { shellFlash(tr("config.export_failed", { error: e.message }), "error"); });
         },
-        saveDefaults: function () {
-          var self = this, errs = {};
-          this.defaultsErrors = []; this.defaultsNote = "";
-          var body = parseJsonField(this.defaultsText, "defaults", errs);
-          if (body === undefined) { this.defaultsErrors = [errs.defaults]; return; }
-          call("PUT", "/api/v1/map/defaults", { body: body || {}, rev: this.rev }).then(function (r) {
-            self.rev = r.revision; self.defaultsNote = savedNote(r); changed();
-          }).catch(function (e) { var s = splitErrors(e, []); self.defaultsErrors = s.general; });
-        },
       });
     });
 
@@ -2998,7 +2976,7 @@
     // ------------------------------------------------------------ channel page
     Alpine.data("channelView", function () {
       return Object.assign({}, helpers, {
-        name: "", channel: null, rev: "", form: { name: "", enabled: true, override: "" }, errors: {}, general: [], note: "",
+        name: "", channel: null, rev: "", form: { name: "", enabled: true }, errors: {}, general: [], note: "",
         drivers: [], dev: { name: "", driver: "modbus_tcp", host: "", port: "502", params: "" }, devErrors: {}, devGeneral: [], loadError: "",
         init: function () { routed(this, this.load); this.load(); },
         destroy: function () { unrouted(this); },
@@ -3009,20 +2987,16 @@
           return Promise.all([call("GET", "/api/v1/channels/" + enc(this.name)), call("GET", "/api/v1/project/status")]).then(function (res) {
             var c = res[0];
             self.channel = c; self.rev = c.revision; self.drivers = res[1].drivers;
-            var ov = c.override && typeof c.override.enabled === "boolean" ? String(c.override.enabled) : "";
-            self.form = { name: c.name, enabled: c.enabled, override: ov };
+            self.form = { name: c.name, enabled: c.enabled };
           }).catch(function (e) { self.loadError = e.message; });
         },
         save: function () {
-          var self = this, cur = this.channel;
+          var self = this;
           this.errors = {}; this.general = []; this.note = "";
           var newName = this.form.name;
           call("PATCH", "/api/v1/channels/" + enc(this.name), { body: { name: newName, enabled: this.form.enabled }, rev: this.rev }).then(function (r) {
             self.rev = r.revision;
-            var curOv = cur.override && typeof cur.override.enabled === "boolean" ? String(cur.override.enabled) : "";
-            if (self.form.override === curOv) return r;
-            if (self.form.override === "") return call("DELETE", "/api/v1/overrides/channels/" + enc(newName), { rev: self.rev });
-            return call("PUT", "/api/v1/overrides/channels/" + enc(newName), { body: { enabled: self.form.override === "true" }, rev: self.rev });
+            return r;
           }).then(function (r) {
             changed();
             if (newName !== self.name) { location.hash = "#/channel/" + enc(newName); return; }
@@ -3054,7 +3028,7 @@
     });
 
     // ------------------------------------------------------------ device editor
-    var DEVICE_FIELDS = ["name", "channel", "driver", "host", "enabled", "params"].concat(DEVICE_INTS);
+    var DEVICE_FIELDS = ["name", "channel", "driver", "host", "enabled", "params", "publish"].concat(DEVICE_INTS);
     var TAG_FIELDS = ["name", "address", "dtype", "scan_ms", "enabled", "description", "scale"];
 
     function tagForm(t) {
@@ -3072,14 +3046,26 @@
       return body;
     }
 
+    // the JSON merge patch (RFC 7386) that turns `a` into `b`: changed keys, null for a removed key, objects merged
+    function mergeDiff(a, b) {
+      var out = {};
+      Object.keys(a || {}).forEach(function (k) { if (!Object.prototype.hasOwnProperty.call(b || {}, k)) out[k] = null; });
+      Object.keys(b || {}).forEach(function (k) {
+        var x = a ? a[k] : undefined, y = b[k];
+        if (JSON.stringify(x) === JSON.stringify(y)) return;
+        if (x && y && typeof x === "object" && typeof y === "object" && !Array.isArray(x) && !Array.isArray(y)) out[k] = mergeDiff(x, y);
+        else out[k] = y;
+      });
+      return out;
+    }
+
     Alpine.data("editorView", function () {
       return Object.assign({}, helpers, {
         id: "", dev: null, rev: "", form: {}, errors: {}, general: [], note: "", loadError: "",
         drivers: [], channels: [], dtypes: DTYPES,
-        tags: [], tagOverrides: {}, editing: "", tagEdit: {}, tagErrors: {}, tagGeneral: [], savedTag: "",
+        tags: [], editing: "", tagEdit: {}, tagErrors: {}, tagGeneral: [], savedTag: "",
         newTag: tagForm({}), newTagErrors: {}, newTagGeneral: [],
-        map: { sub_device_id: "", topic: "", env: "", stub: false }, hasMap: false, mapErrors: {}, mapGeneral: [], mapNote: "",
-        overrideText: "", hasOverride: false, ovErrors: [], ovNote: "",
+        pub: { sub_device_id: "", topic: "", env: "", mode: "interval" },
         init: function () { routed(this, this.load); this.load(); },
         destroy: function () { unrouted(this); },
         load: function () {
@@ -3103,30 +3089,36 @@
           f.params = pretty(d.params);
           this.form = f;
           this.tags = d.tags;
-          this.tagOverrides = (data.override && data.override.tags) || {};
-          var m = data.map_entry;
-          this.hasMap = !!m;
-          this.map = { sub_device_id: (m && m.sub_device_id) || "", topic: (m && m.topic) || "", env: (m && m.env) || "", stub: !!(m && m.stub) };
-          this.overrideText = pretty(data.override);
-          this.hasOverride = !!data.override;
+          // how the device is published: SubDeviceId, topic, env and mode are fields of the device (its `publish` block)
+          var p = d.publish || {};
+          this.pub = { sub_device_id: p.sub_device_id || "", topic: p.topic || "", env: p.env || "", mode: p.mode || "interval" };
         },
         reloadDevice: function () {
           var self = this;
           return call("GET", "/api/v1/devices/" + encId(this.id)).then(function (d) { self.apply(d); });
         },
         sourceText: function () { return this.dev && this.dev.source && Object.keys(this.dev.source).length ? tr("edit.source", { source: JSON.stringify(this.dev.source) }) : ""; },
+        // PATCH, not PUT: a PUT replaces the whole device (its tags too, and a grant read back from the API is not the one stored)
         saveDevice: function () {
           var self = this, errs = {};
           this.errors = {}; this.general = []; this.note = "";
           var params = parseJsonField(this.form.params, "params", errs);
           if (params === undefined) { this.errors = errs; return; }
-          var body = Object.assign({}, this.dev);
-          delete body.id;
+          var body = {};
           ["name", "channel", "driver", "host"].forEach(function (k) { body[k] = String(self.form[k]).trim(); });
-          DEVICE_INTS.forEach(function (k) { var v = String(self.form[k]).trim(); if (v === "") delete body[k]; else body[k] = v; });
+          DEVICE_INTS.forEach(function (k) { var v = String(self.form[k]).trim(); body[k] = v === "" ? null : (isFinite(Number(v)) ? Number(v) : v); });
           body.enabled = !!this.form.enabled;
-          body.params = params || {};
-          call("PUT", "/api/v1/devices/" + encId(this.id), { body: body, rev: this.rev }).then(function (r) {
+          var dp = mergeDiff(this.dev.params || {}, params || {});
+          if (Object.keys(dp).length) body.params = dp;
+          // how the device is published: SubDeviceId, topic, env and mode; the rest of the block (interval, heartbeat, deadband, format) stays
+          var oldPub = this.dev.publish || {}, pub = Object.assign({}, oldPub);
+          if (this.pub.sub_device_id.trim()) pub.sub_device_id = this.pub.sub_device_id.trim(); else delete pub.sub_device_id;
+          if (this.pub.topic.trim()) pub.topic = this.pub.topic.trim(); else delete pub.topic;
+          if (this.pub.env.trim()) pub.env = this.pub.env.trim(); else delete pub.env;
+          pub.mode = this.pub.mode;
+          var pd = mergeDiff(oldPub, pub);
+          if (Object.keys(pd).length) body.publish = pd;
+          call("PATCH", "/api/v1/devices/" + encId(this.id), { body: body, rev: this.rev }).then(function (r) {
             changed();
             if (r.data.id !== self.id) { go("edit", r.data.id); return; }
             return self.reloadDevice().then(function () { self.note = savedNote(r); });
@@ -3141,8 +3133,6 @@
         },
         // tags
         isEditing: function (t) { return this.editing === t.name; },
-        hasTagOverride: function (t) { return Object.prototype.hasOwnProperty.call(this.tagOverrides, t.name); },
-        tagOverrideText: function (t) { return tr("edit.tag_override", { override: JSON.stringify(this.tagOverrides[t.name]) }); },
         scanText: function (t) { return t.scan_ms === undefined || t.scan_ms === null ? "" : String(t.scan_ms); },
         enabledText: function (t) { return this.yesNo(t.enabled !== false); },
         scaleText: function (t) { return t.scale ? this.short(JSON.stringify(t.scale), 60) : ""; },
@@ -3180,41 +3170,6 @@
             return self.reloadDevice();
           }).catch(function (e) { var s = splitErrors(e, TAG_FIELDS); self.newTagErrors = s.fields; self.newTagGeneral = s.general; });
         },
-        // publish map
-        mapErr: function (f) { return this.mapErrors[f] || ""; },
-        saveMap: function () {
-          var self = this, body = {};
-          this.mapErrors = {}; this.mapGeneral = []; this.mapNote = "";
-          ["sub_device_id", "topic", "env"].forEach(function (k) { if (self.map[k].trim()) body[k] = self.map[k].trim(); });
-          if (this.map.stub) body.stub = true;
-          call("PUT", "/api/v1/map/devices/" + encId(this.id), { body: body, rev: this.rev }).then(function (r) {
-            changed();
-            return self.reloadDevice().then(function () { self.mapNote = savedNote(r); });
-          }).catch(function (e) { var s = splitErrors(e, ["sub_device_id", "topic", "env", "stub"]); self.mapErrors = s.fields; self.mapGeneral = s.general; });
-        },
-        removeMap: function () {
-          var self = this;
-          if (!window.confirm(tr("edit.confirm_remove_map", { id: this.id }))) return;
-          call("DELETE", "/api/v1/map/devices/" + encId(this.id), { rev: this.rev }).then(function (r) {
-            changed();
-            return self.reloadDevice().then(function () { self.mapNote = savedNote(r); });
-          }).catch(function (e) { self.mapGeneral = splitErrors(e, []).general; });
-        },
-        // override
-        saveOverride: function () {
-          var self = this, errs = {};
-          this.ovErrors = []; this.ovNote = "";
-          var body = parseJsonField(this.overrideText, "override", errs);
-          if (body === undefined) { this.ovErrors = [errs.override]; return; }
-          var req;
-          if (body) req = call("PUT", "/api/v1/overrides/devices/" + encId(this.id), { body: body, rev: this.rev });
-          else if (this.hasOverride) req = call("DELETE", "/api/v1/overrides/devices/" + encId(this.id), { rev: this.rev });
-          else { this.ovNote = tr("edit.nothing_to_save"); return; }
-          req.then(function (r) {
-            changed();
-            return self.reloadDevice().then(function () { self.ovNote = savedNote(r); });
-          }).catch(function (e) { var s = splitErrors(e, []); self.ovErrors = s.general.concat(Object.keys(s.fields).map(function (k) { return k + ": " + s.fields[k]; })); });
-        },
       });
     });
 
@@ -3248,8 +3203,7 @@
     // stream routes have their own rule (they are not the v1 file writers that `config_writable` describes).
     Alpine.data("streamsView", function () {
       return Object.assign({}, helpers, {
-        list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false, supported: true,
-        cv: { open: false, busy: false, error: "", plan: null, etag: "", stage: "" },
+        list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false,
         run: null, runById: {}, _stopPoll: null, _onVisible: null,
         init: function () {
           var self = this;
@@ -3296,74 +3250,11 @@
         },
         load: function (keepError) {
           var self = this;
-          call("GET", "/api/v1/streams").then(function (r) { self.list = r.streams || []; self.revision = r.revision || ""; self.supported = r.supported !== false; self.loaded = true; if (!keepError) self.error = ""; })
+          call("GET", "/api/v1/streams").then(function (r) { self.list = r.streams || []; self.revision = r.revision || ""; self.loaded = true; if (!keepError) self.error = ""; })
             .catch(function (e) { self.loaded = true; self.error = e.status === 404 ? tr("streams.not_available") : e.message; });
         },
         rows: function () { return this.list.slice().sort(function (x, y) { return x.id < y.id ? -1 : 1; }); },
-        none: function () { return this.loaded && !this.error && this.supported && !this.list.length; },
-        unsupported: function () { return this.loaded && !this.error && !this.supported; },
-        // ---- Convert to project v2: dry run (what would happen), confirmation, apply, reload (POST /api/v1/project/migrate)
-        canConvert: function () { return this.unsupported() && Alpine.store("app").role === "admin"; },
-        cannotConvert: function () { return this.unsupported() && Alpine.store("app").role !== "admin"; },
-        convertError: function (e) {
-          if (e.status === 412 || e.status === 428) return tr("streams.convert_stale");
-          if (e.data && typeof e.data.detail === "string") return e.data.detail;
-          return streamErrors(e).general.join(" ");
-        },
-        openConvert: function () {
-          var self = this;
-          this.cv = { open: true, busy: true, error: "", plan: null, etag: "", stage: "check" };
-          call("POST", "/api/v1/project/migrate", { body: { dry_run: true }, onResponse: function (resp) { self.cv.etag = String(resp.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, ""); } })
-            .then(function (r) { self.cv.busy = false; self.cv.plan = r; self.cv.stage = "plan"; })
-            .catch(function (e) { self.cv.busy = false; self.cv.error = self.convertError(e); self.cv.stage = "failed"; });
-        },
-        closeConvert: function () { if (!this.cv.busy) this.cv = { open: false, busy: false, error: "", plan: null, etag: "", stage: "" }; },
-        cvAtPlan: function () { return this.cv.stage === "plan" && !!this.cv.plan; },
-        cvChecking: function () { return this.cv.stage === "check"; },
-        cvSummary: function () {
-          var s = this.cv.plan && this.cv.plan.summary;
-          return s ? tr("streams.convert_summary", { channels: s.channels, devices: s.devices, tags: s.tags, excluded: s.excluded || 0 }) : "";
-        },
-        cvSame: function () { return (this.cv.plan && this.cv.plan.same_result) || ""; },
-        cvFiles: function () {
-          return ((this.cv.plan && this.cv.plan.files) || []).map(function (f, i) {
-            var text = f.action === "move" ? tr("streams.convert_file_move", { file: f.file, to: f.to || "" }) : tr("streams.convert_file_create", { file: f.file, bytes: f.bytes || 0 });
-            if (f.action !== "move" && f.from) text += ", " + tr("streams.convert_file_from", { from: f.from });
-            return { id: i, text: text };
-          });
-        },
-        cvWarnings: function () {
-          var p = this.cv.plan || {}, out = [];
-          (p.v1_warnings || []).forEach(function (w, i) { out.push({ id: "a" + i, text: tr("streams.convert_warn_v1", { text: w }) }); });
-          (p.v2_warnings || []).forEach(function (w, i) { out.push({ id: "b" + i, text: tr("streams.convert_warn_v2", { text: w }) }); });
-          return out;
-        },
-        cvApplyLabel: function () { return tr(this.cv.busy && this.cv.stage === "apply" ? "streams.convert_applying" : "streams.convert_apply"); },
-        applyConvert: function () {
-          var self = this;
-          if (this.cv.busy || !this.cv.plan) return;
-          this.cv.busy = true; this.cv.error = ""; this.cv.stage = "apply";
-          call("POST", "/api/v1/project/migrate", { body: { dry_run: false }, rev: this.cv.etag }).then(function () {
-            // the files are written; the node reloads its configuration, then the page asks who may write what again
-            return call("POST", "/api/v1/reload").then(function (r) {
-              var parts = [];
-              ["started", "restarted", "stopped"].forEach(function (k) { if (r && r[k] && r[k].length) parts.push(tr("reload." + k, { names: r[k].join(", ") })); });
-              return parts.join("; ");
-            }).catch(function (e) { return { failed: e.message }; });
-          }).then(function (reloaded) {
-            return refreshMe().then(function () { return reloaded; });
-          }).then(function (reloaded) {
-            self.cv = { open: false, busy: false, error: "", plan: null, etag: "", stage: "" };
-            changed();
-            if (reloaded && reloaded.failed) shellFlash(tr("streams.convert_reload_failed", { error: reloaded.failed }), "error");
-            else shellFlash(tr("streams.convert_done", { what: reloaded || tr("streams.convert_reloaded") }), "ok");
-            self.load();
-          }).catch(function (e) {
-            var msg = self.convertError(e);
-            if (e.status === 412 || e.status === 428) { self.openConvert(); self.cv.error = msg; return; }
-            self.cv.busy = false; self.cv.stage = "plan"; self.cv.error = msg;
-          });
-        },
+        none: function () { return this.loaded && !this.error && !this.list.length; },
         title: function (s) { return s.name || s.id; },
         stateText: function (s) { return tr(s.enabled === false ? "streams.state_disabled" : "streams.state_enabled"); },
         triggerText: function (s) { return triggerSummary(s.trigger); },

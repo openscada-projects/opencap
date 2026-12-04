@@ -161,7 +161,7 @@
 
     return {
       tab: "groups",
-      lg: { loaded: false, supported: true, list: [], revision: "", error: "", q: "" },
+      lg: { loaded: false, list: [], revision: "", error: "", q: "" },
       dt: { loaded: false, list: [], error: "" },
       st: { loaded: false, running: false, reason: "", destinations: [], groups: [], error: "" },
       mp: { id: "", types: {}, note: "" },
@@ -194,7 +194,7 @@
       dlSelected: function (name) { return this.tab === name ? "page" : null; },
 
       // ---- who may do what
-      dlMayEdit: function () { return !!Alpine.store("app").streamsWritable && this.lg.supported; },
+      dlMayEdit: function () { return !!Alpine.store("app").streamsWritable; },
       dlMayAdd: function () { return this.dlMayEdit() && this.dt.list.length > 0; },
 
       // ---- loading
@@ -205,7 +205,7 @@
       dlGroups: function () {
         var self = this;
         return call("GET", "/api/v1/logger/groups").then(function (r) {
-          self.lg.list = r.groups || []; self.lg.revision = r.revision || ""; self.lg.supported = r.supported !== false; self.lg.error = ""; self.lg.loaded = true;
+          self.lg.list = r.groups || []; self.lg.revision = r.revision || ""; self.lg.error = ""; self.lg.loaded = true;
         }).catch(function (e) { self.lg.loaded = true; self.lg.error = e.message; });
       },
       dlDestinations: function () {
@@ -261,7 +261,6 @@
       dlRowClass: function (r) { return "dl-row dl-" + r.stateKey; },
       dlEmptyText: function () {
         if (!this.lg.loaded || this.lg.error) return "";
-        if (!this.lg.supported) return tr("logger.v1");
         if (this.lg.list.length) return this.dlRows().length ? "" : tr("logger.none_match");
         return tr("logger.none");
       },

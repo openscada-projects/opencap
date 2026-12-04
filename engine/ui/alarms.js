@@ -144,9 +144,9 @@
 
     return {
       tab: "current",
-      al: { loaded: false, supported: true, items: [], total: 0, summary: null, error: "", q: "", min: "", comment: "", busy: false },
+      al: { loaded: false, items: [], total: 0, summary: null, error: "", q: "", min: "", comment: "", busy: false },
       hs: { loaded: false, items: [], next: null, pages: [], q: "", event: "", error: "" },
-      df: { loaded: false, supported: true, list: [], problems: [], revision: "", error: "", q: "" },
+      df: { loaded: false, list: [], problems: [], revision: "", error: "", q: "" },
       ed: { open: false, mode: "new", tag: "", orig: "", f: blank(), errors: {}, general: [], busy: false, ask: false, picking: false, device: "", name: "", devices: [], tags: [] },
       alTypes: TYPES, alLimits: LIMITS, alPers: PERS, alDirections: DIRECTIONS, alEvents: EVENTS,
 
@@ -176,7 +176,7 @@
 
       // ---- who may do what
       alMayAck: function () { var role = Alpine.store("app").role; return role === "admin" || role === "operator"; },
-      alMayDefine: function () { return !!Alpine.store("app").streamsWritable && this.df.supported; },
+      alMayDefine: function () { return !!Alpine.store("app").streamsWritable; },
 
       // ---- the current alarms
       alRefresh: function () {
@@ -184,7 +184,7 @@
         if (inflight) return Promise.resolve();
         inflight = true;
         return call("GET", "/api/v1/alarms?limit=" + ROWS + this.alFilterQuery()).then(function (r) {
-          self.al.items = r.items || []; self.al.total = r.total || 0; self.al.summary = r.summary || null; self.al.supported = r.supported !== false; self.al.error = ""; self.al.loaded = true;
+          self.al.items = r.items || []; self.al.total = r.total || 0; self.al.summary = r.summary || null; self.al.error = ""; self.al.loaded = true;
         }).catch(function (e) { self.al.loaded = true; self.al.error = e.status === 404 ? tr("alarms.not_available") : e.message; })
           .then(function () { inflight = false; });
       },
@@ -216,7 +216,6 @@
       alIcon: function (r) { return "al-icon al-icon-" + r.stateRaw; },
       alEmptyText: function () {
         if (!this.al.loaded || this.al.error) return "";
-        if (!this.al.supported) return tr("alarms.v1");
         return this.al.items.length ? "" : tr(this.al.q || this.al.min ? "alarms.none_match" : "alarms.none");
       },
       alMoreText: function () { return this.al.total > this.al.items.length ? tr("alarms.more", { shown: this.al.items.length, n: this.al.total }) : ""; },
@@ -271,7 +270,7 @@
       alDefinitions: function () {
         var self = this;
         return call("GET", "/api/v1/alarms/definitions").then(function (r) {
-          self.df.list = r.definitions || []; self.df.problems = r.problems || []; self.df.revision = r.revision || ""; self.df.supported = r.supported !== false; self.df.error = ""; self.df.loaded = true;
+          self.df.list = r.definitions || []; self.df.problems = r.problems || []; self.df.revision = r.revision || ""; self.df.error = ""; self.df.loaded = true;
         }).catch(function (e) { self.df.loaded = true; self.df.error = e.message; });
       },
       alType: function (t) { return tr("alarms.type_" + t); },
@@ -292,7 +291,6 @@
       },
       alDefEmpty: function () {
         if (!this.df.loaded || this.df.error) return "";
-        if (!this.df.supported) return tr("alarms.v1");
         return this.df.list.length ? "" : tr("alarms.defs_empty");
       },
 
