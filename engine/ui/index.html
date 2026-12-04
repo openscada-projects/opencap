@@ -1401,6 +1401,7 @@
       </div>
     </div>
   </div>
+  <p class="banner info" id="streams-node-off" x-show="nodeLine()" x-text="nodeLine()"></p>
   <p class="muted" id="streams-empty" x-show="none()" x-text="t('streams.empty')"></p>
   <div class="error-box" id="streams-confirm" x-show="askDelete">
     <p x-text="askText()"></p>
@@ -1408,7 +1409,7 @@
   </div>
   <table class="grid" id="streams-table" x-show="rows().length">
     <thead><tr>
-      <th x-text="t('streams.col_stream')"></th><th x-text="t('streams.col_state')"></th><th x-text="t('streams.col_trigger')"></th>
+      <th x-text="t('streams.col_stream')"></th><th x-text="t('streams.col_state')"></th><th x-text="t('streams.col_run')"></th><th x-text="t('streams.col_trigger')"></th>
       <th x-text="t('streams.col_shape')"></th><th x-text="t('streams.col_sink')"></th><th></th>
     </tr></thead>
     <tbody>
@@ -1416,6 +1417,10 @@
         <tr :data-id="s.id">
           <td><a :href="editHref(s)" x-text="s.id"></a><div class="muted small" x-show="s.name" x-text="s.name"></div></td>
           <td x-text="stateText(s)"></td>
+          <td class="run-cell"><span :class="runClass(s)" class="run-state" x-text="runState(s)"></span>
+            <div class="muted small run-counters" x-show="runCounters(s)" x-text="runCounters(s)"></div>
+            <div class="small run-reason" x-show="runReason(s)" x-text="runReason(s)"></div>
+            <div class="small error run-last-error" x-show="runLastError(s)" x-text="runLastError(s)"></div></td>
           <td x-text="triggerText(s)"></td>
           <td x-text="shapeText(s)"></td>
           <td><code x-text="sinkText(s)"></code></td>
