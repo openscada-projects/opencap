@@ -3250,8 +3250,49 @@
       return Object.assign({}, helpers, {
         list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false, supported: true,
         cv: { open: false, busy: false, error: "", plan: null, etag: "", stage: "" },
-        init: function () { this.load(); },
+        run: null, runById: {}, _stopPoll: null, _onVisible: null,
+        init: function () {
+          var self = this;
+          this.load();
+          // what the streams are doing, every few seconds while the page is open and visible; at once when it becomes visible again
+          this.loadStatus();
+          this._stopPoll = poll(function () { self.loadStatus(); }, 4000);
+          this._onVisible = function () { if (!document.hidden) self.loadStatus(); };
+          document.addEventListener("visibilitychange", this._onVisible);
+        },
+        destroy: function () {
+          if (this._stopPoll) this._stopPoll();
+          if (this._onVisible) document.removeEventListener("visibilitychange", this._onVisible);
+        },
+        // GET /api/v1/streams/_status (any token): the loaded configuration's streams and their numbers since the last reload
+        loadStatus: function () {
+          var self = this;
+          call("GET", "/api/v1/streams/_status").then(function (r) {
+            var by = {};
+            (r.streams || []).forEach(function (s) { by[s.id] = s; });
+            self.run = r; self.runById = by;
+          }).catch(function () { self.run = null; self.runById = {}; });   // an engine without the route: no status column content
+        },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
+        // ---- the status of one stream (messages are counted, not delivered, in this build: the sink counts)
+        runOf: function (s) { return this.runById[s.id] || null; },
+        runState: function (s) { var r = this.runOf(s); return r ? tr("streams.run_" + r.state) : tr("streams.run_unknown"); },
+        runClass: function (s) { var r = this.runOf(s); return !r ? "muted" : r.state === "running" ? "ok" : r.state === "error" ? "error" : "muted"; },
+        runCounters: function (s) {
+          var r = this.runOf(s);
+          if (!r || r.state === "disabled" || r.state === "error") return "";
+          return tr("streams.run_counters", { frames: r.frames || 0, messages: r.messages || 0, skipped: r.skipped || 0, filtered: r.filtered || 0, errors: r.errors || 0, tags: r.selected_tags || 0 });
+        },
+        runReason: function (s) { var r = this.runOf(s); return r && r.reason ? r.reason : ""; },
+        runLastError: function (s) {
+          var r = this.runOf(s), e = r && r.last_error;
+          return e && e.message ? tr("streams.run_last_error", { at: e.at || "", message: e.message }) : "";
+        },
+        nodeLine: function () {
+          var r = this.run;
+          if (!r || r.running !== false) return "";
+          return r.reason ? tr("streams.run_node_off_reason", { reason: r.reason }) : tr("streams.run_node_off");
+        },
         load: function (keepError) {
           var self = this;
           call("GET", "/api/v1/streams").then(function (r) { self.list = r.streams || []; self.revision = r.revision || ""; self.supported = r.supported !== false; self.loaded = true; if (!keepError) self.error = ""; })
