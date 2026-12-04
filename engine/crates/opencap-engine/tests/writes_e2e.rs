@@ -222,3 +222,119 @@ fn the_request_time_may_come_in_x_request_date() {
 fn node(name: &str, grants: bool, writes_enabled: bool) -> Node {
     Node::with_project(name, project(grants), writes_enabled)
 }
+
+fn rev(n: &Node) -> String {
+    n.http("GET", "/api/v1/project/status", "ada", None).1["revision"].as_str().expect("a revision").to_string()
+}
+
+/// A change with the current revision in `If-Match`.
+fn change(n: &Node, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+    n.try_http(method, path, Some("ada"), &[("If-Match", format!("\"{}\"", rev(n)))], body).expect("http")
+}
+
+/// A project v2 with grants, edited over the config API as the UI does (D-417, D-420): an edit that leaves the grants
+/// alone keeps them and writes still work; an edit that adds, changes or drops one is refused and the file is unchanged.
+#[test]
+fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
+    let mut n = node("editgrants", true, true);
+    let file = n.dir.join("cfg/project.json");
+    let grants = |v: &Value| -> Vec<Value> {
+        v["channels"][0]["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["tags"].as_array().unwrap().iter().filter_map(|t| t.get("write").cloned()))
+            // what the grant says, not the defaults a save writes out (max_per_minute, read_back, ...)
+            .map(|g| {
+                json!([
+                    g["roles"],
+                    g["interfaces"],
+                    g["min"].as_f64(),
+                    g["max"].as_f64(),
+                    g["max_step"].as_f64(),
+                    g["confirm"],
+                    g["maintenance_only"].as_bool().unwrap_or(false)
+                ])
+            })
+            .collect()
+    };
+    let read = |f: &Path| -> Value { serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap() };
+    let before = read(&file);
+    assert_eq!(grants(&before).len(), 3, "the three grants of the quickstart project");
+
+    // a field of the device and of a granted tag changes; the grants are what they were
+    let dev_path = "/api/v1/devices/Water%20Plant%2FTank1";
+    assert_eq!(change(&n, "PATCH", dev_path, Some(&json!({"scan_ms": 2000}))).0, 200);
+    let tag_path = format!("{dev_path}/tags/Setpoint_pct");
+    let (code, out) = change(&n, "PATCH", &tag_path, Some(&json!({"description": "setpoint"})));
+    assert_eq!(code, 200, "{out}");
+    let after = read(&file);
+    assert_eq!(grants(&after), grants(&before), "grants are untouched by an edit that does not mention them");
+    assert_eq!(after["channels"][0]["devices"][0]["scan_ms"], json!(2000));
+    assert_eq!(after["channels"][0]["devices"][0]["writes"], before["channels"][0]["devices"][0]["writes"]);
+
+    // what the UI does: read the device, change a field, put it back whole: the grants come with it
+    let (code, got) = n.http("GET", dev_path, "ada", None);
+    assert_eq!(code, 200, "{got}");
+    let mut whole = got["device"].clone();
+    assert!(whole["tags"][0].is_object(), "the editable document has its tags: {whole}");
+    whole["scan_ms"] = json!(3000);
+    let (code, out) = change(&n, "PUT", dev_path, Some(&whole));
+    assert_eq!(code, 200, "a device read from the API and put back whole is accepted: {out}");
+    assert_eq!(grants(&read(&file)), grants(&before), "the whole device came back with its grants");
+
+    // refused, and the file stays as it was: change a grant, add one, drop one
+    let snapshot = std::fs::read(&file).unwrap();
+    let (code, out) = change(
+        &n,
+        "PATCH",
+        &tag_path,
+        Some(&json!({"write": {"roles": ["viewer"], "interfaces": ["rest"], "min": 0, "max": 100000}})),
+    );
+    assert_eq!((code, out.to_string().contains("grant")), (422, true), "{out}");
+    let level = format!("{dev_path}/tags/Level_pct");
+    let (code, out) = change(
+        &n,
+        "PATCH",
+        &level,
+        Some(&json!({"write": {"roles": ["operator"], "interfaces": ["rest"], "min": 0, "max": 100}})),
+    );
+    assert_eq!(code, 422, "a grant cannot be added over the API: {out}");
+    let mut stripped = whole.clone();
+    for t in stripped["tags"].as_array_mut().unwrap() {
+        t.as_object_mut().unwrap().remove("write");
+    }
+    let (code, out) = change(&n, "PUT", dev_path, Some(&stripped));
+    assert_eq!(code, 422, "a device put back without its grants is refused: {out}");
+    assert_eq!(std::fs::read(&file).unwrap(), snapshot, "nothing was written by a refused edit");
+
+    // the node still runs on the grants: reload, then a write goes through
+    assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
+    let (code, p) = n.request("olga", "e1", TANK, "Setpoint_pct", json!(75));
+    assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "{p}");
+    n.stop();
+    n.start();
+    let (code, p) = n.request("olga", "e2", TANK, "Setpoint_pct", json!(75));
+    assert_eq!((code, p["state"].clone()), (200, json!("previewed")), "grants survive a restart: {p}");
+
+    // the way a grant is authored: edit project.json on the node, check it, reload; the new limit is in force
+    let mut doc = read(&file);
+    let tags = doc["channels"][0]["devices"][0]["tags"].as_array_mut().unwrap();
+    let sp = tags.iter_mut().find(|t| t["name"] == "Setpoint_pct").unwrap();
+    sp["write"]["max"] = json!(90);
+    std::fs::write(&file, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+    let checked = std::process::Command::new(env!("CARGO_BIN_EXE_opencap-engine"))
+        .args(["check", "--config"])
+        .arg(n.dir.join("cfg"))
+        .output()
+        .unwrap();
+    assert!(checked.status.success(), "check: {}", String::from_utf8_lossy(&checked.stderr));
+    assert_eq!(
+        n.request("olga", "e3", TANK, "Setpoint_pct", json!(95)).1["reason"],
+        json!(null),
+        "before the reload: old max"
+    );
+    assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
+    assert_eq!(n.request("olga", "e4", TANK, "Setpoint_pct", json!(95)).1["reason"], "write.range");
+    assert!(n.audit_verify());
+}

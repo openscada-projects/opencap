@@ -3856,3 +3856,21 @@ page; an engine without the route shows no status. The numbers describe the conf
 a stream saved but not yet reloaded shows as it was. Tested against the real route: a running stream's counters rising, an error
 stream with its text, the node line after disabling every stream and reloading, polling (2 calls in 9 s visible, none hidden).
 
+
+## D-421: PLC writes on a project v2: the whole path is tested with the real binary, and a grant is authored by hand
+
+**Decision.** The v2 write path is proven end to end against the Modbus TCP and the Logix simulators, with a counting proxy
+on the wire: request, preview, confirm, two-person approval (the requester cannot approve, a viewer cannot), a
+`maintenance_only` tag (refused while no window is open, an operator cannot open one, 8.5 h is refused, 8 h works, closing
+shuts it), the kill switch (refuses even an admin, survives a restart, only deleting `writes.disabled` clears it), and an
+audit chain that verifies. Everything refused puts no frame on the wire; every write is exactly one frame. Nothing was found
+broken. A grant is authored only by hand in `project.json` (and the node's switch and tokens in `node.yaml`), checked with
+`opencap-engine check` and loaded with a reload or restart: documented with a worked Modbus holding-register example in
+`docs/configuration/writes.md`.
+
+**What the config API does with grants (D-417, now tested on the real binary).** A device read with `GET /api/v1/devices/{id}`
+and put back whole with `PUT` keeps its grants; a `PATCH` that does not mention a grant leaves it alone; an edit that adds,
+changes or drops a grant is refused with 422 and the file is byte-for-byte unchanged.
+
+**Not covered.** Nothing here ran on a real PLC (the live check is `docs/plan/writes-live-check.md`), and there is no fence
+between two nodes (ADR-0012 is not built): enable writes on one node per plant.

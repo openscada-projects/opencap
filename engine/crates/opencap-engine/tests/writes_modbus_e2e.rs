@@ -80,6 +80,21 @@ fn project(port: u16, s: &Setup) -> Value {
         tag("RUN_CMD", "000005", "bool", json!({}), grant("RUN_CMD", json!({"confirm": "single"}))),
         tag("BIT_IN_WORD", "400030.3", "bool", json!({}), grant("BIT_IN_WORD", json!({}))),
         tag("DISCRETE", "100001", "bool", json!({}), grant("DISCRETE", json!({}))),
+        // the full flow: a second person must approve; a maintenance window must be open
+        tag(
+            "TWO_P",
+            "400050",
+            "uint16",
+            json!({}),
+            grant("TWO_P", json!({"min": 0, "max": 1000, "max_step": 2000, "confirm": "two_person"})),
+        ),
+        tag(
+            "MAINT",
+            "400060",
+            "uint16",
+            json!({}),
+            grant("MAINT", json!({"min": 0, "max": 1000, "max_step": 2000, "maintenance_only": true})),
+        ),
     ];
     json!({"version": 2, "revision": 1, "name": "modbus-e2e", "title": "Modbus writes", "channels": [{"name": "Plant", "devices": [
         {"id": DEV, "channel": "Plant", "name": "PLC1", "driver": "modbus_tcp", "host": "127.0.0.1", "port": port,
@@ -336,4 +351,83 @@ async fn on_the_wire_a_frame_appears_if_and_only_if_every_layer_is_on() {
         assert_eq!(r.proxy.non_read_frames(), want, "mask {mask:05b}");
         assert_eq!(r.slave.holding(0) == 500, all_on, "mask {mask:05b}");
     }
+}
+
+/// A project v2 whose grants were written by hand, driven to the end on the wire: two-person (the requester cannot approve),
+/// a maintenance window (closed, too long, not an operator's, then 8 h), the kill switch that a restart does not undo, and
+/// an audit chain that verifies. Every write is one counted frame; everything refused is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_full_v2_path_two_person_maintenance_kill_switch_and_audit() {
+    let mut r = rig("mb-full", Setup::all_on()).await;
+
+    // two-person: pending sends nothing; the requester cannot approve; another principal can
+    let (code, p) = ask(&r, "olga", "TWO_P", json!(321));
+    assert_eq!((code, p["state"].clone()), (202, json!("pending")), "{p}");
+    let id = p["request_id"].as_str().unwrap().to_string();
+    assert!(r.proxy.non_read_frames().is_empty(), "a pending request is not on the wire");
+    let approve = |r: &Rig, who: &str| r.node.http("POST", &format!("/api/v1/writes/{id}/approve"), who, None);
+    assert_eq!(approve(&r, "olga").1["reason"], "write.same_principal");
+    assert_eq!(approve(&r, "vera").0, 403, "a viewer cannot approve");
+    assert!(r.proxy.non_read_frames().is_empty());
+    let (code, done) = approve(&r, "omar");
+    assert_eq!(
+        (code, done["state"].clone(), done["approver"].clone()),
+        (200, json!("written"), json!("omar")),
+        "{done}"
+    );
+    assert_eq!(r.slave.holding(49), 321);
+    assert_eq!(r.proxy.non_read_frames(), [6]);
+
+    // maintenance_only: closed, an operator cannot open, 8.5 h is too long, 8 h works, closing shuts it again
+    assert_eq!(ask(&r, "ada", "MAINT", json!(5)).1["reason"], "write.maintenance_closed");
+    let win = |r: &Rig, who: &str, hours: f64| {
+        r.node.http(
+            "POST",
+            "/api/v1/writes/maintenance",
+            who,
+            Some(&json!({"device": DEV, "hours": hours, "reason": "e2e"})),
+        )
+    };
+    assert_eq!(win(&r, "olga", 1.0).0, 403);
+    assert_eq!(win(&r, "ada", 8.5).0, 422);
+    assert_eq!(
+        ask(&r, "ada", "MAINT", json!(5)).1["reason"],
+        "write.maintenance_closed",
+        "a refused window opens nothing"
+    );
+    assert_eq!(r.proxy.non_read_frames(), [6]);
+    assert_eq!(win(&r, "ada", 8.0).0, 200);
+    let (code, done) = ask(&r, "olga", "MAINT", json!(5));
+    assert_eq!((code, done["state"].clone()), (200, json!("written")), "{done}");
+    assert_eq!(r.slave.holding(59), 5);
+    assert_eq!(r.proxy.non_read_frames(), [6, 6]);
+    let closed = r.node.http("POST", "/api/v1/writes/maintenance/close", "ada", Some(&json!({"device": DEV})));
+    assert_eq!(closed.0, 200, "{}", closed.1);
+    assert_eq!(ask(&r, "olga", "MAINT", json!(6)).1["reason"], "write.maintenance_closed");
+
+    // the kill switch: an operator pulls it, nothing goes out, a restart does not undo it, only the file does
+    assert_eq!(r.node.http("POST", "/api/v1/writes/off", "omar", Some(&json!({"reason": "e2e"}))).0, 200);
+    assert_eq!(ask(&r, "olga", "SP_INT", json!(500)).1["reason"], "write.killswitch");
+    r.node.stop();
+    r.node.start();
+    assert_eq!(ask(&r, "olga", "SP_INT", json!(500)).1["reason"], "write.killswitch");
+    assert_eq!(ask(&r, "ada", "SP_INT", json!(500)).1["reason"], "write.killswitch", "not even an admin");
+    assert_eq!(r.proxy.non_read_frames(), [6, 6], "nothing went out after the kill switch");
+    assert_eq!(r.slave.holding(0), 100);
+    std::fs::remove_file(r.node.dir.join("cfg/writes.disabled")).unwrap();
+    assert_eq!(ask(&r, "olga", "SP_INT", json!(500)).0, 200);
+    assert_eq!(r.proxy.non_read_frames(), [6, 6, 6]);
+
+    // the audit chain covers all of it, and names who did what
+    assert!(r.node.audit_verify());
+    let lines = r.node.audit_lines();
+    let has = |a: &str| lines.iter().any(|l| l["action"] == a);
+    for a in
+        ["write.request", "write.sending", "write.done", "write.refused", "write.maintenance_open", "write.killswitch"]
+    {
+        assert!(has(a), "no {a} line");
+    }
+    assert!(lines
+        .iter()
+        .any(|l| l["action"] == "write.done" && l["who"] == "olga" && l["detail"]["approver"] == "omar"));
 }
