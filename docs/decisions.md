@@ -3875,7 +3875,7 @@ changes or drops a grant is refused with 422 and the file is byte-for-byte uncha
 **Not covered.** Nothing here ran on a real PLC (the live check is `docs/plan/writes-live-check.md`), and there is no fence
 between two nodes (ADR-0012 is not built): enable writes on one node per plant.
 
-## D-420: A stream's messages go through the outbox of its connection to the broker; the link is per connection (RFC 0006 P1 step 3b)
+## D-422: A stream's messages go through the outbox of its connection to the broker; the link is per connection (RFC 0006 P1 step 3b)
 
 **Context.** The streams task shaped messages and counted them (D-419) but sent nothing.
 
