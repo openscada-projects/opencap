@@ -1,6 +1,6 @@
 # MQTT and payload
 
-opencap publishes one JSON message per device to an MQTT broker, plus retained status topics. Delivery is QoS 1 through a local outbox ([store-and-forward](#store-and-forward)). Broker settings are in [Configuration](../configuration/index.md#polleryaml-global-settings).
+opencap publishes one JSON message per device to an MQTT broker, plus retained status topics. Delivery is QoS 1 through a local outbox ([store-and-forward](#store-and-forward)). Broker settings are in [Configuration](../configuration/index.md#nodeyaml-this-node).
 
 | Topic | Retained | Content |
 |---|---|---|
