@@ -2,12 +2,15 @@
 
 opencap is one long-running process: `opencap run`. It needs:
 
-- **a config directory**: `poller.yaml`, `devices.json`, `devices_map.yaml`, `overrides.yaml`.
-  It reads these files and never writes them. Only `opencap import-kep` writes.
+- **a config directory**: a project, `project.json` (channels, devices, tags, streams) and `node.yaml` (what
+  differs per node). `opencap-engine init --config <dir>` writes both into an empty directory. The engine
+  reads them at start and on reload; the web UI and the config API write `project.json` (atomically, with
+  a `.bak` of the file before the change and an audit line), so the directory must be **writable** by the
+  service user if you want editing (below). `opencap-engine import-kep` writes them too.
 - **a writable working directory** for the store-and-forward outbox. `saf.path` defaults to
   `data/saf.sqlite`, relative to the working directory. Keep it on persistent storage: it
   holds every message the broker has not acknowledged yet.
-- **secrets in environment variables**: `poller.yaml` only names the variables
+- **secrets in environment variables**: `node.yaml` only names the variables
   (`mqtt.password_env`, `api.token_env`). The template is
   [`deploy/opencap.env.example`](../deploy/opencap.env.example).
 - **network access** to the PLCs, the MQTT broker and, if you use it, the admin API port.
@@ -44,7 +47,7 @@ docker run -d --name opencap --restart unless-stopped \
 ```
 
 - **Admin API inside a container:** `api.bind: 127.0.0.1` (the default) is reachable only
-  from inside the container. To publish the port, set `api.bind: 0.0.0.0` in `poller.yaml`
+  from inside the container. To publish the port, set `api.bind: 0.0.0.0` in `node.yaml`
   **and** set `OPENCAP_API_TOKEN`. opencap refuses to bind a non-loopback address without a
   token. Publish the port only on the host's loopback or VPN address, as above.
 - **Editing the config in the web UI or the config API** needs a writable config mount owned
@@ -90,7 +93,7 @@ sudo python3.12 -m venv /opt/opencap/venv
 sudo /opt/opencap/venv/bin/pip install "opencap[modbus,ab,north] @ git+https://github.com/openscada-projects/opencap"
 # sticky directory: opencap may replace its config files, never root's opencap.env
 sudo install -d -m 1775 -o root -g opencap /etc/opencap
-sudo install -m 0640 -o opencap -g opencap config/*.yaml config/devices.json /etc/opencap/
+sudo install -m 0640 -o opencap -g opencap config/node.yaml config/project.json /etc/opencap/
 sudo install -m 0640 -o root -g opencap deploy/opencap.env.example /etc/opencap/opencap.env
 sudoedit /etc/opencap/opencap.env
 sudo cp deploy/opencap.service /etc/systemd/system/
@@ -174,7 +177,7 @@ docker logs -f opencap | jq -c 'select(.event == "device.demoted")'
 ```
 
 The INFO level logs only state changes, plus one `device.stats` line per device every
-`stats_interval_s` (default 300 s). Set `log_level: DEBUG` in `poller.yaml` only while
+`stats_interval_s` (default 300 s). Set `log_level: DEBUG` in `node.yaml` only while
 investigating: it logs every request.
 
 ## Windows service
@@ -226,7 +229,7 @@ each kind, before the cut-over:
 
 1. `opencap identity "<channel>/<S7 device>"`: CPU module and order code (SZL), firmware,
    run/stop, and the PDU the CPU negotiated (`pdu_negotiated`). If it is below
-   `pdu_requested`, set `params.max_pdu` to it in `overrides.yaml` so blocks are planned to
+   `pdu_requested`, set `params.max_pdu` to it on the device (`project.json`) so blocks are planned to
    fit (D-051). A connect that fails during the ISO handshake may mean the link type: try
    `params.link_type: 1` (PG), D-050.
 2. `opencap identity "<channel>/<MELSEC device>"`: CPU model from "read CPU model". It confirms
@@ -239,8 +242,9 @@ each kind, before the cut-over:
 
 - **Upgrade:** stop, `pip install --upgrade ...` (or pull and rebuild the image), start.
   Messages queued in `saf.sqlite` are kept and sent after the restart.
-- **Back up** the config directory. Of the generated files, keep `devices_map.yaml` and
-  `overrides.yaml`: they hold your hand edits, and the importer never overwrites them.
-  `devices.json` can be regenerated from the KEPServerEX export.
+- **Back up** the config directory: `project.json` holds your devices, tags and every edit you made in
+  the web UI (`project.json.bak` is only the version before the last change), `node.yaml` the node's settings.
+  `GET /api/v1/project?download=true` returns the same project over the API. A KEPServerEX re-import is a
+  three-way merge into `project.json`: your edits win.
 - **Do not copy `saf.sqlite` while opencap runs** (SQLite WAL). Stop it first, or simply let
   it drain.

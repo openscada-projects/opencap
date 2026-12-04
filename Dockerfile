@@ -72,7 +72,7 @@ RUN groupadd --system --gid 10001 opencap \
 COPY --from=build /out/opencap-engine /usr/local/bin/opencap-engine
 COPY LICENSE NOTICE /usr/share/doc/opencap/
 
-# Relative paths in poller.yaml (saf.path: data/saf.sqlite) resolve from here.
+# Relative paths in node.yaml (saf.path: data/saf.sqlite) resolve from here.
 WORKDIR /opencap
 RUN mkdir -p config data reports && chown -R opencap:opencap /opencap
 USER opencap

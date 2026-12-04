@@ -20,7 +20,7 @@ The simulator produces computed values, so you can check the whole chain before 
 sudo apt install mosquitto mosquitto-clients
 ```
 
-Mosquitto listens on port 1883, which is the broker address in the quickstart `poller.yaml` files.
+Mosquitto listens on port 1883, which is the broker address in the quickstart `node.yaml` files.
 
 **Unpack the release.** Download `opencap-engine-X.Y.Z-linux-x86_64.tar.gz` from the release page ([install options](install.md)):
 
@@ -90,7 +90,7 @@ Stop `run` with Ctrl-C. It shuts down cleanly.
 
 ### Choose the driver
 
-Each device in `devices.json` has a `driver` name, and each tag has an `address` in the syntax of that driver.
+Each device in `project.json` has a `driver` name, and each tag has an `address` in the syntax of that driver.
 
 | Protocol | `driver` value | Example address | Notes |
 |---|---|---|---|
@@ -113,14 +113,24 @@ Run `./opencap-engine drivers` to list the drivers this build implements. The pe
 
 ### Config folder layout
 
-A config folder holds these files (the engine also reads an `overrides.yaml` if you add one; skip it for a first setup):
+A config folder is a project: two files.
 
 ```text
 config-modbus/
-  poller.yaml        global settings: MQTT broker, outbox, admin API
-  devices.json       channels, devices and the tags to read
-  devices_map.yaml   the SubDeviceId (and optional topic) for each device
+  project.json   the project: channels, devices and the tags to read (and, later, streams, alarms, loggers)
+  node.yaml      what differs per node: MQTT broker, outbox, admin API
 ```
+
+`project.json` holds everything that describes your plant, including the SubDeviceId of each device (`publish.sub_device_id`). `node.yaml` holds what belongs to this machine and never contains a secret: it names the environment variables that do (`api.token_env`, `mqtt.password_env`).
+
+To start from nothing, let the engine write the two files:
+
+```bash
+./opencap-engine init --config my-plc --instance plant-1
+OPENCAP_API_TOKEN=change-me ./opencap-engine run --config my-plc
+```
+
+The project has no devices yet; open the web UI (`http://127.0.0.1:8080/ui/`) and add them in the **Project** tab, as described below. `init` refuses a folder that already holds a configuration.
 
 ### A minimal Modbus TCP example
 
@@ -130,11 +140,13 @@ Copy the quickstart Modbus folder, so the original stays intact, and edit the co
 cp -r config-modbus my-plc
 ```
 
-`my-plc/devices.json` is the file you change. Replace `PLC_IP_HERE` with your PLC's IP address, and set the tags to the registers you want. This is the content of the quickstart file:
+`my-plc/project.json` is the file you change (by hand, or in the web UI). Replace `PLC_IP_HERE` with your PLC's IP address, set the tags to the registers you want, and give the device your own `sub_device_id`, the name that appears in the MQTT payload. This is the content of the quickstart file:
 
 ```json
 {
- "version": 1,
+ "version": 2,
+ "revision": 1,
+ "title": "",
  "channels": [
   {
    "name": "Plant",
@@ -155,29 +167,39 @@ cp -r config-modbus my-plc
      "demote_after": 3,
      "demote_for_ms": 30000,
      "enabled": true,
-     "publish": {"mode": "interval", "interval_ms": 2000, "heartbeat_ms": 300000, "deadband": 0.0, "env": "test", "format": "subdevice_json"},
+     "publish": {
+      "sub_device_id": "PHOENIX_PLC_1",
+      "env": "test",
+      "mode": "interval",
+      "interval_ms": 2000,
+      "heartbeat_ms": 300000,
+      "deadband": 0.0,
+      "format": "subdevice_json"
+     },
      "tags": [
-      {"name": "Reg1", "address": "400001", "dtype": "uint16"},
-      {"name": "Reg2", "address": "400002", "dtype": "int16"}
-     ]
+      {
+       "name": "Reg1",
+       "address": "400001",
+       "dtype": "uint16",
+       "enabled": true
+      },
+      {
+       "name": "Reg2",
+       "address": "400002",
+       "dtype": "int16",
+       "enabled": true
+      }
+     ],
+     "source": {}
     }
    ]
   }
- ]
+ ],
+ "excluded": []
 }
 ```
 
-`my-plc/devices_map.yaml` sets the SubDeviceId that appears in the MQTT payload. Use your own name:
-
-```yaml
-defaults:
-  env: test
-devices:
-  Plant/PLC1:
-    sub_device_id: PHOENIX_PLC_1
-```
-
-`my-plc/poller.yaml` points at the local broker and the outbox. Leave it as it is for a first test:
+`my-plc/node.yaml` points at the local broker and the outbox. Leave it as it is for a first test:
 
 ```yaml
 instance: opencap-quickstart
@@ -197,7 +219,7 @@ api:
 
 ### Add your device in the web UI
 
-You can also create the channel and device in the browser instead of editing `devices.json`. In the **Project** tab choose **New Channel** (the **+** in the toolbar). An admin token is needed. The wizard has eight pages.
+You can also create the channel and device in the browser instead of editing `project.json`. In the **Project** tab choose **New Channel** (the **+** in the toolbar). An admin token is needed. The wizard has eight pages.
 
 ![New Channel wizard, channel page](assets/guide/06-wizard-channel.png)
 *1. Name the channel (a group of devices that share a connection).*
@@ -242,7 +264,7 @@ Run these from the unpacked folder:
 
 In another terminal, `mosquitto_sub -h 127.0.0.1 -t '#' -v` shows the data as it is published. Device ids are `<channel>/<device>`, so `Plant/PLC1` is the device named `PLC1` in the channel `Plant`.
 
-If your broker needs a login, set `mqtt.username` in `poller.yaml` and put the password in the environment variable `OPENCAP_MQTT_PASSWORD`. Secrets are never written into the config files.
+If your broker needs a login, set `mqtt.username` in `node.yaml` and put the password in the environment variable `OPENCAP_MQTT_PASSWORD`. Secrets are never written into the config files.
 
 ### OPC UA and serial examples
 

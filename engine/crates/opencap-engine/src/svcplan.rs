@@ -80,9 +80,9 @@ pub fn icacls_calls(root: &str, account: &Account) -> Vec<Vec<String>> {
     calls
 }
 
-/// The `poller.yaml` a fresh install starts with: the API on the loopback interface (no token needed to
+/// The `node.yaml` a fresh install starts with: the API on the loopback interface (no token needed to
 /// read, read-only until one is set), no broker, no devices. The service starts and shows an empty project.
-pub const STARTER_POLLER_YAML: &str = "\
+pub const STARTER_NODE_YAML: &str = "\
 # opencap starter configuration. Edit it, or use the web UI at http://127.0.0.1:8080/.
 # Reference: docs/configuration. Reload with POST /reload or restart the service.
 instance: opencap
@@ -100,8 +100,9 @@ api:
 #   path: data/saf.sqlite
 ";
 
-/// The `devices.json` of a fresh install: an empty project (no channels), which the engine accepts.
-pub const STARTER_DEVICES_JSON: &str = "{\"version\":1,\"channels\":[]}\n";
+/// The `project.json` of a fresh install: an empty project v2 (no channels), which the engine accepts.
+pub const STARTER_PROJECT_JSON: &str =
+    "{\"version\":2,\"revision\":1,\"title\":\"\",\"channels\":[],\"excluded\":[]}\n";
 
 /// The `KEY=VALUE` lines of an environment file (the Windows twin of `EnvironmentFile=` in the systemd
 /// unit): `#` comments, blank lines, an optional `export `, and one pair of single or double quotes.
@@ -192,8 +193,8 @@ mod tests {
     fn starter_config_loads_with_a_loopback_api() {
         let dir = std::env::temp_dir().join(format!("opencap-starter-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("poller.yaml"), STARTER_POLLER_YAML).unwrap();
-        std::fs::write(dir.join("devices.json"), STARTER_DEVICES_JSON).unwrap();
+        std::fs::write(dir.join("node.yaml"), STARTER_NODE_YAML).unwrap();
+        std::fs::write(dir.join("project.json"), STARTER_PROJECT_JSON).unwrap();
         let cfg = opencap_core::config::load_config(&dir).expect("the starter config loads");
         std::fs::remove_dir_all(&dir).ok();
         assert!(cfg.channels.is_empty());
