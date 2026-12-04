@@ -181,6 +181,11 @@ pub trait EngineView: Send + Sync + 'static {
     }
     /// `GET /api/v1/logger/backlog?destination=`: the firings still waiting in the outbox of one destination (at most
     /// `limit`), `None` when the running logger has no such destination.
+    /// `GET /api/v1/streams/_status`: `{running, reason, streams: [{id, state, frames, messages, ...}]}`.
+    fn streams_status(&self) -> Value {
+        json!({"running": false, "reason": "this engine runs no streams", "streams": []})
+    }
+
     fn logger_backlog(&self, _destination: &str, _limit: usize) -> Option<Value> {
         None
     }
@@ -2671,7 +2676,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|w| w.as_str().unwrap().contains("does not run streams yet")));
+            .any(|w| w.as_str().unwrap().contains("does not deliver streams")));
         assert_eq!(post(Some(rev2.clone()), "adm", body.clone()).await.0, StatusCode::CONFLICT);
         let (st, got, etag, _) = send_body("GET", "/api/v1/streams/plant-a".into(), "view", None, String::new()).await;
         assert_eq!((st, got["id"].clone(), etag), (StatusCode::OK, json!("plant-a"), Some(format!("\"{rev2}\""))));

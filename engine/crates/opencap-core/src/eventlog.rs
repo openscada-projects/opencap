@@ -46,16 +46,27 @@ struct Inner {
 pub struct EventRing {
     inner: Mutex<Inner>,
     capacity: usize,
+    /// The lines of the events a stream can trigger on ([`crate::config::streams::STREAM_EVENTS`]), as they are
+    /// written: the streams task reads them here, so it needs no hook in the code that logs them.
+    feed: tokio::sync::broadcast::Sender<String>,
 }
 
 impl EventRing {
     pub fn new(capacity: usize) -> Self {
-        Self { inner: Mutex::new(Inner { next_seq: 1, lines: VecDeque::new() }), capacity: capacity.max(1) }
+        Self {
+            inner: Mutex::new(Inner { next_seq: 1, lines: VecDeque::new() }),
+            capacity: capacity.max(1),
+            feed: tokio::sync::broadcast::channel(256).0,
+        }
     }
 
     /// Keep one written log line (a JSON object); anything else is ignored.
     pub fn push_line(&self, line: &str) {
         let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line) else { return };
+        if map.get("event").and_then(Value::as_str).is_some_and(|e| crate::config::streams::STREAM_EVENTS.contains(&e))
+        {
+            let _ = self.feed.send(line.to_string()); // no receiver: no stream listens
+        }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seq = g.next_seq;
         g.next_seq += 1;
@@ -63,6 +74,11 @@ impl EventRing {
         while g.lines.len() > self.capacity {
             g.lines.pop_front();
         }
+    }
+
+    /// The lines of the events streams can trigger on, from now on.
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.feed.subscribe()
     }
 
     /// `{"items": [...newest first], "next_before": seq|null}`. Each item is the log line's own
@@ -153,6 +169,17 @@ mod tests {
         assert_eq!(events(&by_dev), ["device.online"]);
         let since = r.query(&EventQuery { since: Some("2026-01-01T00:00:02.000000Z".into()), ..Default::default() });
         assert_eq!(events(&since), ["mqtt_disconnected", "device.offline"]);
+    }
+
+    #[tokio::test]
+    async fn only_the_events_a_stream_can_trigger_on_reach_the_feed() {
+        let ring = EventRing::new(10);
+        let mut rx = ring.subscribe_events();
+        ring.push_line(&line("2026-12-04T10:00:00Z", "info", "device.connected", "A/B"));
+        let changed = line("2026-12-04T10:00:01Z", "info", "device_status_changed", "A/B");
+        ring.push_line(&changed);
+        assert_eq!(rx.recv().await.unwrap(), changed);
+        assert!(rx.try_recv().is_err(), "the other line was not sent");
     }
 
     #[test]

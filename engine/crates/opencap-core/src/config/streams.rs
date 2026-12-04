@@ -870,7 +870,10 @@ pub fn stream_warnings(streams: &[StreamSpec], node: &PollerConfig) -> Vec<Strin
         if !node.streams.enabled {
             w.push(format!("stream {}: loaded, but streams.enabled is false in node.yaml", s.id));
         } else {
-            w.push(format!("stream {}: loaded, but this build does not run streams yet (RFC 0006 P1)", s.id));
+            w.push(format!(
+                "stream {}: runs, but this build does not deliver streams to a broker yet (RFC 0006 P1)",
+                s.id
+            ));
         }
     }
     w
@@ -1149,7 +1152,7 @@ mod tests {
         );
         let w = check_streams(std::slice::from_ref(&s), &node).unwrap();
         assert_eq!(w.len(), 1);
-        assert!(w[0].contains("plant-a-json") && w[0].contains("does not run streams yet"));
+        assert!(w[0].contains("plant-a-json") && w[0].contains("does not deliver streams"));
         node.streams.enabled = false;
         assert!(check_streams(std::slice::from_ref(&s), &node).unwrap()[0].contains("streams.enabled is false"));
         node.streams.max_streams = 1;
