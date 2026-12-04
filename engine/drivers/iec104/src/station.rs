@@ -283,9 +283,7 @@ impl Station {
         let ca = address.common_address;
         let Some(point) = self.point(ca, address.ioa) else {
             // the station sends every point it has in a general interrogation
-            let quality = if self.refused.contains_key(&ca) {
-                Quality::BadConfig
-            } else if self.interrogated.contains(&ca) {
+            let quality = if self.refused.contains_key(&ca) || self.interrogated.contains(&ca) {
                 Quality::BadConfig
             } else {
                 Quality::Stale
@@ -378,7 +376,6 @@ pub fn convert(value: PointValue, dtype: DType) -> Option<Value> {
         (PointValue::Float(x), _) => {
             (x.is_finite() && x.fract() == 0.0 && x.abs() < 9.2e18).then_some(x as i128).and_then(|n| integer(n, dtype))
         }
-        (_, DType::String) => None,
     }
 }
 
