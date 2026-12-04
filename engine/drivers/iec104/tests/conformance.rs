@@ -63,7 +63,9 @@ fn unhex(s: &str) -> Vec<u8> {
 
 fn quality_names(q: &Quality) -> Json {
     let mut v = Vec::new();
-    for (on, name) in [(q.invalid, "IV"), (q.not_topical, "NT"), (q.substituted, "SB"), (q.blocked, "BL"), (q.overflow, "OV")] {
+    for (on, name) in
+        [(q.invalid, "IV"), (q.not_topical, "NT"), (q.substituted, "SB"), (q.blocked, "BL"), (q.overflow, "OV")]
+    {
         if on {
             v.push(name);
         }
@@ -97,7 +99,9 @@ fn time_json(t: &Time) -> Json {
 
 fn element_json(ioa: u32, e: &Element) -> Json {
     match e {
-        Element::Single { on, quality } => json!({"ioa": ioa, "kind": "single", "on": on, "quality": quality_names(quality)}),
+        Element::Single { on, quality } => {
+            json!({"ioa": ioa, "kind": "single", "on": on, "quality": quality_names(quality)})
+        }
         Element::Double { state, quality } => {
             json!({"ioa": ioa, "kind": "double", "state": state, "quality": quality_names(quality)})
         }
@@ -235,11 +239,9 @@ fn hex(b: &[u8]) -> String {
 
 #[test]
 fn apci_frames_match() {
-    check("frames", Some("apci/"), 12, |input| {
-        match decode(&unhex(input["apdu"].as_str().expect("apdu"))) {
-            Ok(a) => apdu_json(&a),
-            Err(_) => json!({"error": "bad_frame"}),
-        }
+    check("frames", Some("apci/"), 12, |input| match decode(&unhex(input["apdu"].as_str().expect("apdu"))) {
+        Ok(a) => apdu_json(&a),
+        Err(_) => json!({"error": "bad_frame"}),
     });
 }
 
