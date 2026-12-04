@@ -1,0 +1,86 @@
+{
+  "version": 2,
+  "revision": 1,
+  "title": "",
+  "channels": [
+    {
+      "name": "Water Plant",
+      "enabled": true,
+      "devices": [
+        {
+          "id": "Water Plant/Tank1",
+          "channel": "Water Plant",
+          "name": "Tank1",
+          "driver": "simulator",
+          "host": "sim",
+          "port": 0,
+          "params": {},
+          "scan_ms": 1000,
+          "min_scan_ms": 1000,
+          "timeout_ms": 3000,
+          "retries": 2,
+          "demote_after": 3,
+          "demote_for_ms": 30000,
+          "enabled": true,
+          "publish": {
+            "sub_device_id": "DEMO_TANK_1",
+            "env": "demo",
+            "mode": "interval",
+            "interval_ms": 2000,
+            "heartbeat_ms": 300000,
+            "deadband": 0.0,
+            "format": "subdevice_json"
+          },
+          "tags": [
+            {"name":"Level_pct","address":"SINE(60000, 20, 95)","dtype":"float32","enabled":true},
+            {"name":"Temp_C","address":"SINE(120000, 14, 26, 90)","dtype":"float32","enabled":true},
+            {"name":"Inflow_lps","address":"RAMP(30000, 0, 30, 1)","dtype":"int16","enabled":true},
+            {"name":"HighLevel","address":"SQUARE(40000, 0, 1)","dtype":"bool","enabled":true},
+            {"name":"Setpoint_pct","address":"CONST(70.0)","dtype":"float32","enabled":true},
+            {"name":"Heartbeat","address":"COUNTER","dtype":"uint32","enabled":true},
+            {"name":"SampleTime","address":"TIME","dtype":"string","enabled":true}
+          ],
+          "source": {}
+        },
+        {
+          "id": "Water Plant/Pump1",
+          "channel": "Water Plant",
+          "name": "Pump1",
+          "driver": "simulator",
+          "host": "sim",
+          "port": 0,
+          "params": {
+            "memory": {
+              "K1": 18342
+            }
+          },
+          "scan_ms": 1000,
+          "min_scan_ms": 1000,
+          "timeout_ms": 3000,
+          "retries": 2,
+          "demote_after": 3,
+          "demote_for_ms": 30000,
+          "enabled": true,
+          "publish": {
+            "sub_device_id": "DEMO_PUMP_1",
+            "env": "demo",
+            "mode": "interval",
+            "interval_ms": 2000,
+            "heartbeat_ms": 300000,
+            "deadband": 0.0,
+            "format": "subdevice_json"
+          },
+          "tags": [
+            {"name":"Running","address":"SQUARE(20000, 0, 1)","dtype":"bool","enabled":true},
+            {"name":"Speed_rpm","address":"SINE(20000, 0, 1450)","dtype":"uint16","enabled":true},
+            {"name":"Pressure_bar","address":"SINE(15000, 1.5, 6.5, 45)","dtype":"float32","enabled":true},
+            {"name":"Vibration_mm","address":"RANDOM(1000, 0.5, 2.5, 7)","dtype":"float32","enabled":true},
+            {"name":"RunHours","address":"K1","dtype":"uint32","enabled":true}
+          ],
+          "source": {}
+        }
+      ]
+    }
+  ],
+  "excluded": []
+}

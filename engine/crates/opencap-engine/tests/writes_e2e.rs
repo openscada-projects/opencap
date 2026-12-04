@@ -13,14 +13,14 @@ use common::Node;
 const TANK: &str = "Water Plant/Tank1";
 const PUMP: &str = "Water Plant/Pump1";
 
-fn quickstart_devices() -> Value {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../quickstart/config-sim/devices.json");
+fn quickstart_project() -> Value {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../quickstart/config-sim/project.json");
     serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 
 /// The quickstart simulator project as a v2 project with grants on two tags.
 fn project(grants: bool) -> Value {
-    let mut v = quickstart_devices();
+    let mut v = quickstart_project();
     for ch in v["channels"].as_array_mut().unwrap() {
         for dev in ch["devices"].as_array_mut().unwrap() {
             let name = dev["name"].as_str().unwrap().to_string();

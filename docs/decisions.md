@@ -3813,3 +3813,13 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 **Check.** `a_project_v2_is_edited_in_project_json_with_the_other_sections_kept` and `the_api_cannot_add_change_or_drop_a_grant_in_a_project_v2` in `config/writes.rs`; the API tests for `whoami` and for the streams routes now edit channels in a v2 project.
 
 **Not done.** `opencap-engine init` for a fresh v2 project, the quickstart configs as v2, the docs, and an end-to-end test with the real binary (the next steps of the same issue).
+
+## D-418: A fresh configuration is a project v2: `opencap-engine init`, and the quickstart configs are v2
+
+**Context.** The owner's second node started from a v1 quickstart and had to be migrated before the UI could edit it.
+
+**Decision.** `opencap-engine init [--config DIR] [--instance NAME] [--title T]` writes `project.json` (version 2, no channels) and `node.yaml` (the MQTT broker, the store-and-forward path, the API on 127.0.0.1:8080 with the admin token named by `OPENCAP_API_TOKEN`, the audit log) into an empty directory, loads them back before it returns, and refuses a directory that holds any configuration file (v1 or v2). No secret is written. A directory without a configuration says so and names `init`. `quickstart/config-sim`, `config-modbus` and `config-opcua` are project v2 (they were converted with `config migrate`, so they load to the same devices).
+
+**Check.** `config::init` unit test; `tests/v2_edit_e2e.rs` starts a real `opencap-engine run` on an `init` directory, builds a channel, a device and tags over the API, reloads, edits, restarts and deletes, with the simulator's values flowing and the audit chain verified.
+
+**Not done.** The docs (next step); a first `run` on an empty directory does not create the files by itself (it names `init`).

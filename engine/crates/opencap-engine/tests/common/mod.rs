@@ -45,6 +45,27 @@ impl Node {
         Node { dir, port, child: None, name: name.to_string(), env: Vec::new() }
     }
 
+    /// A node whose configuration was made by `opencap-engine init` (a project v2 without channels), with the test's
+    /// admin and operators added to `node.yaml`. Not started.
+    pub fn from_init(name: &str) -> Node {
+        let n = Node::prepare(name, json!({}), false);
+        let cfg = n.dir.join("cfg");
+        let node_yaml = std::fs::read_to_string(cfg.join("node.yaml")).unwrap();
+        std::fs::remove_file(cfg.join("project.json")).unwrap();
+        std::fs::remove_file(cfg.join("node.yaml")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_opencap-engine"))
+            .args(["init", "--config"])
+            .arg(&cfg)
+            .args(["--instance", &format!("e2e-{}-{name}", std::process::id())])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "init: {}", String::from_utf8_lossy(&out.stderr));
+        // what init wrote is what the engine runs on; only the test's API settings replace its node.yaml
+        assert!(std::fs::read_to_string(cfg.join("node.yaml")).unwrap().contains("token_env: OPENCAP_API_TOKEN"));
+        std::fs::write(cfg.join("node.yaml"), node_yaml).unwrap();
+        n
+    }
+
     /// An environment variable for the engine (a secret a device names, D-360); set before [`Node::start`].
     pub fn set_env(&mut self, name: &str, value: &str) {
         self.env.push((name.to_string(), value.to_string()));
