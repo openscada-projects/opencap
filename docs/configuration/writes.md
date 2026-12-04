@@ -8,13 +8,17 @@ a real PLC is done on site by the owner, with the checklist in `docs/plan/` for 
 
 ## 1. A build that can write
 
-The write path is the cargo feature `writes`. It is **not** in the release build. Without it there is no `Writer`, no
-pipeline and no `/api/v1/writes` route, and the engine behaves exactly as before (`GET /api/v1/writes/status`
-answers 404).
+The write path is the cargo feature `writes`, and it is **compiled into every build** (the release binaries, the container
+image and the desktop installers): PLC writes ship in the first release (owner decision, D-420, which amends D-115 and
+ADR-0008). **Compiled in is not on.** With the default configuration the node answers `enabled: false` (`GET /api/v1/whoami` and
+`/api/v1/writes/status`, `opencap-engine info` says `plc writes: built in`) and every write route refuses with
+`write.node_disabled`, until the node switch, the device switch, a grant on the tag and a role the grant lists are all present
+(section 2). A build for a site that must not contain the code at all can drop it:
 
 ```bash
-cargo build --release -p opencap-engine --features writes
+cargo build --release -p opencap-engine --no-default-features --features driver-modbus-tcp   # no writes feature
 ```
+Without the feature there is no `Writer`, no pipeline and no `/api/v1/writes` route (`GET /api/v1/writes/status` answers 404).
 
 ## 2. The layers, all off by default
 

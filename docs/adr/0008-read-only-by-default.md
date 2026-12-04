@@ -2,7 +2,9 @@
 
 - Status: Accepted, **amended 2026-11-29** (D-115): the owner decided that opencap will write to PLCs,
   with every write stored for audit, and only as RFC 0002 designs it. Until that feature ships,
-  nothing writes. Everything in RFC 0002 §14 stays forbidden.
+  nothing writes. Everything in RFC 0002 §14 stays forbidden. **Amended again 2026-12-04** (D-420): the owner decided that the
+  write path ships in the first release. It is compiled into every build and off by default (node switch, device switch, a grant
+  on each tag and a role the grant lists); Modbus TCP and Logix only; every §14 prohibition stays.
 - Date: 2026-11-17
 - Deciders: owner (hard rule), technical lead
 

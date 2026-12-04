@@ -130,6 +130,8 @@ jobs:
           "$bin" --version | grep -F "$VERSION"
           "$bin" drivers > /dev/null
           "$bin" check --config demo/config > /dev/null
+          # the PLC write path is compiled in (owner decision, D-420): built in, and off until a node enables it
+          "$bin" info | grep -F "plc writes: built in"
       - name: Package (binary, licence, notice, example config)
         env:
           VERSION: ${{ needs.plan.outputs.version }}

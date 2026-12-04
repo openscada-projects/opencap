@@ -31,6 +31,8 @@ pub fn about() -> Value {
         "product": "opencap", "version": VERSION, "version_major": major, "version_minor": minor,
         "version_patch": patch, "engine": ENGINE, "api_versions": API_VERSIONS,
         "config_schema_version": SCHEMA_VERSION,
+        // the build has the PLC write path (RFC 0002); whether it is on is the node's `writes.enabled`
+        "writes_built": cfg!(feature = "writes"),
     })
 }
 
@@ -72,6 +74,14 @@ pub fn render_text(info: &Value) -> String {
         format!("api versions: {}; config schema {}", list(&info["api_versions"]), info["config_schema_version"]),
         format!("os: {} {}", s(&info["os"]), s(&info["arch"])),
         format!("toolchain: rust {}", s(&info["toolchain"]["rust"])),
+        format!(
+            "plc writes: {}",
+            if info["writes_built"] == true {
+                "built in (off until the node, the device and the tag enable them)"
+            } else {
+                "not built"
+            }
+        ),
         "drivers:".into(),
     ];
     for d in info["drivers"].as_array().into_iter().flatten() {
