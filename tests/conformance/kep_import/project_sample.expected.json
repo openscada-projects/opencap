@@ -924,7 +924,7 @@
    "channel 'Test API' (U-CON (user-configurable)) has no devices; skipped",
    "LC_DF1/Device1: no serial baud rate in the export; using 19200 8N1 (only used for a local serial port)",
    "LC_DF1/Device1: DF1 error checking not found in the export; using CRC (SLC/MicroLogix default); confirm against the PLC channel setting",
-   "LC_DF1/Device1: DF1 on COM112 is not mapped to a transport yet; the device is skipped until overrides.yaml serial_ports maps COM112 (docs/driver_params.md)"
+   "LC_DF1/Device1: DF1 on COM112 is not mapped to a transport yet; the device is skipped until you add it with the transport, host and port that reach COM112 (docs/driver_params.md)"
   ]
  },
  "same_address_csv": "channel,device,address,tags,dtypes,n_tags,n_pairs,classification,reason,status\nSITE MODBUS,Device1,400133,PUMP_1_CURRENT_Y | PUMP_1_CURRENT_B,float32 | float32,2,1,suspect,PUMP_1_CURRENT_Y / PUMP_1_CURRENT_B: different signal (Y vs B),included\nSITE PCCC,7 PUMP,B3:17/15,PUMP_1_RFB | PUMP_1_CURRENT_R,bool | float32,2,1,suspect,PUMP_1_RFB / PUMP_1_CURRENT_R: dtype differs (bool vs float32),included\nLC_DF1,Device1,F19:0,FLOW_1 | FT1_FLOW,float32 | float32,2,1,alias,same signal (FLOW),included\nSITE M800,8 PUMP,EU_MAX,EU_MAX | LEVEL_1_MAX,float32 | float32,2,1,alias,same signal (MAX),included\nSITE MODBUS,Device1,400201,SEWAGE_LAST_DAY | SEWAGE_LAST_DAY_1,float32 | float32,2,1,alias,numbered copy,included\n"

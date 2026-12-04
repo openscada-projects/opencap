@@ -1,4 +1,4 @@
-//! `opencap-engine import-kep --format v2 --into <dir> [--dry-run]` on the sanitised real-shape export (D-412): the
+//! `opencap-engine import-kep --into <dir> [--dry-run]` on the sanitised real-shape export (D-412): the
 //! three-way merge from the command line, and crash safety: killing the import at any moment leaves a project that loads
 //! and is either the old revision or the new one, never a half-written file and never a new base with an old project.
 
@@ -72,8 +72,6 @@ fn new_project(root: &Path) -> PathBuf {
             cfg.to_str().unwrap(),
             "--reports",
             root.join("r1").to_str().unwrap(),
-            "--format",
-            "v2",
         ],
         root,
     );
@@ -97,15 +95,14 @@ fn the_command_line_merges_dry_runs_and_refuses() {
     fs::write(cfg.join("project.json"), serde_json::to_string_pretty(&p).unwrap()).unwrap();
 
     let before = files(&cfg);
-    let (code, out, err) =
-        run(&["import-kep", next_s, "--format", "v2", "--into", cfg_s, "--dry-run", "--reports", rep_s], &root);
+    let (code, out, err) = run(&["import-kep", next_s, "--into", cfg_s, "--dry-run", "--reports", rep_s], &root);
     assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("merge into the project") && out.contains("dry run: nothing was written"), "{out}");
     assert!(out.contains("devices +1"), "{out}");
     assert_eq!(files(&cfg), before, "a dry run writes nothing");
     assert!(!root.join("r2").exists(), "and no report either");
 
-    let (code, out, err) = run(&["import-kep", next_s, "--format", "v2", "--into", cfg_s, "--reports", rep_s], &root);
+    let (code, out, err) = run(&["import-kep", next_s, "--into", cfg_s, "--reports", rep_s], &root);
     assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("wrote project.json, .import-base.json"), "{out}");
     assert!(root.join("r2/import_summary.json").is_file());
@@ -116,23 +113,20 @@ fn the_command_line_merges_dry_runs_and_refuses() {
     assert!(cfg.join("project.json.bak").is_file());
 
     // again: nothing to write
-    let (code, out, _) = run(&["import-kep", next_s, "--format", "v2", "--into", cfg_s, "--reports", rep_s], &root);
+    let (code, out, _) = run(&["import-kep", next_s, "--into", cfg_s, "--reports", rep_s], &root);
     assert_eq!(code, 0);
     assert!(out.contains("nothing to write"), "{out}");
 
     // refusals
-    let (code, _, err) = run(&["import-kep", next_s, "--into", cfg_s], &root);
-    assert_ne!(code, 0);
-    assert!(err.contains("--format v2"), "{err}");
     let empty = root.join("empty");
     fs::create_dir_all(&empty).unwrap();
-    let (code, _, err) = run(&["import-kep", next_s, "--format", "v2", "--into", empty.to_str().unwrap()], &root);
+    let (code, _, err) = run(&["import-kep", next_s, "--into", empty.to_str().unwrap()], &root);
     assert_ne!(code, 0);
     assert!(err.contains("no project.json"), "{err}");
     let (code, _, err) = run(&["import-kep", next_s, "--dry-run"], &root);
     assert_ne!(code, 0);
     assert!(err.contains("--into"), "{err}");
-    let (code, _, err) = run(&["import-kep", next_s, "-c", cfg_s, "--format", "v2"], &root);
+    let (code, _, err) = run(&["import-kep", next_s, "-c", cfg_s], &root);
     assert_ne!(code, 0);
     assert!(err.contains("--into"), "a project v2 as the plain target points at --into: {err}");
 }
@@ -167,18 +161,14 @@ fn a_conflict_makes_the_dry_run_exit_2_and_keeps_yours() {
     fs::write(cfg.join("project.json"), serde_json::to_string_pretty(&p).unwrap()).unwrap();
     let next = root.join("export-2.json");
     fs::write(&next, serde_json::to_vec(&changed_export()).unwrap()).unwrap();
-    let (code, out, err) = run(
-        &["import-kep", next.to_str().unwrap(), "--format", "v2", "--into", cfg.to_str().unwrap(), "--dry-run"],
-        &root,
-    );
+    let (code, out, err) =
+        run(&["import-kep", next.to_str().unwrap(), "--into", cfg.to_str().unwrap(), "--dry-run"], &root);
     assert_eq!(code, 2, "{out}\n{err}");
     assert!(out.contains("field") && out.contains("10.200.0.1") && out.contains("192.0.2.222"), "{out}");
     let (code, out, _) = run(
         &[
             "import-kep",
             next.to_str().unwrap(),
-            "--format",
-            "v2",
             "--into",
             cfg.to_str().unwrap(),
             "--prefer",
@@ -232,16 +222,7 @@ fn killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision() {
     copy_dir(&pristine, &done);
     let started = std::time::Instant::now();
     let (code, out, err) = run(
-        &[
-            "import-kep",
-            &next_s,
-            "--format",
-            "v2",
-            "--into",
-            done.to_str().unwrap(),
-            "--reports",
-            root.join("rd").to_str().unwrap(),
-        ],
+        &["import-kep", &next_s, "--into", done.to_str().unwrap(), "--reports", root.join("rd").to_str().unwrap()],
         &root,
     );
     let whole = started.elapsed();
@@ -259,8 +240,6 @@ fn killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision() {
             .args([
                 "import-kep",
                 &next_s,
-                "--format",
-                "v2",
                 "--into",
                 work.to_str().unwrap(),
                 "--reports",
@@ -301,16 +280,7 @@ fn killing_an_import_at_any_moment_leaves_a_whole_old_or_new_revision() {
             .or_default() += 1;
         // and what is left can be imported again to the end
         let (code, out, err) = run(
-            &[
-                "import-kep",
-                &next_s,
-                "--format",
-                "v2",
-                "--into",
-                work.to_str().unwrap(),
-                "--reports",
-                root.join("rk").to_str().unwrap(),
-            ],
+            &["import-kep", &next_s, "--into", work.to_str().unwrap(), "--reports", root.join("rk").to_str().unwrap()],
             &root,
         );
         assert_eq!(code, 0, "run {i}: {out}\n{err}");

@@ -858,7 +858,7 @@ async fn v1_driver(State(st): St, Path(name): Path<String>) -> Response {
 }
 
 /// `GET /api/v1/project/schema` (viewer): the JSON Schemas of the documents a client edits, from the frozen
-/// `schema/*.json`: `channel`, `device`, `tag`, `map_entry`, `map_defaults`, `device_override`.
+/// `schema/*.json`: `channel`, `device`, `tag`, `publish`.
 async fn v1_project_schema() -> Response {
     static SCHEMAS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     Json(SCHEMAS.get_or_init(project_schemas).clone()).into_response()
@@ -867,10 +867,6 @@ async fn v1_project_schema() -> Response {
 fn project_schemas() -> Value {
     let project: Value =
         serde_json::from_str(include_str!("../../../../schema/project.schema.json")).expect("project schema");
-    let map: Value =
-        serde_json::from_str(include_str!("../../../../schema/devices_map.schema.json")).expect("map schema");
-    let over: Value =
-        serde_json::from_str(include_str!("../../../../schema/overrides.schema.json")).expect("overrides schema");
     // one self-contained schema per name: the definition with the document's `$defs` beside it, so `$ref`s resolve
     let one = |doc: &Value, def: &str| {
         let mut s = doc["$defs"][def].clone();
@@ -883,9 +879,7 @@ fn project_schemas() -> Value {
         "channel": one(&project, "Channel"),
         "device": one(&project, "Device"),
         "tag": one(&project, "Tag"),
-        "map_entry": one(&map, "DeviceMapEntry"),
-        "map_defaults": one(&project, "PublishCfg"),
-        "device_override": one(&over, "DeviceOverride"),
+        "publish": one(&project, "PublishCfg"),
     })
 }
 
@@ -1639,8 +1633,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("opencap-api-writes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
-        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
         let auth = Auth::new(
             None,
             &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
@@ -1689,7 +1683,7 @@ mod tests {
         let (st, body, etag) = send_body("POST", "/api/v1/channels", "adm", Some(rev.clone()), r#"{"name":"B"}"#).await;
         assert_eq!(st, StatusCode::CREATED, "{body}");
         let rev2 = body["revision"].as_str().unwrap().to_string();
-        assert_eq!((body["files"][0].as_str(), etag), (Some("devices.json"), Some(format!("\"{rev2}\""))));
+        assert_eq!((body["files"][0].as_str(), etag), (Some("project.json"), Some(format!("\"{rev2}\""))));
         let (st, up, _) =
             send_body("PATCH", "/api/v1/channels/B", "adm", Some(rev2.clone()), r#"{"enabled": false}"#).await;
         assert_eq!((st, up["data"]["enabled"].clone()), (StatusCode::OK, json!(false)));
@@ -1844,92 +1838,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn map_and_override_writes_say_when_comments_are_lost() {
-        let d = std::env::temp_dir().join(format!("opencap-api-yaml-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
-        let dev =
-            r#"{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[]}"#;
-        std::fs::write(
-            d.join("devices.json"),
-            format!(r#"{{"version":1,"channels":[{{"name":"A","devices":[{dev}]}}]}}"#),
-        )
-        .unwrap();
-        std::fs::write(d.join("devices_map.yaml"), "# the map\ndevices:\n  A/S: {sub_device_id: OLD}\n").unwrap();
-        let a = router_with_audit(
-            Arc::new(FakePoller::default()),
-            Auth::single("tok"),
-            Some(d.clone()),
-            Some(d.join("audit.jsonl")),
-        );
-        let send = |method: &'static str, path: &'static str, im: String, body: &'static str| {
-            let a = a.clone();
-            async move {
-                let req = Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header("Host", "127.0.0.1")
-                    .header("Authorization", "Bearer tok")
-                    .header("If-Match", im)
-                    .body(Body::from(body))
-                    .unwrap();
-                let resp = a.oneshot(req).await.unwrap();
-                let st = resp.status();
-                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
-                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
-            }
-        };
-        let rev = |a: &Router| {
-            let a = a.clone();
-            async move {
-                call(&a, "GET", "/api/v1/project/status", Some("tok")).await.1["revision"].as_str().unwrap().to_string()
-            }
-        };
-        let (st, v) = send("PUT", "/api/v1/map/devices/A/S", rev(&a).await, r#"{"sub_device_id":"NEW"}"#).await;
-        assert_eq!(st, StatusCode::OK, "{v}");
-        assert_eq!(v["comments_lost"], json!(["devices_map.yaml"]));
-        assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("comments")));
-        assert!(std::fs::read_to_string(d.join("devices_map.yaml.bak")).unwrap().contains("# the map"));
-        let (_, m) = call(&a, "GET", "/api/v1/map/devices/A/S", Some("tok")).await;
-        assert_eq!(m["entry"]["sub_device_id"], "NEW");
-        let (st, v) = send("PUT", "/api/v1/map/defaults", rev(&a).await, r#"{"env":"test"}"#).await;
-        assert_eq!((st, v.get("comments_lost").cloned()), (StatusCode::OK, None), "{v}");
-        let (st, _) = send("PUT", "/api/v1/overrides/devices/A/S", rev(&a).await, r#"{"host":"192.0.2.2"}"#).await;
-        assert_eq!(st, StatusCode::OK);
-        let (st, _) = send("PATCH", "/api/v1/overrides/devices/A/S", rev(&a).await, r#"{"port":503}"#).await;
-        assert_eq!(st, StatusCode::OK);
-        let (_, o) = call(&a, "GET", "/api/v1/overrides/devices/A/S", Some("tok")).await;
-        assert_eq!(
-            (o["override"]["host"].clone(), o["override"]["port"].clone()),
-            (json!("192.0.2.2"), json!(503)),
-            "{o}"
-        );
-        let (st, _) = send("PUT", "/api/v1/overrides/channels/A", rev(&a).await, r#"{"enabled":false}"#).await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(
-            send("PUT", "/api/v1/overrides/channels/A", rev(&a).await, r#"{"enabled":"no"}"#).await.0,
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-        assert_eq!(
-            send("PUT", "/api/v1/map/devices/A/S", "stale".into(), "{}").await.0,
-            StatusCode::PRECONDITION_FAILED
-        );
-        assert_eq!(send("DELETE", "/api/v1/overrides/channels/A", rev(&a).await, "").await.0, StatusCode::OK);
-        assert_eq!(send("DELETE", "/api/v1/overrides/devices/A/S", rev(&a).await, "").await.0, StatusCode::OK);
-        assert_eq!(send("DELETE", "/api/v1/map/devices/A/S", rev(&a).await, "").await.0, StatusCode::OK);
-        assert_eq!(send("DELETE", "/api/v1/map/devices/A/S", rev(&a).await, "").await.0, StatusCode::NOT_FOUND);
-        let (_, log) = call(&a, "GET", "/api/v1/audit?action=map", Some("tok")).await;
-        let top = &log["entries"][log["entries"].as_array().unwrap().len() - 1];
-        assert_eq!(
-            (top["action"].clone(), top["detail"]["comments_lost"][0].clone()),
-            (json!("map.put"), json!("devices_map.yaml")),
-            "{log}"
-        );
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[tokio::test]
     async fn the_driver_catalogue_and_the_project_schemas_are_served_to_viewers() {
         let a = router(Arc::new(FakePoller::default()), Auth::single("tok"));
         let (st, v) = call(&a, "GET", "/api/v1/drivers", Some("tok")).await;
@@ -1946,7 +1854,7 @@ mod tests {
         assert_eq!(call(&a, "GET", "/api/v1/drivers", None).await.0, StatusCode::UNAUTHORIZED);
         let (st, v) = call(&a, "GET", "/api/v1/project/schema", Some("tok")).await;
         assert_eq!(st, StatusCode::OK);
-        for k in ["channel", "device", "tag", "map_entry", "map_defaults", "device_override"] {
+        for k in ["channel", "device", "tag", "publish"] {
             assert_eq!(v[k]["type"], "object", "{k}");
             assert!(v[k]["properties"].is_object() && v[k]["$defs"].is_object(), "{k}");
         }
@@ -1959,8 +1867,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("opencap-api-audit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
-        std::fs::write(d.join("devices.json"), "[]").unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("project.json"), "[]").unwrap();
         let path = d.join("audit.jsonl");
         let log = AuditLog::new(Some(path.clone()));
         let actor = Actor { who: "ops".into(), role: "admin".into(), via: "api".into() };
@@ -1968,7 +1876,7 @@ mod tests {
             action: a.into(),
             target: "Site 001".into(),
             revision: rev.map(Into::into),
-            files: rev.map(|_| vec!["devices.json".to_string()]),
+            files: rev.map(|_| vec!["project.json".to_string()]),
             ..Default::default()
         };
         log.record(&actor, &change("channel.create", Some("r1"))).unwrap();
@@ -2049,15 +1957,14 @@ mod tests {
         let tag = |n: &str| json!({"name": n, "address": "400001", "dtype": "int16"});
         let dev = |n: &str, tags: Vec<Value>| {
             json!({"id": format!("Site 001/{n}"), "channel": "Site 001", "name": n, "driver": "modbus_tcp",
-                   "host": "192.0.2.1", "port": 502, "tags": tags})
+                   "host": "192.0.2.1", "port": 502, "publish": {"sub_device_id": if n == "PUMP2" { "SUB_2" } else { "SUB_10" }}, "tags": tags})
         };
         std::fs::write(
-            dir.join("devices.json"),
-            json!({"channels": [{"name": "Site 001", "devices": [dev("PUMP2", vec![tag("A"), tag("B.C")]), dev("PUMP10", vec![])]}]})
+            dir.join("project.json"),
+            json!({"version": 2, "channels": [{"name": "Site 001", "devices": [dev("PUMP2", vec![tag("A"), tag("B.C")]), dev("PUMP10", vec![])]}]})
                 .to_string(),
         )
         .unwrap();
-        std::fs::write(dir.join("devices_map.yaml"), "devices:\n  Site 001/PUMP2: {sub_device_id: SUB_2}\n").unwrap();
         let fake = Arc::new(FakePoller::default());
         (router_with_config(fake, Auth::single("s3cret"), Some(dir.clone())), dir)
     }
@@ -2088,7 +1995,7 @@ mod tests {
         // device ids contain a slash and a space; the runtime suffixes still win
         let (_, dev) = call(&a, "GET", "/api/v1/devices/Site 001/PUMP2", t).await;
         assert_eq!(
-            (dev["device"]["host"].as_str(), dev["map_entry"]["sub_device_id"].as_str()),
+            (dev["device"]["host"].as_str(), dev["device"]["publish"]["sub_device_id"].as_str()),
             (Some("192.0.2.1"), Some("SUB_2"))
         );
         let (_, tags) = call(&a, "GET", "/api/v1/devices/Site 001/PUMP2/tags?q=b", t).await;
@@ -2098,10 +2005,10 @@ mod tests {
         let (code, nf) = call(&a, "GET", "/api/v1/channels/Nope", t).await;
         assert_eq!((code, nf["detail"].as_str()), (StatusCode::NOT_FOUND, Some("unknown channel 'Nope'")));
         assert_eq!(call(&a, "GET", "/api/v1/channels/Site 001/devices", t).await.1["devices"][1]["name"], "PUMP10");
-        assert_eq!(call(&a, "GET", "/api/v1/map/devices/Site 001/PUMP2", t).await.1["entry"]["sub_device_id"], "SUB_2");
-        assert_eq!(call(&a, "GET", "/api/v1/map", t).await.1["devices"]["Site 001/PUMP2"]["sub_device_id"], "SUB_2");
-        assert_eq!(call(&a, "GET", "/api/v1/overrides", t).await.1["devices"], json!({}));
-        assert_eq!(call(&a, "GET", "/api/v1/overrides/devices/Site 001/PUMP2", t).await.0, StatusCode::NOT_FOUND);
+        // the map and override routes are gone: a project has no devices_map.yaml or overrides.yaml
+        for gone in ["/api/v1/map", "/api/v1/overrides", "/api/v1/map/devices/Site 001/PUMP2"] {
+            assert_eq!(call(&a, "GET", gone, t).await.0, StatusCode::NOT_FOUND, "{gone}");
+        }
         let (_, status) = call(&a, "GET", "/api/v1/project/status", t).await;
         assert_eq!((status["counts"]["devices"].as_i64(), status["valid"].as_bool()), (Some(2), Some(true)));
         let resp = send(&a, "GET", "/api/v1/project?download=true", t, "127.0.0.1").await;
@@ -2124,8 +2031,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("opencap-api-whoami-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
-        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
         let auth = || {
             Auth::new(
                 None,
@@ -2837,36 +2744,6 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// A v1 config has no streams: the list says so, a write is a 409.
-    #[tokio::test]
-    async fn streams_on_a_v1_config() {
-        let d = std::env::temp_dir().join(format!("opencap-api-streams-v1-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
-        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
-        let auth = Auth::new(None, &[spec("ops", Role::Admin, "OPS")], env(&[("OPS", "adm")])).unwrap();
-        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
-        let (st, list) = call(&a, "GET", "/api/v1/streams", Some("adm")).await;
-        assert_eq!((st, list["supported"].clone(), list["streams"].clone()), (StatusCode::OK, json!(false), json!([])));
-        let rev =
-            call(&a, "GET", "/api/v1/project/status", Some("adm")).await.1["revision"].as_str().unwrap().to_string();
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/v1/streams")
-            .header("Host", "127.0.0.1")
-            .header("Authorization", "Bearer adm")
-            .header("If-Match", rev)
-            .body(Body::from(
-                r#"{"id":"x","select":{"include":["a/**"]},"trigger":{"kind":"on_change"},"shape":{"kind":"jq","program":"."},
-                    "sink":{"type":"mqtt","connection":"h","topic":"t"}}"#,
-            ))
-            .unwrap();
-        assert_eq!(a.clone().oneshot(req).await.unwrap().status(), StatusCode::CONFLICT);
-        assert!(!d.join("project.json").exists(), "a v1 config is not turned into a v2 project");
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
     /// RFC 0006: the preview shows what a stream would send, with the current values, and stores nothing.
     #[tokio::test]
     async fn the_streams_preview_shows_the_payload_and_changes_nothing() {
@@ -3007,8 +2884,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("opencap-api-bigimport-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
-        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
         let auth = Auth::new(None, &[spec("ops", Role::Admin, "OPS")], env(&[("OPS", "adm")])).unwrap();
         let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
         // valid JSON, 7.5 MiB: one long string inside an object
@@ -3045,8 +2922,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("opencap-api-import-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
-        std::fs::write(d.join("devices.json"), r#"{"version": 1, "channels": []}"#).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
         let sample = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/project_sample.json"),
         )
@@ -3109,7 +2986,7 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         // nothing was written
-        assert_eq!(std::fs::read_to_string(d.join("devices.json")).unwrap(), r#"{"version": 1, "channels": []}"#);
+        assert_eq!(std::fs::read_to_string(d.join("project.json")).unwrap(), r#"{"version": 2, "channels": []}"#);
         // apply: If-Match, the viewer, then for real with the reload
         let apply = format!("/api/v1/project/import/{id}/apply");
         assert_eq!(send("POST", apply.clone(), "view", Some(rev.clone()), vec![]).await.0, StatusCode::FORBIDDEN);
@@ -3122,13 +2999,13 @@ mod tests {
         let (st, done, etag) = send("POST", format!("{apply}?apply=true"), "adm", Some(rev.clone()), vec![]).await;
         assert_eq!(st, StatusCode::OK, "{done}");
         assert_eq!((done["applied"].clone(), done["import_id"].clone()), (json!(true), json!(id)));
-        assert_eq!(done["files"], json!(["devices.json", "devices_map.yaml", "overrides.yaml"]));
+        assert_eq!(done["files"], json!(["project.json", ".import-base.json"]));
         assert!(done.get("reload").is_some() && done.get("reload_error").is_none(), "{done}");
         assert_eq!(fake.reloads.load(Ordering::SeqCst), 1);
         let new_rev = done["revision"].as_str().unwrap().to_string();
         assert_ne!(new_rev, rev);
         assert_eq!(etag, Some(format!("\"{new_rev}\"")));
-        assert!(std::fs::read_to_string(d.join("devices.json")).unwrap().contains("SITE MODBUS"));
+        assert!(std::fs::read_to_string(d.join("project.json")).unwrap().contains("SITE MODBUS"));
         // used up
         assert_eq!(send("POST", apply, "adm", Some(new_rev), vec![]).await.0, StatusCode::NOT_FOUND);
         assert_eq!(
@@ -3286,97 +3163,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// RFC 0006: a v1 config becomes a project v2 through the API (so it can have streams).
-    #[tokio::test]
-    async fn migrating_a_v1_config_to_a_project_v2() {
-        let d = std::env::temp_dir().join(format!("opencap-api-migrate-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "# node\ninstance: t\n").unwrap();
-        std::fs::write(
-            d.join("devices.json"),
-            r#"{"version": 1, "channels": [{"name": "Plant A", "devices": [{"id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1", "driver": "simulator", "host": "192.0.2.1", "port": 502, "tags": [{"name": "T", "address": "1", "dtype": "int16"}]}]}]}"#,
-        )
-        .unwrap();
-        std::fs::write(d.join("devices_map.yaml"), "devices:\n  Plant A/PLC1: {sub_device_id: SUB_1}\n").unwrap();
-        let auth = Auth::new(
-            None,
-            &[spec("ops", Role::Admin, "OPS"), spec("wall", Role::Viewer, "WALL")],
-            env(&[("OPS", "adm"), ("WALL", "view")]),
-        )
-        .unwrap();
-        let a = router_with_audit(Arc::new(FakePoller::default()), auth, Some(d.clone()), Some(d.join("audit.jsonl")));
-        let post = |token: &'static str, im: Option<String>, body: &'static str| {
-            let a = a.clone();
-            async move {
-                let mut req = Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/project/migrate")
-                    .header("Host", "127.0.0.1")
-                    .header("Authorization", format!("Bearer {token}"))
-                    .header("Content-Type", "application/json");
-                if let Some(im) = im {
-                    req = req.header("If-Match", im);
-                }
-                let resp = a.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
-                let st = resp.status();
-                let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
-                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
-                (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null), etag)
-            }
-        };
-        let rev =
-            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
-        assert_eq!(call(&a, "GET", "/api/v1/streams", Some("view")).await.1["supported"], json!(false));
-        // a viewer cannot; the default is a dry run, which needs no If-Match and writes nothing
-        assert_eq!(post("view", None, "{}").await.0, StatusCode::FORBIDDEN);
-        let (st, dry, etag) = post("adm", None, "").await;
-        assert_eq!(
-            (st, dry["dry_run"].clone(), dry["applied"].clone()),
-            (StatusCode::OK, json!(true), json!(false)),
-            "{dry}"
-        );
-        assert_eq!(etag, Some(format!("\"{rev}\"")));
-        assert_eq!(dry["summary"], json!({"channels": 1, "devices": 1, "tags": 1, "excluded": 0}));
-        assert!(dry["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["file"] == "project.json" && f["action"] == "create"));
-        assert!(dry["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["file"] == "devices.json" && f["to"] == "devices.json.bak"));
-        assert!(d.join("devices.json").exists() && !d.join("project.json").exists());
-        assert_eq!(post("adm", None, r#"{"dry_run": "yes"}"#).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-        // the real one: If-Match first
-        assert_eq!(post("adm", None, r#"{"dry_run": false}"#).await.0, StatusCode::PRECONDITION_REQUIRED);
-        assert_eq!(post("adm", Some("old".into()), r#"{"dry_run": false}"#).await.0, StatusCode::PRECONDITION_FAILED);
-        assert!(!d.join("project.json").exists());
-        let (st, done, etag) = post("adm", Some(rev.clone()), r#"{"dry_run": false}"#).await;
-        assert_eq!((st, done["applied"].clone()), (StatusCode::OK, json!(true)), "{done}");
-        let new_rev =
-            call(&a, "GET", "/api/v1/project/status", Some("view")).await.1["revision"].as_str().unwrap().to_string();
-        assert_ne!(new_rev, rev);
-        assert_eq!(etag, Some(format!("\"{new_rev}\"")));
-        assert!(
-            d.join("project.json").exists()
-                && d.join("node.yaml").exists()
-                && d.join("devices.json.bak").exists()
-                && !d.join("devices.json").exists()
-        );
-        // now streams are supported, a second migrate is refused, and the audit has the change
-        assert_eq!(call(&a, "GET", "/api/v1/streams", Some("view")).await.1["supported"], json!(true));
-        let (st, e, _) = post("adm", Some(new_rev), r#"{"dry_run": false}"#).await;
-        assert_eq!(st, StatusCode::CONFLICT, "{e}");
-        assert!(e["detail"].as_str().unwrap().contains("already a project v2"));
-        let audit = std::fs::read_to_string(d.join("audit.jsonl")).unwrap();
-        assert_eq!(audit.lines().count(), 1, "the dry runs and refusals are not audited");
-        assert!(audit.contains("project.migrate") && audit.contains("\"who\":\"ops\""));
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
     /// Browse and tag generation (API-29, TAG-09): admin only, the 409/404/422/502 mapping, `present` marking, and a
     /// generated batch that is previewed, applied once with `If-Match` and audited.
     #[tokio::test]
@@ -3384,10 +3170,10 @@ mod tests {
         let d = std::env::temp_dir().join(format!("opencap-api-browse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
         std::fs::write(
-            d.join("devices.json"),
-            r#"{"version": 1, "channels": [{"name": "Site 001", "devices": [{"id": "Site 001/PLC", "channel": "Site 001", "name": "PLC", "driver": "modbus_tcp", "host": "192.0.2.1", "port": 502, "tags": [{"name": "Count", "address": "Count", "dtype": "int32"}, {"name": "R1", "address": "1", "dtype": "int16"}]}]}]}"#,
+            d.join("project.json"),
+            r#"{"version": 2, "channels": [{"name": "Site 001", "devices": [{"id": "Site 001/PLC", "channel": "Site 001", "name": "PLC", "driver": "modbus_tcp", "host": "192.0.2.1", "port": 502, "tags": [{"name": "Count", "address": "Count", "dtype": "int32"}, {"name": "R1", "address": "1", "dtype": "int16"}]}]}]}"#,
         )
         .unwrap();
         let auth = Auth::new(

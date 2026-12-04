@@ -8,7 +8,7 @@ Set `publish.format: iotgw_json` on a device to publish the shape of the KEPServ
 
 ## Selecting the format
 
-Per device, in `devices.json` (`"publish": {"format": "iotgw_json"}`) or `overrides.yaml`:
+Per device, in `project.json` (`"publish": {"format": "iotgw_json"}`):
 
 ```yaml
 publish:

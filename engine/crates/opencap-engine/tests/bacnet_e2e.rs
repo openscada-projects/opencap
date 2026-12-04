@@ -14,15 +14,18 @@ use common::Node;
 
 const DEV: &str = "BMS/AHU1";
 
-/// A v1 directory (`devices.json` + `poller.yaml`) in place of the v2 project the shared harness writes.
-fn v1_node(name: &str, devices: Value) -> Node {
+/// The node with these channels as its project (and the harness's `node.yaml` without its `writes:` section).
+fn project_node(name: &str, devices: Value) -> Node {
     let node = Node::prepare(name, json!({"version": 2, "revision": 1, "name": "x", "channels": []}), false);
     let cfg = node.dir.join("cfg");
-    std::fs::remove_file(cfg.join("project.json")).unwrap();
     let yaml = std::fs::read_to_string(cfg.join("node.yaml")).unwrap();
     let yaml: String = yaml.lines().take_while(|l| !l.starts_with("writes:")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(cfg.join("poller.yaml"), yaml).unwrap();
-    std::fs::write(cfg.join("devices.json"), json!({"version": 1, "channels": devices}).to_string()).unwrap();
+    std::fs::write(cfg.join("node.yaml"), yaml).unwrap();
+    std::fs::write(
+        cfg.join("project.json"),
+        json!({"version": 2, "revision": 1, "name": "x", "channels": devices}).to_string(),
+    )
+    .unwrap();
     node
 }
 
@@ -66,7 +69,8 @@ fn check_plans_a_bacnet_device_without_a_socket() {
         tag("on", "BinaryValue.2.PresentValue COV", "bool"),
         tag("bad", "AV:1 PRIORITY 8", "float32"),
     ]);
-    let node = v1_node("bacnet-check", json!([{"name": "BMS", "devices": [device(DEV, "192.0.2.77", 47808, tags)]}]));
+    let node =
+        project_node("bacnet-check", json!([{"name": "BMS", "devices": [device(DEV, "192.0.2.77", 47808, tags)]}]));
     let started = Instant::now();
     let (_, text) = run(&node, &["check", "--verbose"]);
     assert!(started.elapsed() < Duration::from_secs(10), "{text}");
@@ -84,7 +88,7 @@ async fn the_engine_reads_and_browses_a_bacnet_device_and_only_reads() {
     sim.multistate(names::MULTI_STATE_VALUE, 4, "Season", 3, &["Spring", "Summer", "Autumn"]);
     let tags = json!([tag("Temp", "AI:1", "float32"), tag("Enable", "BV:2 COV", "bool")]);
     let mut node =
-        v1_node("bacnet-e2e", json!([{"name": "BMS", "devices": [device(DEV, "127.0.0.1", sim.port(), tags)]}]));
+        project_node("bacnet-e2e", json!([{"name": "BMS", "devices": [device(DEV, "127.0.0.1", sim.port(), tags)]}]));
     node.start();
     wait_for("the first read", || node.value(DEV, "Temp") == json!(21.5) && node.value(DEV, "Enable") == json!(true));
 

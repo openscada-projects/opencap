@@ -13,15 +13,18 @@ use common::Node;
 
 const DEV: &str = "PLC/T1";
 
-/// A v1 directory (`devices.json` + `poller.yaml`) in place of the v2 project the shared harness writes.
-fn v1_node(name: &str, devices: Value) -> Node {
+/// The node with these channels as its project (and the harness's `node.yaml` without its `writes:` section).
+fn project_node(name: &str, devices: Value) -> Node {
     let node = Node::prepare(name, json!({"version": 2, "revision": 1, "name": "x", "channels": []}), false);
     let cfg = node.dir.join("cfg");
-    std::fs::remove_file(cfg.join("project.json")).unwrap();
     let yaml = std::fs::read_to_string(cfg.join("node.yaml")).unwrap();
     let yaml: String = yaml.lines().take_while(|l| !l.starts_with("writes:")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(cfg.join("poller.yaml"), yaml).unwrap();
-    std::fs::write(cfg.join("devices.json"), json!({"version": 1, "channels": devices}).to_string()).unwrap();
+    std::fs::write(cfg.join("node.yaml"), yaml).unwrap();
+    std::fs::write(
+        cfg.join("project.json"),
+        json!({"version": 2, "revision": 1, "name": "x", "channels": devices}).to_string(),
+    )
+    .unwrap();
     node
 }
 
@@ -88,7 +91,7 @@ fn check_plans_an_ads_device_without_a_socket() {
         tag("W2", "%MW12", "uint16"),
         tag("Bad", "write:MAIN.nCounter", "uint32"),
     ]);
-    let node = v1_node("ads-check", json!([{"name": "PLC", "devices": [device(DEV, "192.0.2.77", 48898, tags)]}]));
+    let node = project_node("ads-check", json!([{"name": "PLC", "devices": [device(DEV, "192.0.2.77", 48898, tags)]}]));
     let started = Instant::now();
     let (_, text) = run(&node, &["check", "--verbose"]);
     assert!(started.elapsed() < Duration::from_secs(10), "{text}");
@@ -106,7 +109,7 @@ async fn the_engine_reads_and_browses_a_twincat_device_and_only_reads() {
         tag("Word", "0x4020:10", "uint16"),
     ]);
     let mut node =
-        v1_node("ads-e2e", json!([{"name": "PLC", "devices": [device(DEV, "127.0.0.1", sim.port(), tags)]}]));
+        project_node("ads-e2e", json!([{"name": "PLC", "devices": [device(DEV, "127.0.0.1", sim.port(), tags)]}]));
     node.start();
     wait_for("the first read", || {
         node.value(DEV, "Counter") == json!(777)
@@ -166,7 +169,7 @@ async fn the_engine_reads_and_browses_a_twincat_device_and_only_reads() {
     node.stop();
 
     // the project file has no secret to hold: only the NetId
-    let project = std::fs::read_to_string(node.dir.join("cfg").join("devices.json")).unwrap();
+    let project = std::fs::read_to_string(node.dir.join("cfg").join("project.json")).unwrap();
     assert!(project.contains("127.0.0.1.1.1"), "{project}");
 
     // the command line

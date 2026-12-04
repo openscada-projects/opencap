@@ -3895,6 +3895,18 @@ warning that it will not send anything until it is switched to a template; the o
 schema stay as they are: this is the UI hiding a choice, not removing the code. Tested on a real engine: a new stream (both tabs
 disabled, clicks ignored, no editor frame), a template stream, a jq stream (jq tab on, JavaScript off, warning, gone when switched to Template).
 
+
+## D-424: The project is the only configuration layout: the v1 files, `config migrate` and the map and override routes are gone (owner decision; supersedes D-224 and the v1 notes of D-225, D-226, D-417)
+
+**Context.** The first release has no installed base on the old layout, and two layouts doubled every writer, importer and test.
+
+**Decision.** `project.json` + `node.yaml` is the only configuration. Removed: the loader of `poller.yaml`, `devices.json`, `devices_map.yaml` and `overrides.yaml` (a directory that holds only those files, or nothing, fails to load with one message: the folder is an old pre-release layout, start fresh with `opencap-engine init` or import the export again with `import-kep`, the old files are left untouched; no release ever had the old layout, so none is named); `opencap-engine config migrate` and `POST /api/v1/project/migrate`; the v1 staged import and `import-kep`'s v1 output and `--format` flag (an import writes a project, or merges into one with `--into`); the writer's YAML branches; the routes `GET /api/v1/map`, `/overrides` and every `PUT/PATCH/DELETE` under `/api/v1/map` and `/api/v1/overrides` (a device's SubDeviceId, topic and settings are fields of the device, `PUT/PATCH /api/v1/devices/{id}`); the `serial_ports` mapping (a serial device carries its transport, host and port); the `map_entry`, `override` and `has_override` fields of the channel, device and tag resources and `map_entry`, `map_defaults` and `device_override` of `GET /api/v1/project/schema` (it has `channel`, `device`, `tag` and `publish`). The OpenAPI file is 2.0.0 because fields and routes were removed. `config_revision` covers `project.json` and `node.yaml`. The desktop app writes a project on its first start and leaves an old directory alone. `opencap-engine init` creates a project (D-418).
+
+**Grants and replacements.** A `PUT` of a device or a tag (a replacement) that does not mention `writes` / `write` keeps the existing grant, so an editor that does not know about grants neither loses one nor is refused (422); a body that sets a different grant, or `null`, is still refused (RFC 0002 section 14.2).
+
+**Check.** The workspace tests run on projects only; `tests/import_stage.rs` covers the staged import into a project; the loader test names the old files.
+
+**Not done.** The web UI still calls the removed routes in its device editor and has a Convert button (the UI worker removes them).
 ## D-433: the outbox page drops out-of-order reads; the outbox browser test no longer races (flaky test, root cause)
 
 **Decision.** `tests/ui/outbox.js` failed now and then ("pause turns into resume": the row said Paused, the Resume button was not yet visible) and,

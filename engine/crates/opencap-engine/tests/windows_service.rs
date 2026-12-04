@@ -95,22 +95,17 @@ fn wait_for(what: &str, timeout: Duration, mut probe: impl FnMut() -> bool) {
 
 fn write_config(dir: &Path, api_port: u16) {
     std::fs::create_dir_all(dir).expect("config dir");
-    let devices = r#"{"version":1,"channels":[{"name":"Smoke","enabled":true,"devices":[{
+    let project = r#"{"version":2,"revision":1,"channels":[{"name":"Smoke","enabled":true,"devices":[{
         "id":"Smoke/Sim1","channel":"Smoke","name":"Sim1","driver":"simulator","host":"sim","port":0,"params":{},
         "scan_ms":500,"min_scan_ms":500,"timeout_ms":3000,"retries":2,"demote_after":3,"demote_for_ms":30000,"enabled":true,
-        "publish":{"mode":"interval","interval_ms":2000,"heartbeat_ms":300000,"env":"test","format":"subdevice_json"},
+        "publish":{"sub_device_id":"SMOKE_SIM_1","mode":"interval","interval_ms":2000,"heartbeat_ms":300000,"env":"test","format":"subdevice_json"},
         "tags":[{"name":"Ramp","address":"RAMP(10000, 0, 100)","dtype":"float32"}]}]}]}"#;
-    std::fs::write(dir.join("devices.json"), devices).expect("devices.json");
+    std::fs::write(dir.join("project.json"), project).expect("project.json");
     std::fs::write(
-        dir.join("devices_map.yaml"),
-        "defaults:\n  env: test\ndevices:\n  Smoke/Sim1:\n    sub_device_id: SMOKE_SIM_1\n",
-    )
-    .expect("devices_map.yaml");
-    std::fs::write(
-        dir.join("poller.yaml"),
+        dir.join("node.yaml"),
         format!("instance: opencap-service-smoke\nlog_level: INFO\napi:\n  bind: 127.0.0.1\n  port: {api_port}\n"),
     )
-    .expect("poller.yaml");
+    .expect("node.yaml");
 }
 
 fn events_since(since_unix: u64) -> Vec<String> {

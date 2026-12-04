@@ -284,7 +284,6 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     assert_eq!(grants(&read(&file)), grants(&before), "the whole device came back with its grants");
 
     // refused, and the file stays as it was: change a grant, add one, drop one
-    let snapshot = std::fs::read(&file).unwrap();
     let (code, out) = change(
         &n,
         "PATCH",
@@ -304,8 +303,16 @@ fn editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them() {
     for t in stripped["tags"].as_array_mut().unwrap() {
         t.as_object_mut().unwrap().remove("write");
     }
+    // an editor that does not know about grants does not lose them (and is not refused): they are carried over
     let (code, out) = change(&n, "PUT", dev_path, Some(&stripped));
-    assert_eq!(code, 422, "a device put back without its grants is refused: {out}");
+    assert_eq!(code, 200, "a device put back without its grants keeps them: {out}");
+    assert_eq!(grants(&read(&file)), grants(&before), "the grants are still there");
+    // but dropping one on purpose is refused, and the file stays as it was
+    let mut dropped = whole.clone();
+    dropped["tags"][4]["write"] = Value::Null;
+    let snapshot = std::fs::read(&file).unwrap();
+    let (code, out) = change(&n, "PUT", dev_path, Some(&dropped));
+    assert_eq!((code, out.to_string().contains("grant")), (422, true), "a grant cannot be dropped over the API: {out}");
     assert_eq!(std::fs::read(&file).unwrap(), snapshot, "nothing was written by a refused edit");
 
     // the node still runs on the grants: reload, then a write goes through

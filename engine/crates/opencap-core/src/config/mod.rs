@@ -17,13 +17,11 @@ pub mod kep_import;
 pub mod loader;
 pub mod logger;
 pub mod logger_edit;
-pub mod migrate;
 pub mod models;
 pub mod opcua_edit;
 pub mod outbox_layout;
 pub mod outbox_sizing;
 pub mod reader;
-pub mod serial_ports;
 pub mod stream_edit;
 pub mod streams;
 pub mod writer;
@@ -37,10 +35,7 @@ use unicode_normalization::UnicodeNormalization;
 /// Config schema contract version (Python `opencap.config.schema.SCHEMA_VERSION`; ADR-0003).
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// The files a v1 config revision covers, in hash order (Python `config.store.CONFIG_FILES`).
-pub const CONFIG_FILES: [&str; 4] = ["poller.yaml", "devices.json", "devices_map.yaml", "overrides.yaml"];
-
-/// The files of a project v2 (ADR-0013): the revision covers these instead.
+/// The files of a project (ADR-0013): the revision covers these.
 pub const V2_FILES: [&str; 2] = ["project.json", "node.yaml"];
 
 /// Python `ConfigStore.revision()`: the first 16 hex digits of SHA-256 over every config file
@@ -48,8 +43,7 @@ pub const V2_FILES: [&str; 2] = ["project.json", "node.yaml"];
 /// same revision for the same directory.
 pub fn config_revision(dir: &std::path::Path) -> String {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let names: &[&str] = if is_v2(dir) { &V2_FILES } else { &CONFIG_FILES };
-    for name in names.iter().copied() {
+    for name in V2_FILES {
         ctx.update(name.as_bytes());
         ctx.update(b"\0");
         match std::fs::read(dir.join(name)) {
@@ -127,15 +121,22 @@ mod revision_tests {
     use super::config_revision;
 
     #[test]
-    fn revision_is_pythons() {
+    fn the_revision_covers_the_project_and_the_node_file() {
         let dir = std::env::temp_dir().join(format!("opencap-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // Python: ConfigStore(dir).revision() for a dir holding only poller.yaml = "a: 1\n"
-        std::fs::write(dir.join("poller.yaml"), "a: 1\n").unwrap();
-        let rev = config_revision(&dir);
-        assert_eq!(rev, "9793c09bc90c3f74", "the Python store's revision of the same directory");
-        std::fs::write(dir.join("devices.json"), "").unwrap();
-        assert_ne!(config_revision(&dir), rev, "an empty file differs from a missing one");
+        let none = config_revision(&dir);
+        std::fs::write(dir.join("node.yaml"), "a: 1\n").unwrap();
+        let node = config_revision(&dir);
+        assert_ne!(node, none);
+        std::fs::write(dir.join("project.json"), "").unwrap();
+        assert_ne!(config_revision(&dir), node, "an empty file differs from a missing one");
+        assert_eq!(config_revision(&dir), config_revision(&dir));
+        std::fs::write(dir.join("devices.json"), "{}").unwrap();
+        std::fs::write(dir.join("project.json"), "").unwrap();
+        let with_old = config_revision(&dir);
+        std::fs::remove_file(dir.join("devices.json")).unwrap();
+        assert_eq!(config_revision(&dir), with_old, "an old file is not part of the revision");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

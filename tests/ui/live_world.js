@@ -56,7 +56,7 @@ async function http(port, method, urlPath, token, body) {
 function nodeConfig(name, port, devices, extraYaml) {
   const dir = path.join(tmp, name);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "poller.yaml"),
+  fs.writeFileSync(path.join(dir, "node.yaml"),
     `instance: ui-${name}\nlog_level: WARNING\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui-${name}}\nsaf: {path: ${path.join(dir, "saf.sqlite")}}\n` +
     `api:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${path.join(dir, "audit.jsonl")}\n  tokens:\n    - {name: ada, role: admin, token_env: UI_ADMIN}\n    - {name: vera, role: viewer, token_env: UI_VIEWER}\n` + (extraYaml || ""));
   const dev = (id, driver, host, port, params, tags) => {
@@ -65,7 +65,7 @@ function nodeConfig(name, port, devices, extraYaml) {
   };
   const chans = {};
   for (const d of devices) (chans[d.id.split("/")[0]] = chans[d.id.split("/")[0]] || []).push(dev(d.id, d.driver, d.host, d.port, d.params || {}, d.tags || []));
-  fs.writeFileSync(path.join(dir, "devices.json"), JSON.stringify({ version: 1, channels: Object.entries(chans).map(([n, ds]) => ({ name: n, devices: ds })) }));
+  fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify({ version: 2, revision: 1, channels: Object.entries(chans).map(([n, ds]) => ({ name: n, devices: ds })) }));
   return dir;
 }
 function startEngine(name, dir) {

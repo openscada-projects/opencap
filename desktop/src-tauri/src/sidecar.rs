@@ -7,7 +7,7 @@
 //!   They are created on the first start and never overwritten afterwards.
 //! - **Port:** the engine listens on 127.0.0.1 only. The first start picks a free port; later
 //!   starts keep it while it is free and pick a new one when something else took it. The port
-//!   is the one `poller.yaml` line marked [`PORT_MARKER`]; nothing else in that file is touched.
+//!   is the one `node.yaml` line marked [`PORT_MARKER`]; nothing else in that file is touched.
 //! - **Token:** a random 256-bit token, passed to the engine in `OPENCAP_API_TOKEN` (its default
 //!   `api.token_env`) and kept in the OS keychain for the launcher's "Engine on this computer"
 //!   profile, bound to that profile's address. Without a keychain it is kept in memory until the
@@ -31,7 +31,7 @@ use serde::Serialize;
 /// The launcher profile of the bundled engine (fixed id, re-created on every start).
 pub const PROFILE_ID: &str = "bundled";
 pub const PROFILE_NAME: &str = "Engine on this computer";
-/// Marks the one `poller.yaml` line whose port the app manages.
+/// Marks the one `node.yaml` line whose port the app manages.
 pub const PORT_MARKER: &str = "# port managed by opencap desktop";
 /// The engine's default token variable (`api.token_env`).
 pub const TOKEN_ENV: &str = "OPENCAP_API_TOKEN";
@@ -59,15 +59,15 @@ impl Layout {
     pub fn config_dir(&self) -> PathBuf {
         self.root.join("config")
     }
-    pub fn poller_yaml(&self) -> PathBuf {
-        self.config_dir().join("poller.yaml")
+    pub fn node_yaml(&self) -> PathBuf {
+        self.config_dir().join("node.yaml")
     }
     pub fn log_file(&self) -> PathBuf {
         self.root.join("logs").join("engine.log")
     }
 
     /// Create the directories and, only where missing, a starting config for `port`.
-    /// Returns true when it wrote a new `poller.yaml`.
+    /// Returns true when it wrote a new `node.yaml`.
     pub fn ensure(&self, port: u16) -> io::Result<bool> {
         for dir in [
             self.config_dir(),
@@ -76,28 +76,29 @@ impl Layout {
         ] {
             fs::create_dir_all(dir)?;
         }
-        let devices = self.config_dir().join("devices.json");
-        if !devices.exists() {
-            fs::write(&devices, "{\"channels\": []}\n")?;
-        }
-        let poller = self.poller_yaml();
-        if poller.exists() {
+        // a configuration of the old layout (poller.yaml, devices.json) is left alone: the engine says what to do with it
+        let existing = ["project.json", "node.yaml", "poller.yaml", "devices.json"];
+        if existing.iter().any(|f| self.config_dir().join(f).exists()) {
             return Ok(false);
         }
-        fs::write(&poller, poller_template(port))?;
+        fs::write(
+            self.config_dir().join("project.json"),
+            "{\"version\": 2, \"revision\": 1, \"channels\": []}\n",
+        )?;
+        fs::write(self.node_yaml(), node_template(port))?;
         Ok(true)
     }
 
-    /// The port on the marked line of `poller.yaml`.
+    /// The port on the marked line of `node.yaml`.
     pub fn configured_port(&self) -> Result<u16, String> {
-        let text = fs::read_to_string(self.poller_yaml()).map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(self.node_yaml()).map_err(|e| e.to_string())?;
         let line = marked_line(&text).ok_or_else(|| self.marker_missing())?;
         parse_port_line(line).ok_or_else(|| format!("cannot read the port in {line:?}"))
     }
 
     /// Rewrite only the marked line with a new port.
     pub fn set_port(&self, port: u16) -> Result<(), String> {
-        let path = self.poller_yaml();
+        let path = self.node_yaml();
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let old = marked_line(&text).ok_or_else(|| self.marker_missing())?;
         let indent: String = old.chars().take_while(|c| c.is_whitespace()).collect();
@@ -109,7 +110,7 @@ impl Layout {
         format!(
             "{} has no line marked {PORT_MARKER:?} under api:, so the app cannot manage its \
              port. Put `port: 8765  {PORT_MARKER}` back under `api:`.",
-            self.poller_yaml().display()
+            self.node_yaml().display()
         )
     }
 }
@@ -123,13 +124,13 @@ fn parse_port_line(line: &str) -> Option<u16> {
     value.parse().ok().filter(|p| *p != 0)
 }
 
-/// The `poller.yaml` the first start writes. Loopback only; secrets only by variable name.
-pub fn poller_template(port: u16) -> String {
+/// The `node.yaml` the first start writes. Loopback only; secrets only by variable name.
+pub fn node_template(port: u16) -> String {
     format!(
-        "# poller.yaml for the engine bundled with opencap desktop (#58).\n\
+        "# node.yaml for the engine bundled with opencap desktop (#58).\n\
          # Edit freely, except: keep the marked `port:` line (the app picks a free port there)\n\
          # and keep `bind: 127.0.0.1` (the app passes the API token in {TOKEN_ENV}).\n\
-         # Full reference: config/poller.yaml in the opencap repository.\n\
+         # Full reference: docs/configuration in the opencap repository.\n\
          \n\
          instance: opencap-desktop\n\
          \n\
@@ -435,22 +436,22 @@ mod tests {
     fn the_first_start_writes_a_loopback_config_and_later_ones_keep_it() {
         let (_d, l) = layout();
         assert!(l.ensure(18765).unwrap());
-        assert!(l.config_dir().join("devices.json").is_file());
+        assert!(l.config_dir().join("project.json").is_file());
         assert!(l.root.join("data").is_dir() && l.root.join("logs").is_dir());
-        let text = fs::read_to_string(l.poller_yaml()).unwrap();
+        let text = fs::read_to_string(l.node_yaml()).unwrap();
         assert!(text.contains("bind: 127.0.0.1"));
         assert!(text.contains(&format!("token_env: {TOKEN_ENV}")));
         assert_eq!(l.configured_port().unwrap(), 18765);
 
         // a user edit (and the outbox) survive the next start, which is what an upgrade sees
         fs::write(
-            l.poller_yaml(),
+            l.node_yaml(),
             text.replace("opencap-desktop", "plant-a-desk"),
         )
         .unwrap();
         fs::write(l.root.join("data").join("saf.sqlite"), b"queued").unwrap();
         assert!(!l.ensure(19999).unwrap());
-        let kept = fs::read_to_string(l.poller_yaml()).unwrap();
+        let kept = fs::read_to_string(l.node_yaml()).unwrap();
         assert!(kept.contains("instance: plant-a-desk"));
         assert_eq!(l.configured_port().unwrap(), 18765);
         assert_eq!(
@@ -463,9 +464,9 @@ mod tests {
     fn set_port_rewrites_only_the_marked_line() {
         let (_d, l) = layout();
         l.ensure(18765).unwrap();
-        let before = fs::read_to_string(l.poller_yaml()).unwrap();
+        let before = fs::read_to_string(l.node_yaml()).unwrap();
         l.set_port(20001).unwrap();
-        let after = fs::read_to_string(l.poller_yaml()).unwrap();
+        let after = fs::read_to_string(l.node_yaml()).unwrap();
         assert_eq!(l.configured_port().unwrap(), 20001);
         assert!(
             after.contains("  port: 1883\n"),
@@ -484,8 +485,8 @@ mod tests {
     fn a_config_without_the_marker_is_refused_with_a_fix() {
         let (_d, l) = layout();
         l.ensure(18765).unwrap();
-        let text = fs::read_to_string(l.poller_yaml()).unwrap();
-        fs::write(l.poller_yaml(), text.replace(PORT_MARKER, "")).unwrap();
+        let text = fs::read_to_string(l.node_yaml()).unwrap();
+        fs::write(l.node_yaml(), text.replace(PORT_MARKER, "")).unwrap();
         let e = l.configured_port().unwrap_err();
         assert!(e.contains(PORT_MARKER) && e.contains("api:"), "{e}");
         assert!(l.set_port(1).is_err());

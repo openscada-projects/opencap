@@ -5,7 +5,7 @@ generated from the drivers (`Driver.params_schema`), together with the dtypes an
 the KEPServer source of each key and the meaning.
 
 The importer (`config/kep_import.py`) writes these keys; the drivers read them with the
-defaults below when a key is absent. Hand edits go in `overrides.yaml` → `params`.
+defaults below when a key is absent. Hand edits go in the device's `params` in `project.json` (or in the web UI).
 
 KEPServer keys are shown without the driver prefix where obvious.
 
@@ -244,25 +244,18 @@ A serial PLC is reached through `params.transport` (`drivers/_serial.py`):
 | `tcp` (default) | `host:port` | raw TCP to a serial-over-TCP gateway / virtual COM server (TCP server mode): the socket carries the serial bytes, the gateway owns baud and parity |
 | `serial` | `host` = device path (`/dev/ttyUSB0`, `COM3`), `port` 0 | local port via pyserial (`pip install 'opencap[serial]'`), opened exclusively with `baudrate`/`bytesize`/`parity`/`stopbits` |
 | `rfc2217` | `host:port` | Telnet COM-port-control server (RFC 2217); pyserial negotiates the line settings. **ab_df1 only** |
-| `unmapped` | — | what `opencap import-kep` writes for a KEPServer COM port: the device is **disabled with a warning** until the port is mapped |
+| `unmapped` | — | what `opencap import-kep` writes for a KEPServer COM port: the device is **disabled with a warning** until it has a transport, host and port |
 
 Common serial params: `baudrate` (19200), `bytesize` (8), `parity` (`N`/`E`/`O`/`M`/`S`, or none/even/odd), `stopbits`
 (1, 1.5, 2), `com_port` (the KEPServer COM port, e.g. `COM112`, used by the mapping below).
 
-**Mapping a KEPServer COM port** (`overrides.yaml`). On the KEPServer PC the DF1 PLCs sit behind virtual COM ports
-that the virtual-COM software maps to router serial-over-TCP gateways: look up each COM port's gateway address and
-TCP port there (or in the router), then:
-```yaml
-serial_ports:
-  COM112: 192.0.2.50:4001            # raw TCP gateway (same as tcp://192.0.2.50:4001)
-  COM7: rfc2217://192.0.2.51:4002    # RFC 2217 COM-port server
-  COM3: /dev/ttyUSB0                 # local serial port on the opencap host
-```
-One entry serves every device on that COM port (stations / unit ids on one line share one connection). Keys are
-case-insensitive. A device's own override wins: `devices: {"SITE/PLC": {host: 192.0.2.50, port: 4001, params:
-{transport: tcp}}}`. A mapping that cannot be parsed, or a transport the driver does not support, makes the config
-invalid; an unused `serial_ports` entry is a warning. Check with `opencap check --site SITE` (the device is no longer
-`(disabled)`) and `opencap read "SITE/PLC"` (on failure it prints why).
+**A KEPServer COM port.** On the KEPServer PC the DF1 PLCs sit behind virtual COM ports that the virtual-COM software
+maps to router serial-over-TCP gateways: look up each COM port's gateway address and TCP port there (or in the router),
+then set them on the device in `project.json` or the web UI: `host`/`port` of the gateway and `params: {transport: tcp}`
+(or `transport: rfc2217` with an RFC 2217 server, or `transport: serial` with the local device path as `host`).
+Devices on one line (stations / unit ids) share one connection. A transport the driver does not support makes the config
+invalid. Check with `opencap-engine check --site SITE` (the device is no longer `(disabled)`) and `opencap-engine read
+"SITE/PLC"` (on failure it prints why).
 
 ## modbus_rtu  (Modbus RTU on a serial line, or RTU frames over TCP)
 Every `modbus_tcp` key above applies unchanged (`unit_id`, `zero_based`, word/byte order, `max_holding`, ...): same
@@ -321,8 +314,8 @@ No socket is opened and no protocol library is used; `host` and `port` are requi
 ignored (write `"host": "sim", "port": 0`). Values are computed from the address and the clock, so a run is
 deterministic for a given clock, `epoch` and seed. Read-only by construction: memory registers return their
 configured value and there is no write path. The importer does not map KEPServerEX's Simulator driver (its
-address syntax differs), and `overrides.yaml` cannot change a device's `driver` yet: a test-bench project sets
-`"driver": "simulator"` and simulator addresses in `devices.json`. Both engines follow the formulas below; the
+address syntax differs), so a test-bench project sets
+`"driver": "simulator"` and simulator addresses in `project.json`. Both engines follow the formulas below; the
 shared vectors are in `tests/conformance/simulator/` (ADR-0014). Decision D-071.
 
 | key | type | default | meaning |

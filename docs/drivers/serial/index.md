@@ -17,7 +17,7 @@ Common serial params: `baudrate` (19200), `bytesize` (8), `parity` (`N`/`E`/`O`/
 
 ## Choosing the transport
 
-Set `transport` and the line settings in the device's `params` (in `devices.json`, or in `overrides.yaml` under the device):
+Set `transport` and the line settings in the device's `params` (in `project.json`, or in the web UI):
 
 ```json
 {"id": "Plant/PLC1", "driver": "modbus_rtu", "host": "192.0.2.50", "port": 4001,
@@ -31,20 +31,11 @@ Set `transport` and the line settings in the device's `params` (in `devices.json
 
 Several devices on one line (same `transport`, host and port, or the same local port) share one connection and must
 agree on `baudrate`, `bytesize`, `parity`, `stopbits` and driver; a mismatch is a configuration error at load time.
-A project that came from KEPServerEX names a COM port (`com_port`) and starts at `transport: unmapped`: map each COM
-port in `overrides.yaml` and the device takes the transport, host and port from it:
-
-```yaml
-serial_ports:
-  COM112: 192.0.2.50:4001            # raw TCP gateway (same as tcp://192.0.2.50:4001)
-  COM7: rfc2217://192.0.2.51:4002    # RFC 2217 COM-port server (ab_df1 only)
-  COM3: /dev/ttyUSB0                 # local serial port on the opencap host
-```
-
-Keys are case-insensitive, and one entry serves every device on that COM port. A device's own override (`host`, `port`,
-`params.transport`) wins. A device whose COM port has no entry is disabled with a warning; an entry no device uses is a
-warning; a value that cannot be parsed makes the configuration invalid. This applies to a v1 project (`devices.json`);
-a project v2 holds the transport, host and port in `project.json` itself.
+A device that came from KEPServerEX names a COM port (`com_port`) and starts at `transport: unmapped`: it is **disabled with
+a warning** until you give it the transport, host and port that reach the line. On the KEPServer PC the DF1 PLCs sit behind
+virtual COM ports that the virtual-COM software maps to router serial-over-TCP gateways: look up each COM port's gateway
+address and TCP port there (or in the router), then set them on the device (`transport: tcp`, `host`, `port`; or
+`transport: rfc2217` for an RFC 2217 COM-port server, `ab_df1` only; or `transport: serial` and the local device path).
 
 Check with `opencap-engine check --config DIR` and `opencap-engine read "Plant/PLC1" --config DIR`; on failure `read`
 prints why.

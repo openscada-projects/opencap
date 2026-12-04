@@ -2,7 +2,7 @@
 
 ## Commissioning a new PLC
 
-1. **Describe it.** Add the device in the [web UI](../web-ui.md) or in `devices.json`, with the driver's `params` from its
+1. **Describe it.** Add the device in the [web UI](../web-ui.md) or in `project.json`, with the driver's `params` from its
    [driver page](../drivers/index.md), and one or two tags whose value you know from the PLC.
 2. **Check.** `opencap-engine check --config DIR -v` validates everything, prints the read plan and an estimated cycle time,
    and reports tags the driver cannot read (`bad_config`) before anything touches the network. Compare the estimate with
@@ -41,7 +41,7 @@ curl localhost:8080/health/ready                # 503 lists the devices still wa
 curl localhost:8080/health/live                 # the process is up
 ```
 
-The engine logs JSON lines on stdout (`log_level: DEBUG` in `poller.yaml` logs every request).
+The engine logs JSON lines on stdout (`log_level: DEBUG` in `node.yaml` logs every request).
 
 ## Common problems
 

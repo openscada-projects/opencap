@@ -7,28 +7,28 @@
 *Most of this configuration can also be changed in the Project window.*
 
 
-opencap reads one config directory (`--config DIR`, default `./config`). A starting point is
-`example-config/` in the release archive; `opencap-engine check --config DIR -v` validates it and
-prints the read plan.
+opencap reads one config directory (`--config DIR`, default `./config`): a **project**, two files. `opencap-engine
+init --config DIR` writes an empty one; `opencap-engine check --config DIR -v` validates it and prints the read plan.
 
 | File | Holds |
 |---|---|
-| `poller.yaml` | this node: MQTT broker, outbox, API, payload format, OPC UA server |
-| `devices.json` | channels, devices and tags |
-| `devices_map.yaml` | the name each device publishes under (`SubDeviceId`), its topic and environment |
-| `overrides.yaml` | optional per-device and per-tag changes layered on top of `devices.json` |
+| `node.yaml` | this node: MQTT broker, outbox, API, payload format, OPC UA server, stream connections |
+| `project.json` | the project: channels, devices and tags (each device with its publish settings), streams, derived tags, alarms, log groups |
 
 Device ids are `<channel>/<device>`. Per-driver `params` and address syntax are on the
 [driver pages](../drivers/index.md).
 
-Unknown keys are
-errors. Unknown device ids or tag names in `overrides.yaml` and `devices_map.yaml` are
-warnings. `SIGHUP` or `POST /reload` re-reads the files and restarts only the channels
-whose config changed.
+Unknown keys are errors. `SIGHUP` or `POST /reload` re-reads the files and restarts only the channels
+whose config changed. The web UI and the config API write `project.json` (atomically, keeping
+`project.json.bak`, with an audit line), so the directory must be writable by the user that runs the engine.
 
-## `poller.yaml`: global settings
+A directory with the files of the old layout (`poller.yaml`, `devices.json`, `devices_map.yaml`, `overrides.yaml`)
+is not read: the engine says so and names `opencap-engine init`. Import your KEPServerEX export again
+([import](../import/index.md)) or recreate the devices in the web UI.
 
-Every key is optional; a missing file means all defaults. `example-config/poller.yaml` in the release archive is an annotated template.
+## `node.yaml`: this node
+
+Every key is optional; a missing file means all defaults. `opencap-engine init` writes a starting file; the keys below are the whole list.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -66,13 +66,16 @@ The outbox settings are explained in [Northbound: store-and-forward](../northbou
 Changes to `mqtt` connection settings and the LWT topic take effect at restart. A changed
 `mqtt.topic_prefix` moves the data and status topics at the next reload.
 
-## `devices.json`: channels, devices, tags
+## `project.json`: channels, devices, tags
 
-The channels, devices and tags. Write it by hand, generate it, or edit it in the [web UI](../web-ui.md).
+The channels, devices and tags, and what each device publishes under. Write it by hand, import it, or edit it in the
+[web UI](../web-ui.md).
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "revision": 1,
+  "title": "Plant A",
   "channels": [
     {
       "name": "Plant A",
@@ -84,6 +87,7 @@ The channels, devices and tags. Write it by hand, generate it, or edit it in the
           "params": {"unit_id": 1, "zero_based": true},
           "scan_ms": 1000, "min_scan_ms": 1000, "timeout_ms": 3000, "retries": 2,
           "demote_after": 3, "demote_for_ms": 30000, "enabled": true,
+          "publish": {"sub_device_id": "PLANT_A_PLC1", "env": "prod", "mode": "interval", "interval_ms": 10000},
           "tags": [
             {"name": "FLOW_1", "address": "400001", "dtype": "float32"},
             {"name": "PUMP_1_RUN", "address": "000010", "dtype": "bool", "scan_ms": 5000},
@@ -100,16 +104,13 @@ The channels, devices and tags. Write it by hand, generate it, or edit it in the
 A tag polls at `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`. A tag with no
 good read for 3 × that rate becomes `stale`.
 
-## Moving a v1 config to a project v2
+**Publish settings** (`publish`, per device): `sub_device_id` (the name on the wire), `topic` (default
+`<mqtt.topic_prefix>/<channel>/<device>/data`), `env` (default `prod`), `mode` (`interval` or `on_change`),
+`interval_ms` (10000), `heartbeat_ms` (300000; `on_change` only), `deadband` (absolute, `on_change` only), `format`.
+A device without a `sub_device_id` loads with a warning.
 
-Output streams (and every other project v2 feature) need `project.json` + `node.yaml`. A v1 config (`poller.yaml`, `devices.json`, `devices_map.yaml`, `overrides.yaml`) converts in one step:
-
-```
-opencap-engine config migrate --config config            # shows what would happen, writes nothing
-opencap-engine config migrate --config config --apply    # writes it
-```
-
-or `POST /api/v1/project/migrate` (admin; `{"dry_run": false}` and `If-Match` to write). The overrides, the map and the serial port mapping are applied once and written into `project.json`; `poller.yaml` becomes `node.yaml` unchanged (comments kept); a topic left to its default still follows `mqtt.topic_prefix`. **It refuses unless sure:** the two new files are loaded from a scratch directory first and must give the same channels, devices and node settings as the v1 layout, the directory must not be a project v2 already, and `node.yaml` must not exist. The v1 files are moved to `<name>.bak` (`.bak.2`... when one exists), never deleted: to go back, delete `project.json` and `node.yaml` and rename the `.bak` files. The API change is audited as `project.migrate` and shows as a pending reload; the CLI does not reload a running engine.
+A serial device (`ab_df1`, `modbus_rtu`) needs the `transport`, `host` and `port` that reach its line (a serial
+gateway or a local port) in its `params`/device settings; one still at `transport: unmapped` is disabled with a warning.
 
 ### What a device write refuses
 
@@ -128,7 +129,7 @@ path is compiled into every build and is off by default (D-420):** nothing write
 lists. A build made with `--no-default-features` has no write path: it loads a project with grants, warns once per grant
 ("this build has no write feature; the write grant is ignored") and behaves exactly as without them.
 
-Grants live in `project.json` only (a v1 `devices.json` refuses them), never in an import, and there is no
+Grants live in `project.json` only, are never created by an import or by the API, and there is no
 wildcard form: a tag is writable only through its own `write` block, on a device whose `writes.enabled` is
 true.
 
@@ -185,7 +186,7 @@ streams:
 - Triggers: `on_change`, `interval`, `quality_change`, `event`, `batch`, `any_of` (no nesting); every period is at least 50 ms.
 - Shapes: `template`, `jq`, `script` (`file: scripts/<name>.js` or `source`). `preset` cannot be written in a project.
 - No secret in a project: a stream has no host, user or password field (an unknown key is an error); a connection names the **environment variable** that holds its password.
-- Through the API (admin, `If-Match`): `GET/POST /api/v1/streams`, `GET/PUT/DELETE /api/v1/streams/{id}`, `GET /api/v1/connections`; the only part of a project v2 the API changes. Each change is audited (`stream.create`, `stream.update`, `stream.delete`) and shows as a pending reload.
+- Through the API (admin, `If-Match`): `GET/POST /api/v1/streams`, `GET/PUT/DELETE /api/v1/streams/{id}`, `GET /api/v1/connections`. Each change is audited (`stream.create`, `stream.update`, `stream.delete`) and shows as a pending reload.
 - `POST /api/v1/streams/_preview` (admin) is the dry run behind the editor: send a draft stream (and optionally a frame) and get the selected tags, the frame, the messages it would send and the errors by stage, with line and column. Nothing is stored or sent.
 - The load refuses: an unknown or wrong-typed connection, a duplicate id, a trigger below the floor, a topic with `+` or `#`, a script path that leaves `scripts/`, more streams than `streams.max_streams`.
 
@@ -206,54 +207,14 @@ A stream with `"shape": {"kind": "template", ...}` writes its message from text 
 
 ### Deleting through the API
 
-`DELETE` of a device, a channel or a tag also removes the entries that name it in `devices_map.yaml` and `overrides.yaml` (a tag's override, a device's map entry and override with its tag overrides, a channel's devices and its own override), in the same atomic write: each file that changes keeps its `<name>.bak`, the answer's `changes` lists every removed entry (`{path, old, new}`) and the audit line names every file. A YAML file that had comments is rewritten without them (the answer says `comments_lost`; the old text is in its `.bak`). A change the loader would refuse, or one whose audit line cannot be written, leaves all files as they were. Renaming a device, a channel or a tag (which must rename those entries too) is still not offered.
-
-## `devices_map.yaml`: SubDeviceId, topic and env per device
-
-Names each device on the wire: the `SubDeviceId` in the payload, an optional topic and environment.
-
-```yaml
-defaults:                      # merged into every device's publish settings
-  env: prod
-  interval_ms: 10000
-devices:
-  "Plant A/PLC1":
-    sub_device_id: PLANT_A_PLC1
-    topic: plant-a/plc1/data   # optional; default <mqtt.topic_prefix>/<channel>/<device>/data
-    env: staging               # optional
-```
-
-Publish settings (`PublishCfg`): `sub_device_id`, `topic`, `env` (default `prod`), `mode`
-(`interval` or `on_change`), `interval_ms` (10000), `heartbeat_ms` (300000; `on_change`
-only), `deadband` (absolute, `on_change` only). They layer, lowest priority first:
-`devices.json` → `devices_map.yaml` `defaults` → `overrides.yaml` `publish` → the device's
-`devices_map.yaml` entry.
-
-## `overrides.yaml`: hand fixes layered on top
-
-```yaml
-channels:
-  "Plant B": {enabled: false}
-devices:
-  "Plant A/PLC1":
-    host: 192.0.2.11
-    min_scan_ms: 5000
-    params: {max_holding: 32}                  # merged into params
-    publish: {mode: on_change, deadband: 0.5}  # merged into publish settings
-    tags:
-      SPARE_1: {enabled: false}
-      FLOW_1: {address: "400047", dtype: float32, scan_ms: 10000}
-      LEVEL_1: {scale: {raw_lo: 0, raw_hi: 4095, eng_lo: 0, eng_hi: 10}}
-```
-
-Device fields: `enabled`, `host`, `port`, `scan_ms`, `min_scan_ms`, `timeout_ms`, `retries`,
-`demote_after`, `demote_for_ms`, `params`, `publish`, `tags`. Tag fields: `enabled`,
-`address`, `dtype`, `scan_ms`, `scale`.
-
+`DELETE` of a device, a channel or a tag removes it from `project.json` in one atomic write: `project.json.bak` keeps the
+file as it was, the answer's `changes` lists what was removed and the audit line names the file. A change the loader
+would refuse, or one whose audit line cannot be written, leaves the file as it was. Renaming a device or a channel is
+not offered (delete and create it again).
 
 ## Secrets and environment variables
 
-Secrets are never stored in config files. `poller.yaml` and `devices.json` hold only the
+Secrets are never stored in config files. `node.yaml` and `project.json` hold only the
 **names** of the environment variables that contain them.
 
 | Variable | Used for |

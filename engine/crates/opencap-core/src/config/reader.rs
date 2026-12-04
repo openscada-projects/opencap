@@ -1,8 +1,6 @@
-//! Read side of the configuration API (`/api/v1`, #140): the resources of `src/opencap/config/store.py`
-//! (`ConfigStore.list_channels`, `get_device`, `get_map`, ...) built from the files of a config
-//! directory, with the same shapes. A v1 directory is read from `devices.json`, `devices_map.yaml`
-//! and `overrides.yaml`; a project v2 from `project.json` (its devices already carry their publish
-//! settings, so it has no map entries and no overrides). Every answer carries the `revision`.
+//! Read side of the configuration API (`/api/v1`): the resources of the project (`project.json`: channels, devices,
+//! tags; each device carries its publish settings) built from the files of a config directory. Every answer
+//! carries the `revision`.
 //!
 //! Nothing here writes. `status` of an error is the HTTP status the API answers with.
 
@@ -11,10 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value as Json};
 
-use super::loader::{
-    is_v2, load_config, load_devices, load_project, read_yaml, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE, PROJECT_FILE,
-};
-use super::{config_revision, CONFIG_FILES, KNOWN_DRIVERS, V2_FILES};
+use super::loader::{is_v2, load_config, load_project, PROJECT_FILE};
+use super::{config_revision, KNOWN_DRIVERS, V2_FILES};
 use crate::pyfmt::py_repr_str as r;
 
 /// A failed read: the HTTP status, a message, and pydantic-style `{loc, msg, type}` errors (422).
@@ -147,11 +143,8 @@ pub(crate) fn without_nulls(v: Json) -> Json {
 
 struct State {
     revision: String,
-    /// `{"version", "channels": [...], "excluded": [...]}` as the models dump it.
+    /// `{"version", "channels": [...], "excluded": [...]}` of the project.
     devices: Json,
-    map: Map<String, Json>,
-    overrides: Map<String, Json>,
-    v2: bool,
 }
 
 pub struct ConfigReader {
@@ -171,64 +164,44 @@ impl ConfigReader {
         config_revision(&self.dir)
     }
 
+    /// The project's channels; a directory without `project.json` reads as an empty project (the summary says why it
+    /// does not load).
     fn state(&self) -> Result<State, ReadError> {
         let revision = self.revision();
-        if is_v2(&self.dir) {
-            let project = load_project(&self.dir.join(PROJECT_FILE))
-                .map_err(|e| ReadError::new(409, format!("{PROJECT_FILE} is invalid: {e}")))?;
-            let mut devices =
-                without_nulls(serde_json::to_value(&project).map_err(|e| ReadError::new(500, e.to_string()))?);
-            if let Some(o) = devices.as_object_mut() {
-                for key in ["revision", "name", "title", "generated_from", "generated_at"] {
-                    o.remove(key);
-                }
-            }
-            return Ok(State { revision, devices, map: Map::new(), overrides: Map::new(), v2: true });
+        if !is_v2(&self.dir) {
+            return Ok(State { revision, devices: json!({"version": 1, "channels": [], "excluded": []}) });
         }
-        let path = self.dir.join(DEVICES_FILE);
-        let devices = if path.exists() {
-            let file =
-                load_devices(&path).map_err(|e| ReadError::new(409, format!("{DEVICES_FILE} is invalid: {e}")))?;
-            without_nulls(serde_json::to_value(&file).map_err(|e| ReadError::new(500, e.to_string()))?)
-        } else {
-            json!({"version": 1, "channels": [], "excluded": []})
-        };
-        // a YAML file that does not parse reads as empty (the summary reports why)
-        let yaml = |name: &str| read_yaml(&self.dir.join(name)).unwrap_or_default();
-        Ok(State { revision, devices, map: yaml(MAP_FILE), overrides: yaml(OVERRIDES_FILE), v2: false })
+        let project = load_project(&self.dir.join(PROJECT_FILE))
+            .map_err(|e| ReadError::new(409, format!("{PROJECT_FILE} is invalid: {e}")))?;
+        let mut devices =
+            without_nulls(serde_json::to_value(&project).map_err(|e| ReadError::new(500, e.to_string()))?);
+        if let Some(o) = devices.as_object_mut() {
+            for key in ["revision", "name", "title", "generated_from", "generated_at"] {
+                o.remove(key);
+            }
+        }
+        Ok(State { revision, devices })
     }
 
     fn channels(state: &State) -> Vec<&Json> {
         state.devices["channels"].as_array().map(|a| a.iter().collect()).unwrap_or_default()
     }
 
-    fn section(map: &Map<String, Json>, key: &str) -> Map<String, Json> {
-        map.get(key).and_then(Json::as_object).cloned().unwrap_or_default()
-    }
-
-    fn device_summary(dev: &Json, dmap: &Map<String, Json>, ov: &Map<String, Json>, v2: bool) -> Json {
-        let id = dev["id"].as_str().unwrap_or_default();
-        let sub = if v2 {
-            dev["publish"]["sub_device_id"].clone()
-        } else {
-            dmap.get(id).and_then(|e| e.get("sub_device_id")).cloned().unwrap_or(Json::Null)
-        };
+    fn device_summary(dev: &Json) -> Json {
         json!({
             "id": dev["id"], "channel": dev["channel"], "name": dev["name"], "driver": dev["driver"],
             "host": dev["host"], "port": dev["port"], "enabled": dev.get("enabled").unwrap_or(&Json::Bool(true)),
-            "tags": dev["tags"].as_array().map_or(0, Vec::len), "sub_device_id": sub, "has_override": ov.contains_key(id),
+            "tags": dev["tags"].as_array().map_or(0, Vec::len), "sub_device_id": dev["publish"]["sub_device_id"],
         })
     }
 
     pub fn list_channels(&self) -> Result<Json, ReadError> {
         let st = self.state()?;
-        let ov = Self::section(&st.overrides, "channels");
         let channels: Vec<Json> = Self::channels(&st)
             .iter()
             .map(|c| {
-                let name = c["name"].as_str().unwrap_or_default();
                 json!({"name": c["name"], "enabled": c.get("enabled").unwrap_or(&Json::Bool(true)),
-                       "devices": c["devices"].as_array().map_or(0, Vec::len), "override": ov.get(name)})
+                       "devices": c["devices"].as_array().map_or(0, Vec::len)})
             })
             .collect();
         Ok(json!({"channels": channels, "revision": st.revision}))
@@ -236,21 +209,12 @@ impl ConfigReader {
 
     pub fn get_channel(&self, name: &str) -> Result<Json, ReadError> {
         let st = self.state()?;
-        let (dmap, ovd, ovc) = (
-            Self::section(&st.map, "devices"),
-            Self::section(&st.overrides, "devices"),
-            Self::section(&st.overrides, "channels"),
-        );
         for c in Self::channels(&st) {
             if c["name"] == name {
-                let devices: Vec<Json> = c["devices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|d| Self::device_summary(d, &dmap, &ovd, st.v2))
-                    .collect();
+                let devices: Vec<Json> =
+                    c["devices"].as_array().into_iter().flatten().map(Self::device_summary).collect();
                 return Ok(json!({"name": name, "enabled": c.get("enabled").unwrap_or(&Json::Bool(true)),
-                                 "override": ovc.get(name), "devices": devices, "revision": st.revision}));
+                                 "devices": devices, "revision": st.revision}));
             }
         }
         Err(ReadError::not_found(format!("unknown channel {}", r(name))))
@@ -259,12 +223,11 @@ impl ConfigReader {
     /// Every device, or one channel's.
     pub fn list_devices(&self, channel: Option<&str>) -> Result<Json, ReadError> {
         let st = self.state()?;
-        let (dmap, ovd) = (Self::section(&st.map, "devices"), Self::section(&st.overrides, "devices"));
         let devices: Vec<Json> = Self::channels(&st)
             .iter()
             .filter(|c| channel.is_none_or(|n| c["name"] == n))
             .flat_map(|c| c["devices"].as_array().into_iter().flatten())
-            .map(|d| Self::device_summary(d, &dmap, &ovd, st.v2))
+            .map(Self::device_summary)
             .collect();
         Ok(json!({"devices": devices, "revision": st.revision}))
     }
@@ -274,8 +237,7 @@ impl ConfigReader {
         for c in Self::channels(&st) {
             for d in c["devices"].as_array().into_iter().flatten() {
                 if d["id"] == id {
-                    return Ok(json!({"device": d, "map_entry": Self::section(&st.map, "devices").get(id),
-                                     "override": Self::section(&st.overrides, "devices").get(id), "revision": st.revision}));
+                    return Ok(json!({"device": d, "revision": st.revision}));
                 }
             }
         }
@@ -286,55 +248,15 @@ impl ConfigReader {
         let dev = self.get_device(id)?;
         for t in dev["device"]["tags"].as_array().into_iter().flatten() {
             if t["name"] == tag {
-                let ov = dev["override"]["tags"].get(tag).cloned();
-                return Ok(json!({"tag": t, "override": ov, "revision": dev["revision"]}));
+                return Ok(json!({"tag": t, "revision": dev["revision"]}));
             }
         }
         Err(ReadError::not_found(format!("device {} has no tag {}", r(id), r(tag))))
     }
 
-    pub fn get_map(&self) -> Result<Json, ReadError> {
-        let st = self.state()?;
-        Ok(
-            json!({"defaults": Self::section(&st.map, "defaults"), "devices": Self::section(&st.map, "devices"), "revision": st.revision}),
-        )
-    }
-
-    pub fn get_map_entry(&self, id: &str) -> Result<Json, ReadError> {
-        let st = self.state()?;
-        match Self::section(&st.map, "devices").get(id) {
-            Some(entry) => Ok(json!({"id": id, "entry": entry, "revision": st.revision})),
-            None => Err(ReadError::not_found(format!("{MAP_FILE} has no entry for {}", r(id)))),
-        }
-    }
-
-    pub fn get_overrides(&self) -> Result<Json, ReadError> {
-        let st = self.state()?;
-        Ok(
-            json!({"channels": Self::section(&st.overrides, "channels"), "devices": Self::section(&st.overrides, "devices"),
-                  "serial_ports": Self::section(&st.overrides, "serial_ports"), "revision": st.revision}),
-        )
-    }
-
-    pub fn get_device_override(&self, id: &str) -> Result<Json, ReadError> {
-        let st = self.state()?;
-        match Self::section(&st.overrides, "devices").get(id) {
-            Some(ov) => Ok(json!({"id": id, "override": ov, "revision": st.revision})),
-            None => Err(ReadError::not_found(format!("{OVERRIDES_FILE} has no override for device {}", r(id)))),
-        }
-    }
-
-    pub fn get_channel_override(&self, name: &str) -> Result<Json, ReadError> {
-        let st = self.state()?;
-        match Self::section(&st.overrides, "channels").get(name) {
-            Some(ov) => Ok(json!({"name": name, "override": ov, "revision": st.revision})),
-            None => Err(ReadError::not_found(format!("{OVERRIDES_FILE} has no override for channel {}", r(name)))),
-        }
-    }
-
     /// The config files' texts: a backup, or a body for a later import.
     pub fn export(&self) -> Result<Json, ReadError> {
-        let names: &[&str] = if is_v2(&self.dir) { &V2_FILES } else { &CONFIG_FILES };
+        let names: &[&str] = &V2_FILES;
         let mut files = Map::new();
         for name in names {
             if let Ok(bytes) = std::fs::read(self.dir.join(name)) {
@@ -349,14 +271,10 @@ impl ConfigReader {
 
     /// `GET /api/v1/project/status`: the files, whether they load, and the counts.
     pub fn summary(&self) -> Result<Json, ReadError> {
-        let st = self.state().unwrap_or_else(|_| State {
-            revision: self.revision(),
-            devices: json!({"channels": [], "excluded": []}),
-            map: Map::new(),
-            overrides: Map::new(),
-            v2: is_v2(&self.dir),
-        });
-        let names: &[&str] = if st.v2 { &V2_FILES } else { &CONFIG_FILES };
+        let st = self
+            .state()
+            .unwrap_or_else(|_| State { revision: self.revision(), devices: json!({"channels": [], "excluded": []}) });
+        let names: &[&str] = &V2_FILES;
         let mut files = BTreeMap::new();
         for name in names {
             let entry = match std::fs::metadata(self.dir.join(name)) {
@@ -413,76 +331,20 @@ mod tests {
     }
 
     #[test]
-    fn reads_of_a_v1_directory_have_the_store_shapes() {
-        let d = dir("v1");
-        std::fs::write(d.join(DEVICES_FILE), devices().to_string()).unwrap();
-        std::fs::write(d.join(MAP_FILE), "devices:\n  Site 2/PLC10: {sub_device_id: SUB_10}\ndefaults: {env: test}\n")
-            .unwrap();
-        std::fs::write(
-            d.join(OVERRIDES_FILE),
-            "channels:\n  Site 2: {enabled: true}\ndevices:\n  Site 2/PLC9: {timeout_ms: 500, tags: {}}\n",
-        )
-        .unwrap();
-        let rd = ConfigReader::new(&d);
-        let rev = rd.revision();
-        let ch = rd.list_channels().unwrap();
-        assert_eq!(ch["revision"], rev);
-        assert_eq!(
-            ch["channels"][0],
-            json!({"name": "Site 2", "enabled": true, "devices": 2, "override": {"enabled": true}})
-        );
-        assert_eq!(ch["channels"][1]["enabled"], false);
-        let c = rd.get_channel("Site 2").unwrap();
-        assert_eq!(c["devices"][0]["sub_device_id"], "SUB_10");
-        assert_eq!(
-            (c["devices"][0]["has_override"].as_bool(), c["devices"][1]["has_override"].as_bool()),
-            (Some(false), Some(true))
-        );
-        assert_eq!(rd.get_channel("Nope").unwrap_err().to_string(), "unknown channel 'Nope'");
-        assert_eq!(rd.list_devices(Some("Site 10")).unwrap()["devices"].as_array().unwrap().len(), 1);
-        let dev = rd.get_device("Site 2/PLC9").unwrap();
-        assert_eq!(dev["override"]["timeout_ms"], 500);
-        assert_eq!(dev["device"]["timeout_ms"], 3000, "defaults are filled in, as the models dump them");
-        assert!(dev["device"].get("plugin").is_none(), "null keys are left out");
-        assert_eq!(rd.get_device("X/Y").unwrap_err().status, 404);
-        assert_eq!(rd.get_tag("Site 2/PLC10", "B").unwrap()["tag"]["address"], "400001");
-        assert_eq!(rd.get_tag("Site 2/PLC10", "Z").unwrap_err().to_string(), "device 'Site 2/PLC10' has no tag 'Z'");
-        assert_eq!(rd.get_map().unwrap()["defaults"], json!({"env": "test"}));
-        assert_eq!(rd.get_map_entry("Site 2/PLC10").unwrap()["entry"]["sub_device_id"], "SUB_10");
-        assert_eq!(
-            rd.get_map_entry("Site 2/PLC9").unwrap_err().to_string(),
-            "devices_map.yaml has no entry for 'Site 2/PLC9'"
-        );
-        assert_eq!(rd.get_overrides().unwrap()["devices"]["Site 2/PLC9"]["timeout_ms"], 500);
-        assert_eq!(rd.get_channel_override("Site 2").unwrap()["override"], json!({"enabled": true}));
-        assert!(rd.get_device_override("Site 2/PLC10").is_err());
-        let ex = rd.export().unwrap();
-        assert_eq!(ex["format"], "opencap-config");
-        assert!(ex["files"][MAP_FILE].as_str().unwrap().contains("SUB_10"));
-        let s = rd.summary().unwrap();
-        assert_eq!(
-            (s["counts"]["channels"].as_i64(), s["counts"]["devices"].as_i64(), s["counts"]["tags"].as_i64()),
-            (Some(2), Some(3), Some(3))
-        );
-        assert_eq!(s["files"][DEVICES_FILE]["exists"], true);
-        assert_eq!(s["files"]["poller.yaml"]["exists"], false);
-        assert_eq!(s["valid"], true);
-    }
-
-    #[test]
-    fn a_missing_devices_file_is_empty_and_an_invalid_one_is_409() {
+    fn a_directory_without_a_project_reads_as_empty_and_an_invalid_project_is_409() {
         let d = dir("bad");
         let rd = ConfigReader::new(&d);
         assert_eq!(rd.list_channels().unwrap()["channels"], json!([]));
-        std::fs::write(d.join(DEVICES_FILE), "{nope").unwrap();
+        assert_eq!(rd.summary().unwrap()["valid"], false);
+        std::fs::write(d.join(PROJECT_FILE), "{nope").unwrap();
         let e = rd.list_channels().unwrap_err();
         assert_eq!(e.status, 409);
-        assert!(e.message.starts_with("devices.json is invalid:"), "{}", e.message);
+        assert!(e.message.starts_with("project.json is invalid:"), "{}", e.message);
         assert_eq!(rd.summary().unwrap()["valid"], false);
     }
 
     #[test]
-    fn a_project_v2_reads_without_map_or_overrides() {
+    fn a_project_reads_with_its_publish_settings() {
         let d = dir("v2");
         let mut p = devices();
         p["version"] = json!(2);
@@ -492,7 +354,7 @@ mod tests {
         let list = rd.list_devices(None).unwrap();
         assert_eq!(list["devices"][0]["sub_device_id"], "SUB_V2");
         let dev = rd.get_device("Site 2/PLC10").unwrap();
-        assert_eq!((dev["map_entry"].is_null(), dev["override"].is_null()), (true, true));
+        assert!(dev.get("map_entry").is_none() && dev.get("override").is_none());
         assert!(rd.summary().unwrap()["files"].get(PROJECT_FILE).is_some());
     }
 

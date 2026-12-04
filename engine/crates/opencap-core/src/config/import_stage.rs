@@ -26,17 +26,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value as Json};
 
-use super::audit::{Actor, AuditLog, Change};
+use super::audit::{Actor, AuditLog};
 use super::config_revision;
 use super::import_merge::Prefer;
-use super::kep_import::{
-    devices_file_text, import_kep, overrides_template, plan_devices_map, v2_from_import, ImportResult, V2Import,
-    MAP_STUBS_FILE,
-};
-use super::loader::{is_v2, DEVICES_FILE, MAP_FILE, OVERRIDES_FILE, POLLER_FILE};
+use super::kep_import::{import_kep, v2_from_import, ImportResult, V2Import};
+use super::loader::NODE_FILE;
 use super::models::{DevicesFile, PollerConfig};
 use super::reader::without_nulls;
-use super::writer::{check_if_match, write_files};
+use super::writer::check_if_match;
 use super::writes::{ConfigWriter, WriteFailure};
 
 pub const STAGING_DIR: &str = ".import-staging";
@@ -330,25 +327,11 @@ fn classify(raw: &[u8]) -> Result<(), WriteFailure> {
 }
 
 impl ConfigWriter {
-    fn need_v1(&self) -> Result<(), WriteFailure> {
-        if is_v2(&self.dir) {
-            return Err(WriteFailure::new(
-                409,
-                "this is a project v2 (project.json): a KEPServerEX import replaces devices.json of a v1 config and cannot be applied to a project v2 yet",
-            ));
-        }
-        Ok(())
-    }
-
-    fn text_of(&self, file: &str) -> Option<String> {
-        fs::read_to_string(self.dir.join(file)).ok()
-    }
-
     /// Run the importer on the upload. The upload is written to a private temporary file inside `work` (so its name
     /// is the one the summary shows), read once, and removed before this returns.
     pub(super) fn run_importer(&self, raw: &[u8], filename: Option<&str>, work: &Path) -> Result<Kep, WriteFailure> {
         classify(raw)?;
-        let defaults = fs::read_to_string(self.dir.join(POLLER_FILE))
+        let defaults = fs::read_to_string(self.dir.join(NODE_FILE))
             .ok()
             .and_then(|t| serde_yaml_ng::from_str::<Json>(&t).ok())
             .and_then(|j| super::loader::from_json::<PollerConfig>(if j.is_null() { json!({}) } else { j }).ok())
@@ -388,70 +371,12 @@ impl ConfigWriter {
         })
     }
 
-    /// The four texts an import would write, against what is on disk now: `(file, new text)` for each that changes.
-    fn kep_texts(&self, kep: &Kep) -> (Vec<(String, String)>, Json, Vec<String>) {
-        let map_old = self.text_of(MAP_FILE);
-        let plan = plan_devices_map(map_old.as_deref(), &kep.devices_file, "the config API import");
-        let mut files: Vec<(String, String)> = Vec::new();
-        let dev_text = devices_file_text(&kep.devices_file);
-        let dev_old = self.text_of(DEVICES_FILE);
-        if dev_old.as_deref() != Some(dev_text.as_str())
-            && !devices_text_unchanged(dev_old.as_deref(), &kep.devices_file)
-        {
-            files.push((DEVICES_FILE.into(), dev_text));
-        }
-        if let Some(t) = &plan.new_text {
-            if map_old.as_deref() != Some(t.as_str()) {
-                files.push((MAP_FILE.into(), t.clone()));
-            }
-        }
-        let mut warnings = Vec::new();
-        let mut side = Json::Null;
-        if let Some(t) = &plan.side_text {
-            files.push((MAP_STUBS_FILE.into(), t.clone()));
-            side = json!(MAP_STUBS_FILE);
-            warnings.push(format!("{MAP_FILE} {}", plan.status));
-        }
-        if self.text_of(OVERRIDES_FILE).is_none() {
-            files.push((OVERRIDES_FILE.into(), overrides_template().to_string()));
-        }
-        let map = json!({"stubs_added": plan.new_ids, "created": map_old.is_none(), "status": plan.status, "side_file": side});
-        (files, map, warnings)
-    }
-
-    /// The report of an import (nothing written): what it would change, validated by loading the directory with the
-    /// new files in place.
-    fn kep_report(&self, kep: &Kep, dry_run: bool) -> Result<Json, WriteFailure> {
-        let (files, map, mut warnings) = self.kep_texts(kep);
-        let old = self.read_devices().unwrap_or_else(|_| json!({"channels": []}));
-        let new_doc =
-            without_nulls(serde_json::to_value(&kep.devices_file).map_err(|e| WriteFailure::new(500, e.to_string()))?);
-        let probe_texts: Vec<(&str, &str)> =
-            files.iter().filter(|(f, _)| f != MAP_STUBS_FILE).map(|(f, t)| (f.as_str(), t.as_str())).collect();
-        warnings.extend(self.probe(&probe_texts)?);
-        // what the YAML files would become, as unified diffs (devices.json has its own, structured diff)
-        let mut text = Map::new();
-        for (f, t) in files.iter().filter(|(f, _)| f == MAP_FILE || f == OVERRIDES_FILE || f == MAP_STUBS_FILE) {
-            text.insert(f.clone(), text_diff(self.text_of(f).as_deref(), Some(t), f));
-        }
-        Ok(json!({
-            "kind": "kepserver", "dry_run": dry_run, "revision": config_revision(&self.dir), "text": text,
-            "devices_json": devices_file_diff(&old, &new_doc),
-            "devices_map": map,
-            "overrides": {"created": self.text_of(OVERRIDES_FILE).is_none()},
-            "files": files.iter().map(|(f, _)| f).collect::<Vec<_>>(),
-            "warnings": warnings,
-            "import_summary": kep.summary, "problems": kep.problems, "excluded_devices": kep.excluded,
-            "same_address": kep.same_address,
-        }))
-    }
-
     /// `POST /project/import?stage=true`: run the importer, keep its output, answer the report with an `import_id`.
     pub fn stage_import(&self, raw: &[u8], filename: Option<&str>, who: &str) -> Result<Json, WriteFailure> {
         self.stage_import_with(raw, filename, who, Prefer::Yours)
     }
 
-    /// [`stage_import`](Self::stage_import) with the side that wins a field conflict (a project v2; a v1 config has none).
+    /// [`stage_import`](Self::stage_import) with the side that wins a field conflict .
     pub fn stage_import_with(
         &self,
         raw: &[u8],
@@ -459,7 +384,7 @@ impl ConfigWriter {
         who: &str,
         prefer: Prefer,
     ) -> Result<Json, WriteFailure> {
-        let v2 = is_v2(&self.dir);
+        self.require_project()?;
         sweep(&self.dir);
         let root = self.dir.join(STAGING_DIR);
         fs::create_dir_all(&root).map_err(|e| {
@@ -472,7 +397,7 @@ impl ConfigWriter {
         private(&work, 0o700);
         let made = (|| {
             let kep = self.run_importer(raw, filename, &work)?;
-            let mut report = if v2 { self.project_dry_run(&kep, prefer)? } else { self.kep_report(&kep, true)? };
+            let mut report = self.project_dry_run(&kep, prefer)?;
             let now = now_s();
             for (k, v) in [
                 ("import_id", json!(id)),
@@ -484,8 +409,8 @@ impl ConfigWriter {
                 report[k] = v;
             }
             let staged = json!({"kind": "kepserver", "filename": kep.filename,
-                "format": if v2 { "project_v2" } else { "v1" }, "prefer": prefer.name(),
-                "base_fingerprint": if v2 { json!(super::import_project::base_fingerprint(&self.dir)) } else { Json::Null },
+                "format": "project_v2", "prefer": prefer.name(),
+                "base_fingerprint": super::import_project::base_fingerprint(&self.dir),
                 "devices_file": without_nulls(serde_json::to_value(&kep.devices_file).map_err(|e| WriteFailure::new(500, e.to_string()))?),
                 "summary": kep.summary, "problems": kep.problems});
             let doc = json!({"created": now, "expires": now + TTL_S, "who": who, "report": report, "staged": staged});
@@ -529,21 +454,18 @@ impl ConfigWriter {
         let staged = &doc["staged"];
         let devices_file: DevicesFile = super::loader::from_json(staged["devices_file"].clone())
             .map_err(|e| WriteFailure::new(500, format!("the staged import is damaged: {e}")))?;
-        let staged_v2 = staged["format"].as_str() == Some("project_v2");
-        if staged_v2 != is_v2(&self.dir) {
+        if staged["format"].as_str() != Some("project_v2") {
             return Err(WriteFailure::new(
                 409,
-                "the configuration changed its layout (v1 / project v2) since this import was staged; upload the export again",
+                "this staged import was made by an older version; upload the export again",
             ));
         }
-        let v2 = staged_v2.then(|| {
-            v2_from_import(&ImportResult {
-                devices_file: devices_file.clone(),
-                same_address: Vec::new(),
-                summary: Json::Null,
-                problems: Vec::new(),
-            })
-        });
+        let v2 = Some(v2_from_import(&ImportResult {
+            devices_file: devices_file.clone(),
+            same_address: Vec::new(),
+            summary: Json::Null,
+            problems: Vec::new(),
+        }));
         let kep = Kep {
             v2,
             devices_file,
@@ -558,13 +480,9 @@ impl ConfigWriter {
             same_address: Json::Null,
             filename: staged["filename"].as_str().unwrap_or("project.json").to_string(),
         };
-        let mut report = if staged_v2 {
-            let prefer = staged["prefer"].as_str().and_then(Prefer::parse).unwrap_or_default();
-            let fp = staged["base_fingerprint"].as_str().map(str::to_string);
-            self.write_project_import(audit, actor, &kep, prefer, if_match, fp.as_deref())?
-        } else {
-            self.write_kep(audit, actor, &kep, if_match)?
-        };
+        let prefer = staged["prefer"].as_str().and_then(Prefer::parse).unwrap_or_default();
+        let fp = staged["base_fingerprint"].as_str().map(str::to_string);
+        let mut report = self.write_project_import(audit, actor, &kep, prefer, if_match, fp.as_deref())?;
         let _ = fs::remove_dir_all(staged_dir(&self.dir, id)?);
         report["import_id"] = json!(id);
         report["staged"] = json!(false);
@@ -600,10 +518,7 @@ impl ConfigWriter {
         private(&work, 0o700);
         let kep = self.run_importer(raw, filename, &work);
         let _ = fs::remove_dir_all(&work);
-        if is_v2(&self.dir) {
-            return self.write_project_import(audit, actor, &kep?, prefer, if_match, None);
-        }
-        self.write_kep(audit, actor, &kep?, if_match)
+        self.write_project_import(audit, actor, &kep?, prefer, if_match, None)
     }
 
     /// `POST /project/import` without `stage` and with `dry_run` (the default): the report, nothing kept.
@@ -624,93 +539,8 @@ impl ConfigWriter {
         private(&work, 0o700);
         let kep = self.run_importer(raw, filename, &work);
         let _ = fs::remove_dir_all(&work);
-        if is_v2(&self.dir) {
-            return self.project_dry_run(&kep?, prefer);
-        }
-        self.kep_report(&kep?, true)
+        self.project_dry_run(&kep?, prefer)
     }
-
-    fn write_kep(
-        &self,
-        audit: &AuditLog,
-        actor: &Actor,
-        kep: &Kep,
-        if_match: Option<&str>,
-    ) -> Result<Json, WriteFailure> {
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let current = config_revision(&self.dir);
-        check_if_match(if_match, &current)?;
-        self.need_v1()?;
-        let old_doc = self.read_devices()?;
-        let (files, map, mut warnings) = self.kep_texts(kep);
-        let probe_texts: Vec<(&str, &str)> =
-            files.iter().filter(|(f, _)| f != MAP_STUBS_FILE).map(|(f, t)| (f.as_str(), t.as_str())).collect();
-        warnings.extend(self.probe(&probe_texts)?);
-        let new_doc =
-            without_nulls(serde_json::to_value(&kep.devices_file).map_err(|e| WriteFailure::new(500, e.to_string()))?);
-        let diff = devices_file_diff(&old_doc, &new_doc);
-        let mut report = json!({
-            "kind": "kepserver", "dry_run": false, "applied": true, "devices_json": diff, "devices_map": map,
-            "overrides": {"created": self.text_of(OVERRIDES_FILE).is_none()}, "warnings": warnings,
-            "import_summary": kep.summary, "problems": kep.problems,
-        });
-        if files.is_empty() {
-            report["files"] = json!([]);
-            report["revision"] = json!(current);
-            return Ok(report);
-        }
-        let olds: Vec<(String, Option<String>)> = files.iter().map(|(f, _)| (f.clone(), self.text_of(f))).collect();
-        let refs: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
-        write_files(&self.dir, &refs)?;
-        let revision = config_revision(&self.dir);
-        let names: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
-        let stubs = report["devices_map"]["stubs_added"].clone();
-        let entry = Change {
-            action: "config.import_kep".into(),
-            target: kep.filename.clone(),
-            revision: Some(revision.clone()),
-            files: Some(names.clone()),
-            changes: Some(vec![json!({"path": "", "old": {"generated_from": old_doc.get("generated_from")},
-                                      "new": {"generated_from": new_doc.get("generated_from")}})]),
-            detail: Some(
-                json!({"kind": "kepserver", "devices_json": report["devices_json"]["summary"], "stubs_added": stubs,
-                                "problems": kep.problems.len()}),
-            ),
-        };
-        if let Err(e) = audit.record(actor, &entry) {
-            // an unaudited import is not made: put every file back (a file that did not exist is removed)
-            for (f, old) in &olds {
-                match old {
-                    Some(t) => {
-                        let _ = write_files(&self.dir, &[(f.as_str(), t.as_str())]);
-                    }
-                    None => {
-                        let _ = fs::remove_file(self.dir.join(f));
-                    }
-                }
-            }
-            return Err(WriteFailure::new(
-                503,
-                format!("the audit log cannot be written, so the change was not made: {e}"),
-            ));
-        }
-        report["files"] = json!(names);
-        report["revision"] = json!(revision);
-        Ok(report)
-    }
-}
-
-/// Is `old` (the text of `devices.json` on disk) what `file` would write, apart from the `generated_at` stamp the
-/// importer puts on every run? An import of the same export again then changes nothing (no write, same revision),
-/// whatever the clock says.
-fn devices_text_unchanged(old: Option<&str>, file: &DevicesFile) -> bool {
-    let Some(old) = old else { return false };
-    let stamp = serde_json::from_str::<Json>(old)
-        .ok()
-        .and_then(|d| d.get("generated_at").and_then(Json::as_str).map(str::to_string));
-    let mut same = file.clone();
-    same.generated_at = stamp;
-    devices_file_text(&same) == old
 }
 
 // ------------------------------------------------------------------------------------------------ text diffs

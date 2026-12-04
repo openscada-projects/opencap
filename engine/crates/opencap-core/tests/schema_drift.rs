@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use opencap_core::config::loader::from_json;
-use opencap_core::config::{DeviceMap, DevicesFile, Overrides, PollerConfig, ProjectV2};
+use opencap_core::config::{DevicesFile, PollerConfig, ProjectV2};
 use serde_json::Value;
 
 fn repo(path: &str) -> PathBuf {
@@ -94,8 +94,6 @@ fn through_rust(document: &str, data: Value) -> Result<Value, String> {
     let json = |r: Result<Value, serde_json::Error>| r.map_err(|e| e.to_string());
     match document {
         "devices" => json(serde_json::to_value(from_json::<DevicesFile>(data)?)),
-        "devices_map" => json(serde_json::to_value(from_json::<DeviceMap>(data)?)),
-        "overrides" => json(serde_json::to_value(from_json::<Overrides>(data)?)),
         "project" => json(serde_json::to_value(from_json::<ProjectV2>(data)?)),
         "poller" | "node" => json(serde_json::to_value(from_json::<PollerConfig>(data)?)),
         other => panic!("fixture document {other:?} has no Rust model: add it here"),
@@ -104,7 +102,7 @@ fn through_rust(document: &str, data: Value) -> Result<Value, String> {
 
 #[test]
 fn the_frozen_schemas_exist_and_say_what_they_are() {
-    for doc in ["devices", "devices_map", "overrides", "project", "poller", "node"] {
+    for doc in ["devices", "project", "poller", "node"] {
         let schema = read(&repo(&schema_file(doc)));
         assert!(schema.get("$id").is_some() && schema.get("version").is_some(), "{doc}: no $id or version");
         assert_eq!(schema["additionalProperties"], false, "{doc}: unknown keys must be refused");

@@ -8,7 +8,7 @@
 
 See the [roadmap](../roadmap.md) for the status of each driver and the drivers that are planned.
 
-Each device in `devices.json` names a `driver`; each tag's `address` is written in that driver's
+Each device in `project.json` names a `driver`; each tag's `address` is written in that driver's
 syntax. `opencap-engine drivers` prints the drivers your build includes.
 
 | Driver | Protocol | Typical devices | Page |

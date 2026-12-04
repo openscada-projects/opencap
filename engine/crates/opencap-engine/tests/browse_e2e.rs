@@ -13,15 +13,18 @@ use common::Node;
 
 const DEV: &str = "Plant/CLX";
 
-/// A v1 directory (`devices.json` + `poller.yaml`) in place of the v2 project the shared harness writes.
-fn v1_node(name: &str, devices: Value) -> Node {
+/// The node with these channels as its project (and the harness's `node.yaml` without its `writes:` section).
+fn project_node(name: &str, devices: Value) -> Node {
     let node = Node::prepare(name, json!({"version": 2, "revision": 1, "name": "x", "channels": []}), false);
     let cfg = node.dir.join("cfg");
-    std::fs::remove_file(cfg.join("project.json")).unwrap();
     let yaml = std::fs::read_to_string(cfg.join("node.yaml")).unwrap();
     let yaml: String = yaml.lines().take_while(|l| !l.starts_with("writes:")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(cfg.join("poller.yaml"), yaml).unwrap();
-    std::fs::write(cfg.join("devices.json"), json!({"version": 1, "channels": devices}).to_string()).unwrap();
+    std::fs::write(cfg.join("node.yaml"), yaml).unwrap();
+    std::fs::write(
+        cfg.join("project.json"),
+        json!({"version": 2, "revision": 1, "name": "x", "channels": devices}).to_string(),
+    )
+    .unwrap();
     node
 }
 
@@ -53,7 +56,7 @@ async fn browse_a_logix_controller_and_generate_its_tags_without_a_write_on_the_
     sim.set_real("Flow", 2.5);
     let proxy = CountingProxy::start_eip(sim.addr()).await.unwrap();
     let port = proxy.addr().port();
-    let mut node = v1_node(
+    let mut node = project_node(
         "browse-e2e",
         json!([{"name": "Plant", "devices": [
             device(DEV, "ab_logix", port, json!([{"name": "Existing", "address": "SP", "dtype": "int32"}])),
@@ -183,7 +186,7 @@ async fn browse_a_logix_controller_and_generate_its_tags_without_a_write_on_the_
 /// driver's own refusal of a parameter comes back at `params`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn device_writes_refuse_what_no_device_can_run_with() {
-    let mut node = v1_node("limits-e2e", json!([{"name": "Plant", "devices": []}]));
+    let mut node = project_node("limits-e2e", json!([{"name": "Plant", "devices": []}]));
     node.start();
     let post = |body: &Value| {
         let (_, status) = node.http("GET", "/api/v1/project/status", "vera", None);

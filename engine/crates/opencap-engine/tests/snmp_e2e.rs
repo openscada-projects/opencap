@@ -13,15 +13,18 @@ use common::Node;
 const DEV: &str = "NET/R1";
 const COMMUNITY: &str = "e2e-community-9f3a";
 
-/// A v1 directory (`devices.json` + `poller.yaml`) in place of the v2 project the shared harness writes.
-fn v1_node(name: &str, devices: Value) -> Node {
+/// The node with these channels as its project (and the harness's `node.yaml` without its `writes:` section).
+fn project_node(name: &str, devices: Value) -> Node {
     let node = Node::prepare(name, json!({"version": 2, "revision": 1, "name": "x", "channels": []}), false);
     let cfg = node.dir.join("cfg");
-    std::fs::remove_file(cfg.join("project.json")).unwrap();
     let yaml = std::fs::read_to_string(cfg.join("node.yaml")).unwrap();
     let yaml: String = yaml.lines().take_while(|l| !l.starts_with("writes:")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(cfg.join("poller.yaml"), yaml).unwrap();
-    std::fs::write(cfg.join("devices.json"), json!({"version": 1, "channels": devices}).to_string()).unwrap();
+    std::fs::write(cfg.join("node.yaml"), yaml).unwrap();
+    std::fs::write(
+        cfg.join("project.json"),
+        json!({"version": 2, "revision": 1, "name": "x", "channels": devices}).to_string(),
+    )
+    .unwrap();
     node
 }
 
@@ -67,7 +70,7 @@ fn check_plans_an_snmp_device_without_a_socket() {
         tag("First", "next:ifDescr", "string"),
         tag("Bad", "set:1.3.6.1.2.1.1.5.0", "string"),
     ]);
-    let node = v1_node("snmp-check", json!([{"name": "NET", "devices": [device(DEV, "192.0.2.77", 161, tags)]}]));
+    let node = project_node("snmp-check", json!([{"name": "NET", "devices": [device(DEV, "192.0.2.77", 161, tags)]}]));
     let started = Instant::now();
     let (_, text) = run(&node, &["check", "--verbose"]);
     assert!(started.elapsed() < Duration::from_secs(10), "{text}");
@@ -80,7 +83,7 @@ fn check_plans_an_snmp_device_without_a_socket() {
 fn a_secret_in_the_project_is_refused_at_load_time() {
     let mut dev = device(DEV, "192.0.2.77", 161, json!([tag("Up", "sysUpTime.0", "uint32")]));
     dev["params"] = json!({"community": "hunter2-community"});
-    let node = v1_node("snmp-secret", json!([{"name": "NET", "devices": [dev]}]));
+    let node = project_node("snmp-secret", json!([{"name": "NET", "devices": [dev]}]));
     let (_, text) = run(&node, &["check"]);
     assert!(text.contains("'community' is not allowed") && text.contains("community_env"), "{text}");
     assert!(!text.contains("hunter2-community"), "the secret must not be echoed: {text}");
@@ -98,7 +101,7 @@ async fn the_engine_reads_and_browses_an_snmp_agent_and_only_reads() {
     }
     let tags = json!([tag("Name", "sysName.0", "string"), tag("In1", "1.3.6.1.2.1.2.2.1.10.1", "uint32")]);
     let mut node =
-        v1_node("snmp-e2e", json!([{"name": "NET", "devices": [device(DEV, "127.0.0.1", sim.port(), tags)]}]));
+        project_node("snmp-e2e", json!([{"name": "NET", "devices": [device(DEV, "127.0.0.1", sim.port(), tags)]}]));
     node.set_env("OPENCAP_E2E_SNMP_COMMUNITY", COMMUNITY);
     node.start();
     wait_for("the first read", || node.value(DEV, "Name") == json!("r1") && node.value(DEV, "In1") == json!(1000));
@@ -163,7 +166,7 @@ async fn the_engine_reads_and_browses_an_snmp_agent_and_only_reads() {
     node.stop();
 
     // the project file names the variable and nothing else
-    let project = std::fs::read_to_string(node.dir.join("cfg").join("devices.json")).unwrap();
+    let project = std::fs::read_to_string(node.dir.join("cfg").join("project.json")).unwrap();
     assert!(project.contains("OPENCAP_E2E_SNMP_COMMUNITY"), "{project}");
     assert!(!project.contains(COMMUNITY), "the community is in the project file");
 
