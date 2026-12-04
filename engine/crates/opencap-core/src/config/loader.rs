@@ -75,6 +75,8 @@ pub struct LoadedConfig {
     pub alarms: Vec<super::alarms::AlarmSpec>,
     /// Project v2 data logger groups (docs/spec/data-logger.md); empty for a v1 config.
     pub log_groups: Vec<super::logger::LogGroup>,
+    /// Project v2 output streams (RFC 0006); empty for a v1 config.
+    pub streams: Vec<super::streams::StreamSpec>,
 }
 
 impl LoadedConfig {
@@ -616,6 +618,7 @@ fn load_v1_with(config_dir: &Path, for_project: bool) -> Result<LoadedConfig, Co
         derived: Vec::new(),
         alarms: Vec::new(),
         log_groups: Vec::new(),
+        streams: Vec::new(),
     })
 }
 
@@ -768,6 +771,7 @@ pub fn finalize_project(
         derived: project.derived.clone(),
         alarms: project.alarms.clone(),
         log_groups: project.log_groups.clone(),
+        streams: project.streams.clone(),
     })
 }
 

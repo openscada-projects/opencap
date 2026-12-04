@@ -59,6 +59,18 @@ struct RtState {
     channel_cfg: HashMap<String, String>,
 }
 
+/// What the running streams task shows: the numbers of each stream and why a stream is not running.
+#[derive(Default)]
+struct StreamsRun {
+    /// `Some(why)` while no stream runs for a reason that is not a stream's own (streams switched off, none defined).
+    idle: Option<String>,
+    stats: Vec<(String, Arc<opencap_streams::engine::StreamStats>)>,
+    selected: Vec<(String, usize)>,
+    problems: Vec<(String, String)>,
+    /// Every stream of the project with its `enabled` flag, in the project's order.
+    declared: Vec<(String, bool)>,
+}
+
 pub struct Poller {
     config_dir: PathBuf,
     only: Option<HashSet<String>>,
@@ -81,6 +93,10 @@ pub struct Poller {
     logger_task: tokio::sync::Mutex<Option<NorthHandle>>,
     /// What the running logger shows (`/api/v1/logger/status`); `None` while there is none, with the reason.
     logger_status: StdMutex<Result<Arc<opencap_datalogger::LoggerStatus>, String>>,
+    /// The output streams (RFC 0006): their task, built anew at every reload, and what it shows
+    /// (`/api/v1/streams/_status`).
+    streams_task: tokio::sync::Mutex<Option<NorthHandle>>,
+    streams_status: StdMutex<StreamsRun>,
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
@@ -143,6 +159,8 @@ impl Poller {
             north: tokio::sync::Mutex::new(None),
             sparkplug: tokio::sync::Mutex::new((None, None)),
             sparkplug_outbox: StdMutex::new(None),
+            streams_task: tokio::sync::Mutex::new(None),
+            streams_status: StdMutex::new(StreamsRun::default()),
             opcua: tokio::sync::Mutex::new((None, None)),
             opcua_status: StdMutex::new(None),
             alarms: OnceLock::new(),
@@ -208,6 +226,7 @@ impl Poller {
         self.open_alarms(&cfg);
         self.restart_alarms().await;
         self.restart_logger().await;
+        self.restart_streams().await;
         self.restart_publisher().await;
         self.restart_sparkplug(true).await;
         self.restart_opcua(true).await;
@@ -233,6 +252,7 @@ impl Poller {
         self.stop_derived().await;
         self.stop_alarms().await;
         self.stop_logger().await;
+        self.stop_streams().await;
         self.stop_publisher().await;
         if let Some(h) = self.sparkplug.lock().await.1.take() {
             h.stop(NORTH_STOP_GRACE).await;
@@ -520,6 +540,82 @@ impl Poller {
         *task = Some(plugin::spawn(Box::new(AlarmEngine::new(alarms.clone(), publish)), ctx));
     }
 
+    // --- output streams ---------------------------------------------------------
+
+    async fn stop_streams(&self) {
+        if let Some(old) = self.streams_task.lock().await.take() {
+            old.stop(NORTH_STOP_GRACE).await;
+        }
+    }
+
+    /// Build the project's streams over the running tags and (re)start their task (at start and after a reload).
+    /// Nothing runs while `streams.enabled` is false or the project has no enabled stream; a stream that cannot be
+    /// built is listed with its reason and the others run. The sink only counts until the outbox and the MQTT sink
+    /// arrive (RFC 0006 P1 step 3).
+    async fn restart_streams(&self) {
+        let mut task = self.streams_task.lock().await;
+        if let Some(old) = task.take() {
+            old.stop(NORTH_STOP_GRACE).await;
+        }
+        let (specs, node, derived) = {
+            let l = rlock(&self.loaded);
+            (l.streams.clone(), l.poller.streams.clone(), opencap_core::config::derived::virtual_channels(&l.derived))
+        };
+        let mut run =
+            StreamsRun { declared: specs.iter().map(|s| (s.id.clone(), s.enabled)).collect(), ..Default::default() };
+        if specs.iter().all(|s| !s.enabled) {
+            run.idle = Some(if specs.is_empty() {
+                "the project defines no stream".into()
+            } else {
+                "no stream is enabled".into()
+            });
+        } else if !node.enabled {
+            run.idle = Some("streams.enabled is false in node.yaml".into());
+        }
+        if run.idle.is_some() {
+            *lock(&self.streams_status) = run;
+            return;
+        }
+        let mut channels = self.active_channels();
+        channels.extend(derived);
+        let catalog = opencap_streams::catalog::Catalog::from_channels(&channels);
+        let events = self.stream_events();
+        let sink: Arc<dyn opencap_streams::engine::MessageSink> = Arc::new(opencap_streams::engine::NullSink);
+        let clock: opencap_streams::engine::Clock = Arc::new(chrono::Utc::now);
+        let plugin = opencap_streams::engine::StreamsPlugin::build(&specs, catalog, sink, clock, Some(events));
+        run.stats = plugin.stats();
+        run.selected = plugin.selected();
+        run.problems = plugin.problems().iter().map(|p| (p.stream.clone(), p.message.clone())).collect();
+        for (stream, why) in &run.problems {
+            warn!(stream = %stream, error = %why, "stream.not_running");
+        }
+        *lock(&self.streams_status) = run;
+        let ctx = NorthContext::new(opencap_streams::engine::KIND, self.store.reader(), self.status_reader());
+        *task = Some(plugin::spawn(Box::new(plugin), ctx));
+    }
+
+    /// The engine's events a stream can trigger on, parsed from the log lines the formatter writes.
+    fn stream_events(&self) -> tokio::sync::broadcast::Receiver<opencap_streams::trigger::EventObs> {
+        let (tx, rx) = tokio::sync::broadcast::channel(256);
+        let mut lines = opencap_core::eventlog::global().subscribe_events();
+        tokio::spawn(async move {
+            loop {
+                match lines.recv().await {
+                    Ok(line) => {
+                        if let Some(ev) = opencap_streams::engine::parse_event_line(&line, chrono::Utc::now()) {
+                            if tx.send(ev).is_err() {
+                                break; // the streams task is gone (a reload built a new one)
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        rx
+    }
+
     // --- data logger ------------------------------------------------------------
 
     async fn stop_logger(&self) {
@@ -717,6 +813,7 @@ impl Poller {
         // stopped before the channels restart, so that a stopping worker raises and logs nothing
         self.stop_alarms().await;
         self.stop_logger().await;
+        self.stop_streams().await;
         let channels = loaded.channels.clone();
         *wlock(&self.loaded) = loaded;
         *lock(&self.revision) = revision;
@@ -729,6 +826,7 @@ impl Poller {
         self.restart_derived().await;
         self.restart_alarms().await;
         self.restart_logger().await;
+        self.restart_streams().await;
         self.restart_publisher().await;
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;
@@ -1112,6 +1210,46 @@ impl EngineView for Poller {
             })
             .collect();
         Value::Array(out)
+    }
+
+    fn streams_status(&self) -> Value {
+        let run = lock(&self.streams_status);
+        let selected: HashMap<&str, usize> = run.selected.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+        let stats: HashMap<&str, &Arc<opencap_streams::engine::StreamStats>> =
+            run.stats.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        let problems: HashMap<&str, &str> = run.problems.iter().map(|(k, m)| (k.as_str(), m.as_str())).collect();
+        let streams: Vec<Value> = run
+            .declared
+            .iter()
+            .map(|(id, enabled)| {
+                let state = match (enabled, problems.contains_key(id.as_str()), run.idle.is_some()) {
+                    (false, _, _) => "disabled",
+                    (_, true, _) => "error",
+                    (_, _, true) => "idle",
+                    _ => "running",
+                };
+                let mut v = json!({"id": id, "state": state});
+                if let Some(st) = stats.get(id.as_str()) {
+                    v["frames"] = json!(st.get(&st.frames));
+                    v["messages"] = json!(st.get(&st.messages));
+                    v["skipped"] = json!(st.get(&st.skipped));
+                    v["filtered"] = json!(st.get(&st.filtered));
+                    v["errors"] = json!(st.get(&st.errors));
+                    if let Some((at, why)) = st.last_error() {
+                        v["last_error"] =
+                            json!({"at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "message": why});
+                    }
+                }
+                if let Some(n) = selected.get(id.as_str()) {
+                    v["selected_tags"] = json!(n);
+                }
+                if let Some(why) = problems.get(id.as_str()) {
+                    v["reason"] = json!(why);
+                }
+                v
+            })
+            .collect();
+        json!({"running": run.idle.is_none(), "reason": run.idle, "streams": streams})
     }
 
     fn logger_status(&self) -> Value {

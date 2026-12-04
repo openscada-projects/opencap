@@ -157,7 +157,7 @@ A grant is refused at load on a disabled tag, on a driver without write support 
 
 ## Output streams (project v2)
 
-A project v2 can list **output streams** (RFC 0006): each one selects tags, says when to send, shapes the data and names where it goes. In this build streams are **checked but not run**: a project with streams loads, and every enabled stream adds one load warning ("does not run streams yet"). The engine arrives in the next steps of RFC 0006 P1.
+A project v2 can list **output streams** (RFC 0006): each one selects tags, says when to send, shapes the data and names where it goes. In this build streams **run but do not send yet**: the engine selects, triggers and shapes each enabled stream and counts what it made (`GET /api/v1/streams/_status`), and every enabled stream adds one load warning ("does not deliver streams to a broker yet"). The outbox and the MQTT sink arrive in the next step of RFC 0006 P1. A `jq` or `script` shape is not available in this build: that stream is reported with its reason and the others run.
 
 `project.json`:
 

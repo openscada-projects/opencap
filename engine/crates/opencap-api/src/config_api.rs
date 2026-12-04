@@ -527,6 +527,11 @@ async fn delete_channel(
 
 // ------------------------------------------------------------------------------------------------- streams
 
+/// `GET /api/v1/streams/_status` (any token): the running streams and their numbers.
+async fn streams_status(Extension(view): Extension<PreviewView>) -> Response {
+    Json(view.0.streams_status()).into_response()
+}
+
 async fn list_streams(State(r): State<Reader>) -> Response {
     match reader(&r) {
         Ok(rd) => opencap_core::config::stream_edit::read_streams(rd.dir()).map_or_else(write_failure, with_rev),
@@ -1134,6 +1139,7 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/derived/_preview", axum::routing::post(preview_derived))
         .route("/api/v1/derived/{id}", get(get_derived).put(put_derived).patch(patch_derived).delete(delete_derived))
         .route("/api/v1/streams", get(list_streams).post(create_stream))
+        .route("/api/v1/streams/_status", get(streams_status))
         .route("/api/v1/streams/_preview", axum::routing::post(preview_stream))
         .route("/api/v1/streams/{id}", get(get_stream).put(put_stream).delete(delete_stream))
         .route("/api/v1/connections", get(list_connections))

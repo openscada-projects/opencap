@@ -7143,13 +7143,92 @@
         "title": "OpcUaCertificates",
         "description": "{pki_dir, own, trusted: [...], rejected: [...]}: each certificate has thumbprint, subject, common_name, not_before, not_after, expired, not_yet_valid, file and state.",
         "additionalProperties": true
+      },
+      "StreamsStatus": {
+        "type": "object",
+        "description": "The running output streams; `running` is false with a `reason` when none run.",
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamRunStatus"
+            }
+          }
+        },
+        "required": [
+          "running",
+          "streams"
+        ]
+      },
+      "StreamRunStatus": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "idle",
+              "disabled",
+              "error"
+            ]
+          },
+          "frames": {
+            "type": "integer"
+          },
+          "messages": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "filtered": {
+            "type": "integer"
+          },
+          "errors": {
+            "type": "integer"
+          },
+          "selected_tags": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the stream could not be built (state `error`)."
+          },
+          "last_error": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ]
       }
     }
   },
   "info": {
     "description": "Admin and configuration API of opencap (contract: api/README.md).",
     "title": "opencap",
-    "version": "1.18.0"
+    "version": "1.19.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -20264,6 +20343,35 @@
           },
           "422": {
             "description": "not a thumbprint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/streams/_status": {
+      "get": {
+        "operationId": "streams_status_api_v1_streams__status_get",
+        "summary": "Streams Status",
+        "description": "The running output streams (RFC 0006): per stream its state (`running`, `idle`, `disabled` or `error` with the reason) and the numbers since the last reload: frames made, messages shaped, skipped, filtered, errors and the last error. `running` is false with a `reason` while no stream runs (none enabled, or `streams.enabled` is false). Any token. Describes the configuration loaded at the last reload.",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamsStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)",
             "content": {
               "application/json": {
                 "schema": {

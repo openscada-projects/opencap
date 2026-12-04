@@ -180,7 +180,7 @@ fn streams_are_checked_against_the_nodes_connections_and_limits() {
     let loaded = load_config(&d).expect("a project with streams loads");
     let stream_warnings: Vec<_> = loaded.warnings.iter().filter(|w| w.starts_with("stream ")).collect();
     assert_eq!(stream_warnings.len(), 3, "{:?}", loaded.warnings);
-    assert!(stream_warnings.iter().all(|w| w.contains("does not run streams yet")));
+    assert!(stream_warnings.iter().all(|w| w.contains("does not deliver streams")));
     // streams change nothing that is read
     let mut plain = project.clone();
     plain.as_object_mut().unwrap().remove("streams");

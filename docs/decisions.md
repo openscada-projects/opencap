@@ -3826,3 +3826,13 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 
 **Not done.** A first `run` on an empty directory does not create the files by itself (it names `init`).
 **Not done.** The docs (next step); a first `run` on an empty directory does not create the files by itself (it names `init`).
+
+## D-419: The runtime starts the streams task on start and on every reload; the sink only counts until the outbox arrives (RFC 0006 P1 step 3a)
+
+**Context.** The streams engine existed (D-214 to D-218) but no process started it, so a project with streams only loaded with a warning.
+
+**Decision.** `Poller::restart_streams` builds a `StreamsPlugin` from the project's streams over the active and derived channels and spawns it as a north plugin, at start and after each reload (stopped before the channels change, like the alarms and the logger). Nothing runs while `streams.enabled` is false in `node.yaml` or no stream is enabled; a stream that cannot be built (a `jq` or `script` shape, which this build does not have, or a template error) is listed with its reason and the others run. The engine's events a stream can trigger on (`device_status_changed`) reach it from the log: the log formatter already feeds `eventlog::global()`, which now also broadcasts the lines of those events, and the runtime turns them into `EventObs`. `GET /api/v1/streams/_status` (any token; `_` cannot start a stream id) answers `{running, reason, streams: [{id, state: running|idle|disabled|error, frames, messages, skipped, filtered, errors, selected_tags, reason?, last_error?}]}` for the configuration loaded at the last reload. `LoadedConfig.streams` carries the project's streams. The load warning per enabled stream now says the build "does not deliver streams to a broker yet".
+
+**Check.** `tests/streams_e2e.rs` runs a real engine: a template stream counts messages, a `jq` stream is an error with its reason, a disabled stream is listed, a reload after disabling a stream stops it, and `streams.enabled: false` stops them all. A unit test covers the event feed.
+
+**Not done.** The outbox and the MQTT sink (the stream sends nothing yet), system tags and Prometheus for the counters, test-publish and pause/resume (the next steps of RFC 0006 P1).
