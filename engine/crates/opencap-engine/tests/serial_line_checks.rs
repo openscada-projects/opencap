@@ -19,19 +19,16 @@ fn device(channel: &str, name: &str, driver: &str, params: Value, extra: Value) 
     d
 }
 
-fn write_v1(d: &std::path::Path, channels: Value) {
-    let map: String = channels
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|c| c["devices"].as_array().unwrap().iter())
-        .map(|dev| {
-            format!("  {}: {{sub_device_id: S_{}}}\n", dev["id"].as_str().unwrap(), dev["name"].as_str().unwrap())
-        })
-        .collect();
-    std::fs::write(d.join("devices.json"), json!({"version": 1, "channels": channels}).to_string()).unwrap();
-    std::fs::write(d.join("devices_map.yaml"), format!("defaults: {{}}\ndevices:\n{map}")).unwrap();
-    std::fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+fn write_project(d: &std::path::Path, channels: Value) {
+    let mut channels = channels;
+    for dev in channels.as_array_mut().unwrap().iter_mut().flat_map(|c| c["devices"].as_array_mut().unwrap().iter_mut())
+    {
+        let name = dev["name"].as_str().unwrap().to_string();
+        dev["publish"] = json!({"sub_device_id": format!("S_{name}")});
+    }
+    std::fs::write(d.join("project.json"), json!({"version": 2, "revision": 1, "channels": channels}).to_string())
+        .unwrap();
+    std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
 }
 
 fn load(d: &std::path::Path) -> Result<opencap_core::config::LoadedConfig, String> {
@@ -42,7 +39,7 @@ fn load(d: &std::path::Path) -> Result<opencap_core::config::LoadedConfig, Strin
 #[test]
 fn devices_on_one_line_must_agree_and_the_error_names_both_and_the_setting() {
     let d = dir("mismatch");
-    write_v1(
+    write_project(
         &d,
         json!([{"name": "S", "devices": [
             device("S", "A", "modbus_rtu", json!({"baudrate": 9600}), json!({})),
@@ -56,7 +53,7 @@ fn devices_on_one_line_must_agree_and_the_error_names_both_and_the_setting() {
         "{e}"
     );
     // the same devices agreeing load, and so do devices on different lines
-    write_v1(
+    write_project(
         &d,
         json!([{"name": "S", "devices": [
             device("S", "A", "modbus_rtu", json!({"baudrate": 9600}), json!({})),
@@ -70,14 +67,14 @@ fn devices_on_one_line_must_agree_and_the_error_names_both_and_the_setting() {
 #[test]
 fn a_disabled_device_or_channel_does_not_count_and_df1_error_check_is_compared() {
     let d = dir("disabled");
-    write_v1(
+    write_project(
         &d,
         json!([{"name": "S", "devices": [
             device("S", "A", "ab_df1", json!({}), json!({})),
             device("S", "B", "ab_df1", json!({"error_check": "bcc"}), json!({"enabled": false}))]}]),
     );
     load(&d).unwrap();
-    write_v1(
+    write_project(
         &d,
         json!([{"name": "S", "devices": [
             device("S", "A", "ab_df1", json!({}), json!({})),
@@ -85,7 +82,7 @@ fn a_disabled_device_or_channel_does_not_count_and_df1_error_check_is_compared()
     );
     let e = load(&d).unwrap_err();
     assert!(e.contains("S/A and S/B share the line") && e.contains("differ in error_check (crc vs bcc)"), "{e}");
-    write_v1(
+    write_project(
         &d,
         json!([{"name": "S", "devices": [device("S", "A", "ab_df1", json!({}), json!({}))]},
                {"name": "T", "enabled": false, "devices": [
@@ -98,7 +95,7 @@ fn a_disabled_device_or_channel_does_not_count_and_df1_error_check_is_compared()
 #[test]
 fn df1_timing_that_cannot_work_is_a_warning_and_auto_is_not() {
     let d = dir("timing");
-    write_v1(
+    write_project(
         &d,
         json!([{"name": "S", "devices": [
             device("S", "A", "ab_df1", json!({"ack_timeout_ms": 1000, "enq_retries": 3}), json!({"timeout_ms": 2000})),

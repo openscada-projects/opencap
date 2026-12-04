@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use opencap_core::config::kep_import::{import_kep, write_outputs};
+use opencap_core::config::kep_import::{import_kep, write_outputs_v2};
 use opencap_core::config::{DeviceDefaults, PollerConfig};
 use serde_json::{json, Value};
 
@@ -31,7 +31,7 @@ fn fixture() -> PathBuf {
 
 fn run(dir: &Path) -> (Value, Vec<String>) {
     let mut r = import_kep(&fixture(), &defaults()).expect("import");
-    write_outputs(&mut r, &dir.join("config"), &dir.join("reports")).unwrap();
+    write_outputs_v2(&mut r, &dir.join("config"), &dir.join("reports")).unwrap();
     let mut summary: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("reports/import_summary.json")).unwrap()).unwrap();
     let problems = summary["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
@@ -175,8 +175,8 @@ fn counts_exclusions_and_problems_are_stable() {
     assert_eq!(ni["advanced_tags"]["opaque_blobs"], 2);
     assert_eq!(ni["custom_alarms"]["opaque_blobs"], 2);
     assert_eq!(ni["data_logger"]["log_items"], 7);
-    // the serial DF1 devices wait for a serial_ports mapping
-    assert!(problems.iter().any(|p| p.contains("DF1 on COM") && p.contains("serial_ports")));
+    // the serial DF1 devices wait for a transport, host and port
+    assert!(problems.iter().any(|p| p.contains("DF1 on COM") && p.contains("transport, host and port")));
     // every excluded device and every problem is attributed to a device or channel
     assert!(
         problems.iter().all(|p| p.contains('/') || p.starts_with("channel ") || p.starts_with("stub ")),
@@ -186,39 +186,11 @@ fn counts_exclusions_and_problems_are_stable() {
 }
 
 #[test]
-fn a_second_import_changes_nothing() {
-    let d = tmp("idem");
-    let (s1, p1) = run(&d);
-    let read = |n: &str| std::fs::read_to_string(d.join(n)).unwrap();
-    let strip = |t: String| -> Value {
-        let mut v: Value = serde_json::from_str(&t).unwrap();
-        v.as_object_mut().unwrap().remove("generated_at");
-        v
-    };
-    let (dev1, map1, ov1, csv1) = (
-        strip(read("config/devices.json")),
-        read("config/devices_map.yaml"),
-        read("config/overrides.yaml"),
-        read("reports/same_address.csv"),
-    );
-    let (s2, p2) = run(&d);
-    assert_eq!(s1, s2, "the summary is the same");
-    assert_eq!(p1, p2, "the problem list is the same");
-    assert_eq!(dev1, strip(read("config/devices.json")));
-    assert_eq!(map1, read("config/devices_map.yaml"), "stubs are appended once, never twice");
-    assert_eq!(ov1, read("config/overrides.yaml"));
-    assert_eq!(csv1, read("reports/same_address.csv"));
-    let summary_file: Value = serde_json::from_str(&read("reports/import_summary.json")).unwrap();
-    assert_eq!(summary_file["outputs"]["overrides"], "existing file kept");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
 fn no_secret_reaches_an_output_or_the_report_text() {
     let d = tmp("leak");
     let mut r = import_kep(&fixture(), &defaults()).expect("import");
     let text = r.summary_text();
-    write_outputs(&mut r, &d.join("config"), &d.join("reports")).unwrap();
+    write_outputs_v2(&mut r, &d.join("config"), &d.join("reports")).unwrap();
     let mut files = Vec::new();
     all_files(&d, &mut files);
     assert!(files.len() >= 5);
@@ -229,7 +201,7 @@ fn no_secret_reaches_an_output_or_the_report_text() {
     }
     assert!(!text.to_lowercase().contains("canary"));
     // the OPC UA device is told which environment variables to set instead
-    let devices = std::fs::read_to_string(d.join("config/devices.json")).unwrap();
+    let devices = std::fs::read_to_string(d.join("config/project.json")).unwrap();
     assert!(devices.contains("\"username_env\": \"OPENCAP_OPCUA_"), "the OPC UA devices name environment variables");
     // the import never creates a write grant
     assert!(!devices.contains("\"write\":{") && !devices.contains("\"write\": {"));

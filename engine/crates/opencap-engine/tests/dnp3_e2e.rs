@@ -23,15 +23,18 @@ fn device(id: &str, port: u16, tags: Value) -> Value {
            "scan_ms": 200, "min_scan_ms": 100, "timeout_ms": 1500, "retries": 0, "tags": tags})
 }
 
-/// A v1 directory (`devices.json` + `poller.yaml`) in place of the v2 project the shared harness writes.
+/// The node with these channels as its project (and the harness's `node.yaml` without its `writes:` section).
 fn node(name: &str, devices: Value) -> Node {
     let node = Node::prepare(name, json!({"version": 2, "revision": 1, "name": "x", "channels": []}), false);
     let cfg = node.dir.join("cfg");
-    std::fs::remove_file(cfg.join("project.json")).unwrap();
     let yaml = std::fs::read_to_string(cfg.join("node.yaml")).unwrap();
     let yaml: String = yaml.lines().take_while(|l| !l.starts_with("writes:")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(cfg.join("poller.yaml"), yaml).unwrap();
-    std::fs::write(cfg.join("devices.json"), json!({"version": 1, "channels": devices}).to_string()).unwrap();
+    std::fs::write(cfg.join("node.yaml"), yaml).unwrap();
+    std::fs::write(
+        cfg.join("project.json"),
+        json!({"version": 2, "revision": 1, "name": "x", "channels": devices}).to_string(),
+    )
+    .unwrap();
     node
 }
 

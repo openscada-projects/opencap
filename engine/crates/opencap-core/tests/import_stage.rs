@@ -1,4 +1,4 @@
-//! The staged KEPServerEX import (`config::import_stage`): upload, review, apply, discard.
+//! The staged KEPServerEX import (`config::import_stage`) into a project: upload, review, apply, discard.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,20 +21,15 @@ fn sample() -> Vec<u8> {
     fs::read(repo("tests/fixtures/project_sample.json")).unwrap()
 }
 
-/// A v1 directory that already has a device, a commented map and no overrides.yaml.
+/// A project that already has a device (with a confirmed SubDeviceId).
 fn setup(name: &str) -> (PathBuf, ConfigWriter, AuditLog) {
     let d = std::env::temp_dir().join(format!("opencap-import-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
-    fs::write(d.join("poller.yaml"), "instance: t\n").unwrap();
+    fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
     fs::write(
-        d.join("devices.json"),
-        r#"{"version": 1, "channels": [{"name": "Old", "devices": [{"id": "Old/D1", "channel": "Old", "name": "D1", "driver": "simulator", "host": "192.0.2.1", "port": 502, "tags": [{"name": "T1", "address": "1", "dtype": "int16"}]}]}]}"#,
-    )
-    .unwrap();
-    fs::write(
-        d.join("devices_map.yaml"),
-        "# my map\ndefaults: {}\ndevices:\n  Old/D1: {sub_device_id: KEEP_ME}   # important\n",
+        d.join("project.json"),
+        r#"{"version": 2, "revision": 1, "channels": [{"name": "Old", "devices": [{"id": "Old/D1", "channel": "Old", "name": "D1", "driver": "simulator", "host": "192.0.2.1", "port": 502, "publish": {"sub_device_id": "KEEP_ME"}, "tags": [{"name": "T1", "address": "1", "dtype": "int16"}]}]}]}"#,
     )
     .unwrap();
     let audit = AuditLog::new(Some(d.join("audit.jsonl")));
@@ -54,7 +49,7 @@ fn staged_dirs(d: &Path) -> Vec<String> {
 fn stage_review_apply() {
     let (d, w, audit) = setup("flow");
     let rev0 = config_revision(&d);
-    let old_devices = fs::read_to_string(d.join("devices.json")).unwrap();
+    let old_devices = fs::read_to_string(d.join("project.json")).unwrap();
     let r = w.stage_import(&sample(), Some("plant export.json"), "ops").unwrap();
     // the report the wizard shows
     let id = r["import_id"].as_str().unwrap().to_string();
@@ -67,16 +62,13 @@ fn stage_review_apply() {
     assert_eq!(r["revision"], json!(rev0));
     assert_eq!(r["import_summary"]["source"]["file"], "plant export.json", "{}", r["import_summary"]["source"]);
     assert!(r["import_summary"]["included"]["devices"].as_i64().unwrap() > 0);
-    assert!(r["devices_json"]["devices_removed"].as_array().unwrap().iter().any(|x| x["id"] == "Old/D1"));
+    // no previous import: the project is kept as it is and the export's devices are added
     assert!(!r["devices_json"]["devices_added"].as_array().unwrap().is_empty());
-    assert!(r["devices_map"]["stubs_added"].as_array().unwrap().len() > 1);
-    assert_eq!(r["overrides"]["created"], json!(true));
-    assert_eq!(r["files"], json!(["devices.json", "devices_map.yaml", "overrides.yaml"]));
+    assert!(r["devices_json"]["devices_removed"].as_array().unwrap().is_empty(), "{}", r["devices_json"]);
     assert!(r["expires_at"].as_str().unwrap().ends_with('Z') && r["created_at"].is_string());
-    assert!(r["text"]["devices_map.yaml"]["diff"].as_str().unwrap().contains("+  "), "{}", r["text"]);
     assert!(r["excluded_devices"].is_array() && r["same_address"].is_array());
     // nothing was written to the config, only staged; the upload itself is gone
-    assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), old_devices);
+    assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), old_devices);
     assert_eq!(config_revision(&d), rev0);
     assert_eq!(staged_dirs(&d), std::slice::from_ref(&id));
     let files: Vec<String> = fs::read_dir(d.join(STAGING_DIR).join(&id))
@@ -107,20 +99,10 @@ fn stage_review_apply() {
     assert_eq!((done["applied"].clone(), done["files"].clone()), (json!(true), r["files"].clone()), "{done}");
     assert_ne!(done["revision"], json!(rev0));
     assert_eq!(done["revision"], json!(config_revision(&d)));
-    // the files: devices.json replaced (with .bak), the map appended to (comments kept), overrides template made
-    assert_eq!(fs::read_to_string(d.join("devices.json.bak")).unwrap(), old_devices);
-    let map = fs::read_to_string(d.join("devices_map.yaml")).unwrap();
-    assert!(
-        map.starts_with("# my map\n")
-            && map.contains("{sub_device_id: KEEP_ME}   # important")
-            && map.contains("stubs added by the config API import"),
-        "{map}"
-    );
-    assert!(
-        d.join("devices_map.yaml.bak").exists()
-            && d.join("overrides.yaml").exists()
-            && !d.join("overrides.yaml.bak").exists()
-    );
+    // the project is replaced (with .bak), the base of the next import is kept beside it
+    assert_eq!(fs::read_to_string(d.join("project.json.bak")).unwrap(), old_devices);
+    assert!(d.join(".import-base.json").exists());
+    assert!(done["files"].as_array().unwrap().iter().any(|f| f == "project.json"), "{done}");
     // the staging is gone, a second apply is a 404, and the directory loads
     assert!(staged_dirs(&d).is_empty());
     assert_eq!(
@@ -128,17 +110,18 @@ fn stage_review_apply() {
         404
     );
     let loaded = load_config(&d).expect("loads");
-    assert!(loaded.devices().count() > 1 && loaded.devices().all(|dv| dv.id != "Old/D1"));
+    assert!(loaded.devices().count() > 1 && loaded.devices().any(|dv| dv.id == "Old/D1"));
+    let kept = loaded.devices().find(|dv| dv.id == "Old/D1").unwrap();
+    assert_eq!(kept.publish.sub_device_id.as_deref(), Some("KEEP_ME"), "a confirmed SubDeviceId survives");
     // audited as config.import_kep with who, files and the stubs
     let line = &audit.tail(1, 0, &Default::default())[0];
     assert_eq!(
         (line["action"].as_str(), line["who"].as_str(), line["target"].as_str()),
         (Some("config.import_kep"), Some("ops"), Some("plant export.json"))
     );
-    assert_eq!(line["files"].as_array().unwrap().len(), 3);
-    assert!(line["detail"]["stubs_added"].as_array().unwrap().len() > 1);
-    // the importer never writes a grant (RFC 0002): no tag of the new devices.json has a `write` block
-    assert!(!fs::read_to_string(d.join("devices.json")).unwrap().contains("\"write\""));
+    assert!(line["files"].as_array().unwrap().iter().any(|f| f == "project.json"), "{line}");
+    // the importer never writes a grant (RFC 0002): no tag of the new project.json has a `write` block
+    assert!(!fs::read_to_string(d.join("project.json")).unwrap().contains("\"write\""));
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -147,8 +130,8 @@ fn a_changed_config_makes_the_staged_import_stale() {
     let (d, w, audit) = setup("stale");
     let rev0 = config_revision(&d);
     let id = w.stage_import(&sample(), None, "ops").unwrap()["import_id"].as_str().unwrap().to_string();
-    // someone edits the map after the upload
-    fs::write(d.join("devices_map.yaml"), "devices: {}\n").unwrap();
+    // someone edits the node file after the upload
+    fs::write(d.join("node.yaml"), "instance: other\n").unwrap();
     assert_eq!(w.apply_staged(&audit, &actor(), &id, Some(&rev0)).unwrap_err().status, 412);
     assert!(staged_dirs(&d).contains(&id), "a stale one is kept: discard or upload again");
     w.discard_staged(&id).unwrap();
@@ -189,14 +172,6 @@ fn what_is_refused() {
     let msg = e(br#"{"project": {"channels": "not a list"}}"#).message;
     assert_eq!(e(br#"{"project": {"channels": "x"}}"#).status, 422, "{msg}");
     assert!(staged_dirs(&d).is_empty(), "a refused upload leaves no staging");
-    // a project v2 is imported by the merge (tests/import_project.rs); the staged file of one layout is not applied to the other
-    fs::write(d.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
-    fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
-    let id = w.stage_import(&sample(), None, "ops").unwrap()["import_id"].as_str().unwrap().to_string();
-    fs::remove_file(d.join("project.json")).unwrap();
-    let f = w.apply_staged(&AuditLog::new(None), &actor(), &id, Some(&config_revision(&d))).unwrap_err();
-    assert_eq!(f.status, 409, "{f:?}");
-    assert!(f.message.contains("layout"), "{}", f.message);
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -205,17 +180,13 @@ fn an_unaudited_import_is_not_made() {
     let (d, w, _) = setup("audit");
     let rev0 = config_revision(&d);
     let id = w.stage_import(&sample(), None, "ops").unwrap()["import_id"].as_str().unwrap().to_string();
-    let before =
-        (fs::read_to_string(d.join("devices.json")).unwrap(), fs::read_to_string(d.join("devices_map.yaml")).unwrap());
+    let before = fs::read_to_string(d.join("project.json")).unwrap();
     fs::create_dir_all(d.join("broken-audit")).unwrap();
     let broken = AuditLog::new(Some(d.join("broken-audit")));
     let e = w.apply_staged(&broken, &actor(), &id, Some(&rev0)).unwrap_err();
     assert_eq!(e.status, 503);
-    assert_eq!(
-        (fs::read_to_string(d.join("devices.json")).unwrap(), fs::read_to_string(d.join("devices_map.yaml")).unwrap()),
-        before
-    );
-    assert!(!d.join("overrides.yaml").exists(), "a file the import made is removed again");
+    assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), before);
+    assert!(!d.join(".import-base.json").exists(), "a file the import made is removed again");
     assert_eq!(config_revision(&d), rev0);
     assert!(staged_dirs(&d).contains(&id), "the staged import is kept for a retry");
     fs::remove_dir_all(&d).unwrap();
@@ -226,7 +197,7 @@ fn dry_run_keeps_nothing_and_a_direct_import_needs_if_match() {
     let (d, w, audit) = setup("direct");
     let rev0 = config_revision(&d);
     let r = w.import_dry_run(&sample(), Some("p.json")).unwrap();
-    assert_eq!((r["dry_run"].clone(), r["files"].as_array().unwrap().len()), (json!(true), 3));
+    assert_eq!(r["dry_run"], json!(true));
     assert!(r.get("import_id").is_none());
     assert!(staged_dirs(&d).is_empty() || staged_dirs(&d).iter().all(|n| !n.len().eq(&32)), "{:?}", staged_dirs(&d));
     assert_eq!(config_revision(&d), rev0);
@@ -276,11 +247,11 @@ fn importing_the_same_export_again_a_second_later_changes_nothing() {
     let rev0 = config_revision(&d);
     w.import_now(&audit, &actor(), &sample(), Some("p.json"), Some(&rev0)).unwrap();
     let rev1 = config_revision(&d);
-    let text1 = fs::read_to_string(d.join("devices.json")).unwrap();
+    let text1 = fs::read_to_string(d.join("project.json")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let again = w.import_now(&audit, &actor(), &sample(), Some("p.json"), Some(&rev1)).unwrap();
     assert_eq!(again["files"], json!([]), "{again}");
     assert_eq!(config_revision(&d), rev1);
-    assert_eq!(fs::read_to_string(d.join("devices.json")).unwrap(), text1);
+    assert_eq!(fs::read_to_string(d.join("project.json")).unwrap(), text1);
     fs::remove_dir_all(&d).unwrap();
 }

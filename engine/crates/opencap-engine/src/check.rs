@@ -338,10 +338,10 @@ mod report_tests {
         let factory = opencap_drivers::default_factory();
         let r = check_report(&dir, None, false, &factory);
         assert_eq!(r["ok"], false, "{r}");
-        std::fs::write(dir.join("poller.yaml"), "instance: t\n").unwrap();
+        std::fs::write(dir.join("node.yaml"), "instance: t\n").unwrap();
         std::fs::write(
-            dir.join("devices.json"),
-            r#"{"version":1,"channels":[{"name":"A","devices":[{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[{"name":"T","address":"1","dtype":"int16"}]}]}]}"#,
+            dir.join("project.json"),
+            r#"{"version":2,"channels":[{"name":"A","devices":[{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[{"name":"T","address":"1","dtype":"int16"}]}]}]}"#,
         )
         .unwrap();
         let ok = check_report(&dir, None, false, &factory);
@@ -358,10 +358,10 @@ mod report_tests {
         let dir = std::env::temp_dir().join(format!("opencap-check-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("poller.yaml"), poller).unwrap();
+        std::fs::write(dir.join("node.yaml"), poller).unwrap();
         std::fs::write(
-            dir.join("devices.json"),
-            r#"{"version":1,"channels":[{"name":"A","devices":[{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[{"name":"T","address":"1","dtype":"int16"}]}]}]}"#,
+            dir.join("project.json"),
+            r#"{"version":2,"channels":[{"name":"A","devices":[{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,"tags":[{"name":"T","address":"1","dtype":"int16"}]}]}]}"#,
         )
         .unwrap();
         dir
@@ -374,7 +374,7 @@ mod report_tests {
         let blocker = dir.join("data");
         std::fs::write(&blocker, b"x").unwrap();
         let yaml = format!("instance: t\nsaf: {{path: {}/saf.sqlite}}\n", blocker.display());
-        std::fs::write(dir.join("poller.yaml"), yaml).unwrap();
+        std::fs::write(dir.join("node.yaml"), yaml).unwrap();
         let factory = opencap_drivers::default_factory();
         let r = check_report(&dir, None, false, &factory);
         assert_eq!(r["ok"], false, "{r}");

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use opencap_core::config::kep_import::{
-    classify_pair, env_slug, import_kep, parse_device_id, same_address_csv_text, stub_sub_device_id, write_outputs,
+    classify_pair, env_slug, import_kep, parse_device_id, same_address_csv_text, stub_sub_device_id,
 };
 use opencap_core::config::{DeviceDefaults, PollerConfig};
 use serde_json::{json, Value};
@@ -51,11 +51,10 @@ fn the_sample_export_gives_what_the_python_importer_gave() {
     .unwrap();
     let mut r = import_kep(&repo("tests/fixtures/project_sample.json"), &defaults()).expect("import");
     let d = tmp("golden");
-    write_outputs(&mut r, &d.join("config"), &d.join("reports")).unwrap();
-    let mut devices: Value =
-        serde_json::from_str(&std::fs::read_to_string(d.join("config/devices.json")).unwrap()).unwrap();
+    let mut devices = strip_nulls(serde_json::to_value(&r.devices_file).unwrap());
     devices.as_object_mut().unwrap().remove("generated_at");
-    assert_eq!(strip_nulls(devices), expected["devices"]);
+    assert_eq!(devices, expected["devices"]);
+    opencap_core::config::kep_import::write_outputs_v2(&mut r, &d.join("config"), &d.join("reports")).unwrap();
     let mut summary: Value =
         serde_json::from_str(&std::fs::read_to_string(d.join("reports/import_summary.json")).unwrap()).unwrap();
     summary.as_object_mut().unwrap().remove("outputs");
@@ -64,7 +63,7 @@ fn the_sample_export_gives_what_the_python_importer_gave() {
         std::fs::read_to_string(d.join("reports/same_address.csv")).unwrap(),
         expected["same_address_csv"].as_str().unwrap()
     );
-    // the files the engine loads: devices.json is a valid v1 project together with the stubs written beside it
+    // the files the engine loads: the import is a project
     let loaded = opencap_core::config::load_config(&d.join("config")).expect("the import loads as a project");
     assert_eq!(loaded.channels.iter().map(|c| c.devices.len()).sum::<usize>(), 10);
     let _ = std::fs::remove_dir_all(&d);
@@ -165,7 +164,7 @@ fn what_each_mapped_driver_gets() {
         (d.params["baudrate"].clone(), d.params["parity"].clone(), d.params["station"].clone()),
         (json!(9600), json!("E"), json!(3))
     );
-    assert!(r.problems.iter().any(|p| p.contains("serial_ports maps COM112")), "{:?}", r.problems);
+    assert!(r.problems.iter().any(|p| p.contains("host and port that reach COM112")), "{:?}", r.problems);
     // OPC UA: the endpoint loses its credentials, which are never copied
     let r = import_text(
         "opcua",
@@ -260,16 +259,10 @@ fn a_file_that_is_not_an_export_is_refused() {
 // --- the v2 output (RFC 0006 / ADR-0013: an import in the shape of a project v2) ---------------------------------
 
 #[test]
-fn the_v2_output_loads_and_runs_the_same_devices_as_the_v1_output() {
+fn the_project_output_loads_and_names_its_stubs() {
     use opencap_core::config::kep_import::write_outputs_v2;
-    use opencap_core::config::loader::{load_config, load_v1_layered};
+    use opencap_core::config::loader::load_config;
     let import = || import_kep(&repo("tests/fixtures/project_sample.json"), &defaults()).expect("import");
-    // v1 files, then the layering a v2 would hold (what `config migrate` writes)
-    let d1 = tmp("v2-vs-v1");
-    let mut r1 = import();
-    write_outputs(&mut r1, &d1.join("config"), &d1.join("reports")).unwrap();
-    let layered = load_v1_layered(&d1.join("config")).unwrap();
-    // the v2 output
     let d2 = tmp("v2-out");
     let mut r2 = import();
     let written = write_outputs_v2(&mut r2, &d2.join("config"), &d2.join("reports")).unwrap();
@@ -280,16 +273,7 @@ fn the_v2_output_loads_and_runs_the_same_devices_as_the_v1_output() {
         serde_json::from_str(&std::fs::read_to_string(d2.join("config/project.json")).unwrap()).unwrap();
     assert_eq!((project["version"].clone(), project["revision"].clone()), (json!(2), json!(1)));
     assert!(project.get("streams").is_none() && !project.to_string().contains("\"write\""), "no stream, no grant");
-    // the same devices, field for field, as the v1 flow gives before the load-time steps
-    let ours: Vec<_> = layered.devices().cloned().collect();
-    let project_devices: Vec<_> = serde_json::from_value::<opencap_core::config::ProjectV2>(project)
-        .unwrap()
-        .channels
-        .into_iter()
-        .flat_map(|c| c.devices)
-        .collect();
-    assert_eq!(project_devices, ours);
-    assert!(loaded.devices().count() >= ours.len());
+    assert_eq!(loaded.devices().count(), 10);
     // the summary names the stubs
     assert!(!r2.summary["outputs"]["stubs"].as_array().unwrap().is_empty());
     assert_eq!(r2.summary["outputs"]["project_json"], "written");
@@ -301,7 +285,7 @@ fn the_v2_output_loads_and_runs_the_same_devices_as_the_v1_output() {
     write_outputs_v2(&mut r3, &d3.join("config"), &d3.join("reports")).unwrap();
     assert_eq!(std::fs::read_to_string(d3.join("config/node.yaml")).unwrap(), "instance: mine\n");
     assert_eq!(r3.summary["outputs"]["node"], "existing file kept");
-    for d in [d1, d2, d3] {
+    for d in [d2, d3] {
         let _ = std::fs::remove_dir_all(d);
     }
 }

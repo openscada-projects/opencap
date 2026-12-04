@@ -110,8 +110,8 @@ The launcher shows **Engine bundled with this app** with *Start* and *Stop*:
   uninstalling the app leaves them in place (CI checks the uninstall case on both platforms).
 - **Port:** 127.0.0.1 and a free port, chosen on the first start and kept while it is free.
   If another program took it, the next start moves to a free port and says so. The app manages
-  only the `poller.yaml` line marked `# port managed by opencap desktop`; edit the rest freely
-  (devices go in `devices.json`, as for any engine; `opencap import-kep` writes them).
+  only the `node.yaml` line marked `# port managed by opencap desktop`; edit the rest freely
+  (devices go in `project.json`, as for any engine; `opencap-engine import-kep` and the web UI write them).
 - **Token:** every start generates a new 256-bit token and passes it to the engine in
   `OPENCAP_API_TOKEN`. The launcher's "Engine on this computer" profile keeps it in the system
   keychain, bound to the engine's address, and *Open* signs the web UI in with it. Without a
@@ -146,7 +146,7 @@ as it is, or set `bundle.windows.wix.upgradeCode` to the old value before renami
 new MSI replaces the old one instead of installing beside it.
 
 Point a profile at a running engine (`opencap run`), or start one for the UI:
-`OPENCAP_TOKEN_ALICE=… opencap run` with `api.tokens` in `poller.yaml`.
+`OPENCAP_TOKEN_ALICE=… opencap run` with `api.tokens` in `node.yaml`.
 
 ## Licences (ADR-0007)
 

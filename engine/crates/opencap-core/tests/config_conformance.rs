@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use opencap_core::config::loader::from_json;
-use opencap_core::config::{DeviceMap, DevicesFile, Overrides, PollerConfig, ProjectV2};
+use opencap_core::config::{DevicesFile, PollerConfig, ProjectV2};
 use serde_json::Value;
 
 fn fixtures(kind: &str) -> Vec<PathBuf> {
@@ -28,8 +28,6 @@ fn load(path: &Path) -> Value {
 fn check(document: &str, data: Value) -> Result<(), String> {
     match document {
         "devices" => from_json::<DevicesFile>(data)?.validate(),
-        "devices_map" => from_json::<DeviceMap>(data).map(drop),
-        "overrides" => from_json::<Overrides>(data)?.validate(),
         "project" => {
             let p = from_json::<ProjectV2>(data)?;
             p.validate()?;

@@ -573,8 +573,7 @@ pub struct DevicesFile {
 
 impl DevicesFile {
     pub fn validate(&self) -> Result<(), String> {
-        validate_channels(&self.channels)?;
-        super::grants::reject_grants(&self.channels)
+        validate_channels(&self.channels)
     }
 }
 
@@ -656,96 +655,6 @@ fn validate_channels(channels: &[Channel]) -> Result<(), String> {
                 }
             }
         }
-        Ok(())
-    }
-}
-
-// --- devices_map.yaml -------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeviceMapEntry {
-    pub sub_device_id: String,
-    #[serde(default)]
-    pub topic: Option<String>,
-    #[serde(default)]
-    pub env: Option<String>,
-    #[serde(default)]
-    pub stub: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeviceMap {
-    #[serde(default)]
-    pub defaults: IndexMap<String, Json>,
-    #[serde(default)]
-    pub devices: IndexMap<String, DeviceMapEntry>,
-}
-
-// --- overrides.yaml ---------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TagOverride {
-    #[serde(default)]
-    pub enabled: Option<bool>,
-    #[serde(default)]
-    pub address: Option<String>,
-    #[serde(default)]
-    pub dtype: Option<DType>,
-    #[serde(default)]
-    pub scan_ms: Option<i64>,
-    #[serde(default)]
-    pub scale: Option<Scale>,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeviceOverride {
-    #[serde(default)]
-    pub enabled: Option<bool>,
-    #[serde(default)]
-    pub host: Option<String>,
-    #[serde(default)]
-    pub port: Option<i64>,
-    #[serde(default)]
-    pub scan_ms: Option<i64>,
-    #[serde(default)]
-    pub min_scan_ms: Option<i64>,
-    #[serde(default)]
-    pub timeout_ms: Option<i64>,
-    #[serde(default)]
-    pub retries: Option<i64>,
-    #[serde(default)]
-    pub demote_after: Option<i64>,
-    #[serde(default)]
-    pub demote_for_ms: Option<i64>,
-    #[serde(default)]
-    pub params: Map<String, Json>,
-    #[serde(default)]
-    pub publish: Map<String, Json>,
-    #[serde(default)]
-    pub tags: IndexMap<String, TagOverride>,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Overrides {
-    #[serde(default)]
-    pub channels: IndexMap<String, IndexMap<String, bool>>,
-    #[serde(default)]
-    pub devices: IndexMap<String, DeviceOverride>,
-    /// KEPServer COM port -> where opencap reaches that line (serial drivers with
-    /// `transport: unmapped`): `"COM112": "192.0.2.50:4001"` (raw TCP gateway),
-    /// `"rfc2217://host:port"`, `"/dev/ttyUSB0"`.
-    #[serde(default)]
-    pub serial_ports: IndexMap<String, String>,
-}
-
-impl Overrides {
-    /// Nothing beyond the field types is checked (serde has done that).
-    pub fn validate(&self) -> Result<(), String> {
         Ok(())
     }
 }

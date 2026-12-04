@@ -87,21 +87,6 @@ enum TagsCmd {
 }
 
 #[derive(Subcommand)]
-enum ConfigCmd {
-    /// Convert a v1 config (poller.yaml, devices.json, devices_map.yaml, overrides.yaml) into a project v2
-    /// (project.json + node.yaml), the layout output streams need. Shows what would happen and writes nothing
-    /// unless `--apply`; refuses unless the new files load to the same devices and node settings. The v1 files are
-    /// moved to `<name>.bak`, not deleted.
-    Migrate {
-        #[arg(short, long, default_value = "config")]
-        config: PathBuf,
-        /// Write the files (the default only reports)
-        #[arg(long)]
-        apply: bool,
-    },
-}
-
-#[derive(Subcommand)]
 enum Cmd {
     /// Validate config, print the block plan and estimated cycle time per site.
     Check {
@@ -165,8 +150,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TagsCmd,
     },
-    /// Import a KEPServerEX `project.json` export: writes `devices.json`, appends stubs to `devices_map.yaml`,
-    /// writes an `overrides.yaml` template when there is none, and review reports. Never writes a grant.
+    /// Import a KEPServerEX `project.json` export: writes a project (`project.json`, and `node.yaml` when there is
+    /// none) into an empty directory and the review reports, or merges the export into an existing project with
+    /// `--into`. Never writes a grant.
     ImportKep {
         /// The KEPServerEX JSON export
         project: PathBuf,
@@ -175,13 +161,9 @@ enum Cmd {
         /// Where to write the review reports
         #[arg(long, default_value = "reports")]
         reports: PathBuf,
-        /// `v1` (devices.json + devices_map.yaml + overrides.yaml, the default) or `v2` (project.json into an empty
-        /// directory: re-importing into a project is done through the API)
-        #[arg(long, default_value = "v1", value_parser = ["v1", "v2"])]
-        format: String,
         /// Merge the export into this existing project v2 (a directory with `project.json`) instead of writing a new
         /// one: a three-way merge against the last import (`.import-base.json`); your edits win, conflicts are listed
-        /// (needs `--format v2`; `-c` is not used)
+        /// (`-c` is not used)
         #[arg(long, value_name = "DIR")]
         into: Option<PathBuf>,
         /// With `--into`: show what the merge would do and write nothing
@@ -202,11 +184,6 @@ enum Cmd {
         /// The project's title (system tag `_ProjectTitle`)
         #[arg(long, default_value = "")]
         title: String,
-    },
-    /// Configuration maintenance.
-    Config {
-        #[command(subcommand)]
-        cmd: ConfigCmd,
     },
     /// Check the audit log's hash chain (`api.audit_log` of the config, relative to the working
     /// directory): exit 0 when every line follows the one before, 1 and the first break otherwise.
@@ -465,27 +442,18 @@ fn cmd_tags(cmd: TagsCmd) -> Result<i32> {
     }
 }
 
-fn cmd_import_kep(
-    project: &std::path::Path,
-    config: &std::path::Path,
-    reports: &std::path::Path,
-    format: &str,
-) -> Result<i32> {
-    use opencap_core::config::kep_import::{import_kep, write_outputs, write_outputs_v2};
+fn cmd_import_kep(project: &std::path::Path, config: &std::path::Path, reports: &std::path::Path) -> Result<i32> {
+    use opencap_core::config::kep_import::{import_kep, write_outputs_v2};
     if opencap_core::config::is_v2(config) {
         bail!(
-            "{} exists: that is a project v2; to merge a new export into it use `import-kep <export> --format v2 --into {}` (add --dry-run to look first)",
+            "{} exists: that is a project v2; to merge a new export into it use `import-kep <export> --into {}` (add --dry-run to look first)",
             config.join(opencap_core::config::loader::PROJECT_FILE).display(),
             config.display()
         );
     }
     let mut result =
         import_kep(project, &opencap_core::config::PollerConfig::default().defaults).map_err(|e| anyhow::anyhow!(e))?;
-    let written = if format == "v2" {
-        write_outputs_v2(&mut result, config, reports).context("write the import outputs")?
-    } else {
-        write_outputs(&mut result, config, reports).context("write the import outputs")?
-    };
+    let written = write_outputs_v2(&mut result, config, reports).context("write the import outputs")?;
     println!("{}", result.summary_text());
     for path in written {
         println!("wrote {}", path.display());
@@ -493,14 +461,13 @@ fn cmd_import_kep(
     Ok(0)
 }
 
-/// `import-kep --format v2 --into <dir> [--dry-run]`: the three-way merge into an existing project v2, the same code
+/// `import-kep --into <dir> [--dry-run]`: the three-way merge into an existing project v2, the same code
 /// as `POST /api/v1/project/import` (D-412). Exit 0 when it was written or looked at, 1 on a refusal, 2 when the merge
 /// has conflicts that were kept as yours and `--dry-run` was asked (so a script can stop before it applies).
 fn cmd_import_kep_into(
     project: &std::path::Path,
     dir: &std::path::Path,
     reports: &std::path::Path,
-    format: &str,
     dry_run: bool,
     prefer: &str,
 ) -> Result<i32> {
@@ -508,12 +475,9 @@ fn cmd_import_kep_into(
     use opencap_core::config::import_merge::Prefer;
     use opencap_core::config::kep_import::{import_kep, write_review_reports};
     use opencap_core::config::writes::ConfigWriter;
-    if format != "v2" {
-        bail!("--into merges into a project v2: add --format v2");
-    }
     if !opencap_core::config::is_v2(dir) {
         bail!(
-            "{} has no project.json: --into needs an existing project v2 (to start one, import into an empty directory with `import-kep <export> -c <dir> --format v2`; to convert a v1 config, `config migrate`)",
+            "{} has no project.json: --into needs an existing project v2 (to start one, import into an empty directory with `import-kep <export> -c <dir>`)",
             dir.display()
         );
     }
@@ -578,47 +542,6 @@ fn cmd_import_kep_into(
             report["revision"].as_str().unwrap_or("?")
         );
     }
-    Ok(0)
-}
-
-fn cmd_migrate(config: &std::path::Path, apply: bool) -> Result<i32> {
-    use opencap_core::config::migrate;
-    let m = match migrate::plan(config) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("config migrate: {e}");
-            return Ok(1);
-        }
-    };
-    let (channels, devices, tags) = m.counts();
-    println!("v1 -> project v2: {channels} channels, {devices} devices, {tags} tags; the new files load to the same devices and node settings");
-    for w in &m.v1.warnings {
-        println!("  v1 warning: {w}");
-    }
-    for w in &m.v2.warnings {
-        println!("  v2 warning: {w}");
-    }
-    let verb = if apply { "writing" } else { "would write" };
-    let mv = if apply { "moving" } else { "would move" };
-    println!(
-        "  {verb} {} ({} bytes) and {} ({} bytes)",
-        migrate::PROJECT_FILE,
-        m.project_text.len(),
-        migrate::NODE_FILE,
-        m.node_text.len()
-    );
-    for (from, to) in &m.moves {
-        println!("  {mv} {from} -> {to}");
-    }
-    if !apply {
-        println!("dry run: nothing was written. Run again with --apply to write it.");
-        return Ok(0);
-    }
-    if let Err(e) = migrate::apply(&m) {
-        eprintln!("config migrate: {e}");
-        return Ok(1);
-    }
-    println!("done: {} and {} written, the v1 files are kept as <name>.bak (move them back to return to v1: delete {} and {} first)", migrate::PROJECT_FILE, migrate::NODE_FILE, migrate::PROJECT_FILE, migrate::NODE_FILE);
     Ok(0)
 }
 
@@ -846,12 +769,11 @@ fn main() {
                 Ok(0)
             }
             Cmd::Tags { cmd } => cmd_tags(cmd),
-            Cmd::ImportKep { project, config, reports, format, into, dry_run, prefer } => match into {
-                Some(dir) => cmd_import_kep_into(&project, &dir, &reports, &format, dry_run, &prefer),
+            Cmd::ImportKep { project, config, reports, into, dry_run, prefer } => match into {
+                Some(dir) => cmd_import_kep_into(&project, &dir, &reports, dry_run, &prefer),
                 None if dry_run => bail!("--dry-run belongs to --into <dir> (merging into an existing project)"),
-                None => cmd_import_kep(&project, &config, &reports, &format),
+                None => cmd_import_kep(&project, &config, &reports),
             },
-            Cmd::Config { cmd: ConfigCmd::Migrate { config, apply } } => cmd_migrate(&config, apply),
             Cmd::Init { config, instance, title } => match opencap_core::config::init::init(&config, &instance, &title) {
                 Ok(files) => {
                     for f in files {
@@ -969,7 +891,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("opencap-bindfail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("devices.json"), r#"{"channels": []}"#).unwrap();
+        std::fs::write(dir.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = taken.local_addr().unwrap().port();
         std::env::remove_var("OPENCAP_API_TOKEN");
@@ -978,7 +900,7 @@ mod tests {
             ("{bind: 0.0.0.0, port: 0}".to_string(), "open mode on a public bind"),
             ("{bind: 127.0.0.1, port: 70000}".to_string(), "port out of range"),
         ] {
-            std::fs::write(dir.join("poller.yaml"), format!("api: {api}\n")).unwrap();
+            std::fs::write(dir.join("node.yaml"), format!("api: {api}\n")).unwrap();
             let code = cmd_run(&dir, Vec::new(), std::future::pending(), || panic!("must not become ready: {why}"))
                 .await
                 .unwrap();

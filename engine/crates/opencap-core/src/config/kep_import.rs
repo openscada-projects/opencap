@@ -20,7 +20,7 @@
 //!   imported with `enabled: false` (no decoder yet).
 //! - Same-address pairs are counted per (device, address) shared by n tags as n - 1 pairs.
 //! - "Allen-Bradley DF1" devices become `ab_df1` with `transport: unmapped` (host = the COM port name):
-//!   they are skipped until `overrides.yaml` `serial_ports` maps the COM port.
+//!   they are skipped until a device with the transport, host and port that reach the COM port is added.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -32,8 +32,8 @@ use serde_json::{json, Map, Value as Json};
 use unicode_normalization::UnicodeNormalization;
 
 use super::models::{
-    reserved_word, Channel, DType, Device, DeviceDefaults, DeviceMap, DeviceMapEntry, DevicesFile, ExcludedDevice,
-    Scale, ScaleType, Tag, RESERVED_CHANNEL_NAMES, RESERVED_DEVICE_NAMES, RESERVED_TAG_GROUPS,
+    reserved_word, Channel, DType, Device, DeviceDefaults, DevicesFile, ExcludedDevice, Scale, ScaleType, Tag,
+    RESERVED_CHANNEL_NAMES, RESERVED_DEVICE_NAMES, RESERVED_TAG_GROUPS,
 };
 use super::reader::without_nulls;
 use super::writes::devices_json_text;
@@ -238,56 +238,6 @@ fn opcua_message_mode(code: i64) -> Option<&'static str> {
         _ => return None,
     })
 }
-
-const OVERRIDES_TEMPLATE: &str = "\
-# overrides.yaml: hand fixes applied on top of devices.json when the config is loaded.
-# `opencap-engine import-kep` writes this template only when the file is missing and never
-# touches an existing one, so fixes survive a re-import.
-#
-# Unknown channel names, device ids or tag names are reported as warnings by
-# `opencap-engine check`; they are never fatal.
-
-# Per channel (= KEPServer channel = site):
-#   \"SITE NAME\": {enabled: false}
-channels: {}
-
-# Per device, keyed by device id \"<channel>/<device>\". Every field is optional.
-#   \"SITE NAME/DEVICE\":
-#     enabled: false
-#     host: 192.0.2.10
-#     port: 502
-#     scan_ms: 5000           # device default scan rate
-#     min_scan_ms: 1000       # \"request data no faster than\"
-#     timeout_ms: 2000
-#     retries: 2
-#     demote_after: 3
-#     demote_for_ms: 30000
-#     params: {max_holding: 32}          # merged into the device params (docs/driver_params.md)
-#     publish: {mode: on_change, deadband: 0.5}   # merged into publish settings
-#     tags:
-#       PUMP_1_CURRENT_B: {enabled: false}
-#       FLOW_1: {scan_ms: 10000, address: \"400047\", dtype: float32}
-#       LEVEL_1: {scale: {raw_lo: 0, raw_hi: 4095, eng_lo: 0, eng_hi: 10}}
-devices: {}
-
-# Serial devices (ab_df1, modbus_rtu) imported from a KEPServer COM port start with
-# `transport: unmapped` and are skipped until their COM port is mapped here:
-#   COM112: 192.0.2.50:4001            # serial-over-TCP gateway, raw TCP (also tcp://host:port)
-#   COM7: rfc2217://192.0.2.51:4002    # RFC 2217 COM-port server (ab_df1 only)
-#   COM3: /dev/ttyUSB0                 # local serial port (baud/parity from the device params)
-serial_ports: {}
-";
-
-const DEVICES_MAP_HEADER: &str = "\
-# devices_map.yaml: SubDeviceId, MQTT topic and Env per device.
-# Keys are device ids \"<channel>/<device>\" from devices.json.
-# Entries with `stub: true` were guessed by `opencap-engine import-kep`: confirm the SubDeviceId
-# with the backend, then delete the `stub` line. `opencap-engine import-kep` never overwrites
-# this file; it only appends stubs for device ids that are not in it yet.
-# `topic` and `env` are optional; topic defaults to <mqtt.topic_prefix>/<channel>/<device>/data
-# (slugged; poller.yaml mqtt.topic_prefix, default \"opencap\").
-# `defaults` is merged into the publish settings of every device (e.g. env, interval_ms).
-";
 
 // --- result types ---------------------------------------------------------------------
 
@@ -1250,7 +1200,7 @@ fn map_df1(ch: &Obj, dev: &Obj, dev_id: &str) -> Result<Mapped, Exclude> {
     ]);
     let where_ = com.clone().unwrap_or_else(|| "its serial port".to_string());
     problems.push(format!(
-        "{dev_id}: DF1 on {where_} is not mapped to a transport yet; the device is skipped until overrides.yaml serial_ports maps {where_} (docs/driver_params.md)"
+        "{dev_id}: DF1 on {where_} is not mapped to a transport yet; the device is skipped until you add it with the transport, host and port that reach {where_} (docs/driver_params.md)"
     ));
     let mut source = obj(vec![("kep_serial", Json::Object(kep_serial))]);
     if !df1.is_empty() {
@@ -2042,160 +1992,6 @@ fn atomic_write(path: &Path, text: &str) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// `devices.json` text: pretty JSON, one tag per line (hand-editable, diff-friendly).
-pub fn devices_file_text(devices_file: &DevicesFile) -> String {
-    let doc = without_nulls(serde_json::to_value(devices_file).unwrap_or(Json::Null));
-    devices_json_text(&doc)
-}
-
-fn stub_entries(devices_file: &DevicesFile) -> Vec<(String, DeviceMapEntry)> {
-    let mut out = Vec::new();
-    for ch in &devices_file.channels {
-        let single = ch.devices.len() == 1;
-        for dev in &ch.devices {
-            out.push((
-                dev.id.clone(),
-                DeviceMapEntry {
-                    sub_device_id: stub_sub_device_id(&ch.name, &dev.name, single),
-                    topic: None,
-                    env: None,
-                    stub: true,
-                },
-            ));
-        }
-    }
-    out
-}
-
-fn yaml_entries(entries: &[(String, DeviceMapEntry)]) -> String {
-    let mut map = Map::new();
-    for (k, v) in entries {
-        map.insert(k.clone(), without_nulls(serde_json::to_value(v).unwrap_or(Json::Null)));
-    }
-    serde_yaml_ng::to_string(&Json::Object(map)).unwrap_or_default()
-}
-
-fn indent(text: &str) -> String {
-    text.split_inclusive('\n').map(|l| if l.trim().is_empty() { l.to_string() } else { format!("  {l}") }).collect()
-}
-
-fn parse_map(text: &str) -> Result<(Json, DeviceMap), String> {
-    let data: Json = serde_yaml_ng::from_str::<Json>(text).map_err(|e| e.to_string())?;
-    let data = if data.is_null() { Json::Object(Map::new()) } else { data };
-    let map = super::loader::from_json::<DeviceMap>(data.clone())?;
-    Ok((data, map))
-}
-
-/// What an import does to `devices_map.yaml`, as texts (nothing is written).
-#[derive(Debug, Clone, PartialEq)]
-pub struct MapPlan {
-    /// The new text of `devices_map.yaml` (`None`: leave the file as it is).
-    pub new_text: Option<String>,
-    /// Stubs that could not be appended safely, for a manual merge (`devices_map.stubs.yaml`).
-    pub side_text: Option<String>,
-    /// The human status line.
-    pub status: String,
-    /// The device ids that get a stub entry.
-    pub new_ids: Vec<String>,
-}
-
-/// File name of the manual-merge side file.
-pub const MAP_STUBS_FILE: &str = "devices_map.stubs.yaml";
-
-/// Create `devices_map.yaml`, or append stubs for new device ids below the existing text; never rewrite it. `by`
-/// names who wrote the comment above the appended block (`opencap-engine import-kep`, `the config API import`).
-pub fn plan_devices_map(existing: Option<&str>, devices_file: &DevicesFile, by: &str) -> MapPlan {
-    let stubs = stub_entries(devices_file);
-    let stamp = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let ids = |v: &[(String, DeviceMapEntry)]| v.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
-    let Some(text) = existing else {
-        let body = if stubs.is_empty() {
-            "defaults: {}\ndevices: {}\n".to_string()
-        } else {
-            format!("defaults: {{}}\ndevices:\n{}", indent(&yaml_entries(&stubs)))
-        };
-        return MapPlan {
-            new_text: Some(format!("{DEVICES_MAP_HEADER}{body}")),
-            side_text: None,
-            status: format!("created with {} stub entries", stubs.len()),
-            new_ids: ids(&stubs),
-        };
-    };
-    let none = |status: String| MapPlan { new_text: None, side_text: None, status, new_ids: Vec::new() };
-    let Ok((data, existing)) = parse_map(text) else {
-        return none("not updated: existing file is invalid; fix it and re-import".to_string());
-    };
-    let new: Vec<(String, DeviceMapEntry)> =
-        stubs.into_iter().filter(|(k, _)| !existing.devices.contains_key(k)).collect();
-    if new.is_empty() {
-        return none(format!("unchanged ({} entries, no new devices)", existing.devices.len()));
-    }
-    let mut expected = existing.clone();
-    for (k, v) in &new {
-        expected.devices.insert(k.clone(), v.clone());
-    }
-    let block = format!("  # stubs added by {by} on {stamp}\n{}", indent(&yaml_entries(&new)));
-    let base = if text.ends_with('\n') || text.is_empty() { text.to_string() } else { format!("{text}\n") };
-    let mut candidates = vec![format!("{base}{block}")];
-    if data.get("devices").is_none() {
-        candidates.push(format!("{base}devices:\n{block}"));
-    }
-    for candidate in candidates {
-        if parse_map(&candidate).is_ok_and(|(_, m)| m == expected) {
-            return MapPlan {
-                new_text: Some(candidate),
-                side_text: None,
-                status: format!("appended {} stub entries ({} existing kept)", new.len(), existing.devices.len()),
-                new_ids: ids(&new),
-            };
-        }
-    }
-    MapPlan {
-        new_text: None,
-        side_text: Some(format!(
-            "# New device ids not in devices_map.yaml: merge these by hand.\ndevices:\n{}",
-            indent(&yaml_entries(&new))
-        )),
-        status: format!(
-            "not updated: cannot append safely to its layout; {} new stub entries written to {} for a manual merge",
-            new.len(),
-            // the CLI names the side file after the map's own stem; the API's is fixed
-            MAP_STUBS_FILE
-        ),
-        new_ids: ids(&new),
-    }
-}
-
-/// The text of the review template written when there is no `overrides.yaml`.
-pub const fn overrides_template() -> &'static str {
-    OVERRIDES_TEMPLATE
-}
-
-/// Create `devices_map.yaml`, or append stubs for new device ids. Never rewrites it. Returns the human status
-/// and the path written (if any).
-pub fn update_devices_map(path: &Path, devices_file: &DevicesFile) -> io::Result<(String, Option<PathBuf>)> {
-    let existing = if path.exists() { Some(std::fs::read_to_string(path)?) } else { None };
-    let plan = plan_devices_map(existing.as_deref(), devices_file, "opencap-engine import-kep");
-    if let Some(text) = &plan.new_text {
-        atomic_write(path, text)?;
-        return Ok((plan.status, Some(path.to_path_buf())));
-    }
-    if let Some(side_text) = &plan.side_text {
-        let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().to_string());
-        let side = path.with_file_name(format!("{stem}.stubs.yaml"));
-        atomic_write(&side, side_text)?;
-        let side_name = side.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string());
-        return Ok((
-            format!(
-                "not updated: cannot append safely to its layout; {} new stub entries written to {side_name} for a manual merge",
-                plan.new_ids.len()
-            ),
-            Some(side),
-        ));
-    }
-    Ok((plan.status, None))
-}
-
 fn csv_cell(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
@@ -2226,49 +2022,6 @@ pub fn same_address_csv_text(rows: &[SameAddressRow]) -> String {
         out.push('\n');
     }
     out
-}
-
-/// Write the config files and the review reports; returns the paths written.
-pub fn write_outputs(result: &mut ImportResult, config_dir: &Path, reports_dir: &Path) -> io::Result<Vec<PathBuf>> {
-    std::fs::create_dir_all(config_dir)?;
-    std::fs::create_dir_all(reports_dir)?;
-    let mut written = Vec::new();
-    let mut outputs = Map::new();
-
-    let devices_json = config_dir.join("devices.json");
-    atomic_write(&devices_json, &devices_file_text(&result.devices_file))?;
-    written.push(devices_json);
-    outputs.insert("devices_json".into(), json!("written"));
-
-    let (status, map_path) = update_devices_map(&config_dir.join("devices_map.yaml"), &result.devices_file)?;
-    outputs.insert("devices_map".into(), json!(status));
-    if let Some(p) = map_path {
-        written.push(p);
-    }
-    if status.starts_with("not updated") {
-        result.problems.push(format!("devices_map.yaml {status}"));
-    }
-
-    let overrides = config_dir.join("overrides.yaml");
-    if overrides.exists() {
-        outputs.insert("overrides".into(), json!("existing file kept"));
-    } else {
-        atomic_write(&overrides, OVERRIDES_TEMPLATE)?;
-        written.push(overrides);
-        outputs.insert("overrides".into(), json!("template written"));
-    }
-
-    let csv_path = reports_dir.join("same_address.csv");
-    atomic_write(&csv_path, &same_address_csv_text(&result.same_address))?;
-    written.push(csv_path);
-
-    result.summary["outputs"] = Json::Object(outputs);
-    let summary_path = reports_dir.join("import_summary.json");
-    let mut doc = result.summary.clone();
-    doc["problems"] = json!(result.problems);
-    atomic_write(&summary_path, &format!("{}\n", serde_json::to_string_pretty(&doc).unwrap_or_default()))?;
-    written.push(summary_path);
-    Ok(written)
 }
 
 // --- project v2 output ----------------------------------------------------------------------

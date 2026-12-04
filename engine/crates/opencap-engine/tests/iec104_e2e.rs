@@ -14,15 +14,18 @@ use common::Node;
 
 const DEV: &str = "Sub/RTU";
 
-/// A v1 directory (`devices.json` + `poller.yaml`) in place of the v2 project the shared harness writes.
-fn v1_node(name: &str, devices: Value) -> Node {
+/// The node with these channels as its project (and the harness's `node.yaml` without its `writes:` section).
+fn project_node(name: &str, devices: Value) -> Node {
     let node = Node::prepare(name, json!({"version": 2, "revision": 1, "name": "x", "channels": []}), false);
     let cfg = node.dir.join("cfg");
-    std::fs::remove_file(cfg.join("project.json")).unwrap();
     let yaml = std::fs::read_to_string(cfg.join("node.yaml")).unwrap();
     let yaml: String = yaml.lines().take_while(|l| !l.starts_with("writes:")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(cfg.join("poller.yaml"), yaml).unwrap();
-    std::fs::write(cfg.join("devices.json"), json!({"version": 1, "channels": devices}).to_string()).unwrap();
+    std::fs::write(cfg.join("node.yaml"), yaml).unwrap();
+    std::fs::write(
+        cfg.join("project.json"),
+        json!({"version": 2, "revision": 1, "name": "x", "channels": devices}).to_string(),
+    )
+    .unwrap();
     node
 }
 
@@ -59,7 +62,7 @@ fn check_plans_an_iec104_device_without_connecting() {
     // nothing listens on the device's port: planning opens no socket
     let mut list = tags().as_array().unwrap().clone();
     list.push(tag("Bad", "write:47.1001", "float32"));
-    let node = v1_node("iec104-check", json!([{"name": "Sub", "devices": [device(DEV, 1, Value::Array(list))]}]));
+    let node = project_node("iec104-check", json!([{"name": "Sub", "devices": [device(DEV, 1, Value::Array(list))]}]));
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_opencap-engine"))
         .args(["check", "--verbose", "--config"])
         .arg(node.dir.join("cfg"))
@@ -82,7 +85,7 @@ async fn run_read_change_restart_and_the_wizard_routes() {
     sim.set(47, 1003, Point::new(Data::Counter(42)));
     sim.set(47, 1004, Point::new(Data::Float(1.0)).with_quality(NT));
     let port = sim.port();
-    let mut node = v1_node("iec104-run", json!([{"name": "Sub", "devices": [device(DEV, port, tags())]}]));
+    let mut node = project_node("iec104-run", json!([{"name": "Sub", "devices": [device(DEV, port, tags())]}]));
     node.start();
     wait_for("the first values", || node.value(DEV, "Volt") == json!(231.5));
     assert_eq!((node.value(DEV, "Run"), node.value(DEV, "Count")), (json!(true), json!(42)));

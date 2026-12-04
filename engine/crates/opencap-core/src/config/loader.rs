@@ -13,7 +13,7 @@
 //! Warnings have the same text as Python's (they are printed by `check`).
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json};
@@ -54,10 +54,6 @@ fn run_load_checks(channels: &[Channel], warnings: &mut Vec<String>) -> Result<(
     Ok(())
 }
 const LIST_LIMIT: usize = 5;
-
-const DEVICE_SCALARS: [&str; 9] =
-    ["enabled", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"];
-const TAG_FIELDS: [&str; 5] = ["enabled", "address", "dtype", "scan_ms", "scale"];
 
 #[derive(Debug, Clone)]
 pub struct LoadedConfig {
@@ -200,148 +196,6 @@ fn explain_yaml11_bool(msg: String) -> String {
     msg
 }
 
-pub fn load_devices(path: &Path) -> Result<DevicesFile, ConfigError> {
-    if !path.exists() {
-        return Err(ConfigError::NotFound(format!(
-            "{} not found: there is no configuration here: `opencap-engine init --config <dir>` creates one, or start from a `config-*` folder of a release archive (see the user guide)",
-            path.display()
-        )));
-    }
-    let raw = std::fs::read(path).map_err(|e| invalid(format!("{}: cannot read: {e}", path.display())))?;
-    let raw = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw); // utf-8-sig
-    let data: Json =
-        serde_json::from_slice(raw).map_err(|e| invalid(format!("{}: invalid JSON: {e}", path.display())))?;
-    let file: DevicesFile = model(path, data)?;
-    file.validate().map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-    Ok(file)
-}
-
-/// Returns the publish dict from the override (applied later); mutates `dev` for the rest.
-/// A serial device (`ab_df1`, `modbus_rtu`) still at `transport: unmapped`: map its COM port with
-/// `overrides.yaml` `serial_ports` (transport, host and port are set), or disable it with a warning.
-fn resolve_serial(
-    dev: &mut Map<String, Json>,
-    ports: &indexmap::IndexMap<String, String>,
-    used: &mut std::collections::HashSet<String>,
-    warnings: &mut Vec<String>,
-    disable_unmapped: bool,
-) -> Result<(), ConfigError> {
-    use super::serial_ports::{find_mapping, parse_port_mapping};
-    let params = dev.entry("params").or_insert_with(|| Json::Object(Map::new()));
-    let Json::Object(params) = params else { return Ok(()) };
-    let transport = params.get("transport").filter(|v| truthy_json(v)).map_or_else(|| "tcp".to_string(), py_str);
-    if transport.trim().to_lowercase() != "unmapped" {
-        return Ok(());
-    }
-    let com = params.get("com_port").filter(|v| truthy_json(v)).map(py_str);
-    let dev_id = dev.get("id").and_then(Json::as_str).unwrap_or_default().to_string();
-    let Some((key, target)) = find_mapping(ports, com.as_deref()) else {
-        if !disable_unmapped {
-            return Ok(());
-        }
-        if dev.get("enabled").is_none_or(truthy_json) {
-            let where_ = com.clone().unwrap_or_else(|| "its serial port".into());
-            warnings.push(format!(
-                "{dev_id}: {where_} is not mapped to a transport (transport: unmapped); device skipped. Map it in {OVERRIDES_FILE} serial_ports, e.g. {}: 192.0.2.50:4001",
-                com.as_deref().unwrap_or("COM1")
-            ));
-        }
-        dev.insert("enabled".into(), Json::Bool(false));
-        return Ok(());
-    };
-    used.insert(key.to_string());
-    let (kind, host, port) =
-        parse_port_mapping(target).map_err(|e| invalid(format!("{OVERRIDES_FILE}: serial_ports {key}: {e}")))?;
-    if let Some(Json::Object(params)) = dev.get_mut("params") {
-        params.insert("transport".into(), Json::String(kind.into()));
-    }
-    dev.insert("host".into(), Json::String(host));
-    dev.insert("port".into(), Json::from(port));
-    Ok(())
-}
-
-fn truthy_json(v: &Json) -> bool {
-    match v {
-        Json::Null => false,
-        Json::Bool(b) => *b,
-        Json::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        Json::String(s) => !s.is_empty(),
-        Json::Array(a) => !a.is_empty(),
-        Json::Object(o) => !o.is_empty(),
-    }
-}
-
-fn py_str(v: &Json) -> String {
-    match v {
-        Json::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn apply_device_override(
-    dev: &mut Map<String, Json>,
-    ov: &DeviceOverride,
-    ov_raw: &Map<String, Json>,
-    warnings: &mut Vec<String>,
-) -> Map<String, Json> {
-    for name in DEVICE_SCALARS {
-        if let Some(v) = ov_raw.get(name) {
-            if !v.is_null() {
-                dev.insert(name.into(), v.clone());
-            }
-        }
-    }
-    if !ov.params.is_empty() {
-        let params = dev.entry("params").or_insert_with(|| Json::Object(Map::new()));
-        if let Json::Object(p) = params {
-            for (k, v) in &ov.params {
-                p.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    if !ov.tags.is_empty() {
-        let dev_id = dev.get("id").and_then(Json::as_str).unwrap_or_default().to_string();
-        let tags_raw = ov_raw.get("tags").and_then(Json::as_object).cloned().unwrap_or_default();
-        let tags = dev.get_mut("tags").and_then(Json::as_array_mut);
-        if let Some(tags) = tags {
-            for tag_name in ov.tags.keys() {
-                let tag = tags
-                    .iter_mut()
-                    .filter_map(Json::as_object_mut)
-                    .find(|t| t.get("name").and_then(Json::as_str) == Some(tag_name.as_str()));
-                let Some(tag) = tag else {
-                    warnings.push(format!(
-                        "{OVERRIDES_FILE}: device {} has no tag {}; override ignored",
-                        r(&dev_id),
-                        r(tag_name)
-                    ));
-                    continue;
-                };
-                let tov = tags_raw.get(tag_name).and_then(Json::as_object).cloned().unwrap_or_default();
-                for name in TAG_FIELDS {
-                    if let Some(v) = tov.get(name) {
-                        if v.is_null() {
-                            continue;
-                        }
-                        let value = if name == "scale" {
-                            // model_dump() of the validated Scale: every field, defaults filled in
-                            ov.tags[tag_name]
-                                .scale
-                                .as_ref()
-                                .map(|s| serde_json::to_value(s).expect("scale serializes"))
-                                .unwrap_or(Json::Null)
-                        } else {
-                            v.clone()
-                        };
-                        tag.insert(name.into(), value);
-                    }
-                }
-            }
-        }
-    }
-    ov.publish.clone()
-}
-
 /// Cross-file rules of `sparkplug` (#51, Python `_sparkplug_checks`). Errors only while enabled.
 fn sparkplug_checks(poller: &PollerConfig, channels: &[Channel]) -> Result<Vec<String>, String> {
     use crate::pyfmt::py_repr_str as r;
@@ -427,199 +281,30 @@ pub fn is_v2(config_dir: &Path) -> bool {
     config_dir.join(PROJECT_FILE).exists()
 }
 
-/// Load the config directory: a project v2 if `project.json` exists, else the v1 layout.
+/// The files of the v1 layout, which this version no longer reads.
+const LEGACY_FILES: [&str; 4] = ["poller.yaml", "devices.json", "devices_map.yaml", "overrides.yaml"];
+
+/// Load the config directory: a project v2 (`project.json` + `node.yaml`). A directory with the files of the old
+/// layout, or with no configuration at all, is refused with one message that says what to do.
 pub fn load_config(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
     if is_v2(config_dir) {
-        load_v2(config_dir)
+        return load_v2(config_dir);
+    }
+    let dir = config_dir.display();
+    let old: Vec<&str> = LEGACY_FILES.iter().copied().filter(|f| config_dir.join(f).exists()).collect();
+    Err(ConfigError::NotFound(if old.is_empty() {
+        format!(
+            "{dir}: there is no configuration here ({PROJECT_FILE} is missing): `opencap-engine init --config {dir}` creates one"
+        )
     } else {
-        load_v1(config_dir)
-    }
-}
-
-/// The v1 layout: `poller.yaml`, `devices.json`, `overrides.yaml`, `devices_map.yaml`.
-pub fn load_v1(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
-    load_v1_with(config_dir, false)
-}
-
-/// The v1 layout stopped after layering (`opencap-engine config migrate`): overrides, the map and the serial port
-/// mapping are applied, but no default topic is filled in and an unmapped serial device is left as it is, because a
-/// project v2 runs those steps itself when it loads (`finalize_project`).
-pub fn load_v1_layered(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
-    load_v1_with(config_dir, true)
-}
-
-fn load_v1_with(config_dir: &Path, for_project: bool) -> Result<LoadedConfig, ConfigError> {
-    let config_dir = PathBuf::from(config_dir);
-    let mut warnings: Vec<String> = Vec::new();
-
-    let poller = load_node(&config_dir.join(POLLER_FILE))?;
-    let devices_file = load_devices(&config_dir.join(DEVICES_FILE))?;
-    let ov_path = config_dir.join(OVERRIDES_FILE);
-    let overrides_raw = read_yaml(&ov_path)?;
-    let overrides: Overrides = model(&ov_path, Json::Object(overrides_raw.clone()))?;
-    overrides.validate().map_err(|e| invalid(format!("{}: {e}", ov_path.display())))?;
-    let map_path = config_dir.join(MAP_FILE);
-    let device_map: DeviceMap = model(&map_path, Json::Object(read_yaml(&map_path)?))?;
-    let overrides_dev_raw: Map<String, Json> =
-        overrides_raw.get("devices").and_then(Json::as_object).cloned().unwrap_or_default();
-
-    let known_channels: std::collections::HashSet<&str> =
-        devices_file.channels.iter().map(|c| c.name.as_str()).collect();
-    let known_devices: std::collections::HashSet<&str> =
-        devices_file.channels.iter().flat_map(|c| c.devices.iter().map(|d| d.id.as_str())).collect();
-
-    for (name, settings) in &overrides.channels {
-        if !known_channels.contains(name.as_str()) {
-            warnings.push(format!("{OVERRIDES_FILE}: unknown channel {}; override ignored", r(name)));
-        }
-        for key in settings.keys() {
-            if key != "enabled" {
-                warnings.push(format!("{OVERRIDES_FILE}: channel {}: unknown setting {} ignored", r(name), r(key)));
-            }
-        }
-    }
-    for dev_id in overrides.devices.keys() {
-        if !known_devices.contains(dev_id.as_str()) {
-            warnings.push(format!("{OVERRIDES_FILE}: unknown device id {}; override ignored", r(dev_id)));
-        }
-    }
-    for dev_id in device_map.devices.keys() {
-        if !known_devices.contains(dev_id.as_str()) {
-            warnings.push(format!("{MAP_FILE}: unknown device id {}; entry ignored", r(dev_id)));
-        }
-    }
-
-    let mut map_defaults = Map::new();
-    for (key, value) in &device_map.defaults {
-        if PUBLISH_FIELDS.contains(&key.as_str()) {
-            map_defaults.insert(key.clone(), value.clone());
-        } else {
-            warnings.push(format!("{MAP_FILE}: defaults.{key} is not a publish setting; ignored"));
-        }
-    }
-
-    let mut channels: Vec<Channel> = Vec::new();
-    let mut unmapped: Vec<String> = Vec::new();
-    let mut stubs: Vec<String> = Vec::new();
-    let mut serial_used: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for ch in &devices_file.channels {
-        let mut ch_enabled = ch.enabled;
-        if let Some(ch_ov) = overrides.channels.get(&ch.name) {
-            if let Some(enabled) = ch_ov.get("enabled") {
-                ch_enabled = *enabled;
-            }
-        }
-        let mut devices: Vec<Device> = Vec::new();
-        for device in &ch.devices {
-            let Json::Object(mut dev) = serde_json::to_value(device).expect("device serializes") else {
-                unreachable!("a device serializes to an object")
-            };
-            let mut publish = dev.get("publish").and_then(Json::as_object).cloned().unwrap_or_default();
-            for (k, v) in &map_defaults {
-                publish.insert(k.clone(), v.clone());
-            }
-            let ov = overrides.devices.get(&device.id);
-            if let Some(ov) = ov {
-                let ov_raw = overrides_dev_raw.get(&device.id).and_then(Json::as_object).cloned().unwrap_or_default();
-                let ov_publish = apply_device_override(&mut dev, ov, &ov_raw, &mut warnings);
-                for (k, v) in ov_publish {
-                    publish.insert(k, v);
-                }
-            }
-            match device_map.devices.get(&device.id) {
-                None => unmapped.push(device.id.clone()),
-                Some(entry) => {
-                    if entry.stub {
-                        stubs.push(device.id.clone());
-                    }
-                    publish.insert("sub_device_id".into(), Json::String(entry.sub_device_id.clone()));
-                    for (key, value) in [("topic", &entry.topic), ("env", &entry.env)] {
-                        let Some(value) = value else { continue };
-                        if let Some(ov) = ov {
-                            if let Some(ov_value) = ov.publish.get(key) {
-                                if ov_value != &Json::String(value.clone()) {
-                                    warnings.push(format!(
-                                        "{}: publish.{key} set in both {OVERRIDES_FILE} and {MAP_FILE}; using {MAP_FILE}",
-                                        device.id
-                                    ));
-                                }
-                            }
-                        }
-                        publish.insert(key.into(), Json::String(value.clone()));
-                    }
-                }
-            }
-            dev.insert("publish".into(), Json::Object(publish));
-            if SERIAL_DRIVERS.contains(&device.driver.as_str()) {
-                resolve_serial(&mut dev, &overrides.serial_ports, &mut serial_used, &mut warnings, !for_project)?;
-            }
-            let mut new: Device = from_json(Json::Object(dev)).map_err(|e| invalid(format!("{}: {e}", device.id)))?;
-            new.validate().map_err(invalid)?;
-            if new.publish.topic.is_none() && !for_project {
-                new.publish.topic = Some(default_topic(&new, &poller.mqtt.topic_prefix));
-            }
-            devices.push(new);
-        }
-        channels.push(Channel { name: ch.name.clone(), enabled: ch_enabled, devices });
-    }
-
-    for key in overrides.serial_ports.keys() {
-        if !serial_used.contains(key) {
-            warnings.push(format!("{OVERRIDES_FILE}: serial_ports {key} is not used by any unmapped serial device"));
-        }
-    }
-
-    if !unmapped.is_empty() {
-        let where_ =
-            if !map_path.exists() { format!("{MAP_FILE} is missing") } else { format!("no entry in {MAP_FILE}") };
-        warnings.push(format!("{} device(s) without SubDeviceId ({where_}): {}", unmapped.len(), ids_text(&unmapped)));
-    }
-    if !stubs.is_empty() {
-        warnings.push(format!(
-            "{} device(s) use a stub SubDeviceId (stub: true in {MAP_FILE}); confirm before go-live: {}",
-            stubs.len(),
-            ids_text(&stubs)
-        ));
-    }
-
-    warnings.extend(duplicate_warnings(&channels.iter().flat_map(|c| c.devices.iter()).collect::<Vec<_>>()));
-    if !for_project {
-        // a project v2 runs them in `finalize_project`
-        run_load_checks(&channels, &mut warnings)?;
-    }
-
-    if devices_file.version < 2 {
-        // names starting with '_' are an error from v2 on (spec 3.2)
-        for text in underscore_names(&channels) {
-            warnings.push(format!("{DEVICES_FILE}: {text}; names starting with '_' are reserved for system tags"));
-        }
-        for text in name_rule_problems(&channels) {
-            warnings.push(format!("{DEVICES_FILE}: {text}"));
-        }
-    }
-
-    warnings.extend(sparkplug_checks(&poller, &channels).map_err(invalid)?);
-
-    let validated = DevicesFile {
-        version: devices_file.version,
-        generated_from: devices_file.generated_from.clone(),
-        generated_at: devices_file.generated_at.clone(),
-        channels,
-        excluded: devices_file.excluded.clone(),
-    };
-    validated.validate().map_err(invalid)?;
-    Ok(LoadedConfig {
-        poller,
-        channels: validated.channels,
-        excluded: validated.excluded,
-        warnings,
-        project_name: None,
-        project_title: String::new(),
-        derived: Vec::new(),
-        alarms: Vec::new(),
-        log_groups: Vec::new(),
-        streams: Vec::new(),
-    })
+        format!(
+            "{dir}: this is a configuration of the old layout ({}), which this version does not read: opencap uses a \
+             project ({PROJECT_FILE} + {NODE_FILE}). Convert it with `opencap-engine config migrate` of the last release \
+             that has it (see the release notes), or start a project with `opencap-engine init --config {dir}` and \
+             import your KEPServerEX export again",
+            old.join(", ")
+        )
+    }))
 }
 
 // --- project v2 (ADR-0013, #186) --------------------------------------------------------
@@ -648,21 +333,10 @@ pub fn load_project(path: &Path) -> Result<ProjectV2, ConfigError> {
 /// Project v2: `project.json` as written plus `node.yaml`, then the finalize steps.
 pub fn load_v2(config_dir: &Path) -> Result<LoadedConfig, ConfigError> {
     let mut warnings: Vec<String> = Vec::new();
-    let (node_path, poller_path) = (config_dir.join(NODE_FILE), config_dir.join(POLLER_FILE));
-    let node = if node_path.exists() {
-        if poller_path.exists() {
-            warnings.push(format!("{POLLER_FILE} ignored: {NODE_FILE} holds the node settings of a project v2"));
-        }
-        load_node(&node_path)?
-    } else {
-        if poller_path.exists() {
-            warnings.push(format!("{NODE_FILE} is missing, read {POLLER_FILE} instead; rename it to {NODE_FILE}"));
-        }
-        load_node(&poller_path)?
-    };
-    for name in [DEVICES_FILE, MAP_FILE, OVERRIDES_FILE] {
+    let node = load_node(&config_dir.join(NODE_FILE))?;
+    for name in LEGACY_FILES {
         if config_dir.join(name).exists() {
-            warnings.push(format!("{name} ignored: {PROJECT_FILE} is the project (v2)"));
+            warnings.push(format!("{name} is not read: {PROJECT_FILE} and {NODE_FILE} are the configuration"));
         }
     }
     finalize_project(&load_project(&config_dir.join(PROJECT_FILE))?, node, warnings)
@@ -779,39 +453,7 @@ pub fn finalize_project(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn unknown_driver_is_a_config_error_with_pydantic_shape() {
-        let d = dir("unknown-driver");
-        let mut j = devices_json();
-        j["channels"][0]["devices"][0]["driver"] = json!("profibus");
-        std::fs::write(d.join(DEVICES_FILE), j.to_string()).unwrap();
-        let e = load_config(&d).unwrap_err().to_string();
-        assert!(e.contains("Site 001/8 PUMP: driver: Input should be 'modbus_tcp', 'ab_logix'"), "{e}");
-        assert!(e.contains("'ads' or 'iec104' (got 'profibus')"), "{e}");
-    }
-
-    #[test]
-    fn known_but_unimplemented_driver_still_loads() {
-        let d = dir("known-driver");
-        let mut j = devices_json();
-        j["channels"][0]["devices"][0]["driver"] = json!("s7");
-        std::fs::write(d.join(DEVICES_FILE), j.to_string()).unwrap();
-        assert!(load_config(&d).is_ok());
-    }
-
-    #[test]
-    fn yaml_1_1_boolean_spellings_are_named() {
-        for word in ["yes", "No", "on", "off"] {
-            let d = dir(&format!("yaml11-{word}"));
-            std::fs::write(d.join(DEVICES_FILE), devices_json().to_string()).unwrap();
-            std::fs::write(d.join(OVERRIDES_FILE), format!("devices:\n  Site 001/8 PUMP: {{enabled: {word}}}\n"))
-                .unwrap();
-            let e = load_config(&d).unwrap_err().to_string();
-            assert!(e.contains(&format!("{word:?} is a YAML 1.1 boolean spelling")), "{word}: {e}");
-            assert!(e.contains("use true or false"), "{e}");
-        }
-    }
+    use std::path::PathBuf;
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("opencap-loader-{}-{}", name, std::process::id()));
@@ -820,135 +462,110 @@ mod tests {
         d
     }
 
-    fn devices_json() -> Json {
-        json!({"channels": [{"name": "Site 001", "devices": [
+    fn project(channels: Json) -> Json {
+        json!({"version": 2, "revision": 1, "channels": channels})
+    }
+
+    fn channels() -> Json {
+        json!([{"name": "Site 001", "devices": [
             {"id": "Site 001/8 PUMP", "channel": "Site 001", "name": "8 PUMP", "driver": "modbus_tcp",
-             "host": "192.0.2.1", "port": 502,
+             "host": "192.0.2.1", "port": 502, "publish": {"sub_device_id": "SUB_8"},
              "tags": [{"name": "FLOW_1", "address": "400045", "dtype": "float32"},
                       {"name": "LEVEL_1", "address": "400047", "dtype": "float32"}]},
             {"id": "Site 001/9 PUMP", "channel": "Site 001", "name": "9 PUMP", "driver": "modbus_tcp",
-             "host": "192.0.2.2", "port": 502, "publish": {"env": "test", "topic": "x/y"},
+             "host": "192.0.2.2", "port": 502, "publish": {"env": "test", "topic": "x/y", "sub_device_id": "SUB_9"},
              "tags": [{"name": "FLOW_1", "address": "400045", "dtype": "float32"}]}
-        ]}]})
+        ]}])
+    }
+
+    fn write(d: &Path, name: &str, text: &str) {
+        std::fs::write(d.join(name), text).unwrap();
     }
 
     #[test]
-    fn underscore_names_are_warnings_and_reserved_words_errors() {
-        let fx: Json = serde_json::from_str(
-            &std::fs::read_to_string(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../tests/conformance/config/valid/devices_underscore_names.json"
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        let d = dir("underscore");
-        std::fs::write(d.join(DEVICES_FILE), fx["data"].to_string()).unwrap();
-        let tail = "; names starting with '_' are reserved for system tags";
-        let got: Vec<String> = load_config(&d).unwrap().warnings.into_iter().filter(|w| w.contains("'_'")).collect();
-        let want: Vec<String> = [
-            "devices.json: channel name '_Spare' starts with '_'",
-            "devices.json: SITE_A/_Backup: device name '_Backup' starts with '_'",
-            "devices.json: SITE_A/_Backup: tag name 'Pumps._Spare.Speed' has a segment starting with '_'",
-            "devices.json: SITE_A/_Backup: tag name '_Spare' has a segment starting with '_'",
-            "devices.json: SITE_A/PLC2: tag name '_System_Like' has a segment starting with '_'",
-            "devices.json: SITE_A/PLC2: tag name 'Systems._System' has a segment starting with '_'",
-        ]
-        .iter()
-        .map(|w| format!("{w}{tail}"))
-        .collect();
-        assert_eq!(got, want);
+    fn unknown_driver_is_a_config_error_with_pydantic_shape() {
+        let d = dir("unknown-driver");
+        let mut c = channels();
+        c[0]["devices"][0]["driver"] = json!("profibus");
+        write(&d, PROJECT_FILE, &project(c).to_string());
+        let e = load_config(&d).unwrap_err().to_string();
+        assert!(e.contains("Site 001/8 PUMP: driver: Input should be 'modbus_tcp', 'ab_logix'"), "{e}");
+        assert!(e.contains("'ads' or 'iec104' (got 'profibus')"), "{e}");
+    }
 
-        for (data, expect) in [
+    #[test]
+    fn known_but_unimplemented_driver_still_loads() {
+        let d = dir("known-driver");
+        let mut c = channels();
+        c[0]["devices"][0]["driver"] = json!("s7");
+        write(&d, PROJECT_FILE, &project(c).to_string());
+        assert!(load_config(&d).is_ok());
+    }
+
+    #[test]
+    fn underscore_names_and_reserved_words_are_errors() {
+        let d = dir("underscore");
+        for (channels, expect) in [
+            (json!([{"name": "_Spare", "devices": []}]), "channel name '_Spare' starts with '_'"),
+            (json!([{"name": "_SYSTEM", "devices": []}]), "channel name '_SYSTEM' is the reserved word '_System'"),
             (
-                json!({"channels": [{"name": "_SYSTEM", "devices": []}]}),
-                "channel name '_SYSTEM' is the reserved word '_System'",
-            ),
-            (
-                json!({"channels": [{"name": "S", "devices": [{"id": "S/_statistics", "channel": "S", "name": "_statistics",
-                    "driver": "modbus_tcp", "host": "192.0.2.1", "port": 502, "tags": []}]}]}),
+                json!([{"name": "S", "devices": [{"id": "S/_statistics", "channel": "S", "name": "_statistics",
+                    "driver": "modbus_tcp", "host": "192.0.2.1", "port": 502, "tags": []}]}]),
                 "device name '_statistics' is the reserved word '_Statistics'",
             ),
         ] {
-            std::fs::write(d.join(DEVICES_FILE), data.to_string()).unwrap();
+            write(&d, PROJECT_FILE, &project(channels).to_string());
             let e = load_config(&d).unwrap_err().to_string();
             assert!(e.contains(expect), "{e}");
         }
     }
 
     #[test]
-    fn layering_and_warnings_match_python() {
-        let d = dir("layering");
-        std::fs::write(d.join(DEVICES_FILE), format!("\u{feff}{}", devices_json())).unwrap();
-        std::fs::write(
-            d.join(OVERRIDES_FILE),
-            "channels:\n  Nope: {enabled: false}\n  Site 001: {enabled: true, colour: true}\n\
-             devices:\n  Site 001/8 PUMP:\n    timeout_ms: 2000\n    params: {max_holding: 32}\n\
-             \x20   publish: {mode: on_change, env: staging}\n    tags:\n      FLOW_1: {scale: {raw_hi: 10}}\n\
-             \x20     GHOST: {enabled: false}\n  X/Y: {enabled: false}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            d.join(MAP_FILE),
-            "defaults: {env: prod, colour: blue}\ndevices:\n  Site 001/8 PUMP: {sub_device_id: SUB_8, env: live}\n  \
-             Site 001/9 PUMP: {sub_device_id: SUB_8, stub: true}\n  Gone/Dev: {sub_device_id: G}\n",
-        )
-        .unwrap();
+    fn a_directory_without_a_project_says_what_to_do() {
+        let d = dir("missing");
+        let e = load_config(&d).unwrap_err();
+        assert!(matches!(e, ConfigError::NotFound(_)));
+        assert!(e.to_string().contains("opencap-engine init --config"), "{e}");
+        // the old layout is named and refused with one message
+        write(&d, "devices.json", "{}");
+        write(&d, "poller.yaml", "instance: t\n");
+        let e = load_config(&d).unwrap_err().to_string();
+        assert!(e.contains("old layout (poller.yaml, devices.json)") && e.contains("config migrate"), "{e}");
+        assert!(e.contains("init --config"), "{e}");
+        // and a project next to old files loads, saying the old ones are not read
+        write(&d, PROJECT_FILE, &project(channels()).to_string());
         let cfg = load_config(&d).unwrap();
-        let d8 = &cfg.channels[0].devices[0];
-        assert_eq!(d8.timeout_ms, 2000);
-        assert_eq!(d8.params["max_holding"], json!(32));
-        assert_eq!(d8.publish.mode, PublishMode::OnChange);
-        assert_eq!(d8.publish.env, "live");
-        assert_eq!(d8.publish.sub_device_id.as_deref(), Some("SUB_8"));
-        assert_eq!(d8.publish.topic.as_deref(), Some("opencap/site_001/8_pump/data"));
-        assert_eq!(d8.tags[0].scale.as_ref().unwrap().raw_hi, 10.0);
-        let d9 = &cfg.channels[0].devices[1];
-        assert_eq!(d9.publish.env, "prod"); // map defaults beat devices.json publish
-        assert_eq!(d9.publish.topic.as_deref(), Some("x/y"));
-        assert_eq!(cfg.warnings, vec![
-            "overrides.yaml: unknown channel 'Nope'; override ignored",
-            "overrides.yaml: channel 'Site 001': unknown setting 'colour' ignored",
-            "overrides.yaml: unknown device id 'X/Y'; override ignored",
-            "devices_map.yaml: unknown device id 'Gone/Dev'; entry ignored",
-            "devices_map.yaml: defaults.colour is not a publish setting; ignored",
-            "overrides.yaml: device 'Site 001/8 PUMP' has no tag 'GHOST'; override ignored",
-            "Site 001/8 PUMP: publish.env set in both overrides.yaml and devices_map.yaml; using devices_map.yaml",
-            "1 device(s) use a stub SubDeviceId (stub: true in devices_map.yaml); confirm before go-live: Site 001/9 PUMP",
-            "SubDeviceId 'SUB_8' is used by 2 devices: Site 001/8 PUMP, Site 001/9 PUMP",
-        ]);
+        assert!(cfg.warnings.iter().any(|w| w.starts_with("devices.json is not read")), "{:?}", cfg.warnings);
     }
 
     #[test]
-    fn missing_files_and_errors() {
-        let d = dir("missing");
-        assert!(matches!(load_config(&d), Err(ConfigError::NotFound(_))));
-        std::fs::write(d.join(DEVICES_FILE), devices_json().to_string()).unwrap();
+    fn the_node_file_is_checked() {
+        let d = dir("node");
+        write(&d, PROJECT_FILE, &project(channels()).to_string());
         let cfg = load_config(&d).unwrap();
         assert_eq!(cfg.poller, PollerConfig::default());
-        assert_eq!(cfg.warnings.len(), 1);
-        assert!(cfg.warnings[0].starts_with("2 device(s) without SubDeviceId (devices_map.yaml is missing)"));
-        std::fs::write(d.join(POLLER_FILE), "# only a comment\n").unwrap();
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+        write(&d, NODE_FILE, "# only a comment\n");
         assert!(load_config(&d).is_ok());
-        std::fs::write(d.join(POLLER_FILE), "- a\n- b\n").unwrap();
+        write(&d, NODE_FILE, "- a\n- b\n");
         let err = load_config(&d).unwrap_err().to_string();
         assert!(err.contains("top level must be a mapping, got list"), "{err}");
-        std::fs::write(d.join(POLLER_FILE), "mqtt: {hots: x}\n").unwrap();
+        write(&d, NODE_FILE, "mqtt: {hots: x}\n");
         assert!(matches!(load_config(&d), Err(ConfigError::Invalid(_))));
-        std::fs::write(d.join(POLLER_FILE), "").unwrap();
-        std::fs::write(d.join(DEVICES_FILE), "{not json").unwrap();
+        write(&d, NODE_FILE, "");
+        write(&d, PROJECT_FILE, "{not json");
         assert!(load_config(&d).unwrap_err().to_string().contains("invalid JSON"));
     }
 
     #[test]
     fn topic_prefix_applies_to_default_topics_only() {
         let d = dir("prefix");
-        std::fs::write(d.join(DEVICES_FILE), devices_json().to_string()).unwrap();
-        std::fs::write(d.join(POLLER_FILE), "mqtt: {topic_prefix: Acme/plant-1}\n").unwrap();
+        write(&d, PROJECT_FILE, &project(channels()).to_string());
+        write(&d, NODE_FILE, "mqtt: {topic_prefix: Acme/plant-1}\n");
         let cfg = load_config(&d).unwrap();
         assert_eq!(cfg.channels[0].devices[0].publish.topic.as_deref(), Some("Acme/plant-1/site_001/8_pump/data"));
         assert_eq!(cfg.channels[0].devices[1].publish.topic.as_deref(), Some("x/y")); // explicit topic kept
-        std::fs::write(d.join(POLLER_FILE), "mqtt: {topic_prefix: acme//x}\n").unwrap();
+        write(&d, NODE_FILE, "mqtt: {topic_prefix: acme//x}\n");
         let err = load_config(&d).unwrap_err().to_string();
         assert!(err.contains("topic_prefix 'acme//x' must not start or end with '/' or contain '//'"), "{err}");
     }

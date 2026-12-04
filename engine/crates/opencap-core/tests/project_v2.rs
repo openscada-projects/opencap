@@ -52,9 +52,9 @@ fn a_project_is_read_as_written_and_finalized() {
     assert_eq!(
         cfg.warnings,
         [
-            "poller.yaml ignored: node.yaml holds the node settings of a project v2",
-            "devices.json ignored: project.json is the project (v2)",
-            "overrides.yaml ignored: project.json is the project (v2)",
+            "poller.yaml is not read: project.json and node.yaml are the configuration",
+            "devices.json is not read: project.json and node.yaml are the configuration",
+            "overrides.yaml is not read: project.json and node.yaml are the configuration",
             "Site 001/COM: COM3 is not mapped to a transport (transport: unmapped); device skipped. Set params.transport, host and port in project.json",
             "1 device(s) without SubDeviceId (publish.sub_device_id unset in project.json): Site 001/COM",
             "SubDeviceId 'SUB_8' is used by 2 devices: Site 001/8 PUMP, Site 001/9 PUMP",
@@ -63,17 +63,13 @@ fn a_project_is_read_as_written_and_finalized() {
 }
 
 #[test]
-fn without_node_yaml_poller_yaml_is_read_with_a_warning() {
+fn without_node_yaml_the_node_has_its_defaults_and_poller_yaml_is_not_read() {
     let d = dir("nonode");
     write(&d, PROJECT_FILE, project());
     write(&d, "poller.yaml", "instance: from-poller\n");
     let cfg = load_config(&d).unwrap();
-    assert_eq!(cfg.poller.instance, "from-poller");
-    assert_eq!(cfg.warnings[0], "node.yaml is missing, read poller.yaml instead; rename it to node.yaml");
-    std::fs::remove_file(d.join("poller.yaml")).unwrap();
-    let cfg = load_config(&d).unwrap();
     assert_eq!(cfg.poller.instance, opencap_core::config::PollerConfig::default().instance);
-    assert!(cfg.warnings.iter().all(|w| !w.contains("node.yaml")), "{:?}", cfg.warnings);
+    assert_eq!(cfg.warnings[0], "poller.yaml is not read: project.json and node.yaml are the configuration");
 }
 
 #[test]

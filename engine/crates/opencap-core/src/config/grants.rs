@@ -449,27 +449,6 @@ pub fn validate_grants(channels: &[Channel]) -> Result<(), String> {
     Ok(())
 }
 
-/// A v1 project cannot hold grants: they would travel with an import or the v1 API (RFC 0002 §14.2).
-pub fn reject_grants(channels: &[Channel]) -> Result<(), String> {
-    for ch in channels {
-        for dev in &ch.devices {
-            if dev.writes.is_some() {
-                return Err(format!(
-                    "{}: `writes` is a project v2 setting; devices.json (v1) cannot hold write grants",
-                    dev.id
-                ));
-            }
-            if let Some(t) = dev.tags.iter().find(|t| t.write.is_some()) {
-                return Err(format!(
-                    "{}#{}: `write` is a project v2 setting; devices.json (v1) cannot hold write grants",
-                    dev.id, t.name
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Grants whose interfaces the node does not list, and (on a build without the write feature) every
 /// grant, as load warnings. With the node's master switch on, an interface the node does not list is an error.
 pub fn grant_warnings(channels: &[Channel], node: &WritesCfg, build_has_writes: bool) -> Result<Vec<String>, String> {
@@ -634,17 +613,6 @@ mod tests {
         validate_grants(&ch).unwrap();
         ch[0].devices[0].writes = Some(DeviceWrites { enabled: false, identity: None });
         validate_grants(&ch).unwrap();
-    }
-
-    #[test]
-    fn v1_cannot_hold_a_grant() {
-        let ch = project(good(), "float32", "modbus_tcp");
-        let e = reject_grants(&ch).unwrap_err();
-        assert!(e.contains("project v2 setting") && e.contains("A/D"), "{e}");
-        let mut plain = project(good(), "float32", "modbus_tcp");
-        plain[0].devices[0].writes = None;
-        plain[0].devices[0].tags[0].write = None;
-        reject_grants(&plain).unwrap();
     }
 
     #[test]

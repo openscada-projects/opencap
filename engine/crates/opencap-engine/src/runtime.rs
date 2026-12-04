@@ -1847,20 +1847,16 @@ mod tests {
         let device = json!({"id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1", "driver": "modbus_tcp",
             "host": "127.0.0.1", "port": port, "scan_ms": 100, "timeout_ms": 300, "retries": 0,
             "demote_after": 2, "demote_for_ms": 400,
+            "publish": {"sub_device_id": "OL_1", "env": "test"},
             "tags": [{"name": "T1", "address": "400001", "dtype": "int16"}]});
         let cfg = dir.join("config");
         std::fs::write(
-            cfg.join("devices.json"),
-            json!({"version": 1, "channels": [{"name": "Plant A", "devices": [device]}]}).to_string(),
+            cfg.join("project.json"),
+            json!({"version": 2, "channels": [{"name": "Plant A", "devices": [device]}]}).to_string(),
         )
         .unwrap();
         std::fs::write(
-            cfg.join("devices_map.yaml"),
-            "defaults: {env: test}\ndevices:\n  Plant A/PLC1: {sub_device_id: OL_1}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            cfg.join("poller.yaml"),
+            cfg.join("node.yaml"),
             format!(
                 "instance: t\nlog_level: WARNING\nmqtt: {{host: 127.0.0.1, port: 1}}\nsaf: {{path: \"{}\"}}\n",
                 dir.join("saf.sqlite").display().to_string().replace('\\', "/")
@@ -1937,8 +1933,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let cfg = dir.join("config");
         std::fs::create_dir_all(&cfg).unwrap();
-        std::fs::write(cfg.join("devices.json"), json!({"version": 1, "channels": []}).to_string()).unwrap();
-        std::fs::write(cfg.join("poller.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
+        std::fs::write(cfg.join("project.json"), json!({"version": 2, "channels": []}).to_string()).unwrap();
+        std::fs::write(cfg.join("node.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
@@ -1980,25 +1976,25 @@ mod tests {
         };
         let write = |chs: &[&str]| {
             let channels: Vec<_> = chs.iter().map(|c| json!({"name": c, "devices": [dev(c)]})).collect();
-            std::fs::write(dir.join("devices.json"), json!({"version": 1, "channels": channels}).to_string()).unwrap();
+            std::fs::write(dir.join("project.json"), json!({"version": 2, "channels": channels}).to_string()).unwrap();
         };
-        std::fs::write(dir.join("poller.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
+        std::fs::write(dir.join("node.yaml"), "instance: t\nlog_level: WARNING\n").unwrap();
         write(&["A"]);
         let loaded = load_config(&dir).expect("config");
         let poller = Poller::new(dir.clone(), loaded, None, opencap_drivers::default_factory());
         let s = poller.config_status();
         assert_eq!((s["pending_reload"].clone(), s["disk_valid"].clone()), (json!(false), json!(true)), "{s}");
-        std::fs::write(dir.join("poller.yaml"), "# a comment\ninstance: t\nlog_level: WARNING\n").unwrap();
+        std::fs::write(dir.join("node.yaml"), "# a comment\ninstance: t\nlog_level: WARNING\n").unwrap();
         let s = poller.config_status();
         assert_eq!(s["pending_reload"], false, "a comment is not a change: {s}");
         write(&["A", "B"]);
         let s = poller.config_status();
         assert_eq!((s["pending_reload"].clone(), s["channels"]["added"].clone()), (json!(true), json!(["B"])), "{s}");
-        std::fs::write(dir.join("poller.yaml"), "instance: t\nlog_level: DEBUG\n").unwrap();
+        std::fs::write(dir.join("node.yaml"), "instance: t\nlog_level: DEBUG\n").unwrap();
         let s = poller.config_status();
         assert_eq!(s["poller_changed"], json!(["log_level"]), "{s}");
         assert_eq!(s["restart_needed"], json!(["log_level"]));
-        std::fs::write(dir.join("devices.json"), "{not json").unwrap();
+        std::fs::write(dir.join("project.json"), "{not json").unwrap();
         let s = poller.config_status();
         assert_eq!((s["pending_reload"].clone(), s["disk_valid"].clone()), (json!(true), json!(false)), "{s}");
         assert!(s["error"].is_string());
