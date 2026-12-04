@@ -3,8 +3,14 @@
 **Everything is off by default.** opencap reads PLCs; it writes only where an engineer switched on every layer
 below, on a build that was compiled for it. [RFC 0002](../rfc/0002-write-safety.md) is the design, D-115 the decision.
 Phase 1 is REST writes (the web UI comes later) with a confirmation step and a two-person rule, for the
-**Modbus TCP** and **Logix** drivers, both native (no libplctag). The **simulator** driver is the test double. Nothing has been validated on a real PLC yet: commissioning on
-a real PLC is done on site by the owner, with the checklist in `docs/plan/` for the phase.
+**Modbus TCP** and **Logix** drivers, both native (no libplctag). The **simulator** driver is the test double.
+
+!!! warning "Two known gaps"
+    1. **Untested on a real PLC.** Every write path has been tested against simulators only (a Modbus TCP slave and a
+       ControlLogix simulator, with a counter on the wire). It has not run against a real controller until you run the
+       [live check](../plan/writes-live-check.md) (one spare register, kill switch tested first) and send back what you saw.
+    2. **No fence between two nodes.** If two nodes both have writes on and a grant for the same tag, both can write it, and
+       nothing makes one stand down (the fence of ADR-0012 is not built). **Enable writes on one node per plant.**
 
 ## 1. A build that can write
 

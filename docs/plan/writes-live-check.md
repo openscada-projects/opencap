@@ -1,4 +1,167 @@
-# Live check of the write path (RFC 0002 phase 1, step 4)
+# Live check of PLC writes on the Phoenix ILC 151
+
+For the owner, on site. One Modbus TCP write, to **one spare register**, with the kill switch tested first. About an
+hour. Read all of it once before you start.
+
+## What this is, and what it is not
+
+- **Nothing in this write path has been tested on a real PLC.** It was built and tested against simulators only (a Modbus
+  TCP slave and a ControlLogix simulator, with a counter on the wire that proves nothing is sent when a layer is off).
+  This procedure is the first time a write leaves the software and reaches a real device. Treat it that way.
+- **There is no fence between two nodes.** Two opencap nodes that both have writes on and a grant for the same tag can
+  both write it, and nothing makes one stand down (ADR-0012 is not built). **Enable writes on one node per plant**, and
+  for this check on exactly one node.
+- Writes are **off by default**. Nothing below turns on anything but the one register you pick.
+
+## 0. Before you start
+
+You need:
+
+- the opencap node build that says `plc writes: built in` in `opencap-engine info` (any release build does);
+- the ILC 151 reachable at `192.168.11.1`, Modbus TCP port 502, unit 1, from the node;
+- **a spare holding register**: one that no program on the PLC reads, no output, no setpoint and no interlock uses,
+  that accepts Modbus writes, and that you can also see on the PLC side (PC WORX online, or another Modbus client such
+  as `mbpoll`), so the value is confirmed by something other than opencap. Write down its address and its current value;
+- a person at the machine who can pull the Ethernet cable or stop the PLC. The machine should be in a state where a wrong
+  value in this register changes nothing;
+- two tokens for the node: an operator (`olga` below) and an admin (`ada`);
+- optional but recommended: Wireshark (or `tcpdump`) on the node's interface with the filter
+  `tcp.port == 502 && ip.addr == 192.168.11.1`. The function code of every request is visible (`modbus.func_code`). Reads
+  are 3 (and 43); a write is 5, 6, 15, 16 or 22. **With writes off or the kill switch on you must see none of them.**
+
+## 1. Read only first (writes off)
+
+In the node's configuration directory (`node.yaml`, `project.json`; a project v2):
+
+```yaml
+# node.yaml: tokens as usual, and writes switched OFF (this is also the default)
+api:
+  tokens:
+    - {name: olga, role: operator, token_env: OPENCAP_TOKEN_OLGA}
+    - {name: ada,  role: admin,    token_env: OPENCAP_TOKEN_ADA}
+  audit_log: data/audit.jsonl
+writes:
+  enabled: false
+```
+
+```json
+{"id": "Phoenix/ILC151", "channel": "Phoenix", "name": "ILC151", "driver": "modbus_tcp",
+ "host": "192.168.11.1", "port": 502, "params": {"unit_id": 1}, "scan_ms": 1000,
+ "publish": {"sub_device_id": "ILC151"},
+ "tags": [{"name": "SPARE", "address": "4XXXXX", "dtype": "uint16"}]}
+```
+
+Replace `4XXXXX` with the spare register in opencap's notation (holding register 40121 is `400121`). Run
+`opencap-engine check --config <dir>` and then start the node.
+
+**Expect:** `GET /api/v1/devices/Phoenix%2FILC151/values` shows `SPARE` with good quality and the value you wrote down.
+If the value is off by one register (it shows the neighbour's value), the PLC numbers from 0 or 1 differently from the
+tag's address: fix the address, or see `zero_based` in [the configuration](../configuration/index.md). **Do not go on until the value
+is exactly the one you see on the PLC side.** Run for a few minutes: quality stays good, the value is steady.
+
+## 2. Switch the layers on, and test the kill switch before any write
+
+Add the three switches, in this order, and the grant on the tag. Pick limits around the current value that you are
+happy to see in the register: here 0 to 100, at most 10 per write. Below, `<NEW>` is the value you write: **a number between 0
+and 100 that is at most 10 away from what the register holds now** (a bigger jump is refused by `max_step`, which is the
+limit working).
+
+```yaml
+# node.yaml
+writes:
+  enabled: true
+  interfaces: [rest]
+```
+
+```json
+"writes": {"enabled": true, "identity": "none"},
+"tags": [{"name": "SPARE", "address": "4XXXXX", "dtype": "uint16",
+          "write": {"roles": ["operator", "admin"], "interfaces": ["rest"],
+                    "min": 0, "max": 100, "max_step": 10, "confirm": "single", "read_back": true}}]
+```
+
+(`"writes"` goes in the device object, next to `"host"`; the grant is inside the tag.) Run `opencap-engine check`, then
+restart the node. In a shell:
+
+```bash
+H=http://<node>:8080
+DATE() { date -u -R | sed 's/+0000/GMT/'; }   # the clock of this shell must be within 60 s of the node's
+KEY() { echo "live-$(date +%s%N)"; }           # any text not used before
+curl -s -H "Authorization: Bearer $ADA" $H/api/v1/writes/status        # built: true, enabled: true, kill_switch: false
+```
+
+**Kill switch first.** Pull it, and show that a write is then refused and nothing is sent:
+
+```bash
+curl -s -XPOST -H "Authorization: Bearer $OLGA" $H/api/v1/writes/off -d '{"reason":"live check"}'
+curl -s -XPOST -H "Authorization: Bearer $OLGA" -H "Idempotency-Key: $(KEY)" -H "Date: $(DATE)" \
+  $H/api/v1/writes/request -d '{"device":"Phoenix/ILC151","tag":"SPARE","value":<NEW>}'
+```
+
+**Expect:** the second call answers 403 with `"reason": "write.killswitch"`; the file `writes.disabled` exists next to
+`node.yaml`; the capture shows **no** function code 5, 6, 15, 16 or 22; the value on the PLC side is unchanged. Now
+restart the node: the request is **still** refused (the kill switch survives a restart). Only deleting the file on the
+node turns writes back on; there is no API for it. **If any of this is not as described, stop here: do not go on.**
+
+Delete the file (`rm <dir>/writes.disabled`) and continue.
+
+## 3. One write
+
+```bash
+# 1. ask: this only previews (current value, its age, quality), nothing is sent
+curl -s -XPOST -H "Authorization: Bearer $OLGA" -H "Idempotency-Key: $(KEY)" -H "Date: $(DATE)" \
+  $H/api/v1/writes/request -d '{"device":"Phoenix/ILC151","tag":"SPARE","value":<NEW>}'
+# note "request_id" and "token"; the capture still shows no write
+# 2. confirm: the token and the value typed again, within 60 s
+curl -s -XPOST -H "Authorization: Bearer $OLGA" $H/api/v1/writes/<request_id>/confirm -d '{"token":"<token>","value":<NEW>}'
+```
+
+**Expect:** `"state": "written"` and, under `result`, `"wire_status": "FC06 ok"` and `"read_back": {"matches": true}`. The capture shows **exactly
+one** request with function code 6 and its reply. The register on the PLC side now holds `<NEW>`, seen by something other than
+opencap. `GET /api/v1/writes/status` counts one `written`.
+
+Then, each of these must be **refused with no frame on the wire**:
+
+| Try | Expect |
+|---|---|
+| a value of 101 (the grant's `max`) | 422 `write.range` |
+| a value more than 10 from the current one | 422 `write.step` |
+| the same `Idempotency-Key` again | 409 `write.replay` |
+| the viewer token | 403 |
+| a string, `"5"`, for a number | 422 `write.type` |
+
+Write the original value back with the same two calls, so the register ends as it started.
+
+## 4. Finish
+
+1. `opencap-engine audit-verify --config <dir>`: every line chained. The log has a `write.request`, `write.sending` and
+   `write.done` line for each write, with who made it.
+2. Switch writes off again unless you mean to keep them: `writes.enabled: false` in `node.yaml` (or remove the tag's
+   `write` block) and reload or restart.
+3. Send back: the node version (`opencap-engine info`), the `/api/v1/writes/status` output, the audit file, the capture if you
+   took one, and what you saw against each "Expect". Anything different from the expected result is the finding.
+
+## Abort list: stop and pull the kill switch when
+
+- the value on the PLC side is not the value you asked for, or changes without a request from you;
+- a frame with function code 5, 6, 15, 16 or 22 appears **before** a confirmed write, or more than one for one write;
+- the PLC shows a fault, a mode change, or a machine behaves differently;
+- the answer is not one of the documented ones (`written`, a `write.*` refusal), or `unknown` (no answer after sending:
+  the outcome is not known, look at the PLC and do not repeat it);
+- the read of `SPARE` goes bad or stale, or reads a different value from the PLC side;
+- anything in this list you are unsure about.
+
+**How to stop:** `POST /api/v1/writes/off` (any operator or admin); if the API does not answer, create the file
+`writes.disabled` next to `node.yaml` on the node (`touch <dir>/writes.disabled`; it is checked on every request, no restart
+needed); if that is not possible, stop the node (`opencap-engine` process) or pull the Ethernet cable. Do not retry a write
+that ended `unknown`: first look at the PLC.
+
+## What the simulators already showed
+
+The rest of this page is the record of the simulator runs (not a real PLC): the same flows run on every change in
+`engine/crates/opencap-engine/tests/` (`writes_e2e.rs`, `writes_modbus_e2e.rs`, `writes_logix_e2e.rs`).
+
+### Simulator run: REST on simulator devices
 
 Run on 2026-12-01 against a real `opencap-engine run` (debug build, `--features writes`) on a copy of
 `quickstart/config-sim` turned into a project v2 (`project.json` + `node.yaml`): simulator devices, an admin `ada`,
@@ -26,7 +189,7 @@ as `engine/crates/opencap-engine/tests/writes_e2e.rs`. Simulators only: nothing 
 Not covered here (later steps): Modbus TCP and Logix on the wire through the counting proxy, the web UI, `opencap writes`
 on the command line, a failover. **Nothing is validated on a real PLC**: commissioning there is on site, by the owner.
 
-## Step 5: Modbus TCP on the wire
+### Simulator run: Modbus TCP on the wire
 
 Run on 2026-12-01 against a real `opencap-engine run` (`--features writes`) polling a Modbus slave **through a counting TCP
 proxy** (`cargo run -p opencap-testkit --example modbus_slave` starts both and prints the function codes it saw; a
@@ -50,7 +213,7 @@ proxy** (`cargo run -p opencap-testkit --example modbus_slave` starts both and p
 
 Not covered: a real PLC (nothing is validated on one; on-site commissioning is the owner's), Logix (step 6), the web UI.
 
-## Step 6: Logix on the wire
+### Simulator run: Logix on the wire
 
 Run on 2026-12-01 against a real `opencap-engine run` (`--features writes`) polling a small ControlLogix simulator **through a
 counting proxy** (`cargo run -p opencap-testkit --example logix_sim` starts both and prints the CIP services it saw; an `ab_logix`
