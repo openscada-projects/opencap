@@ -47,7 +47,7 @@ async function main() {
   fs.copyFileSync(sample, path.join(dir, "export-1.json"));
   fs.writeFileSync(path.join(dir, "export-2.json"), JSON.stringify(secondExport()));
   // the first import, by the command line: a project v2 with its base
-  let r = spawnSync(engine, ["import-kep", path.join(dir, "export-1.json"), "-c", cfg, "--reports", path.join(dir, "rep"), "--format", "v2"], { cwd: dir, encoding: "utf8" });
+  let r = spawnSync(engine, ["import-kep", path.join(dir, "export-1.json"), "-c", cfg, "--reports", path.join(dir, "rep")], { cwd: dir, encoding: "utf8" });
   if (r.status !== 0) throw new Error("the first import failed: " + r.stdout + r.stderr);
   check(fs.existsSync(path.join(cfg, ".import-base.json")), "the first import records its base");
   // the operator's work
