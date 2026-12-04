@@ -23,6 +23,10 @@ pub struct DeliveryStats {
     pub rate_limited: AtomicU64,
     /// Messages the outbox or the topic refused (including `drop: newest` on a full outbox).
     pub refused: AtomicU64,
+    /// Messages dropped while the stream was paused.
+    pub paused_dropped: AtomicU64,
+    /// A paused stream sends nothing: what it makes is dropped and counted.
+    pub paused: std::sync::atomic::AtomicBool,
     last_error: Mutex<Option<String>>,
 }
 
@@ -108,9 +112,22 @@ impl RoutingSink {
     }
 }
 
+impl RoutingSink {
+    /// One message through the stream's own route (its link, QoS and retain flag), bypassing a pause and the rate
+    /// limit: what an operator asked for by hand. `Err` when the stream has no route (it is not running).
+    pub fn test_publish(&self, stream: &str, topic: &str, payload: &[u8]) -> Result<(), String> {
+        let r = self.routes.get(stream).ok_or_else(|| format!("the stream {stream:?} is not running"))?;
+        r.link.publish_qos(topic, payload, r.qos, r.retain)
+    }
+}
+
 impl MessageSink for RoutingSink {
     fn deliver(&self, stream: &str, _at: DateTime<Utc>, message: Message) {
         let Some(r) = self.routes.get(stream) else { return };
+        if r.stats.paused.load(Ordering::Relaxed) {
+            r.stats.paused_dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         if let Some(l) = &r.limiter {
             if !l.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 r.stats.rate_limited.fetch_add(1, Ordering::Relaxed);

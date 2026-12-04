@@ -3908,3 +3908,11 @@ row arrives between the page's count and the request; on a loaded machine nearly
 runs). The test's log group now fires every second and the loop allows 60 tries. The test also waits (15 s) for the buttons after it sees the
 state text instead of reading them once. After the fix: 16 of 16 parallel runs pass (8 at a time on one machine).
 
+
+## D-423: A running stream can be paused, resumed and test-published; its counters are in `/metrics` (RFC 0006 P1 step 3c)
+
+**Decision.** `POST /api/v1/streams/{id}/pause|resume` (admin, audited, the audit record written first) stops and restarts what a running stream sends: while paused what it makes is dropped and counted (`paused_dropped`), the state in `/streams/_status` is `paused`, a reload keeps the pause and a restart does not. `POST /api/v1/streams/{id}/test-publish` (admin, audited) shapes one message of the saved definition from the live values, as the preview does, and queues it through the stream's own connection with its topic, QoS and retain flag, also while paused; 409 when the stream is not running, 422 when the dry run makes no message. The counters of every stream are the gauge `stream_count{stream,counter}` of `/metrics`. The OpenAPI file is 1.21.0.
+
+**Check.** `tests/streams_e2e.rs`: an operator token gets 403, a test message reaches the in-test broker, a paused stream sends nothing and keeps the pause over a reload, resume sends again, and the audit chain verifies.
+
+**Not done.** The counters as system tags.
