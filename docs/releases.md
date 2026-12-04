@@ -24,7 +24,11 @@ The first release of the Rust engine.
 **Known limits**
 
 - Some drivers (S7, MELSEC, FINS, OPC UA) have not yet been checked against real equipment.
-- opencap does not write to PLCs.
+- PLC writes (Modbus TCP and Logix only, REST and the web UI) are compiled in and **off by default**: a node must set `writes.enabled`,
+  a device must set `writes.enabled` with a pinned identity, and each writable tag needs its own `write` grant in `project.json`
+  ([PLC writes](configuration/writes.md)). Everything is audited, writes can be stopped with a kill switch, and a second person can
+  be required. They have only been tested against simulators: nothing is validated on a real PLC until you run the live check
+  ([docs/plan/writes-live-check.md](plan/writes-live-check.md)). There is no fence between two nodes: enable writes on **one** node per plant.
 - Tags, the device map and overrides are edited in the config files, not in the web UI.
 - KEPServerEX project import is not available.
 - The `serial_ports` COM-port mapping is not applied; set serial `transport` on each device.

@@ -10,9 +10,10 @@ and [`docs/adr/`](docs/adr/).
 
 These rules come before everything else:
 
-1. **opencap is read-only.** No code path writes to a PLC. The `Driver` trait has no write method and
-   none may be added. Drivers refuse write services even if the library offers them.
-   Write support needs an accepted design first: RFC 0002 plus the owner's approval
+1. **opencap does not write to a PLC, except as RFC 0002 designs it.** The `Driver` trait has no write method and
+   none may be added. Drivers refuse write services even if the library offers them. The one write path is the
+   `writes` feature (RFC 0002, owner decision D-420: compiled into every build, **off by default**), Modbus TCP and Logix only,
+   through the one pipeline; every §14 prohibition of the RFC stays. A new write path needs its own RFC and the owner's approval
    ([ADR-0008](docs/adr/0008-read-only-by-default.md)).
 2. **No real site data, ever.** This is a public repository. Never commit or paste real
    PLC IP addresses, site or customer names, KEPServerEX project exports, or credentials,

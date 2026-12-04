@@ -37,6 +37,11 @@
           "version_patch": {
             "title": "Version Patch",
             "type": "integer"
+          },
+          "writes_built": {
+            "title": "Writes Built",
+            "description": "The build has the PLC write path (RFC 0002, the cargo feature writes); whether it is on is the node's writes.enabled",
+            "type": "boolean"
           }
         },
         "required": [

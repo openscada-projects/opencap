@@ -90,10 +90,11 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
-      - name: Clippy and test with the write path (RFC 0002, the cargo feature writes; not in the release build)
+      - name: Without the write path (the cargo feature writes is a default feature of the engine; these build and test the crates alone, without it)
         run: |
-          cargo clippy --locked --all-targets --features opencap-engine/writes -- -D warnings
-          cargo test --locked --features opencap-engine/writes -p opencap-core -p opencap-api -p opencap-engine -p opencap-driver-simulator -p opencap-driver-modbus-tcp -p opencap-driver-ab-logix -p opencap-testkit
+          cargo clippy --locked -p opencap-core -p opencap-api -p opencap-driver-simulator -p opencap-driver-modbus-tcp -p opencap-driver-ab-logix --all-targets -- -D warnings
+          cargo test --locked -p opencap-core -p opencap-api -p opencap-driver-simulator -p opencap-driver-modbus-tcp -p opencap-driver-ab-logix
+          cargo build --locked -p opencap-engine --no-default-features --features driver-simulator
       - name: systemd unit for the engine (deploy/opencapd.service, #57)
         working-directory: .
         run: |
