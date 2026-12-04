@@ -99,6 +99,9 @@ pub struct LinkOptions {
     pub connect_timeout_s: f64,
     /// Largest MQTT packet we send or accept (MQTT's own limit is 256 MiB).
     pub max_packet_size: usize,
+    /// Publish `online` / `offline` on the node's status topic and leave it as the will. The node's own link does;
+    /// a link of an output stream's connection (RFC 0006) belongs to somebody else's broker and does not.
+    pub status_topic: bool,
 }
 
 impl Default for LinkOptions {
@@ -110,6 +113,7 @@ impl Default for LinkOptions {
             ack_timeout_s: 30.0,
             connect_timeout_s: 10.0,
             max_packet_size: 268_435_455,
+            status_topic: true,
         }
     }
 }
@@ -209,6 +213,14 @@ impl MqttLink {
         Ok(())
     }
 
+    /// Queue a message with its own QoS (outbox first). Never waits on the network.
+    pub fn publish_qos(&self, topic: &str, payload: &[u8], qos: i64, retain: bool) -> Result<(), String> {
+        check_topic(topic)?;
+        lock(&self.saf).put(topic, payload, qos, retain).map_err(|e| e.to_string())?;
+        self.wake.notify_one();
+        Ok(())
+    }
+
     /// Connect / reconnect until `stop()`.
     pub async fn run(self: Arc<Self>) {
         let mut backoff = self.opts.backoff_min_s;
@@ -258,7 +270,9 @@ impl MqttLink {
 
     fn mqtt_options(&self) -> Result<MqttOptions, String> {
         let mut mo = client_options(&self.cfg, &self.client_id)?;
-        mo.set_last_will(LastWill::new(self.lwt_topic.clone(), OFFLINE.to_vec(), QoS::AtLeastOnce, true));
+        if self.opts.status_topic {
+            mo.set_last_will(LastWill::new(self.lwt_topic.clone(), OFFLINE.to_vec(), QoS::AtLeastOnce, true));
+        }
         mo.set_inflight(self.opts.window.min(u16::MAX as usize - 1) as u16);
         mo.set_max_packet_size(self.opts.max_packet_size, self.opts.max_packet_size);
         Ok(mo)
@@ -335,13 +349,23 @@ impl MqttLink {
         client: &AsyncClient,
         rx: &mut mpsc::UnboundedReceiver<LinkEvent>,
     ) -> Result<Ended, String> {
-        let online = OutMsg { id: -1, topic: self.lwt_topic.clone(), payload: ONLINE.to_vec(), qos: 1, retain: true };
-        self.send(client, rx, &[online], Duration::from_secs_f64(self.opts.ack_timeout_s)).await?;
+        if self.opts.status_topic {
+            let online =
+                OutMsg { id: -1, topic: self.lwt_topic.clone(), payload: ONLINE.to_vec(), qos: 1, retain: true };
+            self.send(client, rx, &[online], Duration::from_secs_f64(self.opts.ack_timeout_s)).await?;
+        }
         loop {
             if self.stopping.load(Ordering::SeqCst) {
-                let offline =
-                    OutMsg { id: -1, topic: self.lwt_topic.clone(), payload: OFFLINE.to_vec(), qos: 1, retain: true };
-                let _ = self.send(client, rx, &[offline], Duration::from_secs(2)).await;
+                if self.opts.status_topic {
+                    let offline = OutMsg {
+                        id: -1,
+                        topic: self.lwt_topic.clone(),
+                        payload: OFFLINE.to_vec(),
+                        qos: 1,
+                        retain: true,
+                    };
+                    let _ = self.send(client, rx, &[offline], Duration::from_secs(2)).await;
+                }
                 return Ok(Ended::Stopped);
             }
             let (batch, attend) = {

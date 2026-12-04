@@ -20,6 +20,7 @@ mod logging;
 mod runtime;
 #[cfg(unix)]
 mod sdnotify;
+mod streams_sink;
 mod support;
 #[cfg(any(windows, test))]
 mod svcdiag;
