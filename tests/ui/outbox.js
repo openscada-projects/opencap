@@ -18,7 +18,7 @@ function project() {
     channels: [{ name: "Plant A", devices: [{ id: "Plant A/PLC1", channel: "Plant A", name: "PLC1", driver: "simulator", host: "sim", port: 0,
       scan_ms: 200, min_scan_ms: 200, publish: { sub_device_id: "SIM_PLC1" },
       tags: [{ name: "LEVEL", address: "SINE(20000, 50, 40)", dtype: "float32" }, { name: "COUNT", address: "COUNTER", dtype: "int32" }] }] }],
-    log_groups: [{ id: "tanks", select: { include: ["Plant A/PLC1/LEVEL", "Plant A/PLC1/COUNT"] }, trigger: { kind: "interval", every_ms: 300 }, destination: "db", table: "plant_tanks" }],
+    log_groups: [{ id: "tanks", select: { include: ["Plant A/PLC1/LEVEL", "Plant A/PLC1/COUNT"] }, trigger: { kind: "interval", every_ms: 1000 }, destination: "db", table: "plant_tanks" }],
   };
 }
 
@@ -75,7 +75,9 @@ async function main() {
       if (!pseudo) {
         await row("logger-db").locator("button.dl-ob-pause").click();
         await waitFor(async () => (await row("logger-db").innerText()).includes("Paused"), "the paused state");
-        check((await row("logger-db").locator("button.dl-ob-resume").isVisible()) && !(await row("logger-db").locator("button.dl-ob-pause").isVisible()), "pause turns into resume");
+        // the state text and the buttons come from one answer, but the check reads them one after the other: wait for the buttons too
+        await waitFor(async () => (await row("logger-db").locator("button.dl-ob-resume").isVisible()) && !(await row("logger-db").locator("button.dl-ob-pause").isVisible()), "the pause button to turn into resume", 15000);
+        check(true, "pause turns into resume");
         await waitFor(async () => Number((await row("logger-db").locator("td.num").nth(0).innerText())) >= 4, "a backlog while paused", 30000);
         check((await row("logger-db").locator("td.num").nth(1).innerText()).includes("B"), "the backlog is shown in bytes");
         check((await row("logger-db").locator("td.num").nth(2).innerText()).includes("s"), "and its oldest age");
@@ -92,7 +94,8 @@ async function main() {
         await row("logger-db").locator("button.dl-ob-purge").click();
         await page.waitForSelector("#dl-outbox-table .dl-ask:visible");
         let purged = false;
-        for (let i = 0; i < 10 && !purged; i++) {
+        // the queue grows while paused (once a second here), so a round trip slower than that is refused: a loaded machine needs many tries
+        for (let i = 0; i < 60 && !purged; i++) {
           await row("logger-db").locator("button.dl-ob-confirm").click();
           await waitFor(async () => (await row("logger-db").locator(".dl-ask").isVisible()) === false, "the purge to answer");
           if ((await page.locator("#dl-outbox-error").isVisible()) === false) purged = true;
