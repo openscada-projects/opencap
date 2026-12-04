@@ -858,7 +858,19 @@ async fn preview_stream(
             }
         };
     let supplied = body.get("frame").filter(|f| !f.is_null()).cloned();
-    let dir = rd.dir().to_path_buf();
+    match run_preview(view.0.clone(), rd.dir().to_path_buf(), spec, supplied).await {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// The dry run of `spec` over the configuration on disk and the node's live values.
+async fn run_preview(
+    view: Arc<dyn crate::EngineView>,
+    dir: std::path::PathBuf,
+    spec: opencap_core::config::streams::StreamSpec,
+    supplied: Option<Value>,
+) -> Result<Value, Response> {
     let out = tokio::task::spawn_blocking(move || {
         // what the node would run after a reload: the files on disk
         let loaded = opencap_core::config::load_config(&dir).map_err(|e| e.to_string())?;
@@ -867,7 +879,7 @@ async fn preview_stream(
         let cache = std::cell::RefCell::new(HashMap::<String, Option<Value>>::new());
         let live = |t: &opencap_streams::catalog::CatalogTag| {
             let mut c = cache.borrow_mut();
-            let values = c.entry(t.device_id.clone()).or_insert_with(|| view.0.device_values(&t.device_id));
+            let values = c.entry(t.device_id.clone()).or_insert_with(|| view.device_values(&t.device_id));
             let v = values.as_ref()?.get(&t.tag)?;
             Some(opencap_streams::preview::LiveValue {
                 value: v.get("value").cloned().unwrap_or(Value::Null),
@@ -886,10 +898,140 @@ async fn preview_stream(
     })
     .await;
     match out {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => detail(StatusCode::CONFLICT, format!("the configuration on disk cannot be loaded: {e}")),
-        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the preview failed: {e}")),
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(detail(StatusCode::CONFLICT, format!("the configuration on disk cannot be loaded: {e}"))),
+        Err(e) => Err(detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the preview failed: {e}"))),
     }
+}
+
+fn stream_failure(f: crate::StreamFailure) -> Response {
+    use crate::StreamFailure as F;
+    match f {
+        F::NotFound => {
+            detail(StatusCode::NOT_FOUND, "no such stream in the running configuration (reload after creating it)")
+        }
+        F::Unavailable(why) => detail(StatusCode::CONFLICT, why),
+        F::Audit(why) => {
+            detail(StatusCode::SERVICE_UNAVAILABLE, format!("the audit log cannot be written, nothing was done: {why}"))
+        }
+        F::Invalid(why) => detail(StatusCode::UNPROCESSABLE_ENTITY, why),
+    }
+}
+
+/// Run one stream action under the audit rule of the outbox actions: the record is written first.
+async fn stream_act(
+    view: Arc<dyn crate::EngineView>,
+    audit: Arc<AuditLog>,
+    who: Actor,
+    id: String,
+    op: crate::StreamOp,
+) -> Response {
+    let done = tokio::task::spawn_blocking(move || {
+        let action = format!("stream.{}", op.name());
+        let mut record = |what: &Value| -> Result<(), String> {
+            let entry = opencap_core::config::audit::Change {
+                action: action.clone(),
+                target: id.clone(),
+                detail: Some(what.clone()),
+                ..Default::default()
+            };
+            audit.record(&who, &entry).map(drop).map_err(|e| e.to_string())
+        };
+        view.stream_control(&id, &op, &mut record)
+    })
+    .await;
+    match done {
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(f)) => stream_failure(f),
+        Err(e) => detail(StatusCode::INTERNAL_SERVER_ERROR, format!("the stream action failed: {e}")),
+    }
+}
+
+fn stream_actor(principal: Option<Extension<crate::Principal>>, caller: Option<Extension<crate::Caller>>) -> Actor {
+    let (who, role) =
+        principal.map_or(("unknown".to_string(), "viewer"), |Extension(p)| (p.name, crate::role_name(p.role)));
+    let via = caller.map_or("api", |Extension(c)| c.via);
+    Actor { who, role: role.into(), via: via.into() }
+}
+
+/// `POST /api/v1/streams/{id}/pause` (admin, audited): the running stream sends nothing until a resume (what it makes
+/// is dropped and counted); a reload keeps the pause, a restart does not.
+async fn pause_stream(
+    Extension(view): Extension<PreviewView>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    Path(id): Path<String>,
+) -> Response {
+    stream_act(view.0, audit, stream_actor(principal, caller), id, crate::StreamOp::Pause).await
+}
+
+/// `POST /api/v1/streams/{id}/resume` (admin, audited).
+async fn resume_stream(
+    Extension(view): Extension<PreviewView>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    Path(id): Path<String>,
+) -> Response {
+    stream_act(view.0, audit, stream_actor(principal, caller), id, crate::StreamOp::Resume).await
+}
+
+/// `POST /api/v1/streams/{id}/test-publish` (admin, audited): shape one message of the stream's saved definition from
+/// the live values (as the preview does) and send it through the stream's own connection, topic, QoS and retain flag.
+/// Body `{"frame": ...}` is optional (a frame to shape instead of the live values). 409 when the stream is not
+/// running, 422 when the dry run reports an error or makes no message.
+async fn test_publish_stream(
+    State(r): State<Reader>,
+    Extension(view): Extension<PreviewView>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let rd = match reader(&r) {
+        Ok(rd) => rd,
+        Err(e) => return e,
+    };
+    let supplied = if body.is_empty() {
+        None
+    } else {
+        match json_body(&body) {
+            Ok(b) => b.get("frame").filter(|f| !f.is_null()).cloned(),
+            Err(r) => return r,
+        }
+    };
+    let stored = match opencap_core::config::stream_edit::read_stream(rd.dir(), &id) {
+        Ok(Some((_, s))) => s,
+        Ok(None) => return detail(StatusCode::NOT_FOUND, format!("no stream {id:?}")),
+        Err(f) => return write_failure(f),
+    };
+    let Ok(spec) = opencap_core::config::loader::from_json::<opencap_core::config::streams::StreamSpec>(stored) else {
+        return detail(StatusCode::CONFLICT, format!("the stream {id:?} in the project does not parse"));
+    };
+    let out = match run_preview(view.0.clone(), rd.dir().to_path_buf(), spec, supplied).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let message = out["messages"].get(0).cloned();
+    let (Some(m), true) = (message, out["ok"] == json!(true)) else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": "the dry run of this stream makes no message to send", "preview": out})),
+        )
+            .into_response();
+    };
+    let topic = m["topic"].as_str().unwrap_or_default().to_string();
+    if m["payload_encoding"] != json!("utf8") {
+        return detail(StatusCode::UNPROCESSABLE_ENTITY, "the message is not text the preview can show; not sent");
+    }
+    let payload = m["payload"].as_str().unwrap_or_default().as_bytes().to_vec();
+    if m["truncated"] == json!(true) {
+        return detail(StatusCode::UNPROCESSABLE_ENTITY, "the message is larger than the preview shows; not sent");
+    }
+    stream_act(view.0, audit, stream_actor(principal, caller), id, crate::StreamOp::TestPublish { topic, payload })
+        .await
 }
 
 // ------------------------------------------------------------------------------------------------- import
@@ -1059,6 +1201,9 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/derived/{id}", get(get_derived).put(put_derived).patch(patch_derived).delete(delete_derived))
         .route("/api/v1/streams", get(list_streams).post(create_stream))
         .route("/api/v1/streams/_status", get(streams_status))
+        .route("/api/v1/streams/{id}/pause", axum::routing::post(pause_stream))
+        .route("/api/v1/streams/{id}/resume", axum::routing::post(resume_stream))
+        .route("/api/v1/streams/{id}/test-publish", axum::routing::post(test_publish_stream))
         .route("/api/v1/streams/_preview", axum::routing::post(preview_stream))
         .route("/api/v1/streams/{id}", get(get_stream).put(put_stream).delete(delete_stream))
         .route("/api/v1/connections", get(list_connections))

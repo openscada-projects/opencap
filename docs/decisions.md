@@ -3905,3 +3905,24 @@ disabled, clicks ignored, no editor frame), a template stream, a jq stream (jq t
 **Check.** The workspace tests run on projects only; `tests/import_stage.rs` covers the staged import into a project; the loader test names the old files.
 
 **Not done.** The web UI still calls the removed routes in its device editor and has a Convert button (the UI worker removes them); the version of the release that kept `config migrate` is to be named in the loader's message.
+## D-433: the outbox page drops out-of-order reads; the outbox browser test no longer races (flaky test, root cause)
+
+**Decision.** `tests/ui/outbox.js` failed now and then ("pause turns into resume": the row said Paused, the Resume button was not yet visible) and,
+under load, at a second place ("a purge of the count that was seen goes through"). Causes found: (1) the Data Logger status page reads
+`GET /api/v1/outboxes` from two places at once, its poll and the read after a pause, resume or purge; an answer asked for earlier but
+delivered later was applied over the newer one, so Running and Pause came back for a moment after Paused and Resume had been shown. The page now
+numbers its reads and drops an answer older than one already shown (`dlOutboxes` in `datalogger.js`): a real page fix, not only a test fix. I could not
+reproduce this one locally in 24 runs; the explanation fits the symptom and the code but is from reading, not from a captured failure.
+(2) The purge check retried only 10 times against a queue that, while paused, grew every 300 ms and is refused as stale whenever a
+row arrives between the page's count and the request; on a loaded machine nearly every try was stale (reproduced: 1 failure in 8 parallel
+runs). The test's log group now fires every second and the loop allows 60 tries. The test also waits (15 s) for the buttons after it sees the
+state text instead of reading them once. After the fix: 16 of 16 parallel runs pass (8 at a time on one machine).
+
+
+## D-423: A running stream can be paused, resumed and test-published; its counters are in `/metrics` (RFC 0006 P1 step 3c)
+
+**Decision.** `POST /api/v1/streams/{id}/pause|resume` (admin, audited, the audit record written first) stops and restarts what a running stream sends: while paused what it makes is dropped and counted (`paused_dropped`), the state in `/streams/_status` is `paused`, a reload keeps the pause and a restart does not. `POST /api/v1/streams/{id}/test-publish` (admin, audited) shapes one message of the saved definition from the live values, as the preview does, and queues it through the stream's own connection with its topic, QoS and retain flag, also while paused; 409 when the stream is not running, 422 when the dry run makes no message. The counters of every stream are the gauge `stream_count{stream,counter}` of `/metrics`. The OpenAPI file is 1.21.0.
+
+**Check.** `tests/streams_e2e.rs`: an operator token gets 403, a test message reaches the in-test broker, a paused stream sends nothing and keeps the pause over a reload, resume sends again, and the audit chain verifies.
+
+**Not done.** The counters as system tags.

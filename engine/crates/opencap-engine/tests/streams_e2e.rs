@@ -147,3 +147,56 @@ fn a_message_waits_in_the_outbox_until_the_broker_is_there() {
     assert_eq!(n.http("POST", "/api/v1/north/streams-hist/outbox/resume", "ada", None).0, 200);
     wait_for("the backlog to go out", || broker.published().len() >= sent + 2);
 }
+
+/// Test-publish sends one message of the saved stream through its own connection; pause stops a stream (a reload
+/// keeps the pause), resume starts it again. Only an admin may do either.
+#[test]
+fn test_publish_and_pause_act_on_a_running_stream() {
+    let broker = MiniBroker::start(0);
+    let mut p = project();
+    p["streams"] = json!([{"id": "to-hist", "select": {"include": ["Plant/**"]},
+        "trigger": {"kind": "interval", "every_ms": 200},
+        "shape": {"kind": "template", "content_type": "json", "template": "{\"v\":{{value | json}}}"},
+        "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/{{device.name | slug}}/level", "qos": 1}}]);
+    let mut n = Node::prepare("streams-ctl", p, false);
+    let node = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(
+        &node,
+        format!("{text}connections:\n  hist: {{type: mqtt, host: 127.0.0.1, port: {}}}\n", broker.port),
+    )
+    .unwrap();
+    n.start();
+    wait_for("delivery", || broker.published().len() >= 2);
+
+    // a test message: the stream's topic, one more message at the broker; an operator may not
+    let url = "/api/v1/streams/to-hist/test-publish";
+    assert_eq!(n.http("POST", url, "olga", None).0, 403);
+    assert_eq!(n.http("POST", "/api/v1/streams/nope/test-publish", "ada", None).0, 404);
+    let (st, out) = n.http("POST", url, "ada", Some(&json!({"frame": null})));
+    assert_eq!(st, 200, "{out}");
+    assert_eq!((out["topic"].clone(), out["queued"].clone()), (json!("plant/pump1/level"), json!(true)));
+    assert!(n.audit_lines().iter().any(|l| l["action"] == "stream.test_publish" && l["target"] == "to-hist"));
+
+    // pause: nothing more reaches the broker, the stream says so, and a reload keeps it paused
+    assert_eq!(n.http("POST", "/api/v1/streams/to-hist/pause", "olga", None).0, 403);
+    assert_eq!(n.http("POST", "/api/v1/streams/to-hist/pause", "ada", None).0, 200);
+    wait_for("paused", || stream(&status(&n, "vera"), "to-hist")["state"] == json!("paused"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let sent = broker.published().len();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert_eq!(broker.published().len(), sent, "a paused stream sends nothing");
+    assert!(stream(&status(&n, "vera"), "to-hist")["paused_dropped"].as_u64().unwrap() > 0);
+    assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
+    wait_for("the reload", || status(&n, "vera")["streams"][0]["frames"].as_u64().is_some());
+    assert_eq!(stream(&status(&n, "vera"), "to-hist")["state"], json!("paused"), "a reload keeps the pause");
+
+    // resume
+    assert_eq!(n.http("POST", "/api/v1/streams/to-hist/resume", "ada", None).0, 200);
+    wait_for("messages again", || broker.published().len() > sent + 1);
+    let actions: Vec<String> = n.audit_lines().iter().filter_map(|l| l["action"].as_str().map(String::from)).collect();
+    for a in ["stream.pause", "stream.resume", "stream.test_publish"] {
+        assert!(actions.iter().any(|x| x == a), "{a} is audited: {actions:?}");
+    }
+    assert!(n.audit_verify());
+}

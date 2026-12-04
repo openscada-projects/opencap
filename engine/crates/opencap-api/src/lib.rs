@@ -92,6 +92,42 @@ impl OutboxOp {
     }
 }
 
+/// What `POST /api/v1/streams/{id}/{pause,resume,test-publish}` asks of a running stream (RFC 0006).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamOp {
+    /// Stop sending what the stream makes (it is dropped and counted) until a resume, a reload keeps the pause.
+    Pause,
+    Resume,
+    /// One message, rendered by a dry run, through the stream's own connection.
+    TestPublish {
+        topic: String,
+        payload: Vec<u8>,
+    },
+}
+
+impl StreamOp {
+    pub fn name(&self) -> &'static str {
+        match self {
+            StreamOp::Pause => "pause",
+            StreamOp::Resume => "resume",
+            StreamOp::TestPublish { .. } => "test_publish",
+        }
+    }
+}
+
+/// Why a stream action did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamFailure {
+    /// 404: no such stream in the running configuration.
+    NotFound,
+    /// 409: it exists but cannot do this now (not running, or has no connection).
+    Unavailable(String),
+    /// 503: the audit record could not be written, so nothing was done.
+    Audit(String),
+    /// 422: the topic is one a broker refuses.
+    Invalid(String),
+}
+
 /// Why an outbox action did not happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutboxFailure {
@@ -206,6 +242,16 @@ pub trait EngineView: Send + Sync + 'static {
         _audit: &mut dyn FnMut(&Value) -> Result<(), String>,
     ) -> Result<Value, OutboxFailure> {
         Err(OutboxFailure::NotFound)
+    }
+    /// `POST /api/v1/streams/{id}/{pause,resume,test-publish}`. `audit` is called with what is about to be done before
+    /// it is done; its `Err` stops the action.
+    fn stream_control(
+        &self,
+        _id: &str,
+        _op: &StreamOp,
+        _audit: &mut dyn FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, StreamFailure> {
+        Err(StreamFailure::NotFound)
     }
     /// The node's running alarms (`/api/v1/alarms`); `Err` says why there are none.
     fn alarms(&self) -> Result<Arc<opencap_alarms::Service>, String> {
