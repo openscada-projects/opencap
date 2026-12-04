@@ -59,6 +59,15 @@ struct RtState {
     channel_cfg: HashMap<String, String>,
 }
 
+/// One output connection of the streams (RFC 0006 §10.3): the MQTT link to another broker and its own outbox.
+struct StreamLink {
+    /// What it was started from: an unchanged connection keeps running across a reload.
+    fingerprint: Value,
+    link: Arc<MqttLink>,
+    task: JoinHandle<()>,
+    outbox: SafOutbox,
+}
+
 /// What the running streams task shows: the numbers of each stream and why a stream is not running.
 #[derive(Default)]
 struct StreamsRun {
@@ -69,6 +78,9 @@ struct StreamsRun {
     problems: Vec<(String, String)>,
     /// Every stream of the project with its `enabled` flag, in the project's order.
     declared: Vec<(String, bool)>,
+    delivery: HashMap<String, Arc<crate::streams_sink::DeliveryStats>>,
+    /// The stream's connection, for every declared stream.
+    connection_of: HashMap<String, String>,
 }
 
 pub struct Poller {
@@ -97,6 +109,8 @@ pub struct Poller {
     /// (`/api/v1/streams/_status`).
     streams_task: tokio::sync::Mutex<Option<NorthHandle>>,
     streams_status: StdMutex<StreamsRun>,
+    /// The streams' output connections by name (agent `streams-<name>`), kept across reloads while unchanged.
+    stream_links: StdMutex<HashMap<String, StreamLink>>,
     opcua: tokio::sync::Mutex<(Option<Value>, Option<NorthHandle>)>,
     /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
@@ -161,6 +175,7 @@ impl Poller {
             sparkplug_outbox: StdMutex::new(None),
             streams_task: tokio::sync::Mutex::new(None),
             streams_status: StdMutex::new(StreamsRun::default()),
+            stream_links: StdMutex::new(HashMap::new()),
             opcua: tokio::sync::Mutex::new((None, None)),
             opcua_status: StdMutex::new(None),
             alarms: OnceLock::new(),
@@ -253,6 +268,7 @@ impl Poller {
         self.stop_alarms().await;
         self.stop_logger().await;
         self.stop_streams().await;
+        self.stop_stream_links(|_| false).await;
         self.stop_publisher().await;
         if let Some(h) = self.sparkplug.lock().await.1.take() {
             h.stop(NORTH_STOP_GRACE).await;
@@ -302,6 +318,9 @@ impl Poller {
         }
         if let Ok(logger) = &*lock(&self.logger_status) {
             out.extend(logger.outboxes().into_iter().map(|(agent, o)| (agent, "logger", o)));
+        }
+        for (name, l) in lock(&self.stream_links).iter() {
+            out.push((format!("streams-{name}"), "streams", l.outbox.clone()));
         }
         out
     }
@@ -580,7 +599,17 @@ impl Poller {
         channels.extend(derived);
         let catalog = opencap_streams::catalog::Catalog::from_channels(&channels);
         let events = self.stream_events();
-        let sink: Arc<dyn opencap_streams::engine::MessageSink> = Arc::new(opencap_streams::engine::NullSink);
+        let links = self.reconcile_stream_links(&specs).await;
+        let (routing, delivery) = crate::streams_sink::RoutingSink::new(&specs, &links);
+        run.delivery = delivery;
+        run.connection_of = specs
+            .iter()
+            .map(|s| {
+                let opencap_core::config::streams::SinkSpec::Mqtt { connection, .. } = &s.sink;
+                (s.id.clone(), connection.clone())
+            })
+            .collect();
+        let sink: Arc<dyn opencap_streams::engine::MessageSink> = Arc::new(routing);
         let clock: opencap_streams::engine::Clock = Arc::new(chrono::Utc::now);
         let plugin = opencap_streams::engine::StreamsPlugin::build(&specs, catalog, sink, clock, Some(events));
         run.stats = plugin.stats();
@@ -592,6 +621,100 @@ impl Poller {
         *lock(&self.streams_status) = run;
         let ctx = NorthContext::new(opencap_streams::engine::KIND, self.store.reader(), self.status_reader());
         *task = Some(plugin::spawn(Box::new(plugin), ctx));
+    }
+
+    /// Stop the output connections `keep` does not name, close their outboxes, and wait for their tasks.
+    async fn stop_stream_links(&self, keep: impl Fn(&str) -> bool) {
+        let gone: Vec<(String, StreamLink)> = {
+            let mut links = lock(&self.stream_links);
+            let names: Vec<String> = links.keys().filter(|n| !keep(n)).cloned().collect();
+            names.into_iter().filter_map(|n| links.remove(&n).map(|l| (n, l))).collect()
+        };
+        for (_, mut l) in gone {
+            l.link.stop();
+            if tokio::time::timeout(Duration::from_secs(1), &mut l.task).await.is_err() {
+                l.task.abort();
+            }
+            lock(&l.outbox).close();
+        }
+    }
+
+    /// One MQTT link, with its own outbox `streams-<name>`, for every connection an enabled stream sends to (at
+    /// start and after a reload). A link whose settings did not change keeps running, with what is in its outbox.
+    async fn reconcile_stream_links(
+        &self,
+        specs: &[opencap_core::config::streams::StreamSpec],
+    ) -> HashMap<String, Arc<MqttLink>> {
+        use opencap_core::config::streams::{ConnectionCfg, SinkSpec};
+        let (node, saf_cfg, instance) = {
+            let l = rlock(&self.loaded);
+            (l.poller.streams.clone(), l.poller.saf.clone(), l.poller.instance.clone())
+        };
+        let connections = rlock(&self.loaded).poller.connections.clone();
+        // what each connection must carry: the size of its outbox and how fast it retries
+        let mut wanted: std::collections::BTreeMap<String, (i64, i64, i64)> = std::collections::BTreeMap::new();
+        for s in specs.iter().filter(|s| s.enabled) {
+            let SinkSpec::Mqtt { connection, .. } = &s.sink;
+            let e = wanted.entry(connection.clone()).or_insert((0, i64::MAX, 0));
+            e.0 = e.0.saturating_add(s.delivery.max_bytes);
+            e.1 = e.1.min(s.delivery.retry.initial_ms);
+            e.2 = e.2.max(s.delivery.retry.max_ms);
+        }
+        wanted.retain(|name, _| connections.contains_key(name));
+        let fingerprints: HashMap<String, Value> = wanted
+            .iter()
+            .map(|(name, w)| {
+                (
+                    name.clone(),
+                    json!({"connection": connections.get(name), "instance": instance, "dir": node.outbox_dir,
+                                      "max_bytes": w.0, "retry": [w.1, w.2], "saf": saf_cfg}),
+                )
+            })
+            .collect();
+        let unchanged: std::collections::HashSet<String> = {
+            let links = lock(&self.stream_links);
+            fingerprints
+                .iter()
+                .filter(|(n, f)| links.get(*n).is_some_and(|l| &l.fingerprint == *f))
+                .map(|(n, _)| n.clone())
+                .collect()
+        };
+        self.stop_stream_links(|n| unchanged.contains(n)).await;
+        for (name, (max_bytes, retry_min, retry_max)) in &wanted {
+            if lock(&self.stream_links).contains_key(name) {
+                continue;
+            }
+            let Some(ConnectionCfg::Mqtt { host, port, tls, username, password_env, client_id }) =
+                connections.get(name)
+            else {
+                continue;
+            };
+            let cfg = opencap_core::config::MqttCfg {
+                host: host.clone(),
+                port: i64::from(*port),
+                tls: *tls,
+                username: username.clone(),
+                password_env: password_env.clone(),
+                client_id: Some(client_id.clone().unwrap_or_else(|| format!("{instance}-{name}"))),
+                ..serde_json::from_value(json!({})).expect("the defaults of MqttCfg")
+            };
+            let agent = format!("streams-{name}");
+            let path = PathBuf::from(&node.outbox_dir).join(format!("{name}.sqlite"));
+            self.report_outbox_location(&agent, &path);
+            let saf = StoreAndForward::open_or_degraded(&path, *max_bytes, SafOptions::from_cfg(&agent, &saf_cfg));
+            let outbox: SafOutbox = Arc::new(StdMutex::new(saf));
+            let opts = LinkOptions {
+                backoff_min_s: (*retry_min as f64 / 1000.0).max(0.05),
+                backoff_max_s: (*retry_max as f64 / 1000.0).max(0.05),
+                status_topic: false,
+                ..LinkOptions::default()
+            };
+            let link = Arc::new(MqttLink::new(cfg, &instance, outbox.clone(), opts));
+            let task = tokio::spawn(link.clone().run());
+            let fingerprint = fingerprints[name].clone();
+            lock(&self.stream_links).insert(name.clone(), StreamLink { fingerprint, link, task, outbox });
+        }
+        lock(&self.stream_links).iter().map(|(n, l)| (n.clone(), l.link.clone())).collect()
     }
 
     /// The engine's events a stream can trigger on, parsed from the log lines the formatter writes.
@@ -1243,13 +1366,31 @@ impl EngineView for Poller {
                 if let Some(n) = selected.get(id.as_str()) {
                     v["selected_tags"] = json!(n);
                 }
+                if let Some(d) = run.delivery.get(id.as_str()) {
+                    v["queued"] = json!(d.queued.load(std::sync::atomic::Ordering::Relaxed));
+                    v["rate_limited"] = json!(d.rate_limited.load(std::sync::atomic::Ordering::Relaxed));
+                    v["refused"] = json!(d.refused.load(std::sync::atomic::Ordering::Relaxed));
+                    if let Some(e) = d.last_error() {
+                        v["delivery_error"] = json!(e);
+                    }
+                }
+                if let Some(c) = run.connection_of.get(id.as_str()) {
+                    v["connection"] = json!(c);
+                }
                 if let Some(why) = problems.get(id.as_str()) {
                     v["reason"] = json!(why);
                 }
                 v
             })
             .collect();
-        json!({"running": run.idle.is_none(), "reason": run.idle, "streams": streams})
+        let connections: Vec<Value> = lock(&self.stream_links)
+            .iter()
+            .map(|(name, l)| {
+                json!({"name": name, "agent": format!("streams-{name}"), "connected": l.link.connected(),
+                       "last_error": l.link.last_error()})
+            })
+            .collect();
+        json!({"running": run.idle.is_none(), "reason": run.idle, "streams": streams, "connections": connections})
     }
 
     fn logger_status(&self) -> Value {
@@ -1462,6 +1603,9 @@ impl Source for Poller {
         for name in cfg.logger.destinations.keys() {
             north.push(json!({"name": format!("logger-{name}"), "kind": "logger", "enabled": true}));
         }
+        for name in lock(&self.stream_links).keys() {
+            north.push(json!({"name": format!("streams-{name}"), "kind": "streams", "enabled": true}));
+        }
         if cfg.opcua_server.enabled {
             // the live server's state (a server that has not been started yet is not running, with no error)
             let live = lock(&self.opcua_status).clone();
@@ -1548,6 +1692,10 @@ impl Source for Poller {
                     let Some(link) = self.link() else { continue };
                     agent.connected = link.connected();
                     agent.published = opencap_core::metrics::METRICS.mqtt_published.get();
+                }
+                "streams" => {
+                    let name = agent.name.strip_prefix("streams-").unwrap_or_default();
+                    agent.connected = lock(&self.stream_links).get(name).is_some_and(|l| l.link.connected());
                 }
                 "sparkplug" => {
                     agent.connected = opencap_north_sparkplug::node::connected();
