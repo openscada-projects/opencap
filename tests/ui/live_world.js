@@ -97,12 +97,14 @@ async function untranslated(page, scope, data) {
   const found = await page.evaluate(([sel, open, close]) => {
     const root = document.querySelector(sel), out = [];
     const shown = (el) => el.checkVisibility({ visibilityProperty: true });
-    const outside = (text) => { let d = 0, rest = ""; for (const ch of text) { if (ch === open) d += 1; else if (ch === close) d = Math.max(0, d - 1); else if (d === 0) rest += ch; } return rest; };
+    // the marker depth runs on across text nodes: a string with <code> or <strong> in it (x-rich) is several nodes inside one pair of markers
+    const run = { n: 0 };
+    const outside = (text, depth) => { const d = depth || { n: 0 }; let rest = ""; for (const ch of text) { if (ch === open) d.n += 1; else if (ch === close) d.n = Math.max(0, d.n - 1); else if (d.n === 0) rest += ch; } return rest; };
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const el = n.parentElement;
       if (!el || el.closest("script, style, template, option") || !shown(el)) continue;
-      const rest = outside(n.data);
+      const rest = outside(n.data, run);
       if (/[A-Za-z]{2}/.test(rest)) out.push(rest.trim());
     }
     for (const el of root.querySelectorAll("*")) {

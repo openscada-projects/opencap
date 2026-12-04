@@ -3783,3 +3783,13 @@ Every durable agent has a `_System._North.<agent>` folder (`mqtt`, `sparkplug`, 
 **Check.** `tests/import_merge.rs` (patterns with `**`, `*`, `?`, excludes, `device:`, `group:`, column keys, a device without tags), `path_patterns_follow_the_rfc` in `streams.rs`, and the property test, which now passes the channels.
 
 **Not done.** When the engine gets its stream resolver, it should share `path_pattern_matches`. An exclude never removes the protection of a device that has no tags.
+
+## D-415: The pseudo-language check follows a marker pair across the text nodes of a rich string
+
+**Context.** D-412 dropped the `<code>` and `<strong>` of `import.intro`, `import.stubs_text_v2` and `import.env_heading`, because `tests/ui/live_world.js` judged each text node alone: with the markers around a string, the text inside an element of an `x-rich` string is a node of its own, in the middle of the pair, and was reported as untranslated.
+
+**Decision.** The strings have their markup again (the `x-rich` renderer of the page already built it; no new key, no split strings). `untranslated` in `live_world.js` keeps the marker depth running from one text node to the next, as `browser_smoke.js` always did.
+
+**Check.** `tests/ui/import_merge.js` asserts the file names and the command of the intro and the file name of the SubDeviceId note are `<code>` elements, in English and in the pseudo language (where the whole page still has no string outside the table).
+
+**Not done.** The `<strong>` of `import.env_heading` shows only when an import carries credentials; the test export has none, so that one is not checked in a browser.
