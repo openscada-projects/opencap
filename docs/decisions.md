@@ -3953,3 +3953,12 @@ against a v2 node (no request to a removed route, a device with grants saves, Pu
 **Check.** A unit test of the folder; `tests/streams_e2e.rs` reads `_State` through `/api/v1/system/tags` over pause and resume on a real engine.
 
 **Not done.** `_RatePerS`, `_ShapeUsP99`, `_Rejected` (see above); the conformance catalogue does not list the stream tags.
+
+## D-436: The SubDevice JSON and IoT Gateway JSON outputs are presets a stream can name (RFC 0006 section 8, P1 gate)
+
+**Decision.** A project stream may use `shape: {"kind": "preset", "name": "subdevice_json" | "iotgw_json"}` (this lifts the D-212 rule that a project cannot declare a preset; any other name is refused at load, `sparkplug_b` included, because Sparkplug keeps its own state machine and agent). The preset rebuilds each device's values from the frame and calls the agent's own `build_payload`/`encode` or `build_iotgw`, so the bytes are the agent's by construction. A frame of several devices gives one message per device in order of first appearance; the topic is the stream's `sink.topic` rendered for that device; `isSecure` is the stream's connection's `tls`; the payload settings (`payload:` of `node.yaml`) are those of the agent. Differences from the agent, all from the stream model: a frame carries only the tags the stream selected, so a tag the stream did not select is a bad tag (the agent knows every enabled tag); a frame with no sample sends nothing (the agent sends an "all bad" message); the time of a tag without a `source_ts` is the frame's. The agent itself is not rewritten as a stream, so a node with no stream is unchanged (the `default` stream of RFC 0006 section 8 is not built).
+
+**Check.** `north/streams/tests/preset_golden.rs` runs the 200+ recorded Python cases of `opencap-north/tests/golden/payload_cases.json` through the SubDevice preset and compares the bytes; the IoT Gateway preset against `build_iotgw` on the same cases; multi-device frames, unknown devices and the refused names. `tests/streams_e2e.rs` runs both presets on a real engine through the test broker. The preview runs presets too.
+
+**Not done.** The editor has no control for choosing a preset (a preset stream written in the file is shown and kept as it is); the built-in agent is not shown as a read-only stream.
+

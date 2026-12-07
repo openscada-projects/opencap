@@ -25,6 +25,7 @@ use tracing::warn;
 
 use crate::catalog::{Catalog, SelectionIndex, Selector};
 use crate::frame;
+use crate::preset::{PresetEnv, PresetShaper};
 use crate::shape::{Message, TemplateShaper};
 use crate::trigger::{EventObs, Fired, Trigger};
 
@@ -106,8 +107,23 @@ struct Running {
     trigger: Trigger,
     ids: Vec<usize>,
     filter: QualityFilter,
-    shaper: TemplateShaper,
+    shaper: Shaper,
     stats: Arc<StreamStats>,
+}
+
+/// How a stream turns a frame into messages: a level 1 template or a built-in preset.
+enum Shaper {
+    Template(TemplateShaper),
+    Preset(PresetShaper),
+}
+
+impl Shaper {
+    fn shape(&self, frame: &serde_json::Value) -> Result<crate::shape::Shaped, crate::shape::ShapeError> {
+        match self {
+            Shaper::Template(s) => s.shape(frame),
+            Shaper::Preset(s) => s.shape(frame),
+        }
+    }
 }
 
 pub struct StreamsPlugin {
@@ -131,6 +147,18 @@ impl StreamsPlugin {
         clock: Clock,
         events: Option<broadcast::Receiver<EventObs>>,
     ) -> StreamsPlugin {
+        Self::build_with(specs, catalog, sink, clock, events, Arc::new(PresetEnv::default()))
+    }
+
+    /// [`Self::build`] with what the built-in presets need (the devices and the payload settings).
+    pub fn build_with(
+        specs: &[StreamSpec],
+        catalog: Catalog,
+        sink: Arc<dyn MessageSink>,
+        clock: Clock,
+        events: Option<broadcast::Receiver<EventObs>>,
+        presets: Arc<PresetEnv>,
+    ) -> StreamsPlugin {
         let now = clock();
         let mut streams = Vec::new();
         let mut index = SelectionIndex::new();
@@ -150,11 +178,11 @@ impl StreamsPlugin {
                     continue;
                 }
             };
-            let SinkSpec::Mqtt { topic, .. } = &s.sink;
+            let SinkSpec::Mqtt { topic, connection, .. } = &s.sink;
             let shaper = match &s.shape {
                 ShapeSpec::Template { content_type, template } => {
                     match TemplateShaper::new(*content_type, template, Some(topic)) {
-                        Ok(x) => x,
+                        Ok(x) => Shaper::Template(x),
                         Err(e) => {
                             fail(e.to_string());
                             continue;
@@ -169,10 +197,13 @@ impl StreamsPlugin {
                     fail("script shaping is not available in this build yet".into());
                     continue;
                 }
-                ShapeSpec::Preset { name } => {
-                    fail(format!("preset {name:?} is built in; a project cannot declare one"));
-                    continue;
-                }
+                ShapeSpec::Preset { name } => match PresetShaper::new(name, topic, connection, presets.clone()) {
+                    Ok(x) => Shaper::Preset(x),
+                    Err(e) => {
+                        fail(e.to_string());
+                        continue;
+                    }
+                },
             };
             let ids = selector.resolve(&catalog);
             index.add(&s.id, &ids);

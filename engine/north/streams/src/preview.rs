@@ -34,6 +34,8 @@ pub struct PreviewInput<'a> {
     pub supplied_frame: Option<Json>,
     pub live: &'a dyn Fn(&CatalogTag) -> Option<LiveValue>,
     pub now: DateTime<Utc>,
+    /// What the built-in presets need (devices, payload settings); empty is allowed, a preset stream then reports it.
+    pub presets: std::sync::Arc<crate::preset::PresetEnv>,
 }
 
 /// How many samples a preview frame holds at most.
@@ -217,47 +219,62 @@ pub fn preview(inp: &PreviewInput) -> Json {
     let mut messages: Vec<Json> = Vec::new();
     let mut skipped = false;
     if let Some(frame) = &frame_json {
-        match &spec.shape {
+        // the shaper of the stream, run on the frame; the flag says the payload should be JSON
+        let shaped: Option<(Result<crate::shape::Shaped, ShapeError>, bool, &str)> = match &spec.shape {
             ShapeSpec::Template { content_type, template } => {
                 match TemplateShaper::new(*content_type, template, Some(topic)) {
-                    Err(e) => errors.push(located("shape", &e)),
-                    Ok(shaper) => match shaper.shape(frame) {
-                        Err(e) => errors.push(located("shape", &e)),
-                        Ok(out) => {
-                            warnings.extend(out.warnings.iter().map(|w| format!("template: {w}")));
-                            skipped = out.messages.is_empty();
-                            for m in out.messages {
-                                let bytes = m.payload.len();
-                                let shown = &m.payload[..bytes.min(MAX_PAYLOAD_SHOWN)];
-                                let (text, enc) = match std::str::from_utf8(shown) {
-                                    Ok(t) => (t.to_string(), "utf8"),
-                                    Err(_) => (String::from_utf8_lossy(shown).into_owned(), "lossy"),
-                                };
-                                messages.push(json!({"topic": m.topic, "content_type": m.content_type, "bytes": bytes,
-                                                     "payload": text, "payload_encoding": enc, "truncated": bytes > MAX_PAYLOAD_SHOWN}));
-                            }
-                            if matches!(content_type, ContentType::Json) {
-                                if let Some(m) = messages.first() {
-                                    if serde_json::from_str::<Json>(m["payload"].as_str().unwrap_or("")).is_err()
-                                        && !m["truncated"].as_bool().unwrap_or(false)
-                                    {
-                                        warnings.push(
-                                            "the payload is not valid JSON although the content type is json".into(),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    },
+                    Err(e) => {
+                        errors.push(located("shape", &e));
+                        None
+                    }
+                    Ok(shaper) => Some((shaper.shape(frame), matches!(content_type, ContentType::Json), "template")),
+                }
+            }
+            ShapeSpec::Preset { name } => {
+                match crate::preset::PresetShaper::new(name, topic, connection, inp.presets.clone()) {
+                    Err(e) => {
+                        errors.push(located("shape", &e));
+                        None
+                    }
+                    Ok(shaper) => Some((shaper.shape(frame), true, "preset")),
                 }
             }
             ShapeSpec::Jq { .. } => {
-                errors.push(error("shape", "jq shaping is not available in this build yet (RFC 0006 level 2)"))
+                errors.push(error("shape", "jq shaping is not available in this build yet (RFC 0006 level 2)"));
+                None
             }
             ShapeSpec::Script { .. } => {
-                errors.push(error("shape", "script shaping is not available in this build yet (RFC 0006 P3)"))
+                errors.push(error("shape", "script shaping is not available in this build yet (RFC 0006 P3)"));
+                None
             }
-            ShapeSpec::Preset { .. } => errors.push(error("shape", "a preset cannot be previewed")),
+        };
+        if let Some((result, expect_json, what)) = shaped {
+            match result {
+                Err(e) => errors.push(located("shape", &e)),
+                Ok(out) => {
+                    warnings.extend(out.warnings.iter().map(|w| format!("{what}: {w}")));
+                    skipped = out.messages.is_empty();
+                    for m in out.messages {
+                        let bytes = m.payload.len();
+                        let shown = &m.payload[..bytes.min(MAX_PAYLOAD_SHOWN)];
+                        let (text, enc) = match std::str::from_utf8(shown) {
+                            Ok(t) => (t.to_string(), "utf8"),
+                            Err(_) => (String::from_utf8_lossy(shown).into_owned(), "lossy"),
+                        };
+                        messages.push(json!({"topic": m.topic, "content_type": m.content_type, "bytes": bytes,
+                                             "payload": text, "payload_encoding": enc, "truncated": bytes > MAX_PAYLOAD_SHOWN}));
+                    }
+                    if expect_json {
+                        if let Some(m) = messages.first() {
+                            if serde_json::from_str::<Json>(m["payload"].as_str().unwrap_or("")).is_err()
+                                && !m["truncated"].as_bool().unwrap_or(false)
+                            {
+                                warnings.push("the payload is not valid JSON although the content type is json".into());
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -312,7 +329,15 @@ mod tests {
                 ts: Some("2026-12-01T09:59:59.000Z".into()),
             })
         };
-        preview(&PreviewInput { spec: &s, catalog: &c, connections: &conns, supplied_frame: frame, live: &lv, now })
+        preview(&PreviewInput {
+            spec: &s,
+            catalog: &c,
+            connections: &conns,
+            supplied_frame: frame,
+            live: &lv,
+            now,
+            presets: Default::default(),
+        })
     }
 
     #[test]

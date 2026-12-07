@@ -1,6 +1,6 @@
 {
   "document": "project",
-  "expected_error": "built in",
+  "expected_error": "unknown preset",
   "semantic": true,
   "data": {
     "version": 2,

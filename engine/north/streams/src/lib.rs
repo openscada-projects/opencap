@@ -15,6 +15,7 @@ pub mod derived;
 pub mod engine;
 pub mod frame;
 pub mod pattern;
+pub mod preset;
 pub mod preview;
 pub mod shape;
 pub mod template;

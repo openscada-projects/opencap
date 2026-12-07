@@ -649,7 +649,12 @@ impl Poller {
             .collect();
         let sink: Arc<dyn opencap_streams::engine::MessageSink> = routing;
         let clock: opencap_streams::engine::Clock = Arc::new(chrono::Utc::now);
-        let plugin = opencap_streams::engine::StreamsPlugin::build(&specs, catalog, sink, clock, Some(events));
+        let presets = {
+            let l = rlock(&self.loaded);
+            Arc::new(opencap_streams::preset::PresetEnv::new(&channels, &l.poller.payload, &l.poller.connections))
+        };
+        let plugin =
+            opencap_streams::engine::StreamsPlugin::build_with(&specs, catalog, sink, clock, Some(events), presets);
         run.stats = plugin.stats();
         run.selected = plugin.selected();
         run.problems = plugin.problems().iter().map(|p| (p.stream.clone(), p.message.clone())).collect();

@@ -183,7 +183,7 @@ pub enum ShapeSpec {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         persist: bool,
     },
-    /// Built-in presets only (ids starting with `_`); refused in a project file.
+    /// A built-in preset (`subdevice_json`, `iotgw_json`): the bytes of the MQTT agent (RFC 0006 section 8).
     Preset {
         name: String,
     },
@@ -708,11 +708,19 @@ fn check_shape(path: &str, s: &ShapeSpec) -> Result<(), String> {
             _ => return Err(format!("{path}: a script has either file or source")),
         },
         ShapeSpec::Preset { name } => {
-            return Err(format!("{path}: preset {name:?} is built in; a project file cannot declare a preset"));
+            if !SHAPE_PRESETS.contains(&name.as_str()) {
+                return Err(format!(
+                    "{path}.name: unknown preset {name:?}; the presets of a stream are {}",
+                    SHAPE_PRESETS.join(", ")
+                ));
+            }
         }
     }
     Ok(())
 }
+
+/// The built-in presets a stream can name (RFC 0006 section 8). `sparkplug_b` is its own agent, not a stream shape.
+pub const SHAPE_PRESETS: &[&str] = &["subdevice_json", "iotgw_json"];
 
 /// A topic with its `{{ }}` holes replaced by a letter, so the literal parts can be checked.
 fn topic_literal(topic: &str) -> Result<String, String> {
@@ -1044,8 +1052,11 @@ mod tests {
             let e = p(json!({"kind": "script", "file": bad}));
             assert!(e.contains("shape.file"), "{bad}: {e}");
         }
-        assert!(p(json!({"kind": "preset", "name": "iot_gateway"})).contains("built in"));
+        assert!(p(json!({"kind": "preset", "name": "iot_gateway"})).contains("unknown preset"));
+        assert!(p(json!({"kind": "preset", "name": "sparkplug_b"})).contains("unknown preset"));
         for ok in [
+            json!({"kind": "preset", "name": "iotgw_json"}),
+            json!({"kind": "preset", "name": "subdevice_json"}),
             json!({"kind": "script", "file": "scripts/plant-a.js", "persist": true}),
             json!({"kind": "script", "source": "export default function shape(f){return null}"}),
             json!({"kind": "jq", "program": ".samples | length"}),

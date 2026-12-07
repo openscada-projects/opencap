@@ -215,3 +215,41 @@ fn test_publish_and_pause_act_on_a_running_stream() {
     }
     assert!(n.audit_verify());
 }
+
+/// A stream with a built-in preset sends the agent's SubDevice JSON for the device: its keys, the device's
+/// SubDeviceId and the good tag in `Data`, on the topic the stream's template gives.
+#[test]
+fn a_preset_stream_sends_the_agents_subdevice_json_and_the_iotgw_message() {
+    let broker = MiniBroker::start(0);
+    let mut p = project();
+    p["streams"] = json!([
+        {"id": "sub", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
+         "shape": {"kind": "preset", "name": "subdevice_json"},
+         "sink": {"type": "mqtt", "connection": "hist", "topic": "site/{{device | slug}}/sub"}},
+        {"id": "gw", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
+         "shape": {"kind": "preset", "name": "iotgw_json"},
+         "sink": {"type": "mqtt", "connection": "hist", "topic": "site/{{device | slug}}/gw"}}]);
+    let mut n = Node::prepare("streams-preset", p, false);
+    let node = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(
+        &node,
+        format!("{text}connections:\n  hist: {{type: mqtt, host: 127.0.0.1, port: {}}}\n", broker.port),
+    )
+    .unwrap();
+    n.start();
+    let find = |topic: &str| {
+        broker.published().into_iter().find(|m| m.topic == topic).map(|m| String::from_utf8(m.payload).unwrap())
+    };
+    wait_for("both presets", || find("site/pump1/sub").is_some() && find("site/pump1/gw").is_some());
+    let sub: Value = serde_json::from_str(&find("site/pump1/sub").unwrap()).unwrap();
+    assert_eq!(sub["SubDeviceId"], json!("PUMP_1"));
+    assert_eq!(sub["isSecure"], json!(false));
+    assert!(sub["Data"]["Level"].is_number(), "{sub}");
+    let keys: Vec<&String> = sub.as_object().unwrap().keys().collect();
+    assert_eq!(keys[..4], ["SubDeviceId", "FirmVersion", "Env", "isSecure"]);
+    let gw: Value = serde_json::from_str(&find("site/pump1/gw").unwrap()).unwrap();
+    assert_eq!(gw["values"][0]["id"], json!("Plant.Pump1.Level"));
+    assert_eq!(gw["values"][0]["q"], json!(true));
+    assert!(status(&n, "vera")["streams"].as_array().unwrap().iter().all(|s| s["state"] != json!("error")));
+}
