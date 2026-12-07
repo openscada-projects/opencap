@@ -3927,7 +3927,7 @@ state text instead of reading them once. After the fix: 16 of 16 parallel runs p
 
 **Check.** `tests/streams_e2e.rs`: an operator token gets 403, a test message reaches the in-test broker, a paused stream sends nothing and keeps the pause over a reload, resume sends again, and the audit chain verifies.
 
-**Not done.** The counters as system tags.
+**Not done.** The counters as system tags (done in D-435).
 
 ## D-434: the UI drops project v1 (owner decision: v2 only): no Convert flow, no map or override screens, no v1 notices
 
@@ -3946,3 +3946,10 @@ Tests: `import_merge.js` asserts the file name `project.json` in the intro (the 
 derived tags, OPC UA server and the import merge pass on an engine that still has the old routes; the device, channel and config pages were checked by hand
 against a v2 node (no request to a removed route, a device with grants saves, Publishing round-trips, clearing SubDeviceId and topic removes them).
 
+## D-435: A stream's counters are system tags: `_System._Streams.<id>.*` (RFC 0006 section 11.1)
+
+**Decision.** Every stream of the project has a folder of 13 read-only system tags (spec `system-tags.md` §6.1): `_State`, `_Published`, `_Dropped`, `_Skipped`, `_ScriptErrors`, `_Rejected`, `_Lag`, `_OutboxCount`, `_OutboxBytes`, `_RatePerS`, `_LastError`, `_LastErrorTime`, `_ShapeUsP99`. They come from the same numbers as `/streams/_status` and `stream_count`. `_State` adds `disabled` to the RFC's list. `_Rejected`, `_RatePerS` and `_ShapeUsP99` carry the section 4 placeholders because nothing counts them yet (no dead letters, no rate window, no shape timing). `_Lag` and the outbox tags are those of the stream's connection, shared by its streams. The system tags are rebuilt at the end of `restart_streams`, so folders follow the running streams (this also makes the `_System._North.streams-<connection>` folders appear at start).
+
+**Check.** A unit test of the folder; `tests/streams_e2e.rs` reads `_State` through `/api/v1/system/tags` over pause and resume on a real engine.
+
+**Not done.** `_RatePerS`, `_ShapeUsP99`, `_Rejected` (see above); the conformance catalogue does not list the stream tags.

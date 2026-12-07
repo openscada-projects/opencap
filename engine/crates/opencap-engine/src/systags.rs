@@ -16,8 +16,8 @@ use tokio::sync::Notify;
 
 use opencap_core::store::TagStore;
 use opencap_core::system_tags::{
-    channel_tags, device_tags, folder_of, node_tags, north_tags, ChannelState, DeviceState, NodeState, NorthState,
-    State, SystemTagWriter, Tags,
+    channel_tags, device_tags, folder_of, node_tags, north_tags, stream_tags, ChannelState, DeviceState, NodeState,
+    NorthState, State, StreamState, SystemTagWriter, Tags,
 };
 use opencap_core::value::{now_utc, Clock};
 
@@ -39,6 +39,10 @@ pub trait Source: Send + Sync {
     fn refresh_channel(&self, ch: &mut ChannelState);
     /// Fill the dynamic fields of the node and the north agents (sessions, link state, outbox).
     fn refresh_node(&self, node: &mut NodeState, north: &mut Vec<NorthState>);
+    /// The output streams with their counters (RFC 0006 section 11.1); none by default.
+    fn streams(&self) -> Vec<StreamState> {
+        Vec::new()
+    }
 }
 
 struct Inner {
@@ -66,6 +70,7 @@ impl SystemTags {
             }))
             .expect("placeholder node state"),
             north: Vec::new(),
+            streams: Vec::new(),
             channels: Vec::new(),
         };
         Arc::new(Self {
@@ -100,6 +105,7 @@ impl SystemTags {
         inner.state = state;
         let Inner { state, writer, .. } = &mut *inner;
         source.refresh_node(&mut state.node, &mut state.north);
+        state.streams = source.streams();
         let mut tags = Tags::new();
         for ci in 0..state.channels.len() {
             Self::refresh_channel_devices(&*source, state, ci);
@@ -128,6 +134,9 @@ impl SystemTags {
         for agent in &state.north {
             north_tags(agent, now, out)?;
         }
+        for st in &state.streams {
+            stream_tags(st, out);
+        }
         for ch in &state.channels {
             channel_tags(ch, out);
             for dev in &ch.devices {
@@ -148,6 +157,7 @@ impl SystemTags {
             Self::refresh_channel_devices(&*source, state, ci);
         }
         source.refresh_node(&mut state.node, &mut state.north);
+        state.streams = source.streams();
         // Each part is computed on its own: one that cannot be (a bad timestamp, say) is logged and
         // skipped, and never keeps the node counts or the other devices from being written.
         let mut tags = Tags::new();
@@ -159,6 +169,9 @@ impl SystemTags {
         failed("node", node_tags(state, now, &mut tags));
         for agent in &state.north {
             failed("north", north_tags(agent, now, &mut tags));
+        }
+        for st in &state.streams {
+            stream_tags(st, &mut tags);
         }
         for ch in &state.channels {
             channel_tags(ch, &mut tags);

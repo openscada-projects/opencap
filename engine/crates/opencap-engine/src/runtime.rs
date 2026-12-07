@@ -622,6 +622,7 @@ impl Poller {
         }
         if run.idle.is_some() {
             *lock(&self.streams_status) = run;
+            self.systags.rebuild();
             return;
         }
         let mut channels = self.active_channels();
@@ -658,6 +659,8 @@ impl Poller {
         *lock(&self.streams_status) = run;
         let ctx = NorthContext::new(opencap_streams::engine::KIND, self.store.reader(), self.status_reader());
         *task = Some(plugin::spawn(Box::new(plugin), ctx));
+        // the stream folders of the system tags follow the streams now running
+        self.systags.rebuild();
     }
 
     /// Stop the output connections `keep` does not name, close their outboxes, and wait for their tasks.
@@ -1765,6 +1768,61 @@ impl Source for Poller {
         let (n, max) = rlock(&self.state).workers.get(&ch.name).map_or((0, 0), |w| w.in_flight());
         ch.in_flight = n;
         ch.max_in_flight = max;
+    }
+
+    fn streams(&self) -> Vec<opencap_core::system_tags::StreamState> {
+        use opencap_core::system_tags::StreamState;
+        use std::sync::atomic::Ordering::Relaxed;
+        let statuses = self.outbox_statuses();
+        let connected: HashMap<String, bool> =
+            lock(&self.stream_links).iter().map(|(n, l)| (n.clone(), l.link.connected())).collect();
+        let run = lock(&self.streams_status);
+        run.declared
+            .iter()
+            .map(|(id, enabled)| {
+                let mut st = StreamState { id: id.clone(), ..Default::default() };
+                let problem = run.problems.iter().find(|(p, _)| p == id).map(|(_, m)| m.clone());
+                if let Some((_, stats)) = run.stats.iter().find(|(s, _)| s == id) {
+                    st.skipped = stats.get(&stats.skipped);
+                    st.shape_errors = stats.get(&stats.errors);
+                    if let Some((at, why)) = stats.last_error() {
+                        st.last_error = Some(why);
+                        st.last_error_time = Some(opencap_core::value::iso_utc(at));
+                    }
+                }
+                let mut paused = false;
+                if let Some(d) = run.delivery.get(id.as_str()) {
+                    st.published = d.queued.load(Relaxed);
+                    st.dropped =
+                        d.rate_limited.load(Relaxed) + d.refused.load(Relaxed) + d.paused_dropped.load(Relaxed);
+                    paused = d.paused.load(Relaxed);
+                    if let Some(e) = d.last_error() {
+                        st.last_error = Some(e);
+                    }
+                }
+                let conn = run.connection_of.get(id.as_str());
+                let agent = conn.map(|c| format!("streams-{c}"));
+                if let Some((_, ob)) = agent.as_ref().and_then(|a| statuses.iter().find(|(_, s)| &s.agent == a)) {
+                    st.outbox_messages = ob.messages;
+                    st.outbox_bytes = ob.bytes;
+                    st.lag_s = ob.oldest_age_s.unwrap_or(0.0);
+                }
+                if let Some(why) = problem {
+                    st.last_error.get_or_insert(why);
+                }
+                let link_up = conn.and_then(|c| connected.get(c)).copied().unwrap_or(false);
+                st.state = match () {
+                    _ if !enabled || run.idle.is_some() => "disabled",
+                    _ if st.last_error.is_some() && run.problems.iter().any(|(p, _)| p == id) => "faulted",
+                    _ if paused => "paused",
+                    _ if !link_up => "connecting",
+                    _ if st.outbox_messages > 0 => "backlog",
+                    _ => "ok",
+                }
+                .into();
+                st
+            })
+            .collect()
     }
 
     fn refresh_node(&self, _node: &mut NodeState, north: &mut Vec<NorthState>) {

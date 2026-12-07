@@ -247,6 +247,26 @@ does not exist yet (SAF-06, SAF-14) take the placeholder of §4 until it does; t
 names them. KEPServerEX shows this information in its `_ThingWorx` folder under its own names
 (SAF-15); those names are not reused because the folder is specific to a PTC product.
 
+### 6.1 Output streams: `_System._Streams.<stream-id>.*`
+
+One folder per stream of the project, enabled or not (RFC 0006 §11.1). Read-only, always `good`, class `tick`.
+
+| Tag | dtype | Value | Source |
+|---|---|---|---|
+| `_State` | string | `ok`, `connecting`, `backlog`, `paused`, `faulted`, or `disabled` (the stream or `streams.enabled` is off) | `GET /api/v1/streams/_status` `state` and the connection |
+| `_Published` | uint64 | messages the sink accepted into the outbox since the last reload | `stream_count{counter="queued"}` |
+| `_Dropped` | uint64 | dropped by the rate limit, a full outbox or a pause | `rate_limited` + `refused` + `paused_dropped` |
+| `_Skipped` | uint64 | frames the shape turned into nothing | `skipped` |
+| `_ScriptErrors` | uint64 | frames the shape could not render | `errors` |
+| `_Rejected` | uint64 | placeholder `0` until sinks can reject a message for good | none yet |
+| `_Lag` | float64 | age in seconds of the oldest message in the stream's connection outbox; `0.0` when drained | outbox |
+| `_OutboxCount`, `_OutboxBytes` | uint64 | the connection's outbox (shared by the streams of one connection) | outbox |
+| `_RatePerS`, `_ShapeUsP99` | float64 | placeholder `0.0` until the rate window and the shape timing exist | none yet |
+| `_LastError`, `_LastErrorTime` | string, datetime | last shape or delivery error | stream stats |
+
+Counters restart at a configuration reload (they are the stream's counters, not the outbox's). A stream id is a slug, so it is
+a valid folder name. The connection's own outbox is in `_System._North.streams-<connection>`.
+
 ## 7. Channel level
 
 ### 7.1 `<Channel>._System.*`

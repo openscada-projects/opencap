@@ -35,6 +35,16 @@ fn stream(st: &Value, id: &str) -> Value {
     st["streams"].as_array().unwrap().iter().find(|s| s["id"] == id).cloned().unwrap_or(Value::Null)
 }
 
+/// One system tag of a stream (`_System._Streams.<id>.<name>`), `Null` while it does not exist.
+fn systag(n: &Node, id: &str, name: &str) -> Value {
+    let (_, tags) = n.http("GET", "/api/v1/system/tags?prefix=_System._Streams.", "vera", None);
+    let path = format!("_System._Streams.{id}.{name}");
+    tags["items"]
+        .as_array()
+        .and_then(|a| a.iter().find(|t| t["path"] == path.as_str()))
+        .map_or(Value::Null, |t| t["value"].clone())
+}
+
 fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
     let t0 = std::time::Instant::now();
     while !ok() {
@@ -190,10 +200,15 @@ fn test_publish_and_pause_act_on_a_running_stream() {
     assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
     wait_for("the reload", || status(&n, "vera")["streams"][0]["frames"].as_u64().is_some());
     assert_eq!(stream(&status(&n, "vera"), "to-hist")["state"], json!("paused"), "a reload keeps the pause");
+    // the same numbers as system tags (RFC 0006 section 11.1)
+    wait_for("the paused state as a tag", || systag(&n, "to-hist", "_State") == json!("paused"));
+    assert!(systag(&n, "to-hist", "_Dropped").as_u64().is_some());
+    assert!(systag(&n, "to-hist", "_Published").as_u64().is_some(), "counters reset at a reload");
 
     // resume
     assert_eq!(n.http("POST", "/api/v1/streams/to-hist/resume", "ada", None).0, 200);
     wait_for("messages again", || broker.published().len() > sent + 1);
+    wait_for("the state tag to leave paused", || systag(&n, "to-hist", "_State") != json!("paused"));
     let actions: Vec<String> = n.audit_lines().iter().filter_map(|l| l["action"].as_str().map(String::from)).collect();
     for a in ["stream.pause", "stream.resume", "stream.test_publish"] {
         assert!(actions.iter().any(|x| x == a), "{a} is audited: {actions:?}");

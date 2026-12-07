@@ -72,6 +72,9 @@ pub struct State {
     pub node: NodeState,
     #[serde(default)]
     pub north: Vec<NorthState>,
+    /// The output streams (RFC 0006 section 11.1), one folder each.
+    #[serde(default)]
+    pub streams: Vec<StreamState>,
     #[serde(default)]
     pub channels: Vec<ChannelState>,
 }
@@ -126,6 +129,39 @@ pub struct NorthState {
     pub last_error: Option<String>,
     #[serde(default)]
     pub outbox: Option<Outbox>,
+}
+
+/// What the system tags say about one output stream: its counters and its connection's outbox.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StreamState {
+    pub id: String,
+    /// `ok`, `connecting`, `backlog`, `paused`, `faulted` or `disabled`.
+    #[serde(default)]
+    pub state: String,
+    /// Messages the sink accepted into the outbox.
+    #[serde(default)]
+    pub published: u64,
+    /// Dropped by the rate limit, a full outbox or a pause.
+    #[serde(default)]
+    pub dropped: u64,
+    /// Frames the shape turned into nothing.
+    #[serde(default)]
+    pub skipped: u64,
+    /// Frames the shape could not render.
+    #[serde(default)]
+    pub shape_errors: u64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_error_time: Option<String>,
+    /// The stream's connection outbox (shared by the streams of one connection).
+    #[serde(default)]
+    pub outbox_messages: u64,
+    #[serde(default)]
+    pub outbox_bytes: u64,
+    /// Age of the oldest queued message, seconds; 0 when drained.
+    #[serde(default)]
+    pub lag_s: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -442,6 +478,26 @@ pub fn north_tags(agent: &NorthState, now: DateTime<Utc>, out: &mut Tags) -> Res
     Ok(())
 }
 
+/// One folder per output stream, `_System._Streams.<id>.*` (RFC 0006 section 11.1).
+/// `_Rejected`, `_RatePerS` and `_ShapeUsP99` have no source yet (no dead letters, no rate window, no shape
+/// timing) and carry the placeholders of section 4.
+pub fn stream_tags(st: &StreamState, out: &mut Tags) {
+    let p = format!("_System._Streams.{}.", st.id);
+    put(out, &p, "_State", s(st.state.clone()));
+    put(out, &p, "_Published", SysValue::U64(st.published));
+    put(out, &p, "_Dropped", SysValue::U64(st.dropped));
+    put(out, &p, "_Skipped", SysValue::U64(st.skipped));
+    put(out, &p, "_ScriptErrors", SysValue::U64(st.shape_errors));
+    put(out, &p, "_Rejected", SysValue::U64(0));
+    put(out, &p, "_Lag", SysValue::F64(st.lag_s));
+    put(out, &p, "_OutboxCount", SysValue::U64(st.outbox_messages));
+    put(out, &p, "_OutboxBytes", SysValue::U64(st.outbox_bytes));
+    put(out, &p, "_RatePerS", SysValue::F64(0.0));
+    put(out, &p, "_LastError", s(st.last_error.clone().unwrap_or_default()));
+    put(out, &p, "_LastErrorTime", SysValue::DateTime(st.last_error_time.clone()));
+    put(out, &p, "_ShapeUsP99", SysValue::F64(0.0));
+}
+
 // --- channels and devices --------------------------------------------------------------------
 
 fn transport(dev: &DeviceState) -> Option<String> {
@@ -650,6 +706,9 @@ pub fn evaluate(state: &State) -> Result<Tags, String> {
     node_tags(state, now, &mut out)?;
     for agent in &state.north {
         north_tags(agent, now, &mut out)?;
+    }
+    for st in &state.streams {
+        stream_tags(st, &mut out);
     }
     for ch in &state.channels {
         channel_tags(ch, &mut out);
@@ -921,6 +980,29 @@ pub fn is_tick(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_has_its_folder_of_tags() {
+        let mut state: State = serde_json::from_value(serde_json::json!({
+            "now": "2026-12-07T10:00:00.000Z",
+            "node": {"product_version": "1", "engine": "rust", "instance": "i", "project_name": "p",
+                     "project_revision": "r", "start_time": "2026-12-07T09:00:00.000Z", "timezone": "UTC"},
+            "streams": [{"id": "plant-a", "state": "backlog", "published": 7, "dropped": 2, "outbox_messages": 5,
+                         "last_error": "refused", "last_error_time": "2026-12-07T09:59:00.000Z", "lag_s": 1.5}]
+        }))
+        .unwrap();
+        let tags = evaluate(&state).unwrap();
+        let p = "_System._Streams.plant-a.";
+        assert!(matches!(tags[&format!("{p}_State")], SysValue::Str(ref v) if v == "backlog"));
+        assert!(matches!(tags[&format!("{p}_Published")], SysValue::U64(7)));
+        assert!(matches!(tags[&format!("{p}_Dropped")], SysValue::U64(2)));
+        assert!(matches!(tags[&format!("{p}_OutboxCount")], SysValue::U64(5)));
+        assert!(matches!(tags[&format!("{p}_Lag")], SysValue::F64(f) if f == 1.5));
+        assert!(matches!(tags[&format!("{p}_LastErrorTime")], SysValue::DateTime(Some(_))));
+        assert_eq!(tags.keys().filter(|k| k.starts_with(p)).count(), 13);
+        state.streams.clear();
+        assert!(!evaluate(&state).unwrap().keys().any(|k| k.starts_with("_System._Streams.")));
+    }
 
     #[test]
     fn writer_publishes_changes_only_and_good_quality() {
