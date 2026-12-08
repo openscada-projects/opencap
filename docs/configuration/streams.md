@@ -133,13 +133,23 @@ The **Event Log** has `stream.faulted` (a stream cannot reach its broker, or can
 **Streams** in the top bar lists the streams with their state, what they did, and buttons to pause, resume, send a test
 message, disable and delete; the editor has one form per stream with a live preview. See [Web UI](../web-ui.md#streams).
 
+## The built-in outputs
+
+The outputs a node has without any stream stay as they are: the MQTT agent (device data as SubDevice JSON or IoT Gateway JSON,
+chosen per device by `publish.format`, and the status topics) and, when `sparkplug.enabled`, Sparkplug B. They keep their own
+settings and send exactly the bytes they always did; golden tests compare those bytes with the independent Python reference
+(`opencap-north` `payload_golden`, the `payload/iotgw` conformance area and the Sparkplug vectors). They are never run through
+templates. `GET /api/v1/streams/_status` lists them under `builtin` (`_default` and `_sparkplug`: preset, state, messages
+published, queued for the broker, and for `_default` how many devices use each format), and the Streams page shows them in a
+read-only **Built in** table.
+
 ## Limits of this release
 
 - Shapes: templates and jq. The JavaScript shape is planned; the editor shows its tab disabled.
 - Sinks: MQTT (3.1.1), HTTP and file. Kafka, NATS and SQL/InfluxDB are planned. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
 - HTTP: no `batch_max` (one request per message), no private CA, `expect` is fixed to 2xx.
 - The outbox is per connection, not per stream.
-- The built-in presets (the node's own MQTT, IoT Gateway and Sparkplug B outputs as read-only streams) are not built; those outputs keep their own settings.
+- The built-in presets are reported, not run by the stream engine (see below). They cannot be copied into a stream (`copy_of` is not built).
 
 ### Templates (level 1 shaping)
 

@@ -4012,3 +4012,14 @@ against a v2 node (no request to a removed route, a device with grants saves, Pu
 **Also.** The shaper is now `Shaper::{Template, Jq}` built by `Shaper::build(shape, sink, limits)`, with the node's limits passed to `StreamsPlugin::build` and `PreviewInput`; the editor's jq tab is enabled (D-432 kept the JavaScript tab disabled). The e2e project that used a jq stream as its "cannot be built" example now uses a script stream.
 
 **Check.** `jq::tests` (the RFC example, each output a message, null/empty, the standard library without `env`, compile errors by line, runtime errors per frame, bad target, output limits, a program that never answers), preview tests, `streams_e2e::http_and_file_streams_deliver_through_their_connections` (a jq stream to HTTP) and `tests/ui/streams.js` (the jq tab, its preview and its error line).
+
+
+## D-441: the node's own outputs are reported as built-in presets, not rebuilt on the stream engine (RFC 0006 §8)
+
+**Decision.** `GET /api/v1/streams/_status` has a `builtin` list: `_default` (the MQTT agent: SubDevice JSON and IoT Gateway JSON per device, status topics) with its preset, connection state, messages published, messages queued for the broker and how many enabled devices use each format, and `_sparkplug` (preset `sparkplug_b`) when `sparkplug.enabled`. The Streams page shows them in a read-only **Built in** table. The agents are not touched: their bytes cannot change, so there was nothing to refactor and no template ever sees them (the RFC's "presets never run through templates").
+
+**Golden tests.** The byte-identity gates the RFC asks for already exist and were recorded from the independent Python reference, not from this code: `opencap-north/tests/payload_golden.rs` (SubDevice JSON and the status payload), the `payload/iotgw` area of `opencap-conformance` (IoT Gateway JSON) and `north/sparkplug/tests/vectors.rs` (Sparkplug B bytes). They run in the workspace tests.
+
+**Not done.** The built-in entries have no `GET /streams/{id}` form, no metrics route, no per-preset system tags and no `copy_of` ("customise"); the `_`-prefixed ids stay reserved. The `default` stream's delivery is still the node's `saf.path`, shown as the `mqtt` agent in the outbox API, not as a stream's.
+
+**Check.** `streams_e2e::streams_run_report_their_numbers_and_follow_a_reload` (`builtin` lists `_default` only) and `tests/ui/streams.js` (the Built in table, its counters, no controls, translated in the pseudo language).

@@ -1370,6 +1370,24 @@
       </template>
     </tbody>
   </table>
+  <div id="streams-builtin" x-show="builtin.length">
+    <h2 x-text="t('streams.builtin_title')"></h2>
+    <p class="muted" x-text="t('streams.builtin_intro')"></p>
+    <table class="grid" id="streams-builtin-table">
+      <thead><tr><th x-text="t('streams.col_stream')"></th><th x-text="t('streams.col_run')"></th><th x-text="t('streams.col_shape')"></th><th x-text="t('streams.col_sink')"></th></tr></thead>
+      <tbody>
+        <template x-for="b in builtin" :key="b.id">
+          <tr :data-id="b.id">
+            <td><code x-text="b.id"></code><div class="muted small" x-text="builtinName(b)"></div></td>
+            <td class="run-cell"><span :class="builtinClass(b)" class="run-state" x-text="builtinState(b)"></span>
+              <div class="muted small run-counters" x-text="builtinCounters(b)"></div></td>
+            <td><span x-text="builtinShape(b)"></span><div class="muted small" x-show="builtinMix(b)" x-text="builtinMix(b)"></div></td>
+            <td><code x-text="b.sink + ' · ' + b.connection"></code></td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+  </div>
 </section>
 </template>
 

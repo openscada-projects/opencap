@@ -1657,7 +1657,10 @@ impl EngineView for Poller {
                        "connected": l.connected(), "last_error": l.last_error(), "delivered": delivered})
             })
             .collect();
-        json!({"running": run.idle.is_none(), "reason": run.idle, "streams": streams, "connections": connections})
+        let (running, reason) = (run.idle.is_none(), run.idle.clone());
+        drop(run);
+        json!({"running": running, "reason": reason, "streams": streams, "connections": connections,
+               "builtin": self.builtin_streams()})
     }
 
     fn logger_status(&self) -> Value {
@@ -1855,6 +1858,48 @@ fn outbox_json(kind: &str, st: &SafStatus) -> Value {
     let mut v = st.to_json();
     v["kind"] = json!(kind);
     v
+}
+
+impl Poller {
+    /// The outputs that exist without a stream definition (RFC 0006 section 8), as read-only entries beside the user's streams:
+    /// `_default`, the MQTT agent with its SubDevice JSON and IoT Gateway JSON formats, and `_sparkplug` when it is enabled.
+    /// Their bytes are the old agents' own, so they are reported, never run through the generic engine.
+    fn builtin_streams(&self) -> Vec<Value> {
+        use opencap_core::config::PublishFormat;
+        let l = rlock(&self.loaded);
+        let (mut subdevice, mut iotgw) = (0usize, 0usize);
+        for ch in self.selected(&l.channels) {
+            for d in ch.devices.iter().filter(|d| d.enabled) {
+                match d.publish.format {
+                    PublishFormat::SubdeviceJson => subdevice += 1,
+                    PublishFormat::IotgwJson => iotgw += 1,
+                }
+            }
+        }
+        let sparkplug = l.poller.sparkplug.enabled;
+        drop(l);
+        let statuses = self.outbox_statuses();
+        let queued = |agent: &str| statuses.iter().find(|(_, st)| st.agent == agent).map(|(_, st)| st.messages);
+        let mut out = Vec::new();
+        let (connected, published) = match self.link() {
+            Some(link) => (link.connected(), opencap_core::metrics::METRICS.mqtt_published.get()),
+            None => (false, 0),
+        };
+        out.push(json!({
+            "id": "_default", "preset": if iotgw > 0 && subdevice == 0 { "iotgw_json" } else { "subdevice_json" },
+            "presets": {"subdevice_json": subdevice, "iotgw_json": iotgw}, "sink": "mqtt", "connection": "mqtt",
+            "state": if connected { "running" } else { "waiting" }, "messages": published, "queued": queued(MQTT_AGENT),
+        }));
+        if sparkplug {
+            let connected = opencap_north_sparkplug::node::connected();
+            out.push(json!({
+                "id": "_sparkplug", "preset": "sparkplug_b", "sink": "mqtt", "connection": "mqtt",
+                "state": if connected { "running" } else { "waiting" },
+                "messages": opencap_north_sparkplug::node::published(), "queued": queued("sparkplug"),
+            }));
+        }
+        out
+    }
 }
 
 // --- system tags (#56) --------------------------------------------------------------------------

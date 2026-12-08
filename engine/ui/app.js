@@ -3244,7 +3244,7 @@
     Alpine.data("streamsView", function () {
       return Object.assign({}, helpers, {
         list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false,
-        run: null, runById: {}, _stopPoll: null, _onVisible: null,
+        run: null, runById: {}, builtin: [], _stopPoll: null, _onVisible: null,
         init: function () {
           var self = this;
           this.load();
@@ -3265,10 +3265,20 @@
           call("GET", "/api/v1/streams/_status").then(function (r) {
             var by = {};
             (r.streams || []).forEach(function (s) { by[s.id] = s; });
-            self.run = r; self.runById = by;
-          }).catch(function () { self.run = null; self.runById = {}; });   // an engine without the route: no status column content
+            self.run = r; self.runById = by; self.builtin = r.builtin || [];
+          }).catch(function () { self.run = null; self.runById = {}; self.builtin = []; });   // an engine without the route: no status column content
         },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
+        // ---- the built-in outputs (RFC 0006 section 8): reported, read-only
+        builtinName: function (b) { return tr(b.id === "_sparkplug" ? "streams.builtin_sparkplug" : "streams.builtin_default"); },
+        builtinState: function (b) { return b.state === "running" ? tr("streams.run_running") : tr("streams.builtin_waiting"); },
+        builtinClass: function (b) { return b.state === "running" ? "ok" : "muted"; },
+        builtinCounters: function (b) { return tr("streams.builtin_counters", { messages: b.messages || 0, queued: b.queued || 0 }); },
+        builtinShape: function (b) { return tr("streams.builtin_preset_" + b.preset); },
+        builtinMix: function (b) {
+          var p = b.presets || {};
+          return b.id === "_default" && (p.iotgw_json || 0) > 0 ? tr("streams.builtin_mix", { subdevice: p.subdevice_json || 0, iotgw: p.iotgw_json || 0 }) : "";
+        },
         // ---- the status of one stream (messages are counted, not delivered, in this build: the sink counts)
         runOf: function (s) { return this.runById[s.id] || null; },
         runState: function (s) { var r = this.runOf(s); return r ? tr("streams.run_" + r.state) : tr("streams.run_unknown"); },

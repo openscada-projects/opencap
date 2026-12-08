@@ -58,6 +58,13 @@ async function main() {
       const text = await row.innerText();
       check(text.includes("Running"), "the stream is running");
       check(/\d+ queued for the broker/.test(text), "the page says how many messages are queued for the broker");
+      // ---- the built-in output is listed read-only, with its numbers and no controls
+      const builtin = page.locator("#streams-builtin-table tr[data-id=_default]");
+      await waitFor(async () => (await builtin.count()) === 1, "the built-in MQTT output", 15000);
+      const bt = await builtin.innerText();
+      check(bt.includes("SubDevice JSON") && /\d+ messages published, \d+ queued for the broker/.test(bt), "the built-in output shows its preset and counters: " + bt);
+      check((await builtin.locator("button, a").count()) === 0, "a built-in output has no controls");
+      check((await page.locator("#streams-builtin-table tr[data-id=_sparkplug]").count()) === 0, "Sparkplug is not listed while it is off");
       await translated("#view-streams", "the streams list");
       await shot(page, "streams-running");
 

@@ -63,6 +63,10 @@ fn streams_run_report_their_numbers_and_follow_a_reload() {
     assert_eq!(script["state"], json!("error"), "{script}");
     assert!(script["reason"].as_str().unwrap().contains("not available"), "{script}");
     assert_eq!(stream(&st, "off")["state"], json!("disabled"));
+    // the old MQTT output is listed as a built-in preset, and Sparkplug (off) is not
+    let builtin: Vec<&str> = st["builtin"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect();
+    assert_eq!(builtin, ["_default"], "{st}");
+    assert_eq!(st["builtin"][0]["preset"], json!("subdevice_json"), "{st}");
     // it keeps counting
     let first = s["messages"].as_u64().unwrap();
     wait_for("more messages", || stream(&status(&n, "vera"), "every-second")["messages"].as_u64().unwrap() > first);
