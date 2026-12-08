@@ -23,6 +23,9 @@ ARG RUNTIME_IMAGE=debian:bookworm-slim
 # platform: a Rust build under QEMU emulation of arm64 takes over an hour, a cross build a few minutes.
 FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS build
 ARG FEATURES=""
+# ODBC=1 builds the data logger's ODBC destination (also pass FEATURES="--features logger-odbc") and installs unixODBC in
+# the image; ODBC_DRIVERS are the apt packages of the drivers that image should have (odbc-postgresql, tdsodbc, ...).
+ARG ODBC=""
 ARG BUILDARCH
 ARG TARGETARCH
 # a C compiler for the bundled SQLite and ring, and the arm64 cross toolchain on an x86_64 builder
@@ -32,6 +35,7 @@ RUN apt-get update \
  && if [ "$TARGETARCH" = arm64 ] && [ "$BUILDARCH" != arm64 ]; then \
       apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
     fi \
+ && if [ -n "$ODBC" ]; then apt-get install -y --no-install-recommends unixodbc-dev; fi \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # engine/ holds the sources and the web UI bundle (engine/ui); proto/ the Sparkplug schema
@@ -60,9 +64,13 @@ LABEL org.opencontainers.image.title="opencap" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/openscada-projects/opencap"
 
-# CA certificates: TLS to the MQTT broker (rustls reads the system store).
+ARG ODBC=""
+ARG ODBC_DRIVERS="odbc-postgresql"
+# CA certificates: TLS to the MQTT broker (rustls reads the system store). With ODBC=1 the driver manager and the
+# drivers of the data logger's ODBC destination; the DSNs are the operator's (mount an odbc.ini).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
+ && if [ -n "$ODBC" ]; then apt-get install -y --no-install-recommends unixodbc $ODBC_DRIVERS; fi \
  && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system --gid 10001 opencap \

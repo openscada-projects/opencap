@@ -8,8 +8,8 @@ Log groups of items, logged on a static interval or on data change with a deadba
 in a narrow or wide format, with the server's tags mapped to columns.
 
 ## opencap
-Log groups in project v2 writing to destinations the node names: CSV files, SQLite or PostgreSQL, through a
-store-and-forward outbox. Read-only toward PLCs.
+Log groups in project v2 writing to destinations the node names: CSV files, SQLite, PostgreSQL or any ODBC data source,
+through a store-and-forward outbox. Read-only toward PLCs.
 
 ## Checklist rows
 | ID | Feature | Decision | Status | Issue/PR | Milestone |
@@ -22,4 +22,5 @@ store-and-forward outbox. Read-only toward PLCs.
 | DL-06 | Credentials from environment variables only | Adopt | Done | D-284 | — |
 | DL-07 | Logger API: groups, destinations, status, backlog | Adapt | Done | D-285 | — |
 | DL-08 | DataLogger page: log groups, table mapping, status | Adopt | Done | D-286 | — |
-| DL-09 | ODBC and other databases, start/stop and condition triggers | Defer | Not started | — | — |
+| DL-09 | ODBC destination (SQL Server, MySQL, Oracle, PostgreSQL by ODBC), exactly once in one transaction | Adapt | Done | D-442 | — |
+| DL-10 | Start/stop and condition triggers | Defer | Not started | — | — |

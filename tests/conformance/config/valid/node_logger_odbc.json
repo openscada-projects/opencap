@@ -1,0 +1,23 @@
+{
+  "document": "node",
+  "data": {
+    "instance": "n1",
+    "logger": {
+      "destinations": {
+        "mes": {
+          "type": "odbc",
+          "dsn": "Plant Historian",
+          "user_env": "ODBC_USER",
+          "password_env": "ODBC_PASSWORD",
+          "dialect": "sqlserver",
+          "batch_rows": 200,
+          "text_encoding": "utf16"
+        },
+        "erp": {
+          "type": "odbc",
+          "connection_string_env": "OPENCAP_ERP_CONNECTION"
+        }
+      }
+    }
+  }
+}

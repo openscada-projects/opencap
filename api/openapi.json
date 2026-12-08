@@ -5975,7 +5975,8 @@
             "enum": [
               "csv",
               "sqlite",
-              "postgres"
+              "postgres",
+              "odbc"
             ]
           },
           "target": {
@@ -6125,7 +6126,8 @@
             "enum": [
               "csv",
               "sqlite",
-              "postgres"
+              "postgres",
+              "odbc"
             ]
           },
           "target": {

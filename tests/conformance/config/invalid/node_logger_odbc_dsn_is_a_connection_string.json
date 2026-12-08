@@ -1,0 +1,16 @@
+{
+  "document": "node",
+  "expected_error": "must be a data source name",
+  "semantic": true,
+  "data": {
+    "instance": "n1",
+    "logger": {
+      "destinations": {
+        "mes": {
+          "type": "odbc",
+          "dsn": "Hist;SERVER=elsewhere"
+        }
+      }
+    }
+  }
+}

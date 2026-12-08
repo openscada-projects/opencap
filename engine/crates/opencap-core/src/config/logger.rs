@@ -22,6 +22,8 @@ const MAX_PERIOD_MS: i64 = 86_400_000;
 pub const DEFAULT_OUTBOX_BYTES: i64 = 512 * 1024 * 1024;
 pub const DEFAULT_CSV_BYTES: i64 = 10 * 1024 * 1024;
 const DEFAULT_CSV_AGE_S: i64 = 86_400;
+pub const DEFAULT_ODBC_LOGIN_S: i64 = 10;
+pub const DEFAULT_ODBC_QUERY_S: i64 = 30;
 /// The columns of a narrow table besides the time.
 pub const NARROW_COLUMNS: [&str; 4] = ["tag", "value", "text", "quality"];
 /// The table in which a database destination keeps the last outbox row it wrote.
@@ -45,8 +47,55 @@ fn d_csv_bytes() -> i64 {
 fn d_csv_age() -> i64 {
     DEFAULT_CSV_AGE_S
 }
+fn d_odbc_login() -> i64 {
+    DEFAULT_ODBC_LOGIN_S
+}
+fn d_odbc_query() -> i64 {
+    DEFAULT_ODBC_QUERY_S
+}
+fn is_default_dialect(d: &OdbcDialect) -> bool {
+    *d == OdbcDialect::Auto
+}
+fn is_default_encoding(e: &OdbcTextEncoding) -> bool {
+    *e == OdbcTextEncoding::Auto
+}
+fn is_default_login(v: &i64) -> bool {
+    *v == DEFAULT_ODBC_LOGIN_S
+}
+fn is_default_query(v: &i64) -> bool {
+    *v == DEFAULT_ODBC_QUERY_S
+}
 fn is_zero_f(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// The SQL dialect an ODBC destination speaks: the types of the columns, the quoting of names and the statements that
+/// differ between databases. `auto` asks the driver (`SQL_DBMS_NAME`) when it connects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OdbcDialect {
+    #[default]
+    Auto,
+    Postgres,
+    Sqlserver,
+    Mysql,
+    Oracle,
+    Sqlite,
+    /// ANSI types and quoting, for a database that is none of the above.
+    Generic,
+}
+
+/// How an ODBC destination sends text. `utf16` (SQL_C_WCHAR) does not depend on the process's locale or the client's
+/// code page; `utf8` (SQL_C_CHAR) is what a driver that converts wide text with the C library's locale needs (the
+/// PostgreSQL driver on Linux, in a process that never set a locale).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OdbcTextEncoding {
+    /// `utf16` on Windows and for `sqlserver`, `utf8` otherwise.
+    #[default]
+    Auto,
+    Utf8,
+    Utf16,
 }
 
 /// One place data may be written to (spec section 1).
@@ -81,6 +130,38 @@ pub enum DestinationCfg {
         #[serde(default)]
         keep_files: i64,
     },
+    /// Any database with an ODBC driver (spec section 1a). Exactly one of `dsn` and `connection_string_env`.
+    Odbc {
+        /// A data source name of the node's `odbc.ini` (a System DSN on Windows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dsn: Option<String>,
+        /// The NAME of the environment variable that holds a whole connection string (login included).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_string_env: Option<String>,
+        /// The NAME of the environment variable that holds the user name (with `dsn` only); unset: the DSN's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_env: Option<String>,
+        /// The NAME of the environment variable that holds the password (with `dsn` only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        #[serde(default, skip_serializing_if = "is_default_dialect")]
+        dialect: OdbcDialect,
+        #[serde(default, skip_serializing_if = "is_default_encoding")]
+        text_encoding: OdbcTextEncoding,
+        #[serde(default = "d_odbc_login", skip_serializing_if = "is_default_login")]
+        login_timeout_s: i64,
+        #[serde(default = "d_odbc_query", skip_serializing_if = "is_default_query")]
+        query_timeout_s: i64,
+        /// Rows sent in one array insert; 1: one statement a row. Unset: 500 for PostgreSQL and SQLite, whose drivers fail
+        /// a whole array when a row is refused, and 1 for every other database, whose driver may carry on past a
+        /// failed row and report success (spec section 1a).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch_rows: Option<i64>,
+        /// Write to a driver without transactions (a text or dBase driver): a crash can then repeat the rows of the
+        /// firing being written. Without this such a driver is refused, because "no duplicates" cannot hold.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_least_once: bool,
+    },
 }
 
 impl DestinationCfg {
@@ -89,6 +170,7 @@ impl DestinationCfg {
             DestinationCfg::Postgres { .. } => "postgres",
             DestinationCfg::Sqlite { .. } => "sqlite",
             DestinationCfg::Csv { .. } => "csv",
+            DestinationCfg::Odbc { .. } => "odbc",
         }
     }
 
@@ -98,6 +180,9 @@ impl DestinationCfg {
             DestinationCfg::Postgres { host, port, database, .. } => format!("{host}:{port}/{database}"),
             DestinationCfg::Sqlite { path } => path.clone(),
             DestinationCfg::Csv { directory, .. } => directory.clone(),
+            // never the connection string, which may name a server and a login
+            DestinationCfg::Odbc { dsn: Some(dsn), .. } => format!("odbc:{dsn}"),
+            DestinationCfg::Odbc { .. } => "odbc:(connection string from the environment)".into(),
         }
     }
 
@@ -150,6 +235,62 @@ impl DestinationCfg {
                 }
                 if !(0..=1_000_000).contains(keep_files) {
                     return Err(format!("{at}.keep_files: {keep_files} is not between 0 and 1000000"));
+                }
+                Ok(())
+            }
+            DestinationCfg::Odbc {
+                dsn,
+                connection_string_env,
+                user_env,
+                password_env,
+                login_timeout_s,
+                query_timeout_s,
+                batch_rows,
+                ..
+            } => {
+                match (dsn, connection_string_env) {
+                    (Some(_), Some(_)) | (None, None) => {
+                        return Err(format!("{at}: give exactly one of dsn and connection_string_env"));
+                    }
+                    (Some(d), None) => {
+                        // a `;`, `=` or `{` here could add a DRIVER= or SERVER= to the connection string
+                        if d.is_empty()
+                            || d.len() > 64
+                            || !d.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ' '))
+                        {
+                            return Err(format!(
+                                "{at}.dsn: must be a data source name of 1 to 64 characters (letters, digits, '_', '.', '-', ' '), not a connection string"
+                            ));
+                        }
+                    }
+                    (None, Some(_)) => {
+                        if user_env.is_some() || password_env.is_some() {
+                            return Err(format!(
+                                "{at}: user_env and password_env go with dsn; with connection_string_env the string carries the login"
+                            ));
+                        }
+                    }
+                }
+                for (field, name) in connection_string_env
+                    .iter()
+                    .map(|n| ("connection_string_env", n))
+                    .chain(user_env.iter().map(|n| ("user_env", n)))
+                    .chain(password_env.iter().map(|n| ("password_env", n)))
+                {
+                    if !is_env_name(name) {
+                        return Err(format!(
+                            "{at}.{field}: must be the NAME of an environment variable (letters, digits, '_'), never the value itself"
+                        ));
+                    }
+                }
+                if !(1..=300).contains(login_timeout_s) {
+                    return Err(format!("{at}.login_timeout_s: {login_timeout_s} is not between 1 and 300"));
+                }
+                if !(1..=3600).contains(query_timeout_s) {
+                    return Err(format!("{at}.query_timeout_s: {query_timeout_s} is not between 1 and 3600"));
+                }
+                if let Some(n) = batch_rows.filter(|n| !(1..=10_000).contains(n)) {
+                    return Err(format!("{at}.batch_rows: {n} is not between 1 and 10000"));
                 }
                 Ok(())
             }
@@ -464,8 +605,19 @@ pub fn check_log_groups(groups: &[LogGroup], node: &LoggerNodeCfg) -> Result<(),
                 g.destination
             ));
         };
-        if g.table.contains('.') && d.kind() != "postgres" {
-            return Err(format!("{at}.table: schema.table is for PostgreSQL; {:?} is {}", g.destination, d.kind()));
+        // an ODBC destination set to `sqlite` reads `a.b` as a table of an attached database: a typo, not a schema
+        if g.table.contains('.') && matches!(d, DestinationCfg::Odbc { dialect: OdbcDialect::Sqlite, .. }) {
+            return Err(format!(
+                "{at}.table: schema.table is not for {:?}: its dialect is sqlite, which has no schemas",
+                g.destination
+            ));
+        }
+        if g.table.contains('.') && !matches!(d.kind(), "postgres" | "odbc") {
+            return Err(format!(
+                "{at}.table: schema.table is for PostgreSQL and ODBC; {:?} is {}",
+                g.destination,
+                d.kind()
+            ));
         }
     }
     Ok(())
@@ -557,8 +709,17 @@ mod tests {
         assert!(check_log_groups(std::slice::from_ref(&a), &LoggerNodeCfg::default())
             .unwrap_err()
             .contains("the node has none"));
-        let schema = LogGroup { table: "s.t".into(), ..a };
-        assert!(check_log_groups(&[schema], &node).unwrap_err().contains("PostgreSQL"));
+        let schema = LogGroup { table: "s.t".into(), ..a.clone() };
+        assert!(check_log_groups(std::slice::from_ref(&schema), &node).unwrap_err().contains("PostgreSQL"));
+        // ODBC takes a schema, except when it is set to the dialect of SQLite
+        let odbc = |dialect: &str| -> LoggerNodeCfg {
+            serde_json::from_value(json!({"destinations": {"db": {"type": "odbc", "dsn": "a", "dialect": dialect}}}))
+                .unwrap()
+        };
+        let to_db = LogGroup { destination: "db".into(), ..schema };
+        check_log_groups(std::slice::from_ref(&to_db), &odbc("sqlserver")).unwrap();
+        check_log_groups(std::slice::from_ref(&to_db), &odbc("auto")).unwrap();
+        assert!(check_log_groups(std::slice::from_ref(&to_db), &odbc("sqlite")).unwrap_err().contains("no schemas"));
     }
 
     #[test]
@@ -588,11 +749,39 @@ mod tests {
             (node(json!({"type": "sqlite", "path": " "})), ".path"),
             (node(json!({"type": "csv", "directory": "d", "max_bytes": 10})), "max_bytes"),
             (node(json!({"type": "oracle"})), "unknown variant"),
+            (node(json!({"type": "odbc"})), "exactly one of dsn"),
+            (node(json!({"type": "odbc", "dsn": "a", "connection_string_env": "CS"})), "exactly one of dsn"),
+            (node(json!({"type": "odbc", "dsn": "a;SERVER=evil"})), ".dsn"),
+            (node(json!({"type": "odbc", "dsn": "DRIVER={x}"})), ".dsn"),
+            (node(json!({"type": "odbc", "dsn": "a", "password": "hunter2"})), "unknown field"),
+            (node(json!({"type": "odbc", "dsn": "a", "password_env": "p@ss"})), "NAME of an environment variable"),
+            (node(json!({"type": "odbc", "connection_string_env": "DSN=a;PWD=x"})), "NAME of an environment variable"),
+            (node(json!({"type": "odbc", "connection_string_env": "CS", "user_env": "U"})), "go with dsn"),
+            (node(json!({"type": "odbc", "dsn": "a", "batch_rows": 0})), ".batch_rows"),
+            (node(json!({"type": "odbc", "dsn": "a", "login_timeout_s": 0})), ".login_timeout_s"),
+            (node(json!({"type": "odbc", "dsn": "a", "dialect": "db2"})), "unknown variant"),
         ] {
             let e = r.unwrap_err();
             assert!(e.contains(want), "{want}: {e}");
         }
+        node(json!({"type": "odbc", "dsn": "Plant Historian", "user_env": "U", "password_env": "P"})).unwrap();
+        node(json!({"type": "odbc", "connection_string_env": "OPENCAP_CS", "dialect": "sqlserver", "batch_rows": 1}))
+            .unwrap();
+        node(json!({"type": "odbc", "dsn": "a"})).unwrap();
         let n = LoggerNodeCfg::default();
         assert_eq!(n.directory("data/saf.sqlite"), PathBuf::from("data/logger"));
+    }
+
+    #[test]
+    fn an_odbc_destination_shows_where_never_the_login() {
+        let cfg: DestinationCfg =
+            serde_json::from_value(json!({"type": "odbc", "dsn": "Hist", "user_env": "SECRET_NAME"})).unwrap();
+        assert_eq!((cfg.kind(), cfg.target().as_str()), ("odbc", "odbc:Hist"));
+        let cfg: DestinationCfg =
+            serde_json::from_value(json!({"type": "odbc", "connection_string_env": "SECRET_NAME"})).unwrap();
+        assert!(!cfg.target().contains("SECRET_NAME"), "{}", cfg.target());
+        // defaults are not written back
+        let v = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(v, json!({"type": "odbc", "connection_string_env": "SECRET_NAME"}));
     }
 }

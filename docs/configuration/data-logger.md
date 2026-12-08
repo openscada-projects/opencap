@@ -1,7 +1,7 @@
 # Data logger (SQL and CSV)
 
-opencap can log tag values to **CSV files**, a **SQLite** file or **PostgreSQL**, on an interval or on change. It is the
-counterpart of the KEPServerEX DataLogger plug-in. ODBC and other databases are not offered.
+opencap can log tag values to **CSV files**, a **SQLite** file, **PostgreSQL** or any database with an **ODBC** driver (SQL
+Server, MySQL, Oracle, ...), on an interval or on change. It is the counterpart of the KEPServerEX DataLogger plug-in.
 
 **No row is lost while a database is down**: rows wait in an outbox on the node and are written in order when it is
 back, each exactly once. The wait is limited by the outbox size (512 MiB per destination by default); beyond it the
@@ -82,12 +82,42 @@ SELECT time, value FROM tanks WHERE tag = 'Plant A/PLC1/LEVEL' AND quality = 'go
 - The outbox directory is `logger/` next to the MQTT outbox (`saf.path`); `logger.outbox_dir` moves it. Include it in
   backups only if you need the rows that are still waiting.
 
-## 4. CSV files
+## 4. ODBC (SQL Server, MySQL, Oracle, ...)
+
+Like the KEPServerEX DataLogger, the node reaches the database through an ODBC data source. Install the driver manager and the
+driver on the node (Linux: `unixodbc` and, for example, `odbc-postgresql` or Microsoft's `msodbcsql18`), define the data source
+in `/etc/odbc.ini` (a *System DSN* on Windows), and name it in `node.yaml`:
+
+```yaml
+logger:
+  destinations:
+    mes:
+      type: odbc
+      dsn: PlantHistorian
+      user_env: OPENCAP_ODBC_USER
+      password_env: OPENCAP_ODBC_PASSWORD
+```
+
+- Or give a whole connection string, login included, in an environment variable: `connection_string_env: OPENCAP_MES_CONNECTION`.
+- A project cannot choose the data source: only `node.yaml` and the node's own `odbc.ini` say where data goes.
+- `dialect: auto` finds the database by its driver; set it (`sqlserver`, `mysql`, `oracle`, `postgres`, `sqlite`, `generic`) if the
+  driver names it in an unusual way.
+- The rows and the position are written in one transaction, so no row is lost or repeated. A driver without transactions
+  (a text-file or dBase driver) is refused unless you set `at_least_once: true`.
+- `batch_rows` (rows per statement) is 500 for PostgreSQL and SQLite and **1 for the other databases** unless you set it: a
+  driver may continue past a failed row of an array and say nothing, and the node cannot tell. Raise it only after trying
+  your driver with a bad row.
+- `text_encoding: auto` sends text as UTF-16 on Windows and to SQL Server and as UTF-8 elsewhere (the PostgreSQL driver
+  cannot take UTF-16 in this process); set `utf8` or `utf16` if your driver shows garbled non-ASCII text.
+- A text longer than 4000 bytes into Oracle or a `generic` database is a refused row (it goes to `.rejected.jsonl`).
+- This needs a build with ODBC (`--features logger-odbc`; the container image with `--build-arg ODBC=1`). Without it the
+  destination loads and shows "this build has no ODBC support" while its rows wait.
+
+## 5. CSV files
 
 `<directory>/<table>.csv` is being written; `<table>-<UTC start>.csv` files are finished and never change again, so
 they are safe to copy or move away.
 
 ## Not available yet
 
-ODBC, MySQL, SQL Server, Oracle; start and stop triggers and triggers on a condition; pruning old database rows;
-importing KEPServerEX DataLogger log groups.
+Start and stop triggers and triggers on a condition; pruning old database rows; importing KEPServerEX DataLogger log groups.
