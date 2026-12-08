@@ -72,8 +72,59 @@ pub struct State {
     pub node: NodeState,
     #[serde(default)]
     pub north: Vec<NorthState>,
+    /// One folder `_System._Streams.<id>` per declared output stream (RFC 0006 §11.1).
+    #[serde(default)]
+    pub streams: Vec<StreamState>,
     #[serde(default)]
     pub channels: Vec<ChannelState>,
+}
+
+/// What the system tags say about one output stream. The numbers are since the last reload.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StreamState {
+    pub id: String,
+    /// `ok`, `connecting`, `backlog`, `paused`, `faulted`, `disabled` or `idle`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub frames: u64,
+    /// Messages the shape made.
+    #[serde(default)]
+    pub messages: u64,
+    /// Messages accepted into the stream's outbox.
+    #[serde(default)]
+    pub published: u64,
+    #[serde(default)]
+    pub skipped: u64,
+    #[serde(default)]
+    pub filtered: u64,
+    /// Frames the shape could not render.
+    #[serde(default)]
+    pub errors: u64,
+    /// Dropped: refused by the outbox or the topic, or beyond the rate limit.
+    #[serde(default)]
+    pub dropped: u64,
+    #[serde(default)]
+    pub rate_limited: u64,
+    #[serde(default)]
+    pub paused_dropped: u64,
+    /// Rejected for good by the sink (dead letters).
+    #[serde(default)]
+    pub rejected: u64,
+    /// Seconds the oldest unsent message of the stream's outbox has waited (0 when drained).
+    #[serde(default)]
+    pub lag_s: f64,
+    #[serde(default)]
+    pub outbox_messages: u64,
+    #[serde(default)]
+    pub outbox_bytes: u64,
+    /// Messages a second over the last minute.
+    #[serde(default)]
+    pub rate_per_s: f64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_error_time: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -442,6 +493,29 @@ pub fn north_tags(agent: &NorthState, now: DateTime<Utc>, out: &mut Tags) -> Res
     Ok(())
 }
 
+/// One folder per output stream (RFC 0006 §11.1): `_System._Streams.<id>.*`, read-only like every system tag.
+pub fn stream_tags(st: &StreamState, out: &mut Tags) -> Result<(), String> {
+    let p = format!("_System._Streams.{}.", st.id);
+    put(out, &p, "_State", s(st.state.clone()));
+    put(out, &p, "_Frames", SysValue::U64(st.frames));
+    put(out, &p, "_Messages", SysValue::U64(st.messages));
+    put(out, &p, "_Published", SysValue::U64(st.published));
+    put(out, &p, "_Dropped", SysValue::U64(st.dropped));
+    put(out, &p, "_RateLimited", SysValue::U64(st.rate_limited));
+    put(out, &p, "_PausedDropped", SysValue::U64(st.paused_dropped));
+    put(out, &p, "_Skipped", SysValue::U64(st.skipped));
+    put(out, &p, "_Filtered", SysValue::U64(st.filtered));
+    put(out, &p, "_ScriptErrors", SysValue::U64(st.errors));
+    put(out, &p, "_Rejected", SysValue::U64(st.rejected));
+    put(out, &p, "_Lag", SysValue::F64(st.lag_s.max(0.0)));
+    put(out, &p, "_OutboxCount", SysValue::U64(st.outbox_messages));
+    put(out, &p, "_OutboxBytes", SysValue::U64(st.outbox_bytes));
+    put(out, &p, "_RatePerS", SysValue::F64(st.rate_per_s.max(0.0)));
+    put(out, &p, "_LastError", s(st.last_error.clone().unwrap_or_default()));
+    put(out, &p, "_LastErrorTime", s(st.last_error_time.clone().unwrap_or_default()));
+    Ok(())
+}
+
 // --- channels and devices --------------------------------------------------------------------
 
 fn transport(dev: &DeviceState) -> Option<String> {
@@ -650,6 +724,9 @@ pub fn evaluate(state: &State) -> Result<Tags, String> {
     node_tags(state, now, &mut out)?;
     for agent in &state.north {
         north_tags(agent, now, &mut out)?;
+    }
+    for st in &state.streams {
+        stream_tags(st, &mut out)?;
     }
     for ch in &state.channels {
         channel_tags(ch, &mut out);

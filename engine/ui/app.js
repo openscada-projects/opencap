@@ -338,7 +338,24 @@
     if (s.kind === "preset") return tr("streams.shape_preset", { name: s.name });
     return String(s.kind);
   }
-  function sinkSummary(k) { return k && k.type === "mqtt" ? k.connection + " · " + k.topic : ""; }
+  function sinkSummary(k) {
+    if (!k) return "";
+    if (k.type === "mqtt") return k.connection + " · " + k.topic;
+    if (k.type === "http") return k.connection + " · " + (k.method || "POST") + " " + k.path;
+    if (k.type === "file") return k.connection + " · " + k.path;
+    return "";
+  }
+  // `Name: value` lines <-> the headers of an http sink
+  function headersToText(h) { return Object.keys(h || {}).sort().map(function (k) { return k + ": " + h[k]; }).join("\n"); }
+  function textToHeaders(text, errs) {
+    var out = {};
+    lines(text).forEach(function (l) {
+      var i = l.indexOf(":");
+      if (i < 1) { errs["sink.headers"] = tr("streams.bad_headers"); return; }
+      out[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+    });
+    return out;
+  }
 
   function blankStream() {
     return {
@@ -347,8 +364,9 @@
       tkind: "on_change", per: "tag", db_kind: "none", db_val: "", heartbeat: "", every: "1000", align: "none", offset: "0", to: "any",
       ev_status: true, ev_values: false, flush: "window", max_samples: "", window: "",
       skind: "template", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
-      connection: "", topic: "", qos: "1", retain: false,
-      durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: ""
+      stype: "mqtt", connection: "", topic: "", qos: "1", retain: false,
+      method: "POST", headers: "", rotate: "none", rotate_mb: "10", max_files: "0", file_header: "",
+      durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: "", dead_max: "1000"
     };
   }
   // a stored stream as form fields; what the form cannot edit (any_of triggers, presets, script files) is kept as it is
@@ -368,10 +386,15 @@
     f.skind = sh.kind === "script" && sh.file ? "script_file" : (sh.kind || "script");
     f.template = sh.template || ""; f.ctype = sh.content_type || "json"; f.program = sh.program || "";
     f.source = sh.kind === "script" && sh.source ? sh.source : SCRIPT_TEMPLATE; f.persist = !!sh.persist;
-    f.connection = k.connection || ""; f.topic = k.topic || ""; f.qos = String(k.qos === undefined ? 1 : k.qos); f.retain = !!k.retain;
+    f.stype = k.type || "mqtt";
+    f.connection = k.connection || ""; f.topic = k.type === "mqtt" ? (k.topic || "") : (k.path || ""); f.qos = String(k.qos === undefined ? 1 : k.qos); f.retain = !!k.retain;
+    f.method = k.method || "POST"; f.headers = headersToText(k.headers);
+    f.rotate = (k.rotate && k.rotate.by) || "none"; f.rotate_mb = k.rotate && k.rotate.max_bytes ? String(k.rotate.max_bytes / 1048576) : "10";
+    f.max_files = String(k.max_files || 0); f.file_header = k.header || "";
     f.durable = d.durable !== false; f.max_mb = d.max_bytes ? String(Math.round(d.max_bytes / 1048576)) : "256"; f.drop = d.drop || "oldest";
     f.retry_initial = String((d.retry && d.retry.initial_ms) || 500); f.retry_max = String((d.retry && d.retry.max_ms) || 30000);
     f.rate = d.rate_limit && d.rate_limit.messages_per_s ? String(d.rate_limit.messages_per_s) : "";
+    f.dead_max = d.dead_max === undefined ? "1000" : String(d.dead_max);
     return f;
   }
   // a number from a text field: undefined (and an error under `key`) when it is not one in range
@@ -429,12 +452,28 @@
     else if (f.skind === "jq") { sh = { kind: "jq", program: f.program }; if (!f.program.trim()) errs["shape.program"] = tr("streams.need_program"); }
     else { sh = { kind: "script", source: f.source, persist: !!f.persist }; if (!f.source.trim()) errs["shape.source"] = tr("streams.need_script"); }
     s.shape = sh;
-    s.sink = { type: "mqtt", connection: f.connection.trim(), topic: f.topic.trim(), qos: parseInt(f.qos, 10), retain: !!f.retain };
+    var target = f.topic.trim();
+    if (f.stype === "http") {
+      s.sink = { type: "http", connection: f.connection.trim(), path: target, method: f.method };
+      var hdr = textToHeaders(f.headers, errs);
+      if (Object.keys(hdr).length) s.sink.headers = hdr;
+    } else if (f.stype === "file") {
+      s.sink = { type: "file", connection: f.connection.trim(), path: target };
+      if (f.rotate === "size") {
+        // MiB, fractions allowed: 1 KiB to 1 TiB is what the engine accepts, and a size set elsewhere keeps its exact value
+        var rb = numberField(f.rotate_mb, "sink.rotate", errs, { min: 1024 / 1048576, max: 1048576 });
+        if (rb !== undefined) s.sink.rotate = { by: "size", max_bytes: Math.round(rb * 1048576) };
+      } else if (f.rotate !== "none") s.sink.rotate = { by: f.rotate };
+      var mf = numberField(f.max_files, "sink.max_files", errs, { int: true, min: 0, max: 100000 });
+      if (mf) s.sink.max_files = mf;
+      if (f.file_header.trim()) s.sink.header = f.file_header.trim();
+    } else s.sink = { type: "mqtt", connection: f.connection.trim(), topic: target, qos: parseInt(f.qos, 10), retain: !!f.retain };
     if (!s.sink.connection) errs["sink.connection"] = tr("streams.need_connection");
     else if (!STREAM_ID.test(s.sink.connection)) errs["sink.connection"] = tr("streams.bad_id");
-    if (!s.sink.topic) errs["sink.topic"] = tr("streams.need_topic");
-    else if (/[+#]/.test(s.sink.topic)) errs["sink.topic"] = tr("streams.topic_wildcards");
-    var d = { durable: !!f.durable, drop: f.drop, retry: {} };
+    if (!target) errs["sink.topic"] = tr(f.stype === "mqtt" ? "streams.need_topic" : "streams.need_path");
+    else if (f.stype === "mqtt" && /[+#]/.test(target)) errs["sink.topic"] = tr("streams.topic_wildcards");
+    else if (f.stype !== "mqtt" && /(^|\/)\.\.(\/|$)/.test(target)) errs["sink.topic"] = tr("streams.path_dotdot");
+    var d = { durable: f.stype === "mqtt" ? !!f.durable : true, drop: f.drop, retry: {} };
     var mb = numberField(f.max_mb, "delivery.max_bytes", errs, { int: true, min: 1, max: 1048576 });
     if (mb !== undefined) d.max_bytes = mb * 1048576;
     var ri = numberField(f.retry_initial, "delivery.retry", errs, { int: true, min: 10, max: 3600000 });
@@ -443,6 +482,8 @@
     if (rm !== undefined) d.retry.max_ms = rm;
     var rl = numberField(f.rate, "delivery.rate_limit", errs, { optional: true, min: 0.001, max: 100000 });
     if (rl) d.rate_limit = { messages_per_s: rl };
+    var dm = numberField(f.dead_max, "delivery.dead_max", errs, { int: true, min: 0, max: 100000 });
+    if (dm !== undefined) d.dead_max = dm;
     s.delivery = d;
     return Object.keys(errs).length ? null : s;
   }
@@ -3204,7 +3245,7 @@
     Alpine.data("streamsView", function () {
       return Object.assign({}, helpers, {
         list: [], revision: "", loaded: false, error: "", askDelete: "", busy: false,
-        run: null, runById: {}, _stopPoll: null, _onVisible: null,
+        run: null, runById: {}, builtin: [], _stopPoll: null, _onVisible: null,
         init: function () {
           var self = this;
           this.load();
@@ -3225,10 +3266,20 @@
           call("GET", "/api/v1/streams/_status").then(function (r) {
             var by = {};
             (r.streams || []).forEach(function (s) { by[s.id] = s; });
-            self.run = r; self.runById = by;
-          }).catch(function () { self.run = null; self.runById = {}; });   // an engine without the route: no status column content
+            self.run = r; self.runById = by; self.builtin = r.builtin || [];
+          }).catch(function () { self.run = null; self.runById = {}; self.builtin = []; });   // an engine without the route: no status column content
         },
         mayEdit: function () { return !!Alpine.store("app").streamsWritable; },
+        // ---- the built-in outputs (RFC 0006 section 8): reported, read-only
+        builtinName: function (b) { return tr(b.id === "_sparkplug" ? "streams.builtin_sparkplug" : "streams.builtin_default"); },
+        builtinState: function (b) { return b.state === "running" ? tr("streams.run_running") : tr("streams.builtin_waiting"); },
+        builtinClass: function (b) { return b.state === "running" ? "ok" : "muted"; },
+        builtinCounters: function (b) { return tr("streams.builtin_counters", { messages: b.messages || 0, queued: b.queued || 0 }); },
+        builtinShape: function (b) { return tr("streams.builtin_preset_" + b.preset); },
+        builtinMix: function (b) {
+          var p = b.presets || {};
+          return b.id === "_default" && (p.iotgw_json || 0) > 0 ? tr("streams.builtin_mix", { subdevice: p.subdevice_json || 0, iotgw: p.iotgw_json || 0 }) : "";
+        },
         // ---- the status of one stream (messages are counted, not delivered, in this build: the sink counts)
         runOf: function (s) { return this.runById[s.id] || null; },
         runState: function (s) { var r = this.runOf(s); return r ? tr("streams.run_" + r.state) : tr("streams.run_unknown"); },
@@ -3236,7 +3287,33 @@
         runCounters: function (s) {
           var r = this.runOf(s);
           if (!r || r.state === "disabled" || r.state === "error") return "";
-          return tr("streams.run_counters", { frames: r.frames || 0, messages: r.messages || 0, skipped: r.skipped || 0, filtered: r.filtered || 0, errors: r.errors || 0, tags: r.selected_tags || 0 });
+          return tr("streams.run_counters", { frames: r.frames || 0, messages: r.messages || 0, queued: r.queued || 0, skipped: r.skipped || 0, filtered: r.filtered || 0, errors: r.errors || 0, tags: r.selected_tags || 0 });
+        },
+        // what the sink did not send: only shown when there is something to say
+        runDelivery: function (s) {
+          var r = this.runOf(s);
+          if (!r || r.state === "disabled" || r.state === "error") return "";
+          var drop = (r.rate_limited || 0) + (r.refused || 0) + (r.paused_dropped || 0) + (r.ring_dropped || 0), dead = r.dead_letters || r.rejected || 0;
+          if (!drop && !dead) return "";
+          return tr("streams.run_delivery", { dropped: drop, dead: dead });
+        },
+        runPaused: function (s) { var r = this.runOf(s); return !!r && r.state === "paused"; },
+        // pause, resume and test message: admin only, and only for a stream the engine is running
+        mayAct: function (s) { var r = this.runOf(s); return this.mayEdit() && !!r && (r.state === "running" || r.state === "idle" || r.state === "paused"); },
+        pauseText: function (s) { return tr(this.runPaused(s) ? "streams.resume" : "streams.pause"); },
+        pauseToggle: function (s) {
+          var self = this, op = this.runPaused(s) ? "resume" : "pause";
+          this.busy = true; this.error = "";
+          call("POST", "/api/v1/streams/" + enc(s.id) + "/" + op).then(function () {
+            self.busy = false; shellFlash(tr(op === "pause" ? "streams.paused" : "streams.resumed", { id: s.id }), "ok"); self.loadStatus();
+          }).catch(function (e) { self.busy = false; self.error = e.message || String(e); });
+        },
+        testPublish: function (s) {
+          var self = this;
+          this.busy = true; this.error = "";
+          call("POST", "/api/v1/streams/" + enc(s.id) + "/test-publish", { body: {} }).then(function (r) {
+            self.busy = false; shellFlash(tr("streams.test_sent", { id: s.id, topic: r.topic || "" }), "ok"); self.loadStatus();
+          }).catch(function (e) { self.busy = false; self.error = e.message || String(e); });
         },
         runReason: function (s) { var r = this.runOf(s); return r && r.reason ? r.reason : ""; },
         runLastError: function (s) {
@@ -3307,7 +3384,7 @@
           // the live preview follows the form (debounced); the form is replaced on a load, so this sees that too
           this.$watch("form", function () { self.schedulePreview(); });
           this.$watch("pv.frameText", function () { self.schedulePreview(); });
-          call("GET", "/api/v1/connections").then(function (c) { self.connections = (c.connections || []).map(function (x) { return x.name; }); }).catch(function () { self.connections = null; });
+          call("GET", "/api/v1/connections").then(function (c) { self.connections = c.connections || []; }).catch(function () { self.connections = null; });
           this.load();
         },
         load: function () {
@@ -3411,11 +3488,16 @@
         has: function (l) { return l.length > 0; },
         heading: function () { return this.isNew ? tr("streams.new_title") : tr("streams.edit_title", { id: this.id }); },
         showFrame: function () { setTimeout(function () { makeEditorFrame("stream-script-host"); }, 0); },
-        // the first release runs templates only: the jq and JavaScript tabs are for streams that already have one
-        tabDisabled: function (name) { return name !== "template" && this.origKind !== name; },
+        // templates and jq run; the JavaScript tab is for streams that already have a script (it comes after the first release)
+        tabDisabled: function (name) { return name === "script" && this.origKind !== name; },
         tabTitle: function (name) { return this.tabDisabled(name) ? tr("streams.tab_later") : ""; },
-        laterNote: function () { return !this.keep.shape && (this.tabDisabled("jq") || this.tabDisabled("script")); },
-        usesLater: function () { return !this.keep.shape && this.origKind !== "" && this.tab !== "template"; },
+        laterNote: function () { return !this.keep.shape && this.tabDisabled("script"); },
+        usesLater: function () { return !this.keep.shape && this.origKind === "script" && this.tab === "script"; },
+        // the sink: its type decides the fields, and the connections offered are those of that type
+        isSink: function (t) { return this.form.stype === t; },
+        pickSink: function (t) { this.form.stype = t; if (this.form.connection && this.connectionList().indexOf(this.form.connection) === -1) this.form.connection = ""; },
+        connectionList: function () { var t = this.form.stype; return (this.connections || []).filter(function (c) { return c.type === t; }).map(function (c) { return c.name; }); },
+        targetLabel: function () { return tr(this.form.stype === "mqtt" ? "streams.topic" : "streams.path"); },
         pickTab: function (name) {
           if (this.keep.shape || this.tabDisabled(name)) return;
           this.tab = name; this.form.skind = name;
@@ -3433,7 +3515,7 @@
         windowFlush: function () { return this.form.flush === "window"; },
         countFlush: function () { return this.form.flush === "count"; },
         hasConnections: function () { return this.connections !== null; },
-        noConnections: function () { return this.connections !== null && !this.connections.length; },
+        noConnections: function () { return this.connections !== null && !this.connectionList().length; },
         problemsTitle: function () { return this.problems.length ? tr("script.problems_n", { n: this.problems.length }) : tr("script.problems_none"); },
         problemText: function (p) { return tr("script.problem_line", { line: p.line, column: p.column, message: p.message }); },
         save: function () {

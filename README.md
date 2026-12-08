@@ -22,6 +22,7 @@ designed as an open alternative to KEPServerEX.
   estimated cycle time before anything goes on the wire.
 - **Web UI and API:** a Configuration window (project tree, properties, live values, Quick Client, diagnostics, event log), with
   add, edit and delete of channels, devices and tags, an audit log, health endpoints and Prometheus metrics.
+- **Output streams:** several streams to MQTT brokers, web services (HTTP) and rotating files, each selecting tags, choosing its trigger, shaping the message with a template or a jq program and delivering through a store-and-forward outbox, with pause, test message, dead letters, system tags and metrics (JavaScript shapes, Kafka, NATS and SQL sinks are not built yet).
 - **Alarms, derived tags and a data logger:** limit, digital and rate-of-change alarms; tags computed from other tags; logging to CSV, SQLite or PostgreSQL.
 - **Reads only:** opencap never writes a value to a PLC.
 

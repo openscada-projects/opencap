@@ -59,13 +59,44 @@ struct RtState {
     channel_cfg: HashMap<String, String>,
 }
 
-/// One output connection of the streams (RFC 0006 §10.3): the MQTT link to another broker and its own outbox.
+/// One output connection of the streams (RFC 0006 §10.3): the MQTT link to another broker, or the drain of an HTTP
+/// or file connection, and its own outbox.
 struct StreamLink {
     /// What it was started from: an unchanged connection keeps running across a reload.
     fingerprint: Value,
-    link: Arc<MqttLink>,
+    kind: LinkKind,
     task: JoinHandle<()>,
     outbox: SafOutbox,
+    stop: tokio_util::sync::CancellationToken,
+}
+
+enum LinkKind {
+    Mqtt(Arc<MqttLink>),
+    Out(Arc<crate::streams_out::StreamOut>),
+}
+
+impl StreamLink {
+    /// An MQTT link is connected when its session is up; the others are in order until a send fails.
+    fn connected(&self) -> bool {
+        match &self.kind {
+            LinkKind::Mqtt(l) => l.connected(),
+            LinkKind::Out(o) => o.connected() != Some(false),
+        }
+    }
+
+    fn last_error(&self) -> Option<String> {
+        match &self.kind {
+            LinkKind::Mqtt(l) => l.last_error(),
+            LinkKind::Out(o) => o.last_error(),
+        }
+    }
+
+    fn type_name(&self) -> &'static str {
+        match &self.kind {
+            LinkKind::Mqtt(_) => "mqtt",
+            LinkKind::Out(o) => o.kind,
+        }
+    }
 }
 
 /// What the running streams task shows: the numbers of each stream and why a stream is not running.
@@ -79,6 +110,8 @@ struct StreamsRun {
     /// Every stream of the project with its `enabled` flag, in the project's order.
     declared: Vec<(String, bool)>,
     delivery: HashMap<String, Arc<crate::streams_sink::DeliveryStats>>,
+    /// The dead letters of the streams (messages the sink can never send).
+    dead: Option<Arc<crate::streams_dead::DeadLetters>>,
     /// The sink the running streams deliver through (test-publish goes through its routes).
     sink: Option<Arc<crate::streams_sink::RoutingSink>>,
     /// The stream's connection, for every declared stream.
@@ -111,6 +144,10 @@ pub struct Poller {
     /// (`/api/v1/streams/_status`).
     streams_task: tokio::sync::Mutex<Option<NorthHandle>>,
     streams_status: StdMutex<StreamsRun>,
+    /// Published-message samples of the last minute per stream, for `_RatePerS`.
+    stream_rate: StdMutex<HashMap<String, std::collections::VecDeque<(std::time::Instant, u64)>>>,
+    /// The state each stream was last seen in, for the `stream.faulted` and `stream.recovered` events.
+    stream_prev: StdMutex<HashMap<String, String>>,
     /// The streams' output connections by name (agent `streams-<name>`), kept across reloads while unchanged.
     stream_links: StdMutex<HashMap<String, StreamLink>>,
     /// Streams an operator paused: kept across a reload, not across a restart.
@@ -179,6 +216,8 @@ impl Poller {
             sparkplug_outbox: StdMutex::new(None),
             streams_task: tokio::sync::Mutex::new(None),
             streams_status: StdMutex::new(StreamsRun::default()),
+            stream_rate: StdMutex::new(HashMap::new()),
+            stream_prev: StdMutex::new(HashMap::new()),
             stream_links: StdMutex::new(HashMap::new()),
             paused_streams: StdMutex::new(std::collections::HashSet::new()),
             opcua: tokio::sync::Mutex::new((None, None)),
@@ -247,6 +286,7 @@ impl Poller {
         self.restart_alarms().await;
         self.restart_logger().await;
         self.restart_streams().await;
+        self.systags.rebuild();
         self.restart_publisher().await;
         self.restart_sparkplug(true).await;
         self.restart_opcua(true).await;
@@ -356,6 +396,34 @@ impl Poller {
             set(id, "rate_limited", d.rate_limited.load(Relaxed));
             set(id, "refused", d.refused.load(Relaxed));
             set(id, "paused_dropped", d.paused_dropped.load(Relaxed));
+            set(id, "rejected", d.rejected.load(Relaxed));
+            set(id, "ring_dropped", d.ring_dropped.load(Relaxed));
+        }
+        drop(run);
+        let sg = &opencap_core::metrics::METRICS.stream;
+        for g in [&sg.published, &sg.dropped, &sg.skipped, &sg.script_errors, &sg.rejected] {
+            g.reset();
+        }
+        for g in [&sg.outbox_messages, &sg.outbox_bytes, &sg.state] {
+            g.reset();
+        }
+        sg.lag_seconds.reset();
+        sg.rate_per_second.reset();
+        let mut states = Vec::new();
+        Source::refresh_streams(self, &mut states);
+        let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        for st in &states {
+            let l = [st.id.as_str()];
+            sg.published.with_label_values(&l).set(n(st.published));
+            sg.dropped.with_label_values(&l).set(n(st.dropped));
+            sg.skipped.with_label_values(&l).set(n(st.skipped));
+            sg.script_errors.with_label_values(&l).set(n(st.errors));
+            sg.rejected.with_label_values(&l).set(n(st.rejected));
+            sg.outbox_messages.with_label_values(&l).set(n(st.outbox_messages));
+            sg.outbox_bytes.with_label_values(&l).set(n(st.outbox_bytes));
+            sg.lag_seconds.with_label_values(&l).set(st.lag_s);
+            sg.rate_per_second.with_label_values(&l).set(st.rate_per_s);
+            sg.state.with_label_values(&[st.id.as_str(), st.state.as_str()]).set(1);
         }
     }
 
@@ -628,8 +696,10 @@ impl Poller {
         channels.extend(derived);
         let catalog = opencap_streams::catalog::Catalog::from_channels(&channels);
         let events = self.stream_events();
-        let links = self.reconcile_stream_links(&specs).await;
-        let (routing, delivery) = crate::streams_sink::RoutingSink::new(&specs, &links);
+        let (links, outs) = self.reconcile_stream_links(&specs).await;
+        let dead = Arc::new(crate::streams_dead::DeadLetters::open(std::path::Path::new(&node.outbox_dir)));
+        let (routing, delivery) = crate::streams_sink::RoutingSink::new(&specs, &links, &outs, &dead);
+        run.dead = Some(dead);
         {
             let paused = lock(&self.paused_streams);
             for (id, d) in &delivery {
@@ -639,16 +709,17 @@ impl Poller {
         run.delivery = delivery;
         let routing = Arc::new(routing);
         run.sink = Some(routing.clone());
-        run.connection_of = specs
-            .iter()
-            .map(|s| {
-                let opencap_core::config::streams::SinkSpec::Mqtt { connection, .. } = &s.sink;
-                (s.id.clone(), connection.clone())
-            })
-            .collect();
+        run.connection_of = specs.iter().map(|s| (s.id.clone(), s.sink.connection().to_string())).collect();
         let sink: Arc<dyn opencap_streams::engine::MessageSink> = routing;
         let clock: opencap_streams::engine::Clock = Arc::new(chrono::Utc::now);
-        let plugin = opencap_streams::engine::StreamsPlugin::build(&specs, catalog, sink, clock, Some(events));
+        let plugin = opencap_streams::engine::StreamsPlugin::build(
+            &specs,
+            catalog,
+            sink,
+            clock,
+            Some(events),
+            opencap_streams::shape::ShapeLimits::from_node(&node.script),
+        );
         run.stats = plugin.stats();
         run.selected = plugin.selected();
         run.problems = plugin.problems().iter().map(|p| (p.stream.clone(), p.message.clone())).collect();
@@ -668,7 +739,10 @@ impl Poller {
             names.into_iter().filter_map(|n| links.remove(&n).map(|l| (n, l))).collect()
         };
         for (_, mut l) in gone {
-            l.link.stop();
+            match &l.kind {
+                LinkKind::Mqtt(link) => link.stop(),
+                LinkKind::Out(_) => l.stop.cancel(),
+            }
             if tokio::time::timeout(Duration::from_secs(1), &mut l.task).await.is_err() {
                 l.task.abort();
             }
@@ -681,8 +755,8 @@ impl Poller {
     async fn reconcile_stream_links(
         &self,
         specs: &[opencap_core::config::streams::StreamSpec],
-    ) -> HashMap<String, Arc<MqttLink>> {
-        use opencap_core::config::streams::{ConnectionCfg, SinkSpec};
+    ) -> (HashMap<String, Arc<MqttLink>>, HashMap<String, Arc<crate::streams_out::StreamOut>>) {
+        use opencap_core::config::streams::ConnectionCfg;
         let (node, saf_cfg, instance) = {
             let l = rlock(&self.loaded);
             (l.poller.streams.clone(), l.poller.saf.clone(), l.poller.instance.clone())
@@ -691,9 +765,10 @@ impl Poller {
         // what each connection must carry: the size of its outbox and how fast it retries
         let mut wanted: std::collections::BTreeMap<String, (i64, i64, i64)> = std::collections::BTreeMap::new();
         for s in specs.iter().filter(|s| s.enabled) {
-            let SinkSpec::Mqtt { connection, .. } = &s.sink;
-            let e = wanted.entry(connection.clone()).or_insert((0, i64::MAX, 0));
-            e.0 = e.0.saturating_add(s.delivery.max_bytes);
+            let e = wanted.entry(s.sink.connection().to_string()).or_insert((0, i64::MAX, 0));
+            if s.delivery.durable {
+                e.0 = e.0.saturating_add(s.delivery.max_bytes);
+            }
             e.1 = e.1.min(s.delivery.retry.initial_ms);
             e.2 = e.2.max(s.delivery.retry.max_ms);
         }
@@ -721,9 +796,29 @@ impl Poller {
             if lock(&self.stream_links).contains_key(name) {
                 continue;
             }
-            let Some(ConnectionCfg::Mqtt { host, port, tls, username, password_env, client_id }) =
-                connections.get(name)
-            else {
+            let Some(conn) = connections.get(name) else { continue };
+            let ConnectionCfg::Mqtt { host, port, tls, username, password_env, client_id } = conn else {
+                // an HTTP or file connection: an outbox, a drain and a sender
+                let agent = format!("streams-{name}");
+                let path = PathBuf::from(&node.outbox_dir).join(format!("{name}.sqlite"));
+                self.report_outbox_location(&agent, &path);
+                let saf = StoreAndForward::open_or_degraded(
+                    &path,
+                    (*max_bytes).max(1024 * 1024),
+                    SafOptions::from_cfg(&agent, &saf_cfg),
+                );
+                let outbox: SafOutbox = Arc::new(StdMutex::new(saf));
+                let out = crate::streams_out::StreamOut::new(name, conn.kind(), outbox.clone(), &instance);
+                let Some(sender) = crate::streams_out::sender_for(conn, out.sinks()) else { continue };
+                let stop = tokio_util::sync::CancellationToken::new();
+                let retry = (
+                    Duration::from_millis(u64::try_from(*retry_min).unwrap_or(500).max(10)),
+                    Duration::from_millis(u64::try_from(*retry_max).unwrap_or(30_000).max(10)),
+                );
+                let task = tokio::spawn(out.clone().run(sender, retry, stop.clone()));
+                let fingerprint = fingerprints[name].clone();
+                lock(&self.stream_links)
+                    .insert(name.clone(), StreamLink { fingerprint, kind: LinkKind::Out(out), task, outbox, stop });
                 continue;
             };
             let cfg = opencap_core::config::MqttCfg {
@@ -738,7 +833,12 @@ impl Poller {
             let agent = format!("streams-{name}");
             let path = PathBuf::from(&node.outbox_dir).join(format!("{name}.sqlite"));
             self.report_outbox_location(&agent, &path);
-            let saf = StoreAndForward::open_or_degraded(&path, *max_bytes, SafOptions::from_cfg(&agent, &saf_cfg));
+            // a connection of non-durable streams only keeps a small outbox (test messages)
+            let saf = StoreAndForward::open_or_degraded(
+                &path,
+                (*max_bytes).max(1024 * 1024),
+                SafOptions::from_cfg(&agent, &saf_cfg),
+            );
             let outbox: SafOutbox = Arc::new(StdMutex::new(saf));
             let opts = LinkOptions {
                 backoff_min_s: (*retry_min as f64 / 1000.0).max(0.05),
@@ -749,9 +849,31 @@ impl Poller {
             let link = Arc::new(MqttLink::new(cfg, &instance, outbox.clone(), opts));
             let task = tokio::spawn(link.clone().run());
             let fingerprint = fingerprints[name].clone();
-            lock(&self.stream_links).insert(name.clone(), StreamLink { fingerprint, link, task, outbox });
+            lock(&self.stream_links).insert(
+                name.clone(),
+                StreamLink {
+                    fingerprint,
+                    kind: LinkKind::Mqtt(link),
+                    task,
+                    outbox,
+                    stop: tokio_util::sync::CancellationToken::new(),
+                },
+            );
         }
-        lock(&self.stream_links).iter().map(|(n, l)| (n.clone(), l.link.clone())).collect()
+        let links = lock(&self.stream_links);
+        let mut mqtt = HashMap::new();
+        let mut outs = HashMap::new();
+        for (n, l) in links.iter() {
+            match &l.kind {
+                LinkKind::Mqtt(m) => {
+                    mqtt.insert(n.clone(), m.clone());
+                }
+                LinkKind::Out(o) => {
+                    outs.insert(n.clone(), o.clone());
+                }
+            }
+        }
+        (mqtt, outs)
     }
 
     /// The engine's events a stream can trigger on, parsed from the log lines the formatter writes.
@@ -987,6 +1109,7 @@ impl Poller {
         self.restart_alarms().await;
         self.restart_logger().await;
         self.restart_streams().await;
+        self.systags.rebuild();
         self.restart_publisher().await;
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;
@@ -1380,13 +1503,20 @@ impl EngineView for Poller {
     ) -> Result<Value, opencap_api::StreamFailure> {
         use opencap_api::{StreamFailure as Fail, StreamOp as Op};
         use std::sync::atomic::Ordering::Relaxed;
-        let (delivery, sink) = {
+        let (delivery, sink, dead) = {
             let run = lock(&self.streams_status);
             if !run.declared.iter().any(|(s, _)| s == id) {
                 return Err(Fail::NotFound);
             }
-            (run.delivery.get(id).cloned(), run.sink.clone())
+            (run.delivery.get(id).cloned(), run.sink.clone(), run.dead.clone())
         };
+        if matches!(op, Op::ClearDead) {
+            let Some(dead) = dead else {
+                return Err(Fail::Unavailable("no stream runs on this node, so there are no dead letters".into()));
+            };
+            audit(&json!({"stream": id, "action": op.name(), "dead_letters": dead.count(id)})).map_err(Fail::Audit)?;
+            return Ok(json!({"stream": id, "deleted": dead.clear(id)}));
+        }
         let (Some(delivery), Some(sink)) = (delivery, sink) else {
             return Err(Fail::Unavailable(format!(
                 "the stream {id:?} is not running (disabled, not built, or streams are off): fix that and reload"
@@ -1404,6 +1534,7 @@ impl EngineView for Poller {
                 delivery.paused.store(pause, Relaxed);
                 Ok(json!({"stream": id, "paused": pause}))
             }
+            Op::ClearDead => unreachable!("handled above"),
             Op::TestPublish { topic, payload } => {
                 audit(&json!({"stream": id, "action": op.name(), "topic": topic, "bytes": payload.len()}))
                     .map_err(Fail::Audit)?;
@@ -1411,6 +1542,51 @@ impl EngineView for Poller {
                 Ok(json!({"stream": id, "topic": topic, "bytes": payload.len(), "queued": true}))
             }
         }
+    }
+
+    fn stream_metrics(&self, id: &str) -> Option<Value> {
+        if !lock(&self.streams_status).declared.iter().any(|(s, _)| s == id) {
+            return None;
+        }
+        let mut states = Vec::new();
+        Source::refresh_streams(self, &mut states);
+        let st = states.into_iter().find(|s| s.id == id)?;
+        let connection = lock(&self.streams_status).connection_of.get(id).cloned();
+        Some(json!({
+            "id": st.id, "state": st.state, "connection": connection,
+            "frames": st.frames, "messages": st.messages, "published": st.published, "dropped": st.dropped,
+            "rate_limited": st.rate_limited, "paused_dropped": st.paused_dropped, "skipped": st.skipped,
+            "filtered": st.filtered, "script_errors": st.errors, "rejected": st.rejected,
+            "lag_s": st.lag_s, "outbox_messages": st.outbox_messages, "outbox_bytes": st.outbox_bytes,
+            "rate_per_s": st.rate_per_s, "last_error": st.last_error, "last_error_time": st.last_error_time,
+        }))
+    }
+
+    fn stream_outbox(&self, id: &str, limit: usize) -> Option<Value> {
+        let (connection, dead) = {
+            let run = lock(&self.streams_status);
+            if !run.declared.iter().any(|(s, _)| s == id) {
+                return None;
+            }
+            (run.connection_of.get(id).cloned(), run.dead.clone())
+        };
+        let file = dead.as_ref().and_then(|d| d.path.clone());
+        let outbox = connection.as_ref().and_then(|c| opencap_api::EngineView::outbox(self, &format!("streams-{c}")));
+        let (count, items) = dead.map_or((0, Vec::new()), |d| (d.count(id), d.list(id, limit)));
+        Some(json!({"stream": id, "connection": connection, "outbox": outbox,
+                    "dead_letters": {"count": count, "items": items}, "dead_letters_file": file}))
+    }
+
+    fn stream_dead(&self, id: &str, limit: usize) -> Option<Value> {
+        let dead = {
+            let run = lock(&self.streams_status);
+            if !run.declared.iter().any(|(s, _)| s == id) {
+                return None;
+            }
+            run.dead.clone()
+        };
+        let (count, items) = dead.map_or((0, Vec::new()), |d| (d.count(id), d.list(id, limit)));
+        Some(json!({"stream": id, "count": count, "items": items}))
     }
 
     fn streams_status(&self) -> Value {
@@ -1452,6 +1628,11 @@ impl EngineView for Poller {
                     v["rate_limited"] = json!(d.rate_limited.load(std::sync::atomic::Ordering::Relaxed));
                     v["refused"] = json!(d.refused.load(std::sync::atomic::Ordering::Relaxed));
                     v["paused_dropped"] = json!(d.paused_dropped.load(std::sync::atomic::Ordering::Relaxed));
+                    v["rejected"] = json!(d.rejected.load(std::sync::atomic::Ordering::Relaxed));
+                    v["ring_dropped"] = json!(d.ring_dropped.load(std::sync::atomic::Ordering::Relaxed));
+                    if let Some(dead) = &run.dead {
+                        v["dead_letters"] = json!(dead.count(id));
+                    }
                     if let Some(e) = d.last_error() {
                         v["delivery_error"] = json!(e);
                     }
@@ -1468,11 +1649,18 @@ impl EngineView for Poller {
         let connections: Vec<Value> = lock(&self.stream_links)
             .iter()
             .map(|(name, l)| {
-                json!({"name": name, "agent": format!("streams-{name}"), "connected": l.link.connected(),
-                       "last_error": l.link.last_error()})
+                let delivered = match &l.kind {
+                    LinkKind::Out(o) => Some(o.delivered()),
+                    LinkKind::Mqtt(_) => None,
+                };
+                json!({"name": name, "type": l.type_name(), "agent": format!("streams-{name}"),
+                       "connected": l.connected(), "last_error": l.last_error(), "delivered": delivered})
             })
             .collect();
-        json!({"running": run.idle.is_none(), "reason": run.idle, "streams": streams, "connections": connections})
+        let (running, reason) = (run.idle.is_none(), run.idle.clone());
+        drop(run);
+        json!({"running": running, "reason": reason, "streams": streams, "connections": connections,
+               "builtin": self.builtin_streams()})
     }
 
     fn logger_status(&self) -> Value {
@@ -1672,6 +1860,48 @@ fn outbox_json(kind: &str, st: &SafStatus) -> Value {
     v
 }
 
+impl Poller {
+    /// The outputs that exist without a stream definition (RFC 0006 section 8), as read-only entries beside the user's streams:
+    /// `_default`, the MQTT agent with its SubDevice JSON and IoT Gateway JSON formats, and `_sparkplug` when it is enabled.
+    /// Their bytes are the old agents' own, so they are reported, never run through the generic engine.
+    fn builtin_streams(&self) -> Vec<Value> {
+        use opencap_core::config::PublishFormat;
+        let l = rlock(&self.loaded);
+        let (mut subdevice, mut iotgw) = (0usize, 0usize);
+        for ch in self.selected(&l.channels) {
+            for d in ch.devices.iter().filter(|d| d.enabled) {
+                match d.publish.format {
+                    PublishFormat::SubdeviceJson => subdevice += 1,
+                    PublishFormat::IotgwJson => iotgw += 1,
+                }
+            }
+        }
+        let sparkplug = l.poller.sparkplug.enabled;
+        drop(l);
+        let statuses = self.outbox_statuses();
+        let queued = |agent: &str| statuses.iter().find(|(_, st)| st.agent == agent).map(|(_, st)| st.messages);
+        let mut out = Vec::new();
+        let (connected, published) = match self.link() {
+            Some(link) => (link.connected(), opencap_core::metrics::METRICS.mqtt_published.get()),
+            None => (false, 0),
+        };
+        out.push(json!({
+            "id": "_default", "preset": if iotgw > 0 && subdevice == 0 { "iotgw_json" } else { "subdevice_json" },
+            "presets": {"subdevice_json": subdevice, "iotgw_json": iotgw}, "sink": "mqtt", "connection": "mqtt",
+            "state": if connected { "running" } else { "waiting" }, "messages": published, "queued": queued(MQTT_AGENT),
+        }));
+        if sparkplug {
+            let connected = opencap_north_sparkplug::node::connected();
+            out.push(json!({
+                "id": "_sparkplug", "preset": "sparkplug_b", "sink": "mqtt", "connection": "mqtt",
+                "state": if connected { "running" } else { "waiting" },
+                "messages": opencap_north_sparkplug::node::published(), "queued": queued("sparkplug"),
+            }));
+        }
+        out
+    }
+}
+
 // --- system tags (#56) --------------------------------------------------------------------------
 
 impl Source for Poller {
@@ -1767,6 +1997,99 @@ impl Source for Poller {
         ch.max_in_flight = max;
     }
 
+    fn refresh_streams(&self, out: &mut Vec<opencap_core::system_tags::StreamState>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let statuses = self.outbox_statuses();
+        let run = lock(&self.streams_status);
+        let stats: HashMap<&str, &Arc<opencap_streams::engine::StreamStats>> =
+            run.stats.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        let problems: HashMap<&str, &str> = run.problems.iter().map(|(k, m)| (k.as_str(), m.as_str())).collect();
+        let links = lock(&self.stream_links);
+        let mut rates = lock(&self.stream_rate);
+        let now = std::time::Instant::now();
+        out.clear();
+        for (id, enabled) in &run.declared {
+            let mut st = opencap_core::system_tags::StreamState { id: id.clone(), ..Default::default() };
+            let d = run.delivery.get(id.as_str());
+            let connection = run.connection_of.get(id.as_str());
+            let connected = connection.and_then(|c| links.get(c)).is_some_and(|l| l.connected());
+            if let Some(s) = stats.get(id.as_str()) {
+                st.frames = s.get(&s.frames);
+                st.messages = s.get(&s.messages);
+                st.skipped = s.get(&s.skipped);
+                st.filtered = s.get(&s.filtered);
+                st.errors = s.get(&s.errors);
+                if let Some((at, why)) = s.last_error() {
+                    st.last_error = Some(why);
+                    st.last_error_time = Some(opencap_core::value::iso_utc(at));
+                }
+            }
+            if let Some(d) = d {
+                st.published = d.queued.load(Relaxed);
+                st.rate_limited = d.rate_limited.load(Relaxed);
+                st.paused_dropped = d.paused_dropped.load(Relaxed);
+                st.rejected = d.rejected.load(Relaxed);
+                st.dropped = d.refused.load(Relaxed) + st.rate_limited + d.ring_dropped.load(Relaxed);
+                if st.last_error.is_none() {
+                    st.last_error = d.last_error();
+                }
+            }
+            if let Some(why) = problems.get(id.as_str()) {
+                st.last_error = Some((*why).to_string());
+            }
+            if let Some(ob) = connection.and_then(|c| statuses.iter().find(|(_, o)| o.agent == format!("streams-{c}")))
+            {
+                st.outbox_messages = ob.1.messages;
+                st.outbox_bytes = ob.1.bytes;
+                st.lag_s = ob.1.oldest_age_s.unwrap_or(0.0);
+            }
+            let paused = d.is_some_and(|d| d.paused.load(Relaxed));
+            st.state = match () {
+                _ if !*enabled => "disabled",
+                _ if problems.contains_key(id.as_str()) => "faulted",
+                _ if run.idle.is_some() => "idle",
+                _ if paused => "paused",
+                _ if !connected => "connecting",
+                _ if st.outbox_messages > 0 => "backlog",
+                _ => "ok",
+            }
+            .into();
+            {
+                let mut prev = lock(&self.stream_prev);
+                // a pause hides the state, not the fault: a paused stream whose broker is away is still faulted
+                let was_faulted = prev.get(id.as_str()).is_some_and(|p| p == "faulted" || p == "connecting");
+                let is_faulted = *enabled
+                    && run.idle.is_none()
+                    && (problems.contains_key(id.as_str()) || (d.is_some() && !connected));
+                let known = prev.contains_key(id.as_str());
+                if is_faulted && !was_faulted {
+                    let why = st
+                        .last_error
+                        .clone()
+                        .or_else(|| connection.and_then(|c| links.get(c)).and_then(|l| l.last_error()));
+                    warn!(stream = %id, state = %st.state, reason = why.as_deref().unwrap_or(""), "stream.faulted");
+                } else if was_faulted && !is_faulted && known {
+                    info!(stream = %id, state = %st.state, "stream.recovered");
+                }
+                prev.insert(id.clone(), if is_faulted { "faulted".into() } else { st.state.clone() });
+            }
+            let q = rates.entry(id.clone()).or_default();
+            q.push_back((now, st.published));
+            while q.front().is_some_and(|(t, _)| now.duration_since(*t) > std::time::Duration::from_secs(60)) {
+                q.pop_front();
+            }
+            if let (Some((t0, n0)), Some((t1, n1))) = (q.front(), q.back()) {
+                let dt = t1.duration_since(*t0).as_secs_f64();
+                if dt >= 1.0 && n1 >= n0 {
+                    st.rate_per_s = (*n1 - *n0) as f64 / dt;
+                }
+            }
+            out.push(st);
+        }
+        rates.retain(|k, _| run.declared.iter().any(|(id, _)| id == k));
+        lock(&self.stream_prev).retain(|k, _| run.declared.iter().any(|(id, _)| id == k));
+    }
+
     fn refresh_node(&self, _node: &mut NodeState, north: &mut Vec<NorthState>) {
         let statuses: Vec<(&'static str, SafStatus)> = self.outbox_statuses();
         for agent in north.iter_mut() {
@@ -1778,7 +2101,7 @@ impl Source for Poller {
                 }
                 "streams" => {
                     let name = agent.name.strip_prefix("streams-").unwrap_or_default();
-                    agent.connected = lock(&self.stream_links).get(name).is_some_and(|l| l.link.connected());
+                    agent.connected = lock(&self.stream_links).get(name).is_some_and(|l| l.connected());
                 }
                 "sparkplug" => {
                     agent.connected = opencap_north_sparkplug::node::connected();

@@ -205,6 +205,97 @@ pub enum SinkSpec {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         retain: bool,
     },
+    /// A request to the connection's `base_url` plus `path` (RFC 0006 §6): 2xx is accepted, 408/425/429, 5xx and a
+    /// timeout wait and are tried again, any other answer rejects the message for good (a dead letter).
+    Http {
+        /// A name in the node's `connections` (type `http`).
+        connection: String,
+        /// May hold `{{ }}` holes; it is joined to the connection's `base_url`, never replaces it.
+        path: String,
+        #[serde(default)]
+        method: HttpMethod,
+        /// Fixed request headers; a message's own headers are added after these. Never a secret: the connection
+        /// holds those.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        headers: BTreeMap<String, String>,
+    },
+    /// Lines appended to a file under the connection's `directory` (RFC 0006 §6).
+    File {
+        /// A name in the node's `connections` (type `file`).
+        connection: String,
+        /// May hold `{{ }}` holes; relative, under the connection's `directory`.
+        path: String,
+        #[serde(default)]
+        rotate: FileRotate,
+        /// How many rotated files are kept next to the live one (0: all of them).
+        #[serde(default)]
+        max_files: i64,
+        /// The first line of every new file (a CSV header).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        header: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    #[default]
+    Post,
+    Put,
+    Patch,
+}
+
+impl HttpMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HttpMethod::Post => "POST",
+            HttpMethod::Put => "PUT",
+            HttpMethod::Patch => "PATCH",
+        }
+    }
+}
+
+/// When a file sink starts a new file.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case", tag = "by", deny_unknown_fields)]
+pub enum FileRotate {
+    /// One file, grown for ever.
+    #[default]
+    None,
+    /// At `max_bytes` (1 KiB to 1 TiB).
+    Size {
+        max_bytes: i64,
+    },
+    Hourly,
+    Daily,
+}
+
+impl SinkSpec {
+    /// The name of the connection the sink sends to.
+    pub fn connection(&self) -> &str {
+        match self {
+            SinkSpec::Mqtt { connection, .. }
+            | SinkSpec::Http { connection, .. }
+            | SinkSpec::File { connection, .. } => connection,
+        }
+    }
+
+    /// `mqtt`, `http` or `file`: the type the connection must have.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            SinkSpec::Mqtt { .. } => "mqtt",
+            SinkSpec::Http { .. } => "http",
+            SinkSpec::File { .. } => "file",
+        }
+    }
+
+    /// The template of the topic, path or file name.
+    pub fn target(&self) -> &str {
+        match self {
+            SinkSpec::Mqtt { topic, .. } => topic,
+            SinkSpec::Http { path, .. } | SinkSpec::File { path, .. } => path,
+        }
+    }
 }
 
 fn d_qos() -> u8 {
@@ -265,6 +356,14 @@ pub struct DeliverySpec {
     pub rate_limit: Option<RateLimit>,
     #[serde(default)]
     pub retry: RetrySpec,
+    /// How many dead letters (messages the sink can never send) are kept for the stream, newest first; 0 keeps
+    /// none but still counts them.
+    #[serde(default = "d_dead_max")]
+    pub dead_max: i64,
+}
+
+fn d_dead_max() -> i64 {
+    1000
 }
 
 fn d_outbox_bytes() -> i64 {
@@ -279,6 +378,7 @@ impl Default for DeliverySpec {
             drop: DropPolicy::Oldest,
             rate_limit: None,
             retry: RetrySpec::default(),
+            dead_max: d_dead_max(),
         }
     }
 }
@@ -324,6 +424,37 @@ pub enum ConnectionCfg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
     },
+    /// A web service: a stream's `http` sink adds a path to `base_url`, the only host it can reach.
+    Http {
+        base_url: String,
+        #[serde(default)]
+        auth: HttpAuth,
+        /// `auth: bearer_env`: the environment variable that holds the token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_env: Option<String>,
+        /// `auth: basic_env`: the user name; the password is in the variable `password_env`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        #[serde(default = "d_http_timeout")]
+        timeout_ms: i64,
+    },
+    /// A directory a stream's `file` sink writes under.
+    File { directory: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpAuth {
+    #[default]
+    None,
+    BearerEnv,
+    BasicEnv,
+}
+
+fn d_http_timeout() -> i64 {
+    5000
 }
 
 fn d_mqtt_port() -> u16 {
@@ -334,6 +465,8 @@ impl ConnectionCfg {
     pub fn kind(&self) -> &'static str {
         match self {
             ConnectionCfg::Mqtt { .. } => "mqtt",
+            ConnectionCfg::Http { .. } => "http",
+            ConnectionCfg::File { .. } => "file",
         }
     }
 }
@@ -441,32 +574,82 @@ impl StreamsNodeCfg {
     }
 }
 
+fn env_name(conn: &str, field: &str, v: Option<&str>) -> Result<(), String> {
+    match v {
+        Some(var) if !is_env_name(var) => Err(format!(
+            "connections.{conn}.{field}: must be the NAME of an environment variable (letters, digits, '_'), never the secret itself"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `connections` of the node file: validated with the node.
 pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Result<(), String> {
     for (name, c) in connections {
         if !is_slug(name, 40) {
             return Err(format!("connections.{name}: the name must be a slug of 1 to 40 characters [a-z0-9-]"));
         }
-        let ConnectionCfg::Mqtt { host, port, username, password_env, client_id, .. } = c;
-        if host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
-            return Err(format!("connections.{name}.host: must be a host name or an address, without scheme or path"));
-        }
-        if *port == 0 {
-            return Err(format!("connections.{name}.port: must be 1 to 65535"));
-        }
-        if let Some(var) = password_env {
-            if !is_env_name(var) {
-                return Err(format!(
-                    "connections.{name}.password_env: must be the NAME of an environment variable (letters, digits, '_'), never the secret itself"
-                ));
+        match c {
+            ConnectionCfg::Mqtt { host, port, username, password_env, client_id, .. } => {
+                if host.trim().is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/') {
+                    return Err(format!(
+                        "connections.{name}.host: must be a host name or an address, without scheme or path"
+                    ));
+                }
+                if *port == 0 {
+                    return Err(format!("connections.{name}.port: must be 1 to 65535"));
+                }
+                env_name(name, "password_env", password_env.as_deref())?;
+                if username.as_deref().is_some_and(|u| u.contains('\0')) {
+                    return Err(format!("connections.{name}.username: must not contain NUL"));
+                }
+                if let Some(id) = client_id {
+                    if id.is_empty() || id.len() > 23 * 4 || id.contains('\0') {
+                        return Err(format!("connections.{name}.client_id: must be 1 to 92 characters"));
+                    }
+                }
             }
-        }
-        if username.as_deref().is_some_and(|u| u.contains('\0')) {
-            return Err(format!("connections.{name}.username: must not contain NUL"));
-        }
-        if let Some(id) = client_id {
-            if id.is_empty() || id.len() > 23 * 4 || id.contains('\0') {
-                return Err(format!("connections.{name}.client_id: must be 1 to 92 characters"));
+            ConnectionCfg::Http { base_url, auth, token_env, username, password_env, timeout_ms } => {
+                let rest = base_url.strip_prefix("https://").or_else(|| base_url.strip_prefix("http://"));
+                let bad = rest.is_none_or(|r| {
+                    r.is_empty()
+                        || r.starts_with('/')
+                        || r.contains('@')
+                        || r.contains(['?', '#'])
+                        || r.chars().any(|c| c.is_whitespace() || c.is_control())
+                });
+                if bad || base_url.len() > 2048 {
+                    return Err(format!(
+                        "connections.{name}.base_url: must be http:// or https:// with a host, no user name, query or fragment (got {base_url:?})"
+                    ));
+                }
+                env_name(name, "token_env", token_env.as_deref())?;
+                env_name(name, "password_env", password_env.as_deref())?;
+                match auth {
+                    HttpAuth::None => {
+                        if token_env.is_some() || username.is_some() || password_env.is_some() {
+                            return Err(format!(
+                                "connections.{name}: token_env, username and password_env need auth: bearer_env or basic_env"
+                            ));
+                        }
+                    }
+                    HttpAuth::BearerEnv => {
+                        if token_env.is_none() {
+                            return Err(format!("connections.{name}.token_env: auth bearer_env needs it"));
+                        }
+                    }
+                    HttpAuth::BasicEnv => {
+                        if username.as_deref().is_none_or(str::is_empty) || password_env.is_none() {
+                            return Err(format!("connections.{name}: auth basic_env needs username and password_env"));
+                        }
+                    }
+                }
+                range(&format!("connections.{name}.timeout_ms"), *timeout_ms, 100, 600_000)?;
+            }
+            ConnectionCfg::File { directory } => {
+                if directory.trim().is_empty() || directory.contains('\0') {
+                    return Err(format!("connections.{name}.directory: must be a directory path"));
+                }
             }
         }
     }
@@ -733,11 +916,11 @@ fn topic_literal(topic: &str) -> Result<String, String> {
 }
 
 fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
+    if !is_slug(s.connection(), 40) {
+        return Err(format!("{path}.connection: must be the name of a connection (a slug)"));
+    }
     match s {
-        SinkSpec::Mqtt { connection, topic, qos, .. } => {
-            if !is_slug(connection, 40) {
-                return Err(format!("{path}.connection: must be the name of a connection (a slug)"));
-            }
+        SinkSpec::Mqtt { topic, qos, .. } => {
             let lit = topic_literal(topic).map_err(|e| format!("{path}.topic: {e}"))?;
             let bad = lit.is_empty()
                 || lit.contains(['+', '#', '\0'])
@@ -755,12 +938,67 @@ fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
                 return Err(format!("{path}.qos: must be 0, 1 or 2 (got {qos})"));
             }
         }
+        SinkSpec::Http { path: p, headers, .. } => {
+            let lit = topic_literal(p).map_err(|e| format!("{path}.path: {e}"))?;
+            if lit.is_empty()
+                || lit.len() > 2048
+                || lit.contains(['\0', '\\', ' ', '#'])
+                || lit.contains("://")
+                || lit.starts_with("//")
+                || lit.split(['/', '?']).any(|seg| seg == "..")
+                || lit.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "{path}.path: must be a path (and query) below the connection's base_url: no scheme, no '..', no '#' (got {p:?})"
+                ));
+            }
+            if headers.len() > 32 {
+                return Err(format!("{path}.headers: at most 32 headers"));
+            }
+            for (k, v) in headers {
+                let token =
+                    !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+                if !token || v.chars().any(|c| c.is_control()) {
+                    return Err(format!("{path}.headers.{k}: not a valid header name or value"));
+                }
+                let low = k.to_ascii_lowercase();
+                if ["host", "content-length", "transfer-encoding", "connection", "authorization", "idempotency-key"]
+                    .contains(&low.as_str())
+                {
+                    return Err(format!(
+                        "{path}.headers.{k}: set by the connection or by the engine, not by the stream"
+                    ));
+                }
+            }
+        }
+        SinkSpec::File { path: p, rotate, max_files, header, .. } => {
+            let lit = topic_literal(p).map_err(|e| format!("{path}.path: {e}"))?;
+            if lit.is_empty()
+                || lit.len() > 512
+                || lit.starts_with('/')
+                || lit.contains(['\0', '\\', ':'])
+                || lit.split('/').any(|seg| seg.is_empty() || seg == ".." || seg == ".")
+                || lit.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "{path}.path: must be a relative file path under the connection's directory: no '..', no empty part (got {p:?})"
+                ));
+            }
+            if let FileRotate::Size { max_bytes } = rotate {
+                range(&format!("{path}.rotate.max_bytes"), *max_bytes, 1024, 1 << 40)?;
+            }
+            range(&format!("{path}.max_files"), *max_files, 0, 100_000)?;
+            if header.as_deref().is_some_and(|h| h.contains(['\0', '\n', '\r'])) {
+                return Err(format!("{path}.header: must be one line"));
+            }
+        }
     }
     Ok(())
 }
 
 fn check_delivery(path: &str, d: &DeliverySpec) -> Result<(), String> {
     range(&format!("{path}.max_bytes"), d.max_bytes, 1024 * 1024, 1 << 40)?;
+    range(&format!("{path}.dead_max"), d.dead_max, 0, 100_000)?;
     if let Some(r) = &d.rate_limit {
         if !r.messages_per_s.is_finite() || r.messages_per_s <= 0.0 || r.messages_per_s > 100_000.0 {
             return Err(format!("{path}.rate_limit.messages_per_s: must be above 0 and at most 100000"));
@@ -807,6 +1045,12 @@ impl StreamSpec {
         check_trigger(&at(".trigger"), &self.trigger, false)?;
         check_shape(&at(".shape"), &self.shape)?;
         check_sink(&at(".sink"), &self.sink)?;
+        if !self.delivery.durable && self.sink.kind() != "mqtt" {
+            return Err(at(&format!(
+                ".delivery.durable: false (a memory queue) is only for an mqtt sink; an {} sink always queues in its outbox",
+                self.sink.kind()
+            )));
+        }
         check_delivery(&at(".delivery"), &self.delivery)
     }
 }
@@ -835,7 +1079,7 @@ pub fn check_streams(streams: &[StreamSpec], node: &PollerConfig) -> Result<Vec<
         ));
     }
     for (i, s) in streams.iter().enumerate() {
-        let SinkSpec::Mqtt { connection, .. } = &s.sink;
+        let connection = s.sink.connection();
         match node.connections.get(connection) {
             None => {
                 let known: Vec<&str> = node.connections.keys().map(String::as_str).collect();
@@ -849,11 +1093,12 @@ pub fn check_streams(streams: &[StreamSpec], node: &PollerConfig) -> Result<Vec<
                     s.id
                 ));
             }
-            Some(c) if c.kind() != "mqtt" => {
+            Some(c) if c.kind() != s.sink.kind() => {
                 return Err(format!(
-                    "streams[{i}] ({}).sink.connection: {connection:?} is a {} connection, the sink is mqtt",
+                    "streams[{i}] ({}).sink.connection: {connection:?} is a {} connection, the sink is {}",
                     s.id,
-                    c.kind()
+                    c.kind(),
+                    s.sink.kind()
                 ));
             }
             Some(_) => {}
@@ -1099,6 +1344,100 @@ mod tests {
         .unwrap()
         .validate("s")
         .unwrap();
+    }
+
+    #[test]
+    fn http_and_file_sinks() {
+        let sink = |v: serde_json::Value| {
+            let mut j = good();
+            j["sink"] = v;
+            stream(j).and_then(|s| s.validate("s"))
+        };
+        sink(json!({"type": "http", "connection": "erp", "path": "v1/{{device | slug}}/data?src=opencap",
+                    "method": "PUT", "headers": {"X-Site": "a"}}))
+        .unwrap();
+        sink(json!({"type": "file", "connection": "exports", "path": "{{device | slug}}/data.csv",
+                    "rotate": {"by": "size", "max_bytes": 1048576}, "max_files": 5, "header": "ts,tag,value"}))
+        .unwrap();
+        sink(json!({"type": "file", "connection": "exports", "path": "a.log", "rotate": {"by": "daily"}})).unwrap();
+        let bad = |v: serde_json::Value| sink(v).unwrap_err();
+        assert!(
+            bad(json!({"type": "http", "connection": "e", "path": "https://evil.example/x"})).contains("sink.path")
+                || bad(json!({"type": "http", "connection": "e", "path": "https://evil.example/x"})).contains(".path")
+        );
+        assert!(bad(json!({"type": "http", "connection": "e", "path": "../x"})).contains("'..'"));
+        assert!(bad(json!({"type": "http", "connection": "e", "path": "x", "method": "DELETE"}))
+            .contains("unknown variant"));
+        assert!(bad(json!({"type": "http", "connection": "e", "path": "x", "headers": {"Authorization": "Bearer x"}}))
+            .contains("set by the connection"));
+        assert!(bad(json!({"type": "http", "connection": "e", "path": "x", "headers": {"Bad Name": "x"}}))
+            .contains("not a valid header"));
+        assert!(bad(json!({"type": "file", "connection": "e", "path": "/etc/x"})).contains("relative"));
+        assert!(bad(json!({"type": "file", "connection": "e", "path": "a/../../x"})).contains("relative"));
+        assert!(bad(json!({"type": "file", "connection": "e", "path": "a", "rotate": {"by": "size", "max_bytes": 5}}))
+            .contains("rotate.max_bytes"));
+        assert!(bad(json!({"type": "file", "connection": "e", "path": "a", "header": "x\ny"})).contains("one line"));
+        // a memory queue is an MQTT notion
+        let mut j = good();
+        j["sink"] = json!({"type": "file", "connection": "e", "path": "a"});
+        j["delivery"] = json!({"durable": false});
+        assert!(stream(j).and_then(|s| s.validate("s")).unwrap_err().contains("only for an mqtt sink"));
+    }
+
+    #[test]
+    fn http_and_file_connections() {
+        let conns = |v: serde_json::Value| -> Result<(), String> {
+            let m: BTreeMap<String, ConnectionCfg> = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            validate_connections(&m)
+        };
+        conns(json!({"erp": {"type": "http", "base_url": "https://erp.example/api/", "auth": "bearer_env",
+                             "token_env": "ERP_TOKEN", "timeout_ms": 5000},
+                     "wh": {"type": "http", "base_url": "http://10.0.0.5:8080", "auth": "basic_env",
+                            "username": "u", "password_env": "WH_PW"},
+                     "exports": {"type": "file", "directory": "/var/lib/opencap/exports"}}))
+        .unwrap();
+        for (v, want) in [
+            (json!({"e": {"type": "http", "base_url": "ftp://x"}}), "base_url"),
+            (json!({"e": {"type": "http", "base_url": "https://user:pw@x/"}}), "base_url"),
+            (json!({"e": {"type": "http", "base_url": "https://x/?a=1"}}), "base_url"),
+            (json!({"e": {"type": "http", "base_url": "https://x", "auth": "bearer_env"}}), "token_env"),
+            (
+                json!({"e": {"type": "http", "base_url": "https://x", "auth": "basic_env", "username": "u"}}),
+                "basic_env",
+            ),
+            (json!({"e": {"type": "http", "base_url": "https://x", "token_env": "T"}}), "need auth"),
+            (
+                json!({"e": {"type": "http", "base_url": "https://x", "auth": "bearer_env", "token_env": "s3cr3t pass"}}),
+                "NAME",
+            ),
+            (json!({"e": {"type": "http", "base_url": "https://x", "timeout_ms": 5}}), "timeout_ms"),
+            (json!({"e": {"type": "http", "base_url": "https://x", "token": "x"}}), "unknown field"),
+            (json!({"e": {"type": "file", "directory": ""}}), "directory"),
+        ] {
+            let e = conns(v.clone()).unwrap_err();
+            assert!(e.contains(want), "{v}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_sink_needs_a_connection_of_its_own_type() {
+        let mut j = good();
+        j["sink"] = json!({"type": "http", "connection": "historian", "path": "x"});
+        let s = stream(j).unwrap();
+        let mut node = PollerConfig::default();
+        node.connections.insert(
+            "historian".into(),
+            ConnectionCfg::Mqtt {
+                host: "h".into(),
+                port: 1883,
+                tls: false,
+                username: None,
+                password_env: None,
+                client_id: None,
+            },
+        );
+        let e = check_streams(std::slice::from_ref(&s), &node).unwrap_err();
+        assert!(e.contains("is a mqtt connection, the sink is http"), "{e}");
     }
 
     #[test]

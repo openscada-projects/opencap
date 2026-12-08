@@ -103,6 +103,8 @@ pub enum StreamOp {
         topic: String,
         payload: Vec<u8>,
     },
+    /// Delete the stream's dead letters (messages its sink could never send).
+    ClearDead,
 }
 
 impl StreamOp {
@@ -111,6 +113,7 @@ impl StreamOp {
             StreamOp::Pause => "pause",
             StreamOp::Resume => "resume",
             StreamOp::TestPublish { .. } => "test_publish",
+            StreamOp::ClearDead => "clear_dead",
         }
     }
 }
@@ -220,6 +223,21 @@ pub trait EngineView: Send + Sync + 'static {
     /// `GET /api/v1/streams/_status`: `{running, reason, streams: [{id, state, frames, messages, ...}]}`.
     fn streams_status(&self) -> Value {
         json!({"running": false, "reason": "this engine runs no streams", "streams": []})
+    }
+
+    /// `GET /api/v1/streams/{id}/metrics`: the numbers of one declared stream (state, counters, rate, lag, backlog,
+    /// last error), `None` for an id the running configuration does not declare.
+    fn stream_metrics(&self, _id: &str) -> Option<Value> {
+        None
+    }
+    /// `GET /api/v1/streams/{id}/outbox`: the outbox of the stream's connection, how many dead letters the stream
+    /// has, and the newest `limit` of them; `None` for an id the running configuration does not declare.
+    fn stream_outbox(&self, _id: &str, _limit: usize) -> Option<Value> {
+        None
+    }
+    /// `GET /api/v1/streams/{id}/dead`: the stream's dead letters, newest first.
+    fn stream_dead(&self, _id: &str, _limit: usize) -> Option<Value> {
+        None
     }
 
     fn logger_backlog(&self, _destination: &str, _limit: usize) -> Option<Value> {

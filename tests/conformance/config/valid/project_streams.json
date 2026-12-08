@@ -72,7 +72,8 @@
           "retry": {
             "initial_ms": 500,
             "max_ms": 30000
-          }
+          },
+          "dead_max": 500
         }
       },
       {
@@ -138,6 +139,60 @@
         "delivery": {
           "durable": false,
           "drop": "newest"
+        }
+      },
+      {
+        "id": "to-erp",
+        "select": {
+          "include": [
+            "Plant A/**"
+          ]
+        },
+        "trigger": {
+          "kind": "interval",
+          "every_ms": 10000
+        },
+        "shape": {
+          "kind": "template",
+          "content_type": "json",
+          "template": "{\"v\":{{value}}}"
+        },
+        "sink": {
+          "type": "http",
+          "connection": "erp",
+          "path": "v1/{{device.name | slug}}/data?src=opencap",
+          "method": "PUT",
+          "headers": {
+            "X-Site": "plant-a"
+          }
+        }
+      },
+      {
+        "id": "to-csv",
+        "select": {
+          "include": [
+            "Plant A/**"
+          ]
+        },
+        "trigger": {
+          "kind": "interval",
+          "every_ms": 1000
+        },
+        "shape": {
+          "kind": "template",
+          "content_type": "csv",
+          "template": "{{at | iso}},{{value}}"
+        },
+        "sink": {
+          "type": "file",
+          "connection": "exports",
+          "path": "{{device.name | slug}}/data.csv",
+          "rotate": {
+            "by": "size",
+            "max_bytes": 10485760
+          },
+          "max_files": 10,
+          "header": "ts,value"
         }
       }
     ]

@@ -584,6 +584,25 @@ async fn put_stream(
     .await
 }
 
+async fn patch_stream(
+    Extension(w): Extension<Writes>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.patch_stream(a, who, &id, &body, im)
+    })
+    .await
+}
+
 async fn delete_stream(
     Extension(w): Extension<Writes>,
     Extension(audit): Extension<Arc<AuditLog>>,
@@ -894,6 +913,7 @@ async fn run_preview(
             supplied_frame: supplied,
             live: &live,
             now: chrono::Utc::now(),
+            limits: opencap_streams::shape::ShapeLimits::from_node(&loaded.poller.streams.script),
         }))
     })
     .await;
@@ -964,6 +984,54 @@ async fn pause_stream(
     Path(id): Path<String>,
 ) -> Response {
     stream_act(view.0, audit, stream_actor(principal, caller), id, crate::StreamOp::Pause).await
+}
+
+/// `GET /api/v1/streams/{id}/metrics` (any token): the numbers of one declared stream.
+async fn stream_metrics(Extension(view): Extension<PreviewView>, Path(id): Path<String>) -> Response {
+    match view.0.stream_metrics(&id) {
+        Some(v) => Json(v).into_response(),
+        None => stream_failure(crate::StreamFailure::NotFound),
+    }
+}
+
+fn limit_of(q: &std::collections::HashMap<String, String>, default: usize) -> usize {
+    q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(default).min(1000)
+}
+
+/// `GET /api/v1/streams/{id}/outbox?limit=` (any token): the outbox of the stream's connection, its dead-letter count
+/// and the newest dead letters (default 20, at most 1000).
+async fn stream_outbox(
+    Extension(view): Extension<PreviewView>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    match view.0.stream_outbox(&id, limit_of(&q, 20)) {
+        Some(v) => Json(v).into_response(),
+        None => stream_failure(crate::StreamFailure::NotFound),
+    }
+}
+
+/// `GET /api/v1/streams/{id}/dead?limit=` (any token): the stream's dead letters, newest first (default 100).
+async fn stream_dead(
+    Extension(view): Extension<PreviewView>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    match view.0.stream_dead(&id, limit_of(&q, 100)) {
+        Some(v) => Json(v).into_response(),
+        None => stream_failure(crate::StreamFailure::NotFound),
+    }
+}
+
+/// `DELETE /api/v1/streams/{id}/dead` (admin, audited): delete the stream's dead letters.
+async fn clear_stream_dead(
+    Extension(view): Extension<PreviewView>,
+    Extension(audit): Extension<Arc<AuditLog>>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    Path(id): Path<String>,
+) -> Response {
+    stream_act(view.0, audit, stream_actor(principal, caller), id, crate::StreamOp::ClearDead).await
 }
 
 /// `POST /api/v1/streams/{id}/resume` (admin, audited).
@@ -1204,8 +1272,11 @@ pub fn routes(reader: Reader) -> Router {
         .route("/api/v1/streams/{id}/pause", axum::routing::post(pause_stream))
         .route("/api/v1/streams/{id}/resume", axum::routing::post(resume_stream))
         .route("/api/v1/streams/{id}/test-publish", axum::routing::post(test_publish_stream))
+        .route("/api/v1/streams/{id}/metrics", get(stream_metrics))
+        .route("/api/v1/streams/{id}/outbox", get(stream_outbox))
+        .route("/api/v1/streams/{id}/dead", get(stream_dead).delete(clear_stream_dead))
         .route("/api/v1/streams/_preview", axum::routing::post(preview_stream))
-        .route("/api/v1/streams/{id}", get(get_stream).put(put_stream).delete(delete_stream))
+        .route("/api/v1/streams/{id}", get(get_stream).put(put_stream).patch(patch_stream).delete(delete_stream))
         .route("/api/v1/connections", get(list_connections))
         .route("/api/v1/channels", get(list_channels).post(create_channel))
         .route("/api/v1/channels/{channel}", get(get_channel).patch(patch_channel).delete(delete_channel))

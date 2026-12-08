@@ -84,6 +84,7 @@ nav:
   - PLC writes (off by default): configuration/writes.md
   - Alarms: configuration/alarms.md
   - Data logger: configuration/data-logger.md
+  - Output streams: configuration/streams.md
   - Drivers:
       - Overview: drivers/index.md
       - Modbus TCP: drivers/modbus-tcp/index.md

@@ -1,0 +1,80 @@
+{
+  "document": "project",
+  "expected_error": "relative file path",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "FLOW_1",
+                "address": "400001",
+                "dtype": "float32"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "streams": [
+      {
+        "id": "plant-a-json",
+        "name": "Plant A to the historian",
+        "enabled": true,
+        "select": {
+          "include": [
+            "Plant A/**",
+            "group:Plant A/PLC1/Pumps",
+            "event:device_status_changed"
+          ],
+          "exclude": [
+            "**/_Debug*"
+          ],
+          "system": false,
+          "quality": "any"
+        },
+        "trigger": {
+          "kind": "on_change",
+          "deadband": {
+            "percent": 0.5
+          },
+          "per": "tag",
+          "heartbeat_ms": 60000
+        },
+        "shape": {
+          "kind": "template",
+          "content_type": "json",
+          "template": "{\"site\":\"{{channel}}\",\"v\":{{value | round 2 | json}}}"
+        },
+        "sink": {
+          "type": "file",
+          "connection": "exports",
+          "path": "../../etc/cron.d/x"
+        },
+        "delivery": {
+          "durable": true,
+          "max_bytes": 268435456,
+          "drop": "oldest",
+          "rate_limit": {
+            "messages_per_s": 200.0
+          },
+          "retry": {
+            "initial_ms": 500,
+            "max_ms": 30000
+          }
+        }
+      }
+    ]
+  }
+}

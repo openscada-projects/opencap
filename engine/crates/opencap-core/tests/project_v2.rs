@@ -192,7 +192,7 @@ fn streams_are_checked_against_the_nodes_connections_and_limits() {
     assert!(
         e.contains("streams[1] (hourly-report).sink.connection")
             && e.contains("erp-broker")
-            && e.contains("known: historian"),
+            && e.contains("known: erp, exports, historian"),
         "{e}"
     );
     // more streams than the node allows
