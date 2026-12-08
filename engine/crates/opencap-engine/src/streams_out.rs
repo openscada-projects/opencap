@@ -485,6 +485,28 @@ fn rotated_name(live: &Path, stamp: &str) -> PathBuf {
     (0..).map(mk).find(|p| !p.exists()).expect("a free name")
 }
 
+/// `Some((stamp, n))` when `name` is a rotated copy of `<stem>.<ext>`, as [`rotated_name`] makes it:
+/// `<stem>.<stamp>[-<n>].<ext>` with a stamp of digits and at most one `T` (`20261201`, `2026120114`,
+/// `20261201T101500123`). Anything else in the directory, such as `<stem>.summary.<ext>` of another stream, is not ours to
+/// delete. Oldest first is `(stamp, n)` order.
+fn rotated_key(name: &str, stem: &str, ext: Option<&str>) -> Option<(String, u64)> {
+    let rest = name.strip_prefix(stem).and_then(|r| r.strip_prefix('.'))?;
+    let middle = match ext {
+        Some(e) => rest.strip_suffix(e).and_then(|r| r.strip_suffix('.'))?,
+        None => rest,
+    };
+    let (stamp, n) = match middle.split_once('-') {
+        Some((st, n)) => (st, Some(n)),
+        None => (middle, None),
+    };
+    let stamp_ok = !stamp.is_empty()
+        && stamp.bytes().all(|b| b.is_ascii_digit() || b == b'T')
+        && stamp.bytes().filter(|b| *b == b'T').count() <= 1
+        && stamp.bytes().next().is_some_and(|b| b.is_ascii_digit());
+    let n_ok = n.is_none_or(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (stamp_ok && n_ok).then(|| (stamp.to_string(), n.and_then(|n| n.parse().ok()).unwrap_or(0)))
+}
+
 fn prune(live: &Path, max_files: usize) {
     if max_files == 0 {
         return;
@@ -492,20 +514,15 @@ fn prune(live: &Path, max_files: usize) {
     let (Some(dir), Some(stem)) = (live.parent(), live.file_stem().and_then(|s| s.to_str())) else { return };
     let ext = live.extension().and_then(|s| s.to_str());
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut old: Vec<PathBuf> = rd
+    let mut old: Vec<((String, u64), PathBuf)> = rd
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| {
-            let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            p != live
-                && n.starts_with(&format!("{stem}."))
-                && ext.is_none_or(|e| n.ends_with(&format!(".{e}")))
-                && n.len() > stem.len() + 2
-        })
+        .filter(|p| p != live)
+        .filter_map(|p| rotated_key(p.file_name()?.to_str()?, stem, ext).map(|k| (k, p)))
         .collect();
     old.sort();
     let extra = old.len().saturating_sub(max_files);
-    for p in old.into_iter().take(extra) {
+    for (_, p) in old.into_iter().take(extra) {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -849,6 +866,45 @@ mod tests {
             let len = std::fs::metadata(dir.join(n)).unwrap().len();
             assert!(len <= 1024, "{n} is {len} bytes");
         }
+    }
+
+    #[test]
+    fn pruning_removes_only_rotated_copies_of_its_own_file_oldest_first() {
+        let dir = tmp("prune");
+        let touch = |n: &str| std::fs::write(dir.join(n), n).unwrap();
+        for n in [
+            "level.log",
+            "level.20261201.log",
+            "level.20261201-1.log",
+            "level.20261202.log",
+            "level.20261203T101500123.log",
+            // not ours: another file and another stream's files that share the prefix
+            "level.summary.log",
+            "level.20261201.csv",
+            "level.2026x.log",
+            "levels.20261201.log",
+            "level.-1.log",
+        ] {
+            touch(n);
+        }
+        prune(&dir.join("level.log"), 2);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "level.-1.log",
+                "level.20261201.csv",
+                "level.20261202.log",
+                "level.20261203T101500123.log",
+                "level.2026x.log",
+                "level.log",
+                "level.summary.log",
+                "levels.20261201.log"
+            ],
+            "the two newest rotated copies stay; -1 of the same day counts as newer than the day itself"
+        );
     }
 
     #[test]
