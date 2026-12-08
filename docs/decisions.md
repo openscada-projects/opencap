@@ -4044,11 +4044,20 @@ this was also needed in practice: with `DSN=...;UID={x}` the PostgreSQL driver u
 an outage and would have blocked the queue; for SQLite the driver's own code is read (18, 19, 20). Other drivers that do the same are
 not covered (an Oracle driver, for one): they retry and show the last error.
 
+**Review (#424).** (1) An array insert can be partly applied on a driver that reports success with a status array: the node cannot read
+the array (odbc-api does not bind it, no `unsafe` in this workspace), so `batch_rows` defaults to 500 only for PostgreSQL and SQLite,
+whose drivers are shown by tests to fail the whole array, and to 1 elsewhere. (2) Without transactions the position is saved after every
+firing. (3) An Oracle session is set to `NLS_NUMERIC_CHARACTERS = '.,'`. (4) `text_encoding`: UTF-16 for SQL Server and on Windows, UTF-8
+elsewhere; tried on Linux, `psqlodbc` refuses UTF-16 ("could not convert from wide characters to the current locale", it uses the C library's
+locale, which a Rust process never sets), so UTF-16 cannot be the one default. (5) `schema.table` is refused for `dialect: sqlite`.
+
 **Not done.** Oracle, SQL Server and MySQL are written to their documented types and statements but were not run (no server in CI):
-only SQLite and PostgreSQL (`psqlodbc`) are. No connection pool; no start/stop or condition triggers (DL-10).
+only SQLite and PostgreSQL (`psqlodbc`) are; the UTF-16 path is run on SQLite only, and the Oracle session setting and the
+`at_least_once` path are not run at all (no such driver here). The status array of an array insert is not read. No connection pool; no
+start/stop or condition triggers (DL-10).
 
 **Check.** `odbc_dialect::tests` (statements, types, quoting, values, refusal classes, with no driver), `tests/odbc.rs` (SQLite through
-the SQLite3 driver: typed rows, once after a retry, a refused row rolled back, a missing table, batch sizes 1, 4 and 500, a long text
+the SQLite3 driver: typed rows, once after a retry, a refused row rolled back, a missing table, batch sizes 1, 4, 500 and the default, a refused row in the middle of an array, non-ASCII text in UTF-8 and UTF-16, a long text
 with quotes, no variable, no driver, no file), `tests/odbc_pg.rs` (PostgreSQL through `psqlodbc`: DSN with login from the environment,
 2500 rows in arrays of 500, NULLs, a time in UTC, `schema.table`, a refused row, a stopped and restarted server, a connection string,
 one row a statement, two writers' positions), `opencap-core` config tests and the conformance fixtures `node_logger_odbc*.json`.

@@ -57,7 +57,8 @@ odbc32 on Windows), which must be installed with the driver; the data source is 
       dialect: auto                    # auto | postgres | sqlserver | mysql | oracle | sqlite | generic
       login_timeout_s: 10              # 1 to 300
       query_timeout_s: 30              # 1 to 3600
-      batch_rows: 500                  # rows in one array insert; 1: a statement a row, for a driver without arrays
+      batch_rows: 500                  # rows in one array insert; unset: 500 for postgres and sqlite, else 1 (see "Writing")
+      text_encoding: auto              # auto | utf8 | utf16 (see "Writing")
       at_least_once: false             # see "Transactions"
     erp:
       type: odbc
@@ -76,8 +77,9 @@ odbc32 on Windows), which must be installed with the driver; the data source is 
   the quoting (`"name"`, backticks for MySQL), the statement that makes a missing table and how a time is written. A
   database that is none of the listed ones is `generic` (ANSI types, `varchar(4000)` for text; a longer text is a refused
   row).
-- `schema.table` is allowed (as for PostgreSQL). Names are quoted: on Oracle they are case-sensitive, lower case as in the
-  group.
+- `schema.table` is allowed (as for PostgreSQL), but not when `dialect` is set to `sqlite`, which has no schemas (`a.b`
+  there is a table of an attached database, and a typo). Names are quoted: on Oracle they are case-sensitive, lower case as
+  in the group.
 
 | | postgres | sqlserver | mysql | oracle | sqlite | generic |
 |---|---|---|---|---|---|---|
@@ -89,15 +91,30 @@ odbc32 on Windows), which must be installed with the driver; the data source is 
 | uint64 | numeric(20,0) | decimal(20,0) | decimal(20,0) | number(20) | TEXT | decimal(20,0) |
 
 **Writing.** Every value is sent as text and the database converts it; PostgreSQL gets a `CAST(? AS type)` for each column
-but text, Oracle a `TO_TIMESTAMP` for the time. A firing's rows go as array inserts of `batch_rows`. Tables are made before the
+but text, Oracle a `TO_TIMESTAMP` for the time. A firing's rows go as array inserts of `batch_rows`.
+
+- **`batch_rows` and a refused row.** An ODBC driver may carry on past a parameter set that failed and report success, marking
+  the failed sets only in a status array; the rows would then be missing while the position moves on. The node does not read
+  that array (odbc-api does not bind it and this crate has no `unsafe`), so the default is long only for the databases whose
+  driver is tested to fail the whole array (PostgreSQL by `psqlodbc`, SQLite): 500 for them and **1 for every other
+  database**. Setting a longer `batch_rows` on SQL Server, MySQL or Oracle is the operator's decision, to be made after
+  checking how that driver treats a failed row of an array.
+- **`text_encoding`.** Text goes as UTF-16 (`utf16`, SQL_C_WCHAR) or UTF-8 (`utf8`, SQL_C_CHAR); times and numbers always go
+  narrow. `auto` is `utf16` on Windows, where a narrow value is read in the client's ANSI code page, and for `sqlserver`,
+  whose driver reads it in the locale (not UTF-8 in a container without one); otherwise `utf8`, because the PostgreSQL
+  driver converts wide text with the C library's locale, and a process that never set one (this node) fails on the first
+  character beyond ASCII.
+- **Oracle.** The session is set to `NLS_NUMERIC_CHARACTERS = '.,'` when it connects: a text number follows that setting, and
+  `'12.5'` is ORA-01722 (class 22, a refused firing) on a session with a comma for the decimal point. Tables are made before the
 rows, each outside the transaction of the rows (some drivers refuse DDL in one, and MySQL and Oracle commit by themselves);
 where the database has no `CREATE TABLE IF NOT EXISTS` (Oracle, generic) the node looks first and makes the table on SQLSTATE
 `42S02`.
 
 **Transactions.** The rows of a write and the position (`opencap_logger_state`, section 5) are one commit, so section 5 holds
 as for PostgreSQL. A driver that reports no transactions is refused, with the reason in the status, because "no
-duplicates" cannot hold on it; `at_least_once: true` accepts it, and a crash can then repeat the rows of the firing being
-written.
+duplicates" cannot hold on it; `at_least_once: true` accepts it. Each array insert then commits by itself and the
+position is saved after every firing, so a crash or an outage repeats at most the rows of the firing being written. A firing
+that is refused part-way is moved to the refused-rows log but the rows of it that were already inserted stay in the table.
 
 **Errors.** SQLSTATE class 22 (data) or 23 (constraint) means the rows are refused (section 5). The SQLite driver reports
 everything as `HY000`; there the driver's own code (SQLite's result code 18, 19, 20 in the low byte) is used. Every other error

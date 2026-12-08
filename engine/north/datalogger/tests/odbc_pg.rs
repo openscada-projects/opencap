@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use opencap_core::config::logger::{DestinationCfg, OdbcDialect};
+use opencap_core::config::logger::{DestinationCfg, OdbcDialect, OdbcTextEncoding};
 use opencap_datalogger::sink::{self, Entry, Env, SinkError};
 use opencap_datalogger::{Cell, ColType, Column, Record};
 
@@ -48,9 +48,10 @@ fn by_dsn(pg: &Pg, batch_rows: i64) -> (DestinationCfg, Env) {
         user_env: Some("T_USER".into()),
         password_env: pg.password.as_ref().map(|_| "T_PASSWORD".into()),
         dialect: OdbcDialect::Auto,
+        text_encoding: OdbcTextEncoding::Auto,
         login_timeout_s: 10,
         query_timeout_s: 30,
-        batch_rows,
+        batch_rows: Some(batch_rows),
         at_least_once: false,
     };
     (cfg, login(pg))
@@ -148,6 +149,41 @@ async fn typed_rows_once_in_order_refused_rows_and_a_stopped_server() {
     assert_eq!(server.query("SELECT last_id FROM opencap_logger_state"), ["4"]);
     s.write("w", &batch[..1]).await.unwrap();
 
+    // a refused row in the middle of an array fails the whole firing and the position does not move (this driver fails the
+    // whole array, which is why the default of `batch_rows` is long for PostgreSQL)
+    let mut middle = entry(6, "logger_checked", "a");
+    middle.record.rows = ["a", "b", "bad", "c"]
+        .iter()
+        .map(|t| {
+            let mut row = middle.record.rows[0].clone();
+            row[1] = Some((*t).to_string());
+            row
+        })
+        .collect();
+    let e = s.write("w", &[middle]).await.unwrap_err();
+    assert!(matches!(e, SinkError::Rejected(_)), "{e:?}");
+    assert_eq!(server.query("SELECT count(*) FROM logger_checked"), ["1"]);
+    assert_eq!(server.query("SELECT last_id FROM opencap_logger_state"), ["5"]);
+
+    // text that is not ASCII arrives whole, a surrogate pair included (UTF-8, the default here: psqlodbc converts wide text
+    // with the C library's locale, which a Rust process never sets)
+    let names = ["Pumpe Gr\u{f6}\u{df}e", "\u{6e29}\u{5ea6}", "tank \u{1f642}"];
+    let mut text = entry(6, "logger_checked", "x");
+    text.record.rows = names
+        .iter()
+        .map(|n| {
+            let mut row = text.record.rows[0].clone();
+            row[1] = Some((*n).to_string());
+            row
+        })
+        .collect();
+    s.write("w", &[text]).await.unwrap();
+    assert_eq!(server.query("SELECT name FROM logger_checked WHERE name <> 'ok' ORDER BY name").len(), 3);
+    for n in names {
+        assert_eq!(server.query(&format!("SELECT count(*) FROM logger_checked WHERE name = '{n}'")), ["1"], "{n}");
+    }
+    assert_eq!(server.query("SELECT last_id FROM opencap_logger_state"), ["6"]);
+
     // a missing table that may not be created waits for the table
     let mut missing = entry(7, "logger_nowhere", "a");
     missing.record.create = false;
@@ -161,7 +197,10 @@ async fn typed_rows_once_in_order_refused_rows_and_a_stopped_server() {
     assert!(matches!(s.write("w", &late).await, Err(SinkError::Unavailable(_))));
     server.start();
     s.write("w", &late).await.unwrap();
-    assert_eq!(server.query("SELECT name FROM logger_checked ORDER BY name"), ["late", "ok"]);
+    assert_eq!(
+        server.query("SELECT name FROM logger_checked WHERE name IN ('late', 'ok') ORDER BY name"),
+        ["late", "ok"]
+    );
     assert_eq!(server.query("SELECT last_id FROM opencap_logger_state"), ["7"]);
 
     // a variable that is not set is "unavailable": the rows wait, and the message names the variable
@@ -191,9 +230,10 @@ async fn a_connection_string_from_the_environment_and_one_row_a_statement(server
         user_env: None,
         password_env: None,
         dialect: OdbcDialect::Postgres,
+        text_encoding: OdbcTextEncoding::Utf8,
         login_timeout_s: 10,
         query_timeout_s: 30,
-        batch_rows: 1,
+        batch_rows: Some(1),
         at_least_once: false,
     };
     let env: Env = Arc::new(move |name| (name == "T_CS").then(|| cs.clone()));

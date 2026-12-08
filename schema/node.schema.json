@@ -510,6 +510,14 @@
               ],
               "default": "auto"
             },
+            "text_encoding": {
+              "enum": [
+                "auto",
+                "utf8",
+                "utf16"
+              ],
+              "default": "auto"
+            },
             "login_timeout_s": {
               "type": "integer",
               "minimum": 1,
@@ -523,10 +531,17 @@
               "default": 30
             },
             "batch_rows": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 10000,
-              "default": 500
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "at_least_once": {
               "type": "boolean",

@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use opencap_core::config::logger::{OdbcDialect, STATE_TABLE};
+use opencap_core::config::logger::{OdbcDialect, OdbcTextEncoding, STATE_TABLE};
 
 use crate::record::{ColType, Record};
 
@@ -206,6 +206,40 @@ pub fn refuses_rows(d: OdbcDialect, sqlstate: &str, native: i32) -> bool {
     d == OdbcDialect::Sqlite && sqlstate == "HY000" && matches!(native & 0xff, 18..=20)
 }
 
+/// Rows in one array insert when the node settings do not say. An ODBC driver may carry on past a parameter set that
+/// failed and still report success, marking the failed sets only in a status array that odbc-api does not bind and
+/// this crate cannot (no `unsafe`): the rows would be missing and the position would move on. The drivers of PostgreSQL
+/// and SQLite are tested to fail the whole array; for every other database one row a statement is the only
+/// safe default until the status array is read.
+pub fn default_batch_rows(d: OdbcDialect) -> usize {
+    match d {
+        OdbcDialect::Postgres | OdbcDialect::Sqlite => 500,
+        _ => 1,
+    }
+}
+
+/// Whether text is sent as UTF-16. `auto`: on Windows, where a narrow value is read in the client's ANSI code page, and for
+/// SQL Server, whose driver reads a narrow value in the locale (not UTF-8 in a container without one); elsewhere UTF-8,
+/// which the PostgreSQL driver needs: it converts wide text with the C library's locale, and a process that never set
+/// one fails on the first character beyond ASCII.
+pub fn wide_text(d: OdbcDialect, encoding: OdbcTextEncoding) -> bool {
+    match encoding {
+        OdbcTextEncoding::Utf16 => true,
+        OdbcTextEncoding::Utf8 => false,
+        OdbcTextEncoding::Auto => cfg!(windows) || d == OdbcDialect::Sqlserver,
+    }
+}
+
+/// Statements run once after connecting, to make the session read the text the node sends the way the node writes it.
+pub fn session_setup(d: OdbcDialect) -> &'static [&'static str] {
+    match d {
+        // an implicit text-to-number conversion follows NLS_NUMERIC_CHARACTERS: with a comma for the decimal point
+        // '12.5' is ORA-01722 (SQLSTATE 22018, a "refused" firing) on a session of a German locale
+        OdbcDialect::Oracle => &["ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'"],
+        _ => &[],
+    }
+}
+
 /// SQLSTATE of a table that is not there (ODBC 3).
 pub const NO_TABLE: &str = "42S02";
 
@@ -311,6 +345,28 @@ mod tests {
         assert_eq!(value(D::Sqlserver, ColType::Bool, "true"), "1");
         assert_eq!(value(D::Postgres, ColType::Bool, "false"), "0");
         assert_eq!(value(D::Oracle, ColType::Numeric, "18446744073709551615"), "18446744073709551615");
+    }
+
+    #[test]
+    fn arrays_are_long_only_where_the_driver_is_known_to_fail_the_whole_array() {
+        assert_eq!((default_batch_rows(D::Postgres), default_batch_rows(D::Sqlite)), (500, 500));
+        for d in [D::Sqlserver, D::Mysql, D::Oracle, D::Generic, D::Auto] {
+            assert_eq!(default_batch_rows(d), 1, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn text_is_utf16_where_a_narrow_value_is_read_in_a_code_page_or_locale() {
+        use OdbcTextEncoding as E;
+        assert!(wide_text(D::Sqlserver, E::Auto) && wide_text(D::Postgres, E::Utf16));
+        assert!(!wide_text(D::Postgres, E::Utf8) && !wide_text(D::Sqlserver, E::Utf8));
+        assert_eq!(wide_text(D::Postgres, E::Auto), cfg!(windows));
+    }
+
+    #[test]
+    fn an_oracle_session_is_set_to_a_dot_for_the_decimal_point() {
+        assert_eq!(session_setup(D::Oracle), ["ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'"]);
+        assert!(session_setup(D::Postgres).is_empty() && session_setup(D::Sqlserver).is_empty());
     }
 
     #[test]

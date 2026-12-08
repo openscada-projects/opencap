@@ -10,7 +10,8 @@
           "user_env": "ODBC_USER",
           "password_env": "ODBC_PASSWORD",
           "dialect": "sqlserver",
-          "batch_rows": 200
+          "batch_rows": 200,
+          "text_encoding": "utf16"
         },
         "erp": {
           "type": "odbc",

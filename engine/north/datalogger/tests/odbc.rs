@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use opencap_core::config::logger::{DestinationCfg, OdbcDialect};
+use opencap_core::config::logger::{DestinationCfg, OdbcDialect, OdbcTextEncoding};
 use opencap_datalogger::sink::{self, Entry, Env, SinkError};
 use opencap_datalogger::{Cell, ColType, Column, Record};
 
@@ -30,13 +30,14 @@ impl Drop for Dir {
 }
 
 /// A destination for a SQLite file through the SQLite3 ODBC driver; the connection string is in the environment.
-fn destination(db: &Path, batch_rows: i64) -> (DestinationCfg, Env) {
+fn destination(db: &Path, batch_rows: Option<i64>) -> (DestinationCfg, Env) {
     let cfg = DestinationCfg::Odbc {
         dsn: None,
         connection_string_env: Some("T_ODBC".into()),
         user_env: None,
         password_env: None,
         dialect: OdbcDialect::Auto,
+        text_encoding: OdbcTextEncoding::Auto,
         login_timeout_s: 10,
         query_timeout_s: 30,
         batch_rows,
@@ -84,7 +85,7 @@ fn rows(db: &Path, sql: &str) -> Vec<String> {
 async fn odbc_writes_typed_rows_once_and_tells_refused_rows_apart() {
     let d = Dir::new("sqlite");
     let db = d.0.join("log.sqlite");
-    let (cfg, env) = destination(&db, 500);
+    let (cfg, env) = destination(&db, Some(500));
     let mut s = sink::open(&cfg, env);
 
     // typed rows, NULLs, and a retry of the same firings (a lost answer): written once
@@ -123,12 +124,13 @@ async fn odbc_writes_typed_rows_once_and_tells_refused_rows_apart() {
     assert_eq!(rows(&db, "SELECT writer || ':' || last_id FROM opencap_logger_state"), ["w:3"]);
 }
 
-/// The array insert goes in chunks of `batch_rows`: a firing of 23 rows is whole at 1, 4 and 500 rows a statement, and
+/// The array insert goes in chunks of `batch_rows`: a firing of 23 rows is whole at 1, 4, 500 and the default, and
 /// a text with quotes, a semicolon and a long value goes in as data.
 #[tokio::test(flavor = "multi_thread")]
 async fn odbc_writes_every_row_whatever_the_batch_size() {
-    for batch_rows in [1, 4, 500] {
-        let d = Dir::new(&format!("batch{batch_rows}"));
+    // `None` is the default of the dialect, found from the driver (500 for SQLite)
+    for batch_rows in [Some(1), Some(4), Some(500), None] {
+        let d = Dir::new(&format!("batch{}", batch_rows.unwrap_or(0)));
         let db = d.0.join("log.sqlite");
         let (cfg, env) = destination(&db, batch_rows);
         let mut s = sink::open(&cfg, env);
@@ -143,7 +145,7 @@ async fn odbc_writes_every_row_whatever_the_batch_size() {
         let long = "x".repeat(5000);
         e.record.rows[3][1] = Some(format!("it's \"x\"; -- {long}"));
         s.write("w", &[e]).await.unwrap();
-        assert_eq!(rows(&db, "SELECT CAST(count(*) AS TEXT) FROM t"), ["23"], "batch_rows {batch_rows}");
+        assert_eq!(rows(&db, "SELECT CAST(count(*) AS TEXT) FROM t"), ["23"], "batch_rows {batch_rows:?}");
         assert_eq!(
             rows(
                 &db,
@@ -158,7 +160,7 @@ async fn odbc_writes_every_row_whatever_the_batch_size() {
 #[tokio::test(flavor = "multi_thread")]
 async fn odbc_destination_that_cannot_connect_is_unavailable_with_the_reason() {
     let d = Dir::new("down");
-    let (cfg, _) = destination(&d.0.join("no/such/dir/log.sqlite"), 500);
+    let (cfg, _) = destination(&d.0.join("no/such/dir/log.sqlite"), None);
 
     // the variable is not set: the rows wait, and the message names it
     let mut s = sink::open(&cfg, Arc::new(|_| None));
@@ -171,8 +173,74 @@ async fn odbc_destination_that_cannot_connect_is_unavailable_with_the_reason() {
     assert!(matches!(e, SinkError::Unavailable(_)), "{e:?}");
 
     // a database that cannot be opened
-    let (cfg, env) = destination(&d.0.join("no/such/dir/log.sqlite"), 500);
+    let (cfg, env) = destination(&d.0.join("no/such/dir/log.sqlite"), None);
     let mut s = sink::open(&cfg, env);
     let e = s.write("w", &[entry(1, "t", "a", "1")]).await.unwrap_err();
     assert!(matches!(e, SinkError::Unavailable(_)), "{e:?}");
+}
+
+/// A refused row in the middle of an array fails the whole array with this driver: nothing of the firing is kept and the
+/// position does not move. (The default of `batch_rows` is long only for drivers shown to do this, see
+/// `odbc_dialect::default_batch_rows`.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_row_in_the_middle_of_an_array_fails_the_whole_firing() {
+    let d = Dir::new("middle");
+    let db = d.0.join("log.sqlite");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE u (time TEXT, tag TEXT CHECK (tag <> 'bad'), value REAL, \"on\" INTEGER, big TEXT)",
+        )
+        .unwrap();
+    let (cfg, env) = destination(&db, Some(500));
+    let mut s = sink::open(&cfg, env);
+    let mut e = entry(1, "u", "a", "1");
+    e.record.rows = ["a", "b", "bad", "c", "d"]
+        .iter()
+        .map(|t| {
+            let mut row = e.record.rows[0].clone();
+            row[1] = Some((*t).to_string());
+            row
+        })
+        .collect();
+    let err = s.write("w", &[e.clone()]).await.unwrap_err();
+    assert!(matches!(err, SinkError::Rejected(_)), "{err:?}");
+    assert!(rows(&db, "SELECT tag FROM u").is_empty(), "rows of a refused firing are kept");
+    assert!(rows(&db, "SELECT last_id FROM opencap_logger_state").is_empty(), "the position moved");
+    // the same firing without the bad row goes in whole
+    e.record.rows.remove(2);
+    s.write("w", &[e]).await.unwrap();
+    assert_eq!(rows(&db, "SELECT group_concat(tag, '') FROM u"), ["abcd"]);
+}
+
+/// Text arrives whole as UTF-8 and as UTF-16, whatever the locale of the process: accents, CJK, a character outside the first plane (a surrogate
+/// pair), and a value with a NUL-free but awkward mix of quotes.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_that_is_not_ascii_arrives_whole() {
+    let d = Dir::new("unicode");
+    let names = [
+        "Pumpe Gr\u{f6}\u{df}e",
+        "\u{6e29}\u{5ea6}\u{30bb}\u{30f3}\u{30b5}\u{30fc}",
+        "tank \u{1f642} 'q' \"d\"",
+        "\u{e9}",
+    ];
+    let mut e = entry(1, "t", "x", "1");
+    e.record.rows = names
+        .iter()
+        .map(|n| {
+            let mut row = e.record.rows[0].clone();
+            row[1] = Some((*n).to_string());
+            row
+        })
+        .collect();
+    // both encodings, and the default, which is UTF-8 here
+    for encoding in [OdbcTextEncoding::Auto, OdbcTextEncoding::Utf8, OdbcTextEncoding::Utf16] {
+        let db = d.0.join(format!("{encoding:?}.sqlite"));
+        let (mut cfg, env) = destination(&db, None);
+        if let DestinationCfg::Odbc { text_encoding, .. } = &mut cfg {
+            *text_encoding = encoding;
+        }
+        sink::open(&cfg, env).write("w", &[e.clone()]).await.unwrap();
+        assert_eq!(rows(&db, "SELECT tag FROM t ORDER BY rowid"), names, "{encoding:?}");
+    }
 }

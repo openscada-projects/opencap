@@ -104,6 +104,11 @@ logger:
   driver names it in an unusual way.
 - The rows and the position are written in one transaction, so no row is lost or repeated. A driver without transactions
   (a text-file or dBase driver) is refused unless you set `at_least_once: true`.
+- `batch_rows` (rows per statement) is 500 for PostgreSQL and SQLite and **1 for the other databases** unless you set it: a
+  driver may continue past a failed row of an array and say nothing, and the node cannot tell. Raise it only after trying
+  your driver with a bad row.
+- `text_encoding: auto` sends text as UTF-16 on Windows and to SQL Server and as UTF-8 elsewhere (the PostgreSQL driver
+  cannot take UTF-16 in this process); set `utf8` or `utf16` if your driver shows garbled non-ASCII text.
 - A text longer than 4000 bytes into Oracle or a `generic` database is a refused row (it goes to `.rejected.jsonl`).
 - This needs a build with ODBC (`--features logger-odbc`; the container image with `--build-arg ODBC=1`). Without it the
   destination loads and shows "this build has no ODBC support" while its rows wait.

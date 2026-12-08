@@ -11,9 +11,9 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 use odbc_api::sys::TransactionCapable;
-use odbc_api::{Connection, ConnectionOptions, Cursor, Error as OdbcError, IntoParameter};
+use odbc_api::{BindParamDesc, Connection, ConnectionOptions, Cursor, Error as OdbcError, IntoParameter};
 
-use opencap_core::config::logger::{DestinationCfg, OdbcDialect};
+use opencap_core::config::logger::{DestinationCfg, OdbcDialect, OdbcTextEncoding};
 
 use super::odbc_dialect::{self as sql, Create};
 use super::{blocking, Entry, Env, Sink, SinkError};
@@ -52,9 +52,10 @@ struct Params {
     user_env: Option<String>,
     password_env: Option<String>,
     dialect: OdbcDialect,
+    text_encoding: OdbcTextEncoding,
     login_timeout_s: u32,
     query_timeout_s: usize,
-    batch_rows: usize,
+    batch_rows: Option<usize>,
     at_least_once: bool,
 }
 
@@ -66,6 +67,7 @@ impl Params {
             user_env,
             password_env,
             dialect,
+            text_encoding,
             login_timeout_s,
             query_timeout_s,
             batch_rows,
@@ -80,9 +82,10 @@ impl Params {
             user_env: user_env.clone(),
             password_env: password_env.clone(),
             dialect: *dialect,
+            text_encoding: *text_encoding,
             login_timeout_s: u32::try_from(*login_timeout_s).unwrap_or(10),
             query_timeout_s: usize::try_from(*query_timeout_s).unwrap_or(30),
-            batch_rows: usize::try_from(*batch_rows).unwrap_or(1).max(1),
+            batch_rows: batch_rows.and_then(|n| usize::try_from(n).ok()).map(|n| n.max(1)),
             at_least_once: *at_least_once,
         })
     }
@@ -92,6 +95,8 @@ struct Link {
     conn: Connection<'static>,
     dialect: OdbcDialect,
     transactional: bool,
+    /// Rows in one array insert: the node's setting, or the default of the dialect.
+    batch_rows: usize,
     /// Tables this connection has already made sure of.
     ensured: HashSet<String>,
 }
@@ -158,7 +163,11 @@ impl Writer {
             OdbcDialect::Auto => sql::detect(&conn.database_management_system_name().map_err(unavailable)?),
             fixed => fixed,
         };
-        let mut link = Link { conn, dialect, transactional, ensured: HashSet::new() };
+        let batch_rows = self.p.batch_rows.unwrap_or_else(|| sql::default_batch_rows(dialect));
+        let mut link = Link { conn, dialect, transactional, batch_rows, ensured: HashSet::new() };
+        for statement in sql::session_setup(dialect) {
+            self.run(&link, statement)?;
+        }
         self.make(&mut link, &sql::create_state(dialect), None)?;
         Ok(link)
     }
@@ -231,7 +240,7 @@ impl Writer {
         Ok(())
     }
 
-    /// One firing: its rows as array inserts of `batch_rows`.
+    /// One firing: its rows as array inserts of `batch_rows` (the node's setting, or the default of the dialect).
     fn insert_record(&self, link: &Link, r: &Record) -> Result<(), SinkError> {
         if r.rows.is_empty() {
             return Ok(());
@@ -252,21 +261,55 @@ impl Writer {
         }
         let mut prepared = link.conn.prepare(&sql::insert_sql(d, r)).map_err(unavailable)?;
         prepared.set_query_timeout_sec(self.p.query_timeout_s).map_err(unavailable)?;
-        let mut inserter = prepared
-            .into_text_inserter(self.p.batch_rows.min(r.rows.len()), r.columns.iter().map(|_| 64))
-            .map_err(unavailable)?;
-        for chunk in r.rows.chunks(self.p.batch_rows) {
-            for row in chunk {
-                let cells: Vec<Option<Cow<str>>> = r
-                    .columns
-                    .iter()
-                    .zip(row)
-                    .map(|(c, cell)| cell.as_deref().map(|v| sql::value(d, c.kind, v)))
-                    .collect();
-                inserter.append(cells.iter().map(|c| c.as_deref().map(str::as_bytes))).map_err(unavailable)?;
+        let columns = r.columns.len();
+        // Text goes as UTF-16 (SQL_C_WCHAR) or UTF-8 (SQL_C_CHAR) as `wide_text` says. Times and numbers are ASCII, narrow.
+        let text_wide = sql::wide_text(d, self.p.text_encoding);
+        let wide: Vec<bool> = r.columns.iter().map(|c| text_wide && c.kind == ColType::Text).collect();
+        for chunk in r.rows.chunks(link.batch_rows) {
+            let rows: Vec<Vec<Option<Cow<str>>>> = chunk
+                .iter()
+                .map(|row| {
+                    r.columns
+                        .iter()
+                        .zip(row)
+                        .map(|(c, cell)| cell.as_deref().map(|v| sql::value(d, c.kind, v)))
+                        .collect()
+                })
+                .collect();
+            // each buffer is as long as the longest value of its column in this chunk
+            let longest: Vec<usize> = (0..columns)
+                .map(|i| {
+                    let size = |v: &str| if wide[i] { v.encode_utf16().count() } else { v.len() };
+                    rows.iter().filter_map(|row| row[i].as_deref()).map(size).max().unwrap_or(0).max(1)
+                })
+                .collect();
+            let descriptions = (0..columns).map(|i| {
+                if wide[i] {
+                    BindParamDesc::wide_text(longest[i])
+                } else {
+                    BindParamDesc::text(longest[i])
+                }
+            });
+            let mut inserter = prepared.column_inserter(rows.len(), descriptions).map_err(unavailable)?;
+            for i in 0..columns {
+                let column = inserter.column_mut(i);
+                let lost =
+                    || SinkError::Unavailable("odbc: a parameter buffer is not the kind that was asked for".into());
+                if wide[i] {
+                    let mut buffer = column.as_wide_text().ok_or_else(lost)?;
+                    for (row, cells) in rows.iter().enumerate() {
+                        let units: Option<Vec<u16>> = cells[i].as_deref().map(|v| v.encode_utf16().collect());
+                        buffer.set_cell(row, units.as_deref());
+                    }
+                } else {
+                    let mut buffer = column.as_text().ok_or_else(lost)?;
+                    for (row, cells) in rows.iter().enumerate() {
+                        buffer.set_cell(row, cells[i].as_deref().map(str::as_bytes));
+                    }
+                }
             }
+            inserter.set_num_rows(rows.len());
             inserter.execute().map_err(|e| insert_failed(d, e))?;
-            inserter.clear();
         }
         Ok(())
     }
@@ -284,10 +327,20 @@ impl Writer {
                 self.make(link, &sql::create_table(link.dialect, r), Some(&r.table))?;
             }
         }
+        let mut position = previous;
         for e in &todo {
             self.insert_record(link, &e.record)?;
+            if !link.transactional {
+                // `at_least_once`: nothing holds the rows and the position together, and each array insert has already
+                // committed. Save the position after every firing, so a failure repeats at most the one being written
+                // (and a firing that is refused later in the batch does not make the earlier ones be written twice).
+                self.save_last(link, writer, position, e.id)?;
+                position = Some(e.id);
+            }
         }
-        self.save_last(link, writer, previous, newest)?;
+        if link.transactional {
+            self.save_last(link, writer, previous, newest)?;
+        }
         // a deferred constraint speaks up here
         link.commit().map_err(|e| insert_failed(link.dialect, e))
     }
@@ -301,8 +354,8 @@ impl Writer {
         if result.is_err() {
             link.rollback();
         }
-        // after anything but a refused row the connection is made anew (and the tables looked at again: one may have
-        // been dropped)
+        // after an outage the connection is made anew (and the tables looked at again: one may have been dropped); after a
+        // success or a refused row it is kept
         if !matches!(result, Err(SinkError::Unavailable(_))) {
             self.link = Some(link);
         }
