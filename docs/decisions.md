@@ -4023,3 +4023,32 @@ against a v2 node (no request to a removed route, a device with grants saves, Pu
 **Not done.** The built-in entries have no `GET /streams/{id}` form, no metrics route, no per-preset system tags and no `copy_of` ("customise"); the `_`-prefixed ids stay reserved. The `default` stream's delivery is still the node's `saf.path`, shown as the `mqtt` agent in the outbox API, not as a stream's.
 
 **Check.** `streams_e2e::streams_run_report_their_numbers_and_follow_a_reload` (`builtin` lists `_default` only) and `tests/ui/streams.js` (the Built in table, its counters, no controls, translated in the pseudo language).
+
+
+## D-442: the data logger writes to any database with an ODBC driver, through a node destination of `type: odbc`
+
+**Decision.** `logger.destinations.<name>` takes `type: odbc` (spec section 1a): a `dsn` of the node's `odbc.ini`, or a whole
+`connection_string_env`, with `user_env` and `password_env` for a DSN, a `dialect` (`auto` asks the driver), timeouts and
+`batch_rows`. It is a `Sink` like the others: the outbox, the order, the backoff and the status are unchanged, and the rows and
+the position (`opencap_logger_state`) are one commit, so "no loss, no duplicate" holds. A driver without transactions is refused
+unless `at_least_once: true`. The code is `sink/odbc.rs` (`odbc-api`, feature `odbc` of `opencap-datalogger`, `logger-odbc` of the
+engine, off by default because it links the system's driver manager) and the SQL that differs between databases is pure text in
+`sink/odbc_dialect.rs`, tested without a driver.
+
+**Why not the same as KEPServerEX.** The DataLogger keeps the DSN and the login in the project; here the data source is a node
+setting and the login an environment variable, as for PostgreSQL, so that no project edit can send data anywhere. A DSN is connected
+with `SQLConnect` (name, user and password as separate arguments), not by building a connection string, so no value can add a keyword;
+this was also needed in practice: with `DSN=...;UID={x}` the PostgreSQL driver under unixODBC took the braces literally and looked for the role `{x}`.
+
+**Found while testing.** The SQLite ODBC driver reports a constraint violation as `HY000`, not as class 23, so a refused row looked like
+an outage and would have blocked the queue; for SQLite the driver's own code is read (18, 19, 20). Other drivers that do the same are
+not covered (an Oracle driver, for one): they retry and show the last error.
+
+**Not done.** Oracle, SQL Server and MySQL are written to their documented types and statements but were not run (no server in CI):
+only SQLite and PostgreSQL (`psqlodbc`) are. No connection pool; no start/stop or condition triggers (DL-10).
+
+**Check.** `odbc_dialect::tests` (statements, types, quoting, values, refusal classes, with no driver), `tests/odbc.rs` (SQLite through
+the SQLite3 driver: typed rows, once after a retry, a refused row rolled back, a missing table, batch sizes 1, 4 and 500, a long text
+with quotes, no variable, no driver, no file), `tests/odbc_pg.rs` (PostgreSQL through `psqlodbc`: DSN with login from the environment,
+2500 rows in arrays of 500, NULLs, a time in UTC, `schema.table`, a refused row, a stopped and restarted server, a connection string,
+one row a statement, two writers' positions), `opencap-core` config tests and the conformance fixtures `node_logger_odbc*.json`.

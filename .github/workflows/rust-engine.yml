@@ -234,6 +234,17 @@ jobs:
           OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}
           OPENCAP_TEST_PG_START: docker start ${{ job.services.postgres.id }}
         run: cargo test --locked -p opencap-datalogger --test postgres -- --ignored --test-threads=1
+      # The ODBC destination, through the driver manager: SQLite (the file is read back with rusqlite) and this job's
+      # PostgreSQL through psqlodbc, then lint with the feature on.
+      - name: The ODBC destination (unixODBC, SQLite and PostgreSQL drivers)
+        env:
+          OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}
+          OPENCAP_TEST_PG_START: docker start ${{ job.services.postgres.id }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unixodbc unixodbc-dev libsqliteodbc odbc-postgresql
+          cargo test --locked -p opencap-datalogger --features odbc --test odbc --test odbc_pg -- --include-ignored --test-threads=1
+          cargo clippy --locked -p opencap-datalogger --features odbc --all-targets -- -D warnings
       - name: Acceptance, no row lost across a database outage and a killed engine
         env:
           OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}

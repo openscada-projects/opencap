@@ -10,6 +10,9 @@ use opencap_core::config::logger::DestinationCfg;
 use crate::record::Record;
 
 pub mod csv;
+#[cfg(feature = "odbc")]
+pub mod odbc;
+pub mod odbc_dialect;
 pub mod postgres;
 pub mod sqlite;
 
@@ -45,9 +48,26 @@ pub trait Sink: Send {
     }
 }
 
+/// A destination that cannot be written to for a reason that is not the database's: the rows wait and the reason shows in
+/// the status.
+pub(crate) struct Unavailable(pub &'static str);
+
+#[async_trait]
+impl Sink for Unavailable {
+    async fn write(&mut self, _writer: &str, _entries: &[Entry]) -> Result<(), SinkError> {
+        Err(SinkError::Unavailable(self.0.into()))
+    }
+}
+
 pub fn open(cfg: &DestinationCfg, env: Env) -> Box<dyn Sink> {
     match cfg {
         DestinationCfg::Postgres { .. } => Box::new(postgres::PostgresSink::new(cfg.clone(), env)),
+        #[cfg(feature = "odbc")]
+        DestinationCfg::Odbc { .. } => odbc::open(cfg, env),
+        #[cfg(not(feature = "odbc"))]
+        DestinationCfg::Odbc { .. } => Box::new(Unavailable(
+            "this build has no ODBC support (build opencap-datalogger with the cargo feature `odbc`)",
+        )),
         DestinationCfg::Sqlite { path } => Box::new(sqlite::SqliteSink::new(path.into())),
         DestinationCfg::Csv { directory, max_bytes, max_age_s, keep_files } => Box::new(csv::CsvSink::new(
             directory.into(),

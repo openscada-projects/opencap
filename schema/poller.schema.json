@@ -442,6 +442,101 @@
             "type",
             "directory"
           ]
+        },
+        {
+          "additionalProperties": false,
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "odbc",
+              "type": "string"
+            },
+            "dsn": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_. -]{1,64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "connection_string_env": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "user_env": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "dialect": {
+              "enum": [
+                "auto",
+                "postgres",
+                "sqlserver",
+                "mysql",
+                "oracle",
+                "sqlite",
+                "generic"
+              ],
+              "default": "auto"
+            },
+            "login_timeout_s": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300,
+              "default": 10
+            },
+            "query_timeout_s": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600,
+              "default": 30
+            },
+            "batch_rows": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 500
+            },
+            "at_least_once": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "type"
+          ]
         }
       ]
     },

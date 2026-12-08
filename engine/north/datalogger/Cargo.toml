@@ -9,6 +9,12 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# The ODBC destination (`type: odbc`). Off by default: it links the system's ODBC driver manager (unixODBC on Linux,
+# odbc32 on Windows), which a build box and a test box may not have. Without it a configured ODBC destination loads and
+# reports "built without ODBC" while its rows wait in the outbox.
+odbc = ["dep:odbc-api"]
+
 # Read-only toward PLCs (ADR-0008): no driver crate, no `opencap-plctag-sys`, no `writes` feature, directly or not.
 # `tests/no_write_path.rs` walks `cargo metadata` and fails otherwise.
 [dependencies]
@@ -17,6 +23,7 @@ opencap-north.workspace = true
 opencap-streams.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+odbc-api = { workspace = true, optional = true }
 rand.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

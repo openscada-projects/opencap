@@ -1,0 +1,17 @@
+{
+  "document": "node",
+  "expected_error": "exactly one of dsn and connection_string_env",
+  "semantic": true,
+  "data": {
+    "instance": "n1",
+    "logger": {
+      "destinations": {
+        "mes": {
+          "type": "odbc",
+          "dsn": "Hist",
+          "connection_string_env": "OPENCAP_ODBC"
+        }
+      }
+    }
+  }
+}

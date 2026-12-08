@@ -64,6 +64,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1"
 indexmap = { version = "2", features = ["serde"] }
 prometheus = { version = "0.14", default-features = false }
+odbc-api = { version = "30", default-features = false, features = ["odbc_version_3_80"] }   # data logger ODBC destination (feature `odbc`); links libodbc
 rand = "0.9"
 regex = "1"
 rquickjs = { version = "0.15", default-features = false }   # RFC 0006 section 9.1, D-210; used only by opencap-streams (script host)

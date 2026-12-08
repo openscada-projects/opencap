@@ -28,6 +28,10 @@ driver-bacnet-ip = ["opencap-drivers/driver-bacnet-ip"]
 driver-snmp = ["opencap-drivers/driver-snmp"]
 driver-ads = ["opencap-drivers/driver-ads"]
 driver-iec104 = ["opencap-drivers/driver-iec104"]
+# The data logger's ODBC destination (`type: odbc`). Not in `default`: it links the system's ODBC driver manager (unixODBC
+# on Linux), which the build needs the headers of and the host needs the library and the drivers of. Without it a
+# configured ODBC destination loads and shows "built without ODBC" while its rows wait in the outbox.
+logger-odbc = ["opencap-datalogger/odbc"]
 driver-simulator = ["opencap-drivers/driver-simulator"]
 driver-opcua-client = ["opencap-drivers/driver-opcua-client"]
 driver-ab-df1 = ["opencap-drivers/driver-ab-df1"]

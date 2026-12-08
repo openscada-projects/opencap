@@ -10,7 +10,8 @@ use serde_json::Value;
 fn metadata() -> Value {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
-        .args(["metadata", "--format-version", "1", "--locked", "--manifest-path"])
+        // all features: the tree of the optional ODBC dependency is walked too
+        .args(["metadata", "--format-version", "1", "--locked", "--all-features", "--manifest-path"])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))
         .output()
         .expect("cargo metadata runs");
@@ -67,5 +68,19 @@ fn the_manifest_never_names_the_writes_feature() {
     let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
     let code: Vec<&str> = manifest.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
     assert!(!code.iter().any(|l| l.contains("writes")), "the manifest must not enable or define a writes feature");
-    assert!(!manifest.contains("[features]"), "this crate has no features, so none can switch a write path on");
+    // The one feature there is: `odbc` links the system's ODBC driver manager for the ODBC destination, and enables nothing
+    // else. Any other feature, or this one with more in it, could switch a write path on and is refused.
+    let features: Vec<&str> = match manifest.split_once("[features]") {
+        None => Vec::new(),
+        Some((_, rest)) => rest
+            .lines()
+            .take_while(|l| !l.trim_start().starts_with('['))
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect(),
+    };
+    assert!(
+        features.is_empty() || features == [r#"odbc = ["dep:odbc-api"]"#],
+        "this crate may have no feature but `odbc = [\"dep:odbc-api\"]`, so none can switch a write path on: {features:?}"
+    );
 }
