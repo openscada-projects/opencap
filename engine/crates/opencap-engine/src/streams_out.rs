@@ -3,7 +3,7 @@
 //! One [`StreamOut`] per connection, like the MQTT link of a connection: its own SQLite outbox (agent
 //! `streams-<connection>`), written by the stream sink and drained by one task, strictly in order. A [`Sender`] takes
 //! one message and says *accepted*, *retry later* (the head of the queue waits, with backoff) or *rejected for good*
-//! (a dead letter, and the stream goes on). The sink only appends to the outbox, so a web service that is down costs
+//! (a dead letter, and the stream goes on; when the service itself said no, the connection counts as up). The sink only appends to the outbox, so a web service that is down costs
 //! disk and nothing else.
 
 use std::collections::HashMap;
@@ -84,6 +84,9 @@ pub enum SendError {
     Retry(String),
     /// The sink will never take it: a dead letter.
     Reject(String),
+    /// The service answered and said no for good (an HTTP 4xx or a redirect): a dead letter, and proof that the
+    /// connection works.
+    Declined(String),
 }
 
 /// Takes one message at a time. Blocking: the drain runs it on a blocking thread.
@@ -303,6 +306,11 @@ impl StreamOut {
                         self.dead_letter(&item, &why);
                         done.push(item.id);
                     }
+                    Err(SendError::Declined(why)) => {
+                        self.dead_letter(&item, &why);
+                        done.push(item.id);
+                        self.ok();
+                    }
                     Err(SendError::Retry(why)) => {
                         blocked = Some(why);
                         break;
@@ -410,8 +418,8 @@ pub fn classify(status: u16) -> Result<(), SendError> {
     match status {
         200..=299 => Ok(()),
         401 | 403 | 408 | 425 | 429 | 500..=599 => Err(SendError::Retry(format!("HTTP {status}"))),
-        300..=399 => Err(SendError::Reject(format!("HTTP {status}: redirects are not followed"))),
-        _ => Err(SendError::Reject(format!("HTTP {status}"))),
+        300..=399 => Err(SendError::Declined(format!("HTTP {status}: redirects are not followed"))),
+        _ => Err(SendError::Declined(format!("HTTP {status}"))),
     }
 }
 
@@ -721,7 +729,7 @@ mod tests {
             assert!(matches!(classify(retry), Err(SendError::Retry(_))), "{retry}");
         }
         for reject in [301, 302, 400, 404, 409, 413, 422] {
-            assert!(matches!(classify(reject), Err(SendError::Reject(_))), "{reject}");
+            assert!(matches!(classify(reject), Err(SendError::Declined(_))), "{reject}");
         }
     }
 
@@ -771,6 +779,35 @@ mod tests {
         assert_eq!(dead.count("s"), 1);
         assert!(dead.list("s", 5)[0]["reason"].as_str().unwrap().contains("422"));
         assert_eq!(out.connected(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_no_for_good_proves_the_connection_works() {
+        // the service is down (503), then comes back answering 422 to the only message
+        let (base, _seen) = server(vec![503, 422]);
+        let out = StreamOut::new("erp", "http", outbox(&tmp("declined")), "inst");
+        let dead = Arc::new(DeadLetters::in_memory());
+        out.attach(
+            &[spec("s", json!({"type": "http", "connection": "erp", "path": "p"}))],
+            &HashMap::from([("s".to_string(), Arc::new(DeliveryStats::default()))]),
+            &dead,
+        );
+        let sender = sender_for(&http_conn(&base), out.sinks()).unwrap();
+        let stop = CancellationToken::new();
+        let task =
+            tokio::spawn(out.clone().run(sender, (Duration::from_millis(20), Duration::from_millis(40)), stop.clone()));
+        out.put("p", &env("s"), b"x").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while lock(&out.outbox).count() > 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the outbox drains");
+        stop.cancel();
+        task.await.unwrap();
+        assert_eq!(dead.count("s"), 1);
+        assert_eq!((out.connected(), out.last_error()), (Some(true), None));
     }
 
     /// Rejects the payload `bad`, writes everything else, and fails its first flush.
