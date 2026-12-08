@@ -389,7 +389,7 @@
     f.stype = k.type || "mqtt";
     f.connection = k.connection || ""; f.topic = k.type === "mqtt" ? (k.topic || "") : (k.path || ""); f.qos = String(k.qos === undefined ? 1 : k.qos); f.retain = !!k.retain;
     f.method = k.method || "POST"; f.headers = headersToText(k.headers);
-    f.rotate = (k.rotate && k.rotate.by) || "none"; f.rotate_mb = k.rotate && k.rotate.max_bytes ? String(Math.round(k.rotate.max_bytes / 1048576)) : "10";
+    f.rotate = (k.rotate && k.rotate.by) || "none"; f.rotate_mb = k.rotate && k.rotate.max_bytes ? String(k.rotate.max_bytes / 1048576) : "10";
     f.max_files = String(k.max_files || 0); f.file_header = k.header || "";
     f.durable = d.durable !== false; f.max_mb = d.max_bytes ? String(Math.round(d.max_bytes / 1048576)) : "256"; f.drop = d.drop || "oldest";
     f.retry_initial = String((d.retry && d.retry.initial_ms) || 500); f.retry_max = String((d.retry && d.retry.max_ms) || 30000);
@@ -460,8 +460,9 @@
     } else if (f.stype === "file") {
       s.sink = { type: "file", connection: f.connection.trim(), path: target };
       if (f.rotate === "size") {
-        var rb = numberField(f.rotate_mb, "sink.rotate", errs, { int: true, min: 1, max: 1048576 });
-        if (rb !== undefined) s.sink.rotate = { by: "size", max_bytes: rb * 1048576 };
+        // MiB, fractions allowed: 1 KiB to 1 TiB is what the engine accepts, and a size set elsewhere keeps its exact value
+        var rb = numberField(f.rotate_mb, "sink.rotate", errs, { min: 1024 / 1048576, max: 1048576 });
+        if (rb !== undefined) s.sink.rotate = { by: "size", max_bytes: Math.round(rb * 1048576) };
       } else if (f.rotate !== "none") s.sink.rotate = { by: f.rotate };
       var mf = numberField(f.max_files, "sink.max_files", errs, { int: true, min: 0, max: 100000 });
       if (mf) s.sink.max_files = mf;

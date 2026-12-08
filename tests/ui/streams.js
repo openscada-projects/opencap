@@ -154,6 +154,17 @@ async function main() {
         await waitFor(async () => ((await api("GET", "/api/v1/streams/jq-to-erp")).sink || {}).type === "file", "the stream saved with a file sink", 15000);
         const f = (await api("GET", "/api/v1/streams/jq-to-erp")).sink;
         check(f.rotate && f.rotate.by === "size" && f.rotate.max_bytes === 5 * 1048576 && f.path === "{{device | slug}}/level.log", "the file sink keeps its rotation");
+        // a size under 1 MiB is kept as it is, not rounded to 0 or to a whole MiB
+        await page.waitForSelector("#streams-table");
+        await page.goto(base + "/ui/#/stream/jq-to-erp");
+        await page.waitForSelector("input[name=rotate_mb]");
+        await page.fill("input[name=rotate_mb]", "0.5");
+        await page.click("#stream-save");
+        await waitFor(async () => (((await api("GET", "/api/v1/streams/jq-to-erp")).sink || {}).rotate || {}).max_bytes === 524288, "the saved half-MiB size", 15000);
+        await page.waitForSelector("#streams-table");
+        await page.goto(base + "/ui/#/stream/jq-to-erp");
+        await page.waitForSelector("input[name=rotate_mb]");
+        check((await page.inputValue("input[name=rotate_mb]")) === "0.5", "the editor shows a size under 1 MiB as it is");
       }
       await ctx.close();
 
