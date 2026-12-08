@@ -275,6 +275,9 @@ impl StreamOut {
                 continue;
             }
             let mut done: Vec<i64> = Vec::new();
+            // rows the sender accepted in this batch: if the flush fails they are written again, rows that were
+            // dead-lettered or are unreadable were dealt with and must not come round a second time
+            let mut sent: Vec<i64> = Vec::new();
             let mut blocked = None;
             for row in rows {
                 let Some((env, payload)) = decode(&row.payload) else {
@@ -292,8 +295,8 @@ impl StreamOut {
                     .unwrap_or_else(|e| Err(SendError::Retry(format!("the sender failed: {e}"))));
                 match result {
                     Ok(()) => {
-                        self.delivered.fetch_add(1, Ordering::Relaxed);
                         done.push(item.id);
+                        sent.push(item.id);
                         self.ok();
                     }
                     Err(SendError::Reject(why)) => {
@@ -309,9 +312,11 @@ impl StreamOut {
             let s = sender.clone();
             if let Ok(Err(SendError::Retry(why))) = tokio::task::spawn_blocking(move || s.flush()).await {
                 // what was written is not safe yet: keep it queued, it is written again
-                done.clear();
+                done.retain(|id| !sent.contains(id));
+                sent.clear();
                 blocked = Some(why);
             }
+            self.delivered.fetch_add(sent.len() as u64, Ordering::Relaxed);
             self.ack(&done);
             match blocked {
                 None => wait = retry.0,
@@ -766,6 +771,66 @@ mod tests {
         assert_eq!(dead.count("s"), 1);
         assert!(dead.list("s", 5)[0]["reason"].as_str().unwrap().contains("422"));
         assert_eq!(out.connected(), Some(true));
+    }
+
+    /// Rejects the payload `bad`, writes everything else, and fails its first flush.
+    struct FlushFails {
+        flushes: Mutex<u32>,
+        written: Mutex<Vec<String>>,
+    }
+    impl Sender for FlushFails {
+        fn send(&self, item: &Item) -> Result<(), SendError> {
+            if item.payload == b"bad" {
+                return Err(SendError::Reject("no".into()));
+            }
+            lock(&self.written).push(String::from_utf8_lossy(&item.payload).into_owned());
+            Ok(())
+        }
+        fn flush(&self) -> Result<(), SendError> {
+            let mut n = lock(&self.flushes);
+            *n += 1;
+            if *n == 1 {
+                Err(SendError::Retry("disk".into()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_flush_writes_the_batch_again_but_dead_letters_a_rejected_row_once() {
+        let out = StreamOut::new("erp", "http", outbox(&tmp("flush")), "inst");
+        let dead = Arc::new(DeadLetters::in_memory());
+        let st = Arc::new(DeliveryStats::default());
+        out.attach(
+            &[spec("s", json!({"type": "http", "connection": "erp", "path": "p"}))],
+            &HashMap::from([("s".to_string(), st.clone())]),
+            &dead,
+        );
+        let sender = Arc::new(FlushFails { flushes: Mutex::new(0), written: Mutex::new(Vec::new()) });
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(out.clone().run(
+            sender.clone(),
+            (Duration::from_millis(20), Duration::from_millis(40)),
+            stop.clone(),
+        ));
+        for body in ["a", "bad", "b"] {
+            out.put("p", &env("s"), body.as_bytes()).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while lock(&out.outbox).count() > 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the outbox drains");
+        stop.cancel();
+        task.await.unwrap();
+        // the first pass wrote a and b, the flush failed, the second pass wrote them again: at least once
+        assert_eq!(*lock(&sender.written), ["a", "b", "a", "b"]);
+        assert_eq!(dead.count("s"), 1, "the rejected row is a dead letter once, not once per pass");
+        assert_eq!(st.rejected.load(Ordering::Relaxed), 1);
+        assert_eq!(out.delivered(), 2, "a row counts when it is safe, not each time it is written");
     }
 
     #[test]
