@@ -18,9 +18,9 @@ fn project() -> Value {
         {"id": "every-second", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
          "shape": {"kind": "template", "content_type": "json", "template": "{\"v\":{{value | json}}}"},
          "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/data"}},
-        {"id": "needs-jq", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
-         "shape": {"kind": "jq", "program": ".samples"},
-         "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/jq"}},
+        {"id": "needs-script", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
+         "shape": {"kind": "script", "source": "export default function shape(frame) { return null; }"},
+         "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/script"}},
         {"id": "off", "enabled": false, "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
          "shape": {"kind": "template", "content_type": "json", "template": "{}"},
          "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/off"}}
@@ -59,9 +59,9 @@ fn streams_run_report_their_numbers_and_follow_a_reload() {
     assert_eq!(st["running"], json!(true), "{st}");
     let s = stream(&st, "every-second");
     assert_eq!((s["state"].clone(), s["selected_tags"].clone()), (json!("running"), json!(1)), "{s}");
-    let jq = stream(&st, "needs-jq");
-    assert_eq!(jq["state"], json!("error"), "{jq}");
-    assert!(jq["reason"].as_str().unwrap().contains("not available"), "{jq}");
+    let script = stream(&st, "needs-script");
+    assert_eq!(script["state"], json!("error"), "{script}");
+    assert!(script["reason"].as_str().unwrap().contains("not available"), "{script}");
     assert_eq!(stream(&st, "off")["state"], json!("disabled"));
     // it keeps counting
     let first = s["messages"].as_u64().unwrap();
@@ -84,7 +84,7 @@ fn streams_run_report_their_numbers_and_follow_a_reload() {
     assert_eq!(n.http("POST", "/api/v1/reload", "ada", None).0, 200);
     wait_for("the stream to stop", || stream(&status(&n, "vera"), "every-second")["state"] == json!("disabled"));
     let st = status(&n, "vera");
-    assert_eq!(st["running"], json!(true), "the jq stream is still enabled: {st}");
+    assert_eq!(st["running"], json!(true), "the script stream is still enabled: {st}");
 
     // the node's switch turns every stream off
     let text = std::fs::read_to_string(&node).unwrap();
@@ -463,6 +463,9 @@ fn http_and_file_streams_deliver_through_their_connections() {
          "sink": {"type": "http", "connection": "erp", "path": "v1/{{device.name | slug}}/level?src=opencap",
                   "method": "PUT", "headers": {"X-Site": "plant"}},
          "delivery": {"retry": {"initial_ms": 100, "max_ms": 300}}},
+        {"id": "jq-to-erp", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
+         "shape": {"kind": "jq", "program": "{tag: .samples[0].tag, v: .samples[0].value, n: (.samples | length)}"},
+         "sink": {"type": "http", "connection": "erp", "path": "jq/in"}},
         {"id": "to-csv", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
          "shape": {"kind": "template", "content_type": "csv", "template": "{{at | iso}},{{value}}"},
          "sink": {"type": "file", "connection": "exports", "path": "{{device.name | slug}}/level.csv",
@@ -494,6 +497,12 @@ fn http_and_file_streams_deliver_through_their_connections() {
     let key = |h: &str| h.lines().find(|l| l.starts_with("idempotency-key:")).unwrap().to_string();
     assert!(key(&seen[0].1) == key(&seen[1].1) && key(&seen[1].1) == key(&seen[2].1), "{seen:?}");
     assert_ne!(key(&seen[2].1), key(&seen[3].1), "the next message has its own key");
+
+    // a stream shaped by a jq program sends what the program made
+    wait_for("the jq stream's request", || web.seen().iter().any(|(r, _, _)| r == "POST /api/jq/in"));
+    let jq = web.seen().into_iter().find(|(r, _, _)| r == "POST /api/jq/in").unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&jq.2).unwrap()["tag"], json!("Level"), "{jq:?}");
+    assert!(jq.1.contains("content-type: application/json"), "{}", jq.1);
 
     // the file stream wrote its header once and a line per message
     let csv = exports.join("pump1/level.csv");

@@ -12,7 +12,7 @@ use serde_json::{json, Value as Json};
 
 use crate::catalog::{Catalog, CatalogTag, Selector};
 use crate::frame::{iso, Frame, QualityClass, Sample};
-use crate::shape::{ShapeError, TargetKind, TemplateShaper};
+use crate::shape::{ShapeError, ShapeLimits, Shaper};
 
 /// The current reading of a tag as the engine's API shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +32,8 @@ pub struct PreviewInput<'a> {
     pub supplied_frame: Option<Json>,
     pub live: &'a dyn Fn(&CatalogTag) -> Option<LiveValue>,
     pub now: DateTime<Utc>,
+    /// The node's `streams.script` limits.
+    pub limits: ShapeLimits,
 }
 
 /// How many samples a preview frame holds at most.
@@ -106,7 +108,6 @@ pub fn preview(inp: &PreviewInput) -> Json {
                       "select": null, "frame": null, "messages": []});
     }
     let connection = spec.sink.connection();
-    let topic = spec.sink.target();
     if !inp.connections.iter().any(|c| c == connection) {
         let known = if inp.connections.is_empty() {
             "the node has none".to_string()
@@ -216,47 +217,48 @@ pub fn preview(inp: &PreviewInput) -> Json {
     let mut messages: Vec<Json> = Vec::new();
     let mut skipped = false;
     if let Some(frame) = &frame_json {
-        match &spec.shape {
-            ShapeSpec::Template { content_type, template } => {
-                match TemplateShaper::for_target(TargetKind::of(&spec.sink), *content_type, template, Some(topic)) {
-                    Err(e) => errors.push(located("shape", &e)),
-                    Ok(shaper) => match shaper.shape(frame) {
-                        Err(e) => errors.push(located("shape", &e)),
-                        Ok(out) => {
-                            warnings.extend(out.warnings.iter().map(|w| format!("template: {w}")));
-                            skipped = out.messages.is_empty();
-                            for m in out.messages {
-                                let bytes = m.payload.len();
-                                let shown = &m.payload[..bytes.min(MAX_PAYLOAD_SHOWN)];
-                                let (text, enc) = match std::str::from_utf8(shown) {
-                                    Ok(t) => (t.to_string(), "utf8"),
-                                    Err(_) => (String::from_utf8_lossy(shown).into_owned(), "lossy"),
-                                };
-                                messages.push(json!({"topic": m.topic, "content_type": m.content_type, "bytes": bytes,
-                                                     "payload": text, "payload_encoding": enc, "truncated": bytes > MAX_PAYLOAD_SHOWN}));
-                            }
-                            if matches!(content_type, ContentType::Json) {
-                                if let Some(m) = messages.first() {
-                                    if serde_json::from_str::<Json>(m["payload"].as_str().unwrap_or("")).is_err()
-                                        && !m["truncated"].as_bool().unwrap_or(false)
-                                    {
-                                        warnings.push(
-                                            "the payload is not valid JSON although the content type is json".into(),
-                                        );
-                                    }
-                                }
+        let json_template = matches!(&spec.shape, ShapeSpec::Template { content_type: ContentType::Json, .. });
+        let built = match &spec.shape {
+            ShapeSpec::Preset { .. } => {
+                errors.push(error("shape", "a preset cannot be previewed"));
+                None
+            }
+            shape => match Shaper::build(shape, &spec.sink, inp.limits) {
+                Err(e) => {
+                    errors.push(located("shape", &e));
+                    None
+                }
+                Ok(s) => Some(s),
+            },
+        };
+        if let Some(shaper) = built {
+            let level = if matches!(shaper, Shaper::Jq(_)) { "jq" } else { "template" };
+            match shaper.shape(frame) {
+                Err(e) => errors.push(located("shape", &e)),
+                Ok(out) => {
+                    warnings.extend(out.warnings.iter().map(|w| format!("{level}: {w}")));
+                    skipped = out.messages.is_empty();
+                    for m in out.messages {
+                        let bytes = m.payload.len();
+                        let shown = &m.payload[..bytes.min(MAX_PAYLOAD_SHOWN)];
+                        let (text, enc) = match std::str::from_utf8(shown) {
+                            Ok(t) => (t.to_string(), "utf8"),
+                            Err(_) => (String::from_utf8_lossy(shown).into_owned(), "lossy"),
+                        };
+                        messages.push(json!({"topic": m.topic, "content_type": m.content_type, "bytes": bytes,
+                                             "payload": text, "payload_encoding": enc, "truncated": bytes > MAX_PAYLOAD_SHOWN}));
+                    }
+                    if json_template {
+                        if let Some(m) = messages.first() {
+                            if serde_json::from_str::<Json>(m["payload"].as_str().unwrap_or("")).is_err()
+                                && !m["truncated"].as_bool().unwrap_or(false)
+                            {
+                                warnings.push("the payload is not valid JSON although the content type is json".into());
                             }
                         }
-                    },
+                    }
                 }
             }
-            ShapeSpec::Jq { .. } => {
-                errors.push(error("shape", "jq shaping is not available in this build yet (RFC 0006 level 2)"))
-            }
-            ShapeSpec::Script { .. } => {
-                errors.push(error("shape", "script shaping is not available in this build yet (RFC 0006 P3)"))
-            }
-            ShapeSpec::Preset { .. } => errors.push(error("shape", "a preset cannot be previewed")),
         }
     }
 
@@ -311,7 +313,15 @@ mod tests {
                 ts: Some("2026-12-01T09:59:59.000Z".into()),
             })
         };
-        preview(&PreviewInput { spec: &s, catalog: &c, connections: &conns, supplied_frame: frame, live: &lv, now })
+        preview(&PreviewInput {
+            spec: &s,
+            catalog: &c,
+            connections: &conns,
+            supplied_frame: frame,
+            live: &lv,
+            now,
+            limits: ShapeLimits::default(),
+        })
     }
 
     #[test]
@@ -396,17 +406,36 @@ mod tests {
     }
 
     #[test]
-    fn shapes_not_built_yet_say_so() {
-        for (shape, word) in
-            [(json!({"kind": "jq", "program": "."}), "jq"), (json!({"kind": "script", "source": "x"}), "script")]
-        {
-            let mut s = good();
-            s["shape"] = shape;
-            let out = run(s, None, true);
-            assert_eq!(out["errors"][0]["stage"], "shape");
-            assert!(out["errors"][0]["message"].as_str().unwrap().contains(word));
-            assert!(out["messages"].as_array().unwrap().is_empty());
-        }
+    fn a_jq_shape_previews_like_a_template_and_reports_its_errors_by_line() {
+        let mut s = good();
+        s["shape"] = json!({"kind": "jq", "program": "{n: (.samples | length), first: .samples[0].tag}"});
+        let out = run(s, None, true);
+        assert_eq!(out["ok"], json!(true), "{out}");
+        let m = &out["messages"][0];
+        assert_eq!(m["content_type"], "application/json");
+        assert!(m["payload"].as_str().unwrap().starts_with("{\"n\":"), "{m}");
+        assert_eq!(m["topic"], "plant/plc1/data");
+        // a program that does not compile says where
+        let mut s = good();
+        s["shape"] = json!({"kind": "jq", "program": "{a: 1}\n| .samples["});
+        let out = run(s, None, true);
+        assert_eq!(out["errors"][0]["stage"], "shape");
+        assert_eq!(
+            (out["errors"][0]["line"].clone(), out["errors"][0]["col"].clone().is_number()),
+            (json!(2), true),
+            "{out}"
+        );
+        assert!(out["messages"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_script_shape_says_it_is_not_built_yet() {
+        let mut s = good();
+        s["shape"] = json!({"kind": "script", "source": "x"});
+        let out = run(s, None, true);
+        assert_eq!(out["errors"][0]["stage"], "shape");
+        assert!(out["errors"][0]["message"].as_str().unwrap().contains("script"));
+        assert!(out["messages"].as_array().unwrap().is_empty());
     }
 
     #[test]

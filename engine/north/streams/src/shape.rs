@@ -44,13 +44,13 @@ impl std::fmt::Display for ShapeError {
     }
 }
 
-fn compile(what: &str, src: &str, ct: ContentType) -> Result<Template, ShapeError> {
+pub(crate) fn compile(what: &str, src: &str, ct: ContentType) -> Result<Template, ShapeError> {
     Template::compile(src, ct).map_err(|TemplateError { line, col, message }| {
         ShapeError::Compile(format!("{what}: line {line}, column {col}: {message}"))
     })
 }
 
-fn render(what: &str, t: &Template, frame: &Json, max: usize) -> Result<Rendered, ShapeError> {
+pub(crate) fn render(what: &str, t: &Template, frame: &Json, max: usize) -> Result<Rendered, ShapeError> {
     t.render(frame, max).map_err(|RenderError { line, col, message }| {
         ShapeError::Render(format!("{what}: line {line}, column {col}: {message}"))
     })
@@ -82,6 +82,95 @@ impl TargetKind {
         match self {
             TargetKind::Topic => "sink.topic",
             TargetKind::HttpPath | TargetKind::FilePath => "sink.path",
+        }
+    }
+}
+
+/// The sink's target template (an MQTT topic, an HTTP path, a file path) of a stream, compiled once at load.
+#[derive(Debug, Clone)]
+pub struct Target {
+    tpl: Template,
+    kind: TargetKind,
+}
+
+impl Target {
+    pub fn new(kind: TargetKind, src: &str) -> Result<Target, ShapeError> {
+        Ok(Target { tpl: compile(kind.what(), src, ContentType::Text)?, kind })
+    }
+
+    /// The rendered target for this frame, checked for what the sink can take, and the warnings of the render.
+    pub fn render(&self, frame: &Json) -> Result<(String, Vec<String>), ShapeError> {
+        let what = self.kind.what();
+        let r = render(what, &self.tpl, frame, 4096)?;
+        check_target(self.kind, &r.text).map_err(|m| ShapeError::Render(format!("{what}: {m} (got {:?})", r.text)))?;
+        Ok((r.text, r.warnings))
+    }
+}
+
+/// What a shaper may spend on one frame (RFC 0006 §9.2): the node's `streams.script` limits that apply to every level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShapeLimits {
+    /// Wall time of one call, in milliseconds.
+    pub wall_ms: u64,
+    /// Bytes of all the messages one frame makes.
+    pub output_max_bytes: usize,
+    /// Messages one frame makes.
+    pub max_messages: usize,
+}
+
+impl Default for ShapeLimits {
+    fn default() -> Self {
+        ShapeLimits { wall_ms: 50, output_max_bytes: DEFAULT_OUTPUT_MAX, max_messages: 1000 }
+    }
+}
+
+impl ShapeLimits {
+    pub fn from_node(s: &opencap_core::config::streams::ScriptLimits) -> ShapeLimits {
+        ShapeLimits {
+            wall_ms: u64::try_from(s.wall_ms).unwrap_or(50).max(1),
+            output_max_bytes: usize::try_from(s.output_max_bytes).unwrap_or(DEFAULT_OUTPUT_MAX),
+            max_messages: 1000,
+        }
+    }
+}
+
+/// The shaper of one stream, whatever its level: a frame in, messages out.
+#[derive(Debug)]
+pub enum Shaper {
+    Template(TemplateShaper),
+    Jq(crate::jq::JqShaper),
+}
+
+impl Shaper {
+    /// Compile the stream's shape for its sink. Level 3 (script) and the presets are not built here.
+    pub fn build(
+        shape: &opencap_core::config::streams::ShapeSpec,
+        sink: &opencap_core::config::streams::SinkSpec,
+        limits: ShapeLimits,
+    ) -> Result<Shaper, ShapeError> {
+        use opencap_core::config::streams::ShapeSpec;
+        let kind = TargetKind::of(sink);
+        match shape {
+            ShapeSpec::Template { content_type, template } => {
+                TemplateShaper::for_target(kind, *content_type, template, Some(sink.target()))
+                    .map(|t| Shaper::Template(t.with_output_max(limits.output_max_bytes)))
+            }
+            ShapeSpec::Jq { program } => {
+                crate::jq::JqShaper::new(program, kind, Some(sink.target()), limits).map(Shaper::Jq)
+            }
+            ShapeSpec::Script { .. } => {
+                Err(ShapeError::Compile("script shaping is not available in this build yet (RFC 0006 P3)".into()))
+            }
+            ShapeSpec::Preset { name } => {
+                Err(ShapeError::Compile(format!("preset {name:?} is built in; a project cannot declare one")))
+            }
+        }
+    }
+
+    pub fn shape(&self, frame: &Json) -> Result<Shaped, ShapeError> {
+        match self {
+            Shaper::Template(t) => t.shape(frame),
+            Shaper::Jq(j) => j.shape(frame),
         }
     }
 }

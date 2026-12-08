@@ -75,7 +75,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_path_to_error = "0.1"
 serde_yaml_ng = "0.10"
 thiserror = "2"
-ureq = { version = "3", default-features = false, features = ["rustls"] }   # RFC 0006 §6 HTTP sink (D-440): blocking client, MIT OR Apache-2.0, run on a blocking thread
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }   # RFC 0006 §6 HTTP sink (D-439): blocking client, MIT OR Apache-2.0, run on a blocking thread; the roots are the OS trust store (rustls-native-certs), not webpki-roots or webpki-root-certs (CDLA-Permissive-2.0 is not in deny.toml)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
 tokio-modbus = { version = "0.17", default-features = false, features = ["tcp"] }
 tokio-util = { version = "0.7", default-features = false }

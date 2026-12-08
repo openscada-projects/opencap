@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use opencap_core::config::streams::{QualityFilter, ShapeSpec, StreamSpec, TriggerSpec, STREAM_EVENTS};
+use opencap_core::config::streams::{QualityFilter, StreamSpec, TriggerSpec, STREAM_EVENTS};
 use opencap_core::store::{Change, ChangeBatch, DeviceId, TagLayout, TagStoreReader};
 use opencap_core::value::{Quality, TagValue};
 use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin};
@@ -25,7 +25,7 @@ use tracing::warn;
 
 use crate::catalog::{Catalog, SelectionIndex, Selector};
 use crate::frame;
-use crate::shape::{Message, TargetKind, TemplateShaper};
+use crate::shape::{Message, ShapeLimits, Shaper};
 use crate::trigger::{EventObs, Fired, Trigger};
 
 /// The `kind` of the north plugin (agent name `streams`).
@@ -106,7 +106,7 @@ struct Running {
     trigger: Trigger,
     ids: Vec<usize>,
     filter: QualityFilter,
-    shaper: TemplateShaper,
+    shaper: Shaper,
     stats: Arc<StreamStats>,
 }
 
@@ -130,6 +130,7 @@ impl StreamsPlugin {
         sink: Arc<dyn MessageSink>,
         clock: Clock,
         events: Option<broadcast::Receiver<EventObs>>,
+        limits: ShapeLimits,
     ) -> StreamsPlugin {
         let now = clock();
         let mut streams = Vec::new();
@@ -150,27 +151,10 @@ impl StreamsPlugin {
                     continue;
                 }
             };
-            let target = s.sink.target();
-            let shaper = match &s.shape {
-                ShapeSpec::Template { content_type, template } => {
-                    match TemplateShaper::for_target(TargetKind::of(&s.sink), *content_type, template, Some(target)) {
-                        Ok(x) => x,
-                        Err(e) => {
-                            fail(e.to_string());
-                            continue;
-                        }
-                    }
-                }
-                ShapeSpec::Jq { .. } => {
-                    fail("jq shaping is not available in this build yet".into());
-                    continue;
-                }
-                ShapeSpec::Script { .. } => {
-                    fail("script shaping is not available in this build yet".into());
-                    continue;
-                }
-                ShapeSpec::Preset { name } => {
-                    fail(format!("preset {name:?} is built in; a project cannot declare one"));
+            let shaper = match Shaper::build(&s.shape, &s.sink, limits) {
+                Ok(x) => x,
+                Err(e) => {
+                    fail(e.to_string());
                     continue;
                 }
             };

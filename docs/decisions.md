@@ -3984,3 +3984,31 @@ against a v2 node (no request to a removed route, a device with grants saves, Pu
 
 **Check.** `tests/ui/streams.js` passes in English and pseudo; `tests/ui/outbox.js` and `alarms.js` still pass; `streams_e2e` passes.
 
+
+
+## D-439: HTTP and file sinks, with one outbox and one drain per connection (RFC 0006 §6, §7)
+
+**Decision.** `SinkSpec` gains `http` (`path` template, `method` POST/PUT/PATCH, fixed `headers`) and `file` (`path` template, `rotate` none/size/hourly/daily, `max_files`, `header`); `ConnectionCfg` gains `http` (`base_url`, `auth` none/bearer_env/basic_env, `timeout_ms`) and `file` (`directory`). The schemas (project, node, poller, OpenAPI) and the conformance fixtures follow. A stream still names a connection, never a host: an HTTP stream adds a path to the connection's `base_url`, a file stream writes under the connection's `directory`, and the rendered path is checked again after the template ran (no scheme, `..`, absolute path or empty part).
+
+**Delivery.** A connection that is not MQTT gets a `StreamOut` (`crates/opencap-engine/src/streams_out.rs`): the SQLite outbox of D-422 (`streams-<connection>`, the same SAF file, API, metrics and system tags as an MQTT connection), written by the stream's sink and drained by one task strictly in order. A message is stored as `[envelope length][envelope JSON][payload]`; a `Sender` takes one message and answers accepted, retry or reject for good. A retry leaves the message at the head of the queue and backs off by `delivery.retry`; a reject becomes a dead letter (D-436) and the stream goes on. `Idempotency-Key` is the shape's own key or `<stream>:<instance>:<outbox row id>`, so a resend after a failure carries the same key. The drain does not start before the first `attach` of the project's streams, so a row left from the last run is never judged against an empty project. A row of a stream the project no longer has is a dead letter.
+
+**Answers of an HTTP service.** `2xx` accepted; `401`, `403`, `408`, `425`, `429`, `5xx`, timeouts and refused connections retry; every other `4xx` and every redirect rejects (redirects are never followed). **Deviation from the RFC:** the RFC rejects all 4xx except 408/425/429; `401` and `403` retry here, because a rotated or mistyped token would otherwise turn the whole backlog into dead letters.
+
+**Client.** `ureq` 3 (blocking, run on a blocking thread, MIT OR Apache-2.0) with `rustls-no-provider` and the roots of the operating system through `rustls-native-certs`. Its `rustls` feature would add `webpki-roots` (CDLA-Permissive-2.0), which `deny.toml` does not allow, and `platform-verifier` adds `webpki-root-certs` (same licence). A private CA that the host trusts works. `batch_max`, `expect` and a per-stream `Idempotency-Key` template are not done.
+
+**File.** Lines are appended and synced to disk before they leave the outbox (after a crash the last batch may be written twice: at least once). A full file is renamed atomically to `<stem>.<stamp>.<ext>` and the oldest rotated files go past `max_files`. A non-durable stream (`durable: false`) is refused for HTTP and file sinks (the memory queue lives in the MQTT link).
+
+**Check.** Sender unit tests against a loopback web server (503, 503, 200 keeps the order and the key; 422 is a dead letter; a refused connection retries; bearer and basic auth come from the environment), file tests (header once, size rotation with `max_files`, daily rotation, path escapes), config tests, `streams_e2e::http_and_file_streams_deliver_through_their_connections`, and `tests/ui/streams.js` (the editor offers the sink's own fields and only the connections of its type).
+
+**Not done.** Kafka, NATS, SQL, InfluxDB (InfluxDB can already be fed through the HTTP sink with a template that writes line protocol), a private CA given by file, `batch_max`.
+
+
+## D-440: Level 2 shaping: jq programs, run by `jaq` on a worker thread with a wall-time limit (RFC 0006 §5.4)
+
+**Decision.** `shape: {"kind": "jq", "program": "..."}` runs. The frame goes in as JSON, each output is a message (a string raw as `text/plain`, anything else as compact JSON, `null` and `empty` send nothing); the sink's target is still the sink's template. The compile error carries line and column and is reported at load, in the build problems and in the preview. `jaq-core` 3, `jaq-std` 3 and `jaq-json` 2 (MIT), pure Rust. The host removes `env` (the secrets are in the process environment) and the definitions `debug`, `stderr`, `halt` and `halt_error`; `input` and `$ENV` do not exist.
+
+**Limits.** `jaq` has no step budget and cannot be interrupted. Each program therefore runs on its own worker thread, the caller waits `streams.script.wall_ms` (default 50) for the answer, and a program that does not answer is **suspended**: every later frame of the stream is an error until the next reload, so one runaway program cannot stall the other streams. The worker thread of such a program keeps running until the node restarts; this is the price of the guarantee and is written in the docs. Output is limited to `streams.script.output_max_bytes` and 1000 messages per frame. A runtime error is an error of that frame only. RFC 0006 §9.2's `call_budget` (steps) is not implemented for jq.
+
+**Also.** The shaper is now `Shaper::{Template, Jq}` built by `Shaper::build(shape, sink, limits)`, with the node's limits passed to `StreamsPlugin::build` and `PreviewInput`; the editor's jq tab is enabled (D-432 kept the JavaScript tab disabled). The e2e project that used a jq stream as its "cannot be built" example now uses a script stream.
+
+**Check.** `jq::tests` (the RFC example, each output a message, null/empty, the standard library without `env`, compile errors by line, runtime errors per frame, bad target, output limits, a program that never answers), preview tests, `streams_e2e::http_and_file_streams_deliver_through_their_connections` (a jq stream to HTTP) and `tests/ui/streams.js` (the jq tab, its preview and its error line).

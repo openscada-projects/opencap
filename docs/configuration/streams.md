@@ -5,16 +5,16 @@ Each stream is an entry of `streams` in `project.json` (a project v2); where the
 `node.yaml`. A node with no stream behaves exactly as without the feature: the MQTT agent, Sparkplug B and the data logger
 are separate and unchanged.
 
-In the first release a stream shapes with a **template** and sends to an **MQTT broker**. The jq and JavaScript shapes,
-other sinks (HTTP, file, Kafka, NATS, SQL) and the built-in presets come later; a stream that asks for what this build
-cannot do is listed with its reason and the others run.
+A stream shapes with a **template** or a **jq program** and sends to an **MQTT broker**, a **web service (HTTP)** or a
+**file**. The JavaScript shape, the other sinks (Kafka, NATS, SQL, InfluxDB) and the built-in presets come later; a stream
+that asks for what this build cannot do is listed with its reason and the others run.
 
 ## How a stream works
 
 1. **Select**: tag patterns (`Plant A/**`, `group:...`, `device:...`, `event:...`), exceptions, a quality filter, and `system: true` for system tags.
 2. **Trigger**: `on_change` (deadband, heartbeat), `interval` (optionally aligned to the wall clock), `quality_change`, `event`, `batch`, or `any_of`; every period is at least 50 ms.
-3. **Shape**: a template writes the message (and, for the topic, a template of its own). A message the shape cannot render is dropped and counted as a shape error.
-4. **Deliver**: the message goes into the outbox of the stream's connection and the connection's MQTT link sends it. While the broker is away the messages wait on disk (`<streams.outbox_dir>/<connection>.sqlite`, agent `streams-<connection>`) and are sent in order when it is back, at least once (QoS 1) or at most once (QoS 0).
+3. **Shape**: a template or a jq program writes the message (and the sink's target, a topic, path or file name, is a template of its own). A message the shape cannot render is dropped and counted as a shape error.
+4. **Deliver**: the message goes into the outbox of the stream's connection and the connection's sender takes it from there: the MQTT link, the HTTP client or the file writer. While the broker or the web service is away the messages wait on disk (`<streams.outbox_dir>/<connection>.sqlite`, agent `streams-<connection>`) and are sent in order when it is back, at least once (MQTT QoS 1, HTTP and file always) or at most once (MQTT QoS 0).
 
 ## Configuration
 
@@ -32,12 +32,14 @@ cannot do is listed with its reason and the others run.
 }]
 ```
 
-`node.yaml` holds the **connections** and the limits. A stream names a connection, never a host: a project that is copied or
+`node.yaml` holds the **connections** (MQTT, HTTP and file) and the limits. A stream names a connection, never a host: a project that is copied or
 imported cannot make the node send data to an address of its own choosing.
 
 ```yaml
 connections:
   historian: {type: mqtt, host: 192.0.2.30, port: 8883, tls: true, username: opencap, password_env: HISTORIAN_PASSWORD, client_id: opencap-historian}
+  erp:       {type: http, base_url: "https://erp.example/api/", auth: bearer_env, token_env: ERP_TOKEN, timeout_ms: 5000}
+  exports:   {type: file, directory: /var/lib/opencap/exports}
 streams:
   enabled: true            # false stops every stream
   max_streams: 64
@@ -48,6 +50,46 @@ streams:
 - No secret in a project: a stream has no host, user or password field (an unknown key is an error); a connection names the **environment variable** that holds its password. `GET /api/v1/connections` lists the connections without secrets, and which streams use each.
 - The link of a connection belongs to somebody else's broker: it publishes no `online`/`offline` status and leaves no will on the node's status topic.
 - The load refuses: an unknown or wrong-typed connection, a duplicate id, a trigger below the floor, a topic with `+` or `#`, a script path that leaves `scripts/`, more streams than `streams.max_streams`.
+
+### Sinks
+
+| `sink.type` | Fields of the stream | Connection (`node.yaml`) | What the sink does |
+|---|---|---|---|
+| `mqtt` | `topic` (template), `qos` 0-2, `retain` | `host`, `port`, `tls`, `username`, `password_env`, `client_id` | publishes through the connection's MQTT 3.1.1 link |
+| `http` | `path` (template, joined to `base_url`), `method` `POST` (default), `PUT` or `PATCH`, `headers` | `base_url` (`http://` or `https://`, the only host a stream can reach), `auth` `none`, `bearer_env` (`token_env`) or `basic_env` (`username`, `password_env`), `timeout_ms` (100-600 000, default 5000) | one request per message with the payload as the body, the shape's content type, the stream's `headers` and `Idempotency-Key: <stream>:<instance>:<outbox row id>` |
+| `file` | `path` (template, relative, under the connection's directory), `rotate`, `max_files`, `header` | `directory` | appends the payload and a newline; `header` is written as the first line of every new file |
+
+**HTTP.** `2xx` is accepted. `401`, `403`, `408`, `425`, `429`, any `5xx`, a timeout and a refused connection **wait**: the
+message stays at the head of its connection's outbox and is tried again with the backoff of `delivery.retry`, so a wrong
+token or a busy service costs time, not data (the RFC rejects `401` and `403` for good; this build does not, so a rotated
+token does not turn the backlog into dead letters). Any other `4xx` and a redirect (never followed: it would leave the
+one host the stream may reach) **reject** the message for good: it becomes a dead letter and the stream goes on. The
+token or password is read from the environment at each request and never stored. HTTPS uses the bundled web PKI roots
+(a private CA is not supported yet); the `Authorization` header and `Idempotency-Key` cannot be set in `headers`.
+
+**File.** `rotate` is `{"by": "none"}` (the default, one file), `{"by": "size", "max_bytes": 10485760}`, `{"by": "hourly"}`
+or `{"by": "daily"}`. A full file is renamed atomically to `<name>.<stamp>.<ext>` before the next line is written, and the
+oldest rotated files go past `max_files` (0 keeps all). The file path is checked after the template is rendered: an
+absolute path, an empty part, `.` or `..` makes the message a shape error, so a tag name cannot write outside the
+directory. Lines are synced to disk before they leave the outbox; after a crash the last batch may be written twice.
+One writer per node writes a file; do not point two connections at the same directory.
+
+The outbox of an HTTP or file connection is the same SQLite outbox as an MQTT one (`GET /api/v1/north/streams-<connection>/outbox`,
+pause, resume, purge). A non-durable stream (`delivery.durable: false`) is for MQTT only; the load refuses it for the others.
+
+### Shapes
+
+**Template.** `{{ }}` text, see the [template language](#templates-level-1-shaping). **jq.** `"shape": {"kind": "jq",
+"program": "{site: .samples[0].channel, data: (.samples | map({(.tag): .value}) | add)}"}`: the frame (JSON) goes in,
+every output is a message. A string output is sent as it is (`text/plain`), any other value as compact JSON
+(`application/json`), `null` and `empty` send nothing (counted `skipped`). The sink's topic, path or file name is the
+sink's template, as with a template shape. The program is compiled with [jaq](https://github.com/01mf02/jaq) when the
+stream is built and a compile error names the line and column; `env`, `$ENV`, `input`, `debug`, `stderr` and `halt` are not
+available, `now` and the date, string, math and regex functions are. Limits (node `streams.script`): `wall_ms` for one
+frame (default 50), `output_max_bytes` for everything one frame makes, 1000 messages per frame. A program that does not
+answer within `wall_ms` is **suspended**: its stream reports the error for every frame until the next reload, so it cannot
+stall the other streams. Because jaq cannot be interrupted, the worker thread of such a program keeps running until the node
+restarts; fix the program and reload. jaq is not 100 % jq (see its manual for the differences).
 
 ### Delivery
 
@@ -93,8 +135,9 @@ message, disable and delete; the editor has one form per stream with a live prev
 
 ## Limits of this release
 
-- Shapes: templates only. jq and JavaScript are planned; the editor shows their tabs disabled.
-- Sinks: MQTT (3.1.1) only. Because of that, the message's idempotency key is not sent as an MQTT 5 user property; put `{{stream.id}}` and `{{count}}` in the payload if a consumer needs one.
+- Shapes: templates and jq. The JavaScript shape is planned; the editor shows its tab disabled.
+- Sinks: MQTT (3.1.1), HTTP and file. Kafka, NATS and SQL/InfluxDB are planned. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
+- HTTP: no `batch_max` (one request per message), no private CA, `expect` is fixed to 2xx.
 - The outbox is per connection, not per stream.
 - The built-in presets (the node's own MQTT, IoT Gateway and Sparkplug B outputs as read-only streams) are not built; those outputs keep their own settings.
 

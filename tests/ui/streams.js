@@ -29,7 +29,7 @@ async function main() {
   const port = await w.freePort();
   fs.writeFileSync(path.join(dir, "cfg/node.yaml"),
     `instance: ui-streams\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui-streams}\nsaf: {path: ${dir}/saf.sqlite}\napi:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${dir}/audit.jsonl\n  tokens:\n    - {name: ada, role: admin, token_env: UI_ADMIN}\n    - {name: vera, role: viewer, token_env: UI_VIEWER}\n` +
-    `streams:\n  outbox_dir: '${dir}/streams-outbox'\nconnections:\n  hist: {type: mqtt, host: 127.0.0.1, port: 1}\n`);
+    `streams:\n  outbox_dir: '${dir}/streams-outbox'\nconnections:\n  hist: {type: mqtt, host: 127.0.0.1, port: 1}\n  erp: {type: http, base_url: "http://127.0.0.1:1/api/", timeout_ms: 500}\n  exports: {type: file, directory: '${dir}/exports'}\n`);
   w.spawnLogged(engine, ["run", "--config", path.join(dir, "cfg")], { cwd: dir, env: Object.assign({}, process.env, { UI_ADMIN: ADMIN, UI_VIEWER: VIEWER }) }, "engine");
   const base = `http://127.0.0.1:${port}`;
   const api = async (method, p, token, body) => (await http(port, method, p, token || ADMIN, body)).json;
@@ -102,7 +102,51 @@ async function main() {
         await page.fill("input[name=dead_max]", "25");
         await page.click("#stream-save");
         await waitFor(async () => ((await api("GET", "/api/v1/streams/to-hist")).delivery || {}).dead_max === 25, "the saved limit", 15000);
+        await page.waitForSelector("#streams-table");
         check(true, "the limit is saved in the project");
+      }
+      if (!pseudo) {
+        // ---- a new stream that sends the result of a jq program to a web service: the editor offers the sink's own fields
+        await page.goto(base + "/ui/#/streamnew");
+        await page.waitForSelector("select[name=stype]");
+        await page.fill("input[name=id]", "jq-to-erp");
+        await page.fill("textarea[name=include]", "Plant A/**");
+        await page.click("#tab-jq");
+        check(!(await page.locator("#tab-jq").isDisabled()), "the jq tab can be picked");
+        await page.fill("textarea[name=program]", "{tag: .samples[0].tag, n: (.samples | length)}");
+        await page.selectOption("select[name=stype]", "http");
+        check(await page.locator("select[name=method]").isVisible() && !(await page.locator("select[name=qos]").count()), "an http sink shows the method, not QoS");
+        check((await page.locator("select[name=connection] option").allInnerTexts()).join(",").includes("erp") && !(await page.locator("select[name=connection] option").allInnerTexts()).join(",").includes("hist"), "only the connections of that type are offered");
+        await page.selectOption("select[name=connection]", "erp");
+        await page.fill("input[name=topic]", "v1/{{device | slug}}/in");
+        await page.fill("textarea[name=headers]", "X-Site: plant-a");
+        await waitFor(async () => (await page.locator("#stream-preview .preview-msg pre").count()) > 0, "the preview of the jq program", 15000);
+        const shown = await page.locator("#stream-preview .preview-msg").first().innerText();
+        check(shown.includes("v1/plc1/in") && shown.includes('"tag":"LEVEL"'), "the preview shows the path and what the program made: " + shown);
+        await shot(page, "streams-new-http-jq");
+        await page.click("#stream-save");
+        await waitFor(async () => ((await api("GET", "/api/v1/streams/jq-to-erp")).sink || {}).type === "http", "the saved stream", 15000);
+        const saved = await api("GET", "/api/v1/streams/jq-to-erp");
+        await page.waitForSelector("#streams-table");
+        check(saved.shape.kind === "jq" && saved.sink.path === "v1/{{device | slug}}/in" && saved.sink.headers["X-Site"] === "plant-a" && saved.sink.method === "POST", "the stream is saved with a jq shape and an http sink");
+        // a program that does not compile says where
+        await page.goto(base + "/ui/#/stream/jq-to-erp");
+        await page.waitForSelector("#tab-jq[aria-selected=true]");
+        await page.fill("textarea[name=program]", "{a: 1}\n| .samples[");
+        await waitFor(async () => (await page.locator("#stream-preview-errors").innerText()).includes("line 2"), "the compile error with its line", 15000);
+        check(true, "a jq error in the preview names the line");
+        // a file sink
+        await page.fill("textarea[name=program]", ".samples[0].value");
+        await page.selectOption("select[name=stype]", "file");
+        check(await page.locator("select[name=rotate]").isVisible() && !(await page.locator("select[name=method]").count()), "a file sink shows its rotation");
+        await page.selectOption("select[name=connection]", "exports");
+        await page.fill("input[name=topic]", "{{device | slug}}/level.log");
+        await page.selectOption("select[name=rotate]", "size");
+        await page.fill("input[name=rotate_mb]", "5");
+        await page.click("#stream-save");
+        await waitFor(async () => ((await api("GET", "/api/v1/streams/jq-to-erp")).sink || {}).type === "file", "the stream saved with a file sink", 15000);
+        const f = (await api("GET", "/api/v1/streams/jq-to-erp")).sink;
+        check(f.rotate && f.rotate.by === "size" && f.rotate.max_bytes === 5 * 1048576 && f.path === "{{device | slug}}/level.log", "the file sink keeps its rotation");
       }
       await ctx.close();
 

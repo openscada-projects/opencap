@@ -712,7 +712,14 @@ impl Poller {
         run.connection_of = specs.iter().map(|s| (s.id.clone(), s.sink.connection().to_string())).collect();
         let sink: Arc<dyn opencap_streams::engine::MessageSink> = routing;
         let clock: opencap_streams::engine::Clock = Arc::new(chrono::Utc::now);
-        let plugin = opencap_streams::engine::StreamsPlugin::build(&specs, catalog, sink, clock, Some(events));
+        let plugin = opencap_streams::engine::StreamsPlugin::build(
+            &specs,
+            catalog,
+            sink,
+            clock,
+            Some(events),
+            opencap_streams::shape::ShapeLimits::from_node(&node.script),
+        );
         run.stats = plugin.stats();
         run.selected = plugin.selected();
         run.problems = plugin.problems().iter().map(|p| (p.stream.clone(), p.message.clone())).collect();

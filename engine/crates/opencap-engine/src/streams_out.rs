@@ -346,7 +346,22 @@ impl HttpSender {
         let ConnectionCfg::Http { base_url, auth, token_env, username, password_env, timeout_ms } = cfg else {
             return None;
         };
+        // the node's TLS provider (the MQTT link installs it too), and the operating system's trust store, so a
+        // private CA that the node's host trusts works for HTTPS as it does for the browser
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let tls = if base_url.starts_with("https://") {
+            let roots = rustls_native_certs::load_native_certs();
+            if roots.certs.is_empty() {
+                warn!(errors = roots.errors.len(), "stream.no_system_roots");
+            }
+            let certs: Vec<ureq::tls::Certificate<'static>> =
+                roots.certs.iter().map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned()).collect();
+            ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::Specific(Arc::new(certs))).build()
+        } else {
+            ureq::tls::TlsConfig::default()
+        };
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(tls)
             .timeout_global(Some(Duration::from_millis(u64::try_from(*timeout_ms).unwrap_or(5000))))
             // an answer is judged here, and a redirect would leave the one host the stream may reach
             .http_status_as_error(false)

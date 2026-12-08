@@ -76,7 +76,14 @@ fn start(
     specs: &[StreamSpec],
     events: Option<broadcast::Receiver<opencap_streams::trigger::EventObs>>,
 ) -> (NorthHandle, Info) {
-    let plugin = StreamsPlugin::build(specs, Catalog::from_channels(&[channel()]), rig.sink.clone(), clock(), events);
+    let plugin = StreamsPlugin::build(
+        specs,
+        Catalog::from_channels(&[channel()]),
+        rig.sink.clone(),
+        clock(),
+        events,
+        Default::default(),
+    );
     let info = Info { stats: plugin.stats(), problems: plugin.problems().to_vec(), selected: plugin.selected() };
     let ctx = NorthContext::new("streams", rig.store.reader(), DeviceStatusReader::new(|_| None));
     (plugin::spawn(Box::new(plugin), ctx), info)
@@ -216,16 +223,16 @@ async fn streams_that_cannot_be_built_are_reported_and_the_others_run() {
     let rig = rig_with(64);
     let mut bad_template = stream("bad-t", json!({"kind": "on_change"}));
     bad_template["shape"]["template"] = json!("{{value | nosuch}}");
-    let mut jq = stream("jq", json!({"kind": "on_change"}));
-    jq["shape"] = json!({"kind": "jq", "program": "."});
+    let mut script = stream("script", json!({"kind": "on_change"}));
+    script["shape"] = json!({"kind": "script", "source": "export default (f) => f"});
     let mut off = stream("off", json!({"kind": "on_change"}));
     off["enabled"] = json!(false);
-    let specs = [spec(bad_template), spec(jq), spec(off), spec(stream("ok", json!({"kind": "on_change"})))];
+    let specs = [spec(bad_template), spec(script), spec(off), spec(stream("ok", json!({"kind": "on_change"})))];
     let (h, info) = start(&rig, &specs, None);
     let (problems, probe) = (&info.problems, &info);
     assert_eq!(problems.len(), 2);
     assert!(problems.iter().any(|p| p.stream == "bad-t" && p.message.contains("unknown filter")));
-    assert!(problems.iter().any(|p| p.stream == "jq" && p.message.contains("not available")));
+    assert!(problems.iter().any(|p| p.stream == "script" && p.message.contains("not available")));
     assert_eq!(probe.selected, [("ok".to_string(), 2)]);
     let ids: Vec<String> = probe.stats.iter().map(|(i, _)| i.clone()).collect();
     assert_eq!(ids.len(), 3, "the disabled one is not listed: {ids:?}");

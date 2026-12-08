@@ -913,6 +913,7 @@ async fn run_preview(
             supplied_frame: supplied,
             live: &live,
             now: chrono::Utc::now(),
+            limits: opencap_streams::shape::ShapeLimits::from_node(&loaded.poller.streams.script),
         }))
     })
     .await;

@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod derived;
 pub mod engine;
 pub mod frame;
+pub mod jq;
 pub mod pattern;
 pub mod preview;
 pub mod shape;
