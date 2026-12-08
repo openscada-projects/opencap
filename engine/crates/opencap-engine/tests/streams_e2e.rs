@@ -482,7 +482,7 @@ fn http_and_file_streams_deliver_through_their_connections() {
     std::fs::write(
         &node,
         format!(
-            "{text}connections:\n  erp: {{type: http, base_url: \"http://127.0.0.1:{}/api/\", timeout_ms: 2000}}\n  exports: {{type: file, directory: \"{}\"}}\n",
+            "{text}connections:\n  erp: {{type: http, base_url: \"http://127.0.0.1:{}/api/\", timeout_ms: 2000}}\n  exports: {{type: file, directory: '{}'}}\n",
             web.port,
             exports.display()
         ),
