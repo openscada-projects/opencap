@@ -115,6 +115,8 @@ pub struct Poller {
     streams_status: StdMutex<StreamsRun>,
     /// Published-message samples of the last minute per stream, for `_RatePerS`.
     stream_rate: StdMutex<HashMap<String, std::collections::VecDeque<(std::time::Instant, u64)>>>,
+    /// The state each stream was last seen in, for the `stream.faulted` and `stream.recovered` events.
+    stream_prev: StdMutex<HashMap<String, String>>,
     /// The streams' output connections by name (agent `streams-<name>`), kept across reloads while unchanged.
     stream_links: StdMutex<HashMap<String, StreamLink>>,
     /// Streams an operator paused: kept across a reload, not across a restart.
@@ -184,6 +186,7 @@ impl Poller {
             streams_task: tokio::sync::Mutex::new(None),
             streams_status: StdMutex::new(StreamsRun::default()),
             stream_rate: StdMutex::new(HashMap::new()),
+            stream_prev: StdMutex::new(HashMap::new()),
             stream_links: StdMutex::new(HashMap::new()),
             paused_streams: StdMutex::new(std::collections::HashSet::new()),
             opcua: tokio::sync::Mutex::new((None, None)),
@@ -1424,13 +1427,20 @@ impl EngineView for Poller {
     ) -> Result<Value, opencap_api::StreamFailure> {
         use opencap_api::{StreamFailure as Fail, StreamOp as Op};
         use std::sync::atomic::Ordering::Relaxed;
-        let (delivery, sink) = {
+        let (delivery, sink, dead) = {
             let run = lock(&self.streams_status);
             if !run.declared.iter().any(|(s, _)| s == id) {
                 return Err(Fail::NotFound);
             }
-            (run.delivery.get(id).cloned(), run.sink.clone())
+            (run.delivery.get(id).cloned(), run.sink.clone(), run.dead.clone())
         };
+        if matches!(op, Op::ClearDead) {
+            let Some(dead) = dead else {
+                return Err(Fail::Unavailable("no stream runs on this node, so there are no dead letters".into()));
+            };
+            audit(&json!({"stream": id, "action": op.name(), "dead_letters": dead.count(id)})).map_err(Fail::Audit)?;
+            return Ok(json!({"stream": id, "deleted": dead.clear(id)}));
+        }
         let (Some(delivery), Some(sink)) = (delivery, sink) else {
             return Err(Fail::Unavailable(format!(
                 "the stream {id:?} is not running (disabled, not built, or streams are off): fix that and reload"
@@ -1448,6 +1458,7 @@ impl EngineView for Poller {
                 delivery.paused.store(pause, Relaxed);
                 Ok(json!({"stream": id, "paused": pause}))
             }
+            Op::ClearDead => unreachable!("handled above"),
             Op::TestPublish { topic, payload } => {
                 audit(&json!({"stream": id, "action": op.name(), "topic": topic, "bytes": payload.len()}))
                     .map_err(Fail::Audit)?;
@@ -1455,6 +1466,51 @@ impl EngineView for Poller {
                 Ok(json!({"stream": id, "topic": topic, "bytes": payload.len(), "queued": true}))
             }
         }
+    }
+
+    fn stream_metrics(&self, id: &str) -> Option<Value> {
+        if !lock(&self.streams_status).declared.iter().any(|(s, _)| s == id) {
+            return None;
+        }
+        let mut states = Vec::new();
+        Source::refresh_streams(self, &mut states);
+        let st = states.into_iter().find(|s| s.id == id)?;
+        let connection = lock(&self.streams_status).connection_of.get(id).cloned();
+        Some(json!({
+            "id": st.id, "state": st.state, "connection": connection,
+            "frames": st.frames, "messages": st.messages, "published": st.published, "dropped": st.dropped,
+            "rate_limited": st.rate_limited, "paused_dropped": st.paused_dropped, "skipped": st.skipped,
+            "filtered": st.filtered, "script_errors": st.errors, "rejected": st.rejected,
+            "lag_s": st.lag_s, "outbox_messages": st.outbox_messages, "outbox_bytes": st.outbox_bytes,
+            "rate_per_s": st.rate_per_s, "last_error": st.last_error, "last_error_time": st.last_error_time,
+        }))
+    }
+
+    fn stream_outbox(&self, id: &str, limit: usize) -> Option<Value> {
+        let (connection, dead) = {
+            let run = lock(&self.streams_status);
+            if !run.declared.iter().any(|(s, _)| s == id) {
+                return None;
+            }
+            (run.connection_of.get(id).cloned(), run.dead.clone())
+        };
+        let file = dead.as_ref().and_then(|d| d.path.clone());
+        let outbox = connection.as_ref().and_then(|c| opencap_api::EngineView::outbox(self, &format!("streams-{c}")));
+        let (count, items) = dead.map_or((0, Vec::new()), |d| (d.count(id), d.list(id, limit)));
+        Some(json!({"stream": id, "connection": connection, "outbox": outbox,
+                    "dead_letters": {"count": count, "items": items}, "dead_letters_file": file}))
+    }
+
+    fn stream_dead(&self, id: &str, limit: usize) -> Option<Value> {
+        let dead = {
+            let run = lock(&self.streams_status);
+            if !run.declared.iter().any(|(s, _)| s == id) {
+                return None;
+            }
+            run.dead.clone()
+        };
+        let (count, items) = dead.map_or((0, Vec::new()), |d| (d.count(id), d.list(id, limit)));
+        Some(json!({"stream": id, "count": count, "items": items}))
     }
 
     fn streams_status(&self) -> Value {
@@ -1873,6 +1929,22 @@ impl Source for Poller {
                 _ => "ok",
             }
             .into();
+            {
+                let mut prev = lock(&self.stream_prev);
+                let was_faulted = prev.get(id.as_str()).is_some_and(|p| p == "faulted" || p == "connecting");
+                let is_faulted = st.state == "faulted" || st.state == "connecting";
+                let known = prev.contains_key(id.as_str());
+                if is_faulted && !was_faulted {
+                    let why = st
+                        .last_error
+                        .clone()
+                        .or_else(|| connection.and_then(|c| links.get(c)).and_then(|l| l.link.last_error()));
+                    warn!(stream = %id, state = %st.state, reason = why.as_deref().unwrap_or(""), "stream.faulted");
+                } else if was_faulted && !is_faulted && known {
+                    info!(stream = %id, state = %st.state, "stream.recovered");
+                }
+                prev.insert(id.clone(), st.state.clone());
+            }
             let q = rates.entry(id.clone()).or_default();
             q.push_back((now, st.published));
             while q.front().is_some_and(|(t, _)| now.duration_since(*t) > std::time::Duration::from_secs(60)) {
@@ -1887,6 +1959,7 @@ impl Source for Poller {
             out.push(st);
         }
         rates.retain(|k, _| run.declared.iter().any(|(id, _)| id == k));
+        lock(&self.stream_prev).retain(|k, _| run.declared.iter().any(|(id, _)| id == k));
     }
 
     fn refresh_node(&self, _node: &mut NodeState, north: &mut Vec<NorthState>) {

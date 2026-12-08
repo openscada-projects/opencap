@@ -3966,3 +3966,12 @@ against a v2 node (no request to a removed route, a device with grants saves, Pu
 
 **Not done.** The dead letters are not in the API yet (next: `GET`/`DELETE /streams/{id}/dead`); no `stream.dead_letter` Event Log entry beyond the warning line.
 
+
+## D-437: Stream routes: PATCH, `/metrics`, `/outbox`, `/dead`; `stream.faulted` and `stream.recovered` events (RFC 0006 §11)
+
+**Decision.** `PATCH /api/v1/streams/{id}` is a JSON merge patch (RFC 7386) of the stored stream with its defaults filled in, validated like a replacement (422 with the field path), `If-Match` and audited as `stream.update`; an `id` in the patch must equal the path. `GET /api/v1/streams/{id}/metrics` (any token) is the numbers of the `_System._Streams.<id>` tags as JSON. `GET /api/v1/streams/{id}/outbox[?limit=]` is the outbox of the stream's **connection** (shared by its streams; pause, resume and purge stay `/api/v1/north/streams-<connection>/outbox/...`, so there is no `DELETE` that would empty other streams' messages) with the stream's dead-letter count and newest letters. `GET /api/v1/streams/{id}/dead[?limit=]` lists the dead letters; `DELETE` (admin, audited as `stream.clear_dead`, record first) deletes them. The Event Log gets `stream.faulted` (a stream is `faulted` or `connecting`, with the reason) and `stream.recovered` (it left that state), written when the system-tag task notices a change (once a second), and the existing `stream.dead_letter` and `stream.not_running` lines. `api/openapi.json` is 2.1.0.
+
+**Not done: the idempotency key as an MQTT 5 user property.** The stream links speak MQTT 3.1.1 (`rumqttc` v4 client of the whole node), which has no user properties; moving a link to MQTT 5 changes the packet path, the acknowledgement handling and the broker compatibility of every stream and is a decision of its own. A consumer that needs a key can put one in the payload (`{{stream.id}}` and `{{count}}` are template names). The HTTP sink (P2) will send `Idempotency-Key`. `stream.script_suspended` waits for scripts (P3).
+
+**Check.** `tests/streams_e2e.rs::a_stream_has_a_patch_metrics_outbox_dead_letters_and_events`: PATCH needs `If-Match` (428), refuses a trigger below the floor and a foreign `id` (422), keeps what it does not name, a stale revision is 412; metrics, outbox and dead answer and 404 for an unknown stream; clearing is admin-only and audited; the two events appear when the broker is away and when it is back. The OpenAPI drift tests pass.
+

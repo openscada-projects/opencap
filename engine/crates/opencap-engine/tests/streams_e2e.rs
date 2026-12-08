@@ -313,3 +313,80 @@ fn a_non_durable_stream_waits_in_memory_not_in_the_outbox() {
     assert!(broker.published().iter().all(|m| m.topic == "plant/volatile" && m.qos == 0));
     assert_eq!(n.http("GET", "/api/v1/north/streams-hist/outbox", "vera", None).1["messages"], json!(0));
 }
+
+fn events(n: &Node) -> Vec<Value> {
+    let (_, body) = n.http("GET", "/api/v1/events?limit=500", "vera", None);
+    body["items"].as_array().or(body.as_array()).cloned().unwrap_or_default()
+}
+
+/// The routes of one stream: PATCH is a merge patch with the rules of a replacement, `/metrics`, `/outbox` and
+/// `/dead` read what the stream and its connection did, and the Event Log says when a stream is faulted (its broker is
+/// away) and when it has recovered.
+#[test]
+fn a_stream_has_a_patch_metrics_outbox_dead_letters_and_events() {
+    let port = common::free_port();
+    let mut p = project();
+    p["streams"] = json!([{"id": "to-hist", "select": {"include": ["Plant/**"]},
+        "trigger": {"kind": "interval", "every_ms": 200},
+        "shape": {"kind": "template", "content_type": "json", "template": "{\"v\":{{value | json}}}"},
+        "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/data", "qos": 1},
+        "delivery": {"retry": {"initial_ms": 100, "max_ms": 500}}}]);
+    let mut n = Node::prepare("streams-routes", p, false);
+    let node = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(&node, format!("{text}connections:\n  hist: {{type: mqtt, host: 127.0.0.1, port: {port}}}\n"))
+        .unwrap();
+    n.start();
+    wait_for("queued", || stream_of(&n, "to-hist")["queued"].as_u64().unwrap_or(0) >= 2);
+
+    // metrics, outbox and dead letters (none)
+    assert_eq!(n.http("GET", "/api/v1/streams/nope/metrics", "vera", None).0, 404);
+    let m = n.http("GET", "/api/v1/streams/to-hist/metrics", "vera", None).1;
+    assert!(m["published"].as_u64().unwrap() >= 2 && m["outbox_messages"].as_u64().unwrap() >= 2, "{m}");
+    assert!(matches!(m["state"].as_str(), Some("connecting" | "backlog")), "{m}");
+    assert_eq!(m["connection"], json!("hist"));
+    let o = n.http("GET", "/api/v1/streams/to-hist/outbox?limit=5", "vera", None).1;
+    assert_eq!((o["connection"].clone(), o["dead_letters"]["count"].clone()), (json!("hist"), json!(0)), "{o}");
+    assert!(o["outbox"]["messages"].as_u64().unwrap() >= 2, "{o}");
+    let d = n.http("GET", "/api/v1/streams/to-hist/dead", "vera", None).1;
+    assert_eq!((d["count"].clone(), d["items"].clone()), (json!(0), json!([])), "{d}");
+    assert_eq!(n.http("GET", "/api/v1/streams/nope/dead", "vera", None).0, 404);
+
+    // clearing dead letters is an admin's, audited
+    assert_eq!(n.http("DELETE", "/api/v1/streams/to-hist/dead", "olga", None).0, 403);
+    let c = n.http("DELETE", "/api/v1/streams/to-hist/dead", "ada", None);
+    assert_eq!((c.0, c.1["deleted"].clone()), (200, json!(0)), "{}", c.1);
+    assert!(n.audit_lines().iter().any(|l| l["action"] == "stream.clear_dead" && l["target"] == "to-hist"));
+
+    // PATCH: a merge patch of the stored stream, validated like a replacement
+    let rev = n.http("GET", "/api/v1/project/status", "ada", None).1["revision"].as_str().unwrap().to_string();
+    let im = [("If-Match", format!("\"{rev}\""))];
+    let patch = |body: Value, headers: &[(&str, String)]| {
+        n.try_http("PATCH", "/api/v1/streams/to-hist", Some("ada"), headers, Some(&body)).unwrap()
+    };
+    assert_eq!(patch(json!({"sink": {"topic": "plant/patched"}}), &[]).0, 428, "If-Match is required");
+    let bad = patch(json!({"trigger": {"kind": "interval", "every_ms": 1}}), &im);
+    assert_eq!(bad.0, 422, "{}", bad.1);
+    assert_eq!(patch(json!({"id": "other"}), &im).0, 422);
+    let done = patch(json!({"sink": {"topic": "plant/patched"}, "delivery": {"dead_max": 7}}), &im);
+    assert_eq!(done.0, 200, "{}", done.1);
+    let got = n.http("GET", "/api/v1/streams/to-hist", "vera", None).1;
+    assert_eq!(got["sink"]["topic"], json!("plant/patched"));
+    assert_eq!(got["sink"]["connection"], json!("hist"), "what the patch did not name is kept: {got}");
+    assert_eq!(got["delivery"]["dead_max"], json!(7));
+    assert_eq!(got["select"]["include"], json!(["Plant/**"]));
+    assert_eq!(patch(json!({"name": "x"}), &im).0, 412, "the revision moved");
+    assert_eq!(
+        n.try_http("PATCH", "/api/v1/streams/nope", Some("ada"), &[("If-Match", "\"x\"".into())], Some(&json!({})))
+            .unwrap()
+            .0,
+        412
+    );
+    assert!(n.audit_lines().iter().any(|l| l["action"] == "stream.update" && l["target"] == "to-hist"));
+
+    // events: faulted while the broker is away, recovered once it is there and the outbox is drained
+    wait_for("the faulted event", || events(&n).iter().any(|e| e["event"] == "stream.faulted"));
+    let broker = MiniBroker::start(port);
+    wait_for("delivery", || broker.published().len() >= 2);
+    wait_for("the recovered event", || events(&n).iter().any(|e| e["event"] == "stream.recovered"));
+}

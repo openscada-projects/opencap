@@ -13,6 +13,17 @@ use serde_json::{json, Value};
 /// How much of a payload the API shows.
 const PREVIEW_BYTES: usize = 200;
 
+/// One message the sink could never send.
+pub struct Letter<'a> {
+    pub stream: &'a str,
+    pub at: DateTime<Utc>,
+    pub topic: &'a str,
+    pub payload: &'a [u8],
+    pub qos: i64,
+    pub retain: bool,
+    pub reason: &'a str,
+}
+
 pub struct DeadLetters {
     db: Mutex<Connection>,
     /// Where the letters are kept (`None`: in memory only, after the file could not be opened).
@@ -57,32 +68,31 @@ impl DeadLetters {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Keep one dead letter of `stream`, then trim the stream to its newest `keep` rows. `keep` 0 keeps none.
-    pub fn add(
-        &self,
-        stream: &str,
-        at: DateTime<Utc>,
-        topic: &str,
-        payload: &[u8],
-        qos: i64,
-        retain: bool,
-        reason: &str,
-        keep: i64,
-    ) {
+    /// Keep one dead letter, then trim its stream to the newest `keep` rows. `keep` 0 keeps none.
+    pub fn add(&self, letter: &Letter<'_>, keep: i64) {
         let c = self.conn();
         if keep > 0 {
-            let at = at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let at = letter.at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             if let Err(e) = c.execute(
                 "INSERT INTO dead(stream, at, topic, qos, retain, reason, bytes, payload) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![stream, at, topic, qos, retain, reason, payload.len() as i64, payload],
+                params![
+                    letter.stream,
+                    at,
+                    letter.topic,
+                    letter.qos,
+                    letter.retain,
+                    letter.reason,
+                    letter.payload.len() as i64,
+                    letter.payload
+                ],
             ) {
-                tracing::warn!(stream, error = %e, "stream.dead_letter_not_kept");
+                tracing::warn!(stream = letter.stream, error = %e, "stream.dead_letter_not_kept");
                 return;
             }
         }
         let _ = c.execute(
             "DELETE FROM dead WHERE stream = ?1 AND id NOT IN (SELECT id FROM dead WHERE stream = ?1 ORDER BY id DESC LIMIT ?2)",
-            params![stream, keep.max(0)],
+            params![letter.stream, keep.max(0)],
         );
     }
 
@@ -128,9 +138,23 @@ mod tests {
         let d = DeadLetters::in_memory();
         let now = Utc::now();
         for i in 0..5 {
-            d.add("a", now, "t/a", format!("payload {i}").as_bytes(), 1, false, "bad topic", 3);
+            d.add(
+                &Letter {
+                    stream: "a",
+                    at: now,
+                    topic: "t/a",
+                    payload: format!("payload {i}").as_bytes(),
+                    qos: 1,
+                    retain: false,
+                    reason: "bad topic",
+                },
+                3,
+            );
         }
-        d.add("b", now, "t/b", b"x", 0, true, "too large", 3);
+        d.add(
+            &Letter { stream: "b", at: now, topic: "t/b", payload: b"x", qos: 0, retain: true, reason: "too large" },
+            3,
+        );
         assert_eq!((d.count("a"), d.count("b")), (3, 1));
         let rows = d.list("a", 10);
         assert_eq!(rows[0]["payload"], "payload 4");
@@ -143,14 +167,28 @@ mod tests {
     #[test]
     fn a_keep_of_zero_counts_nothing_and_keeps_nothing() {
         let d = DeadLetters::in_memory();
-        d.add("a", Utc::now(), "t", b"x", 1, false, "r", 0);
+        d.add(
+            &Letter { stream: "a", at: Utc::now(), topic: "t", payload: b"x", qos: 1, retain: false, reason: "r" },
+            0,
+        );
         assert_eq!(d.count("a"), 0);
     }
 
     #[test]
     fn a_long_payload_is_cut_in_the_list() {
         let d = DeadLetters::in_memory();
-        d.add("a", Utc::now(), "t", &vec![b'x'; 1000], 1, false, "r", 5);
+        d.add(
+            &Letter {
+                stream: "a",
+                at: Utc::now(),
+                topic: "t",
+                payload: &[b'x'; 1000],
+                qos: 1,
+                retain: false,
+                reason: "r",
+            },
+            5,
+        );
         let row = &d.list("a", 1)[0];
         assert_eq!((row["bytes"].clone(), row["truncated"].clone()), (json!(1000), json!(true)));
         assert_eq!(row["payload"].as_str().unwrap().len(), PREVIEW_BYTES);

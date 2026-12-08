@@ -155,7 +155,18 @@ impl MessageSink for RoutingSink {
         // a message that can never be sent is a dead letter: kept, counted, and the stream goes on
         if let Some(why) = r.link.reject_reason(topic, &message.payload) {
             warn!(stream, topic, reason = %why, "stream.dead_letter");
-            r.dead.add(stream, at, topic, &message.payload, r.qos, r.retain, &why, r.dead_max);
+            r.dead.add(
+                &crate::streams_dead::Letter {
+                    stream,
+                    at,
+                    topic,
+                    payload: &message.payload,
+                    qos: r.qos,
+                    retain: r.retain,
+                    reason: &why,
+                },
+                r.dead_max,
+            );
             r.stats.rejected.fetch_add(1, Ordering::Relaxed);
             *r.stats.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("dead letter: {why}"));
             return;
