@@ -281,3 +281,35 @@ fn a_streams_numbers_are_system_tags_and_prometheus_series() {
     wait_for("delivery", || broker.published().len() >= 3);
     wait_for("ok", || tag("_State").is_some_and(|t| t.to_string().contains("\"ok\"")));
 }
+
+fn stream_of(n: &Node, id: &str) -> Value {
+    stream(&status(n, "vera"), id)
+}
+
+/// `delivery.durable: false`: the stream's messages wait in memory, not in the outbox: with no broker the outbox of
+/// the connection stays empty, and once the broker is there the stream's messages reach it.
+#[test]
+fn a_non_durable_stream_waits_in_memory_not_in_the_outbox() {
+    let port = common::free_port();
+    let mut p = project();
+    p["streams"] = json!([{"id": "volatile", "select": {"include": ["Plant/**"]},
+        "trigger": {"kind": "interval", "every_ms": 200},
+        "shape": {"kind": "template", "content_type": "json", "template": "{\"v\":{{value | json}}}"},
+        "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/volatile", "qos": 0},
+        "delivery": {"durable": false, "max_bytes": 1048576, "retry": {"initial_ms": 100, "max_ms": 500}}}]);
+    let mut n = Node::prepare("streams-volatile", p, false);
+    let node = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(&node, format!("{text}connections:\n  hist: {{type: mqtt, host: 127.0.0.1, port: {port}}}\n"))
+        .unwrap();
+    n.start();
+
+    wait_for("queued messages", || stream_of(&n, "volatile")["queued"].as_u64().unwrap_or(0) >= 3);
+    let ob = n.http("GET", "/api/v1/north/streams-hist/outbox", "vera", None).1;
+    assert_eq!(ob["messages"], json!(0), "a non-durable stream does not use the outbox: {ob}");
+
+    let broker = MiniBroker::start(port);
+    wait_for("delivery", || broker.published().len() >= 3);
+    assert!(broker.published().iter().all(|m| m.topic == "plant/volatile" && m.qos == 0));
+    assert_eq!(n.http("GET", "/api/v1/north/streams-hist/outbox", "vera", None).1["messages"], json!(0));
+}

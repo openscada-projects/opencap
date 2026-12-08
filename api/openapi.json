@@ -4262,6 +4262,12 @@
             ],
             "type": "string"
           },
+          "dead_max": {
+            "default": 1000,
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
           "durable": {
             "default": true,
             "type": "boolean"

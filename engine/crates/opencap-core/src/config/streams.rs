@@ -265,6 +265,14 @@ pub struct DeliverySpec {
     pub rate_limit: Option<RateLimit>,
     #[serde(default)]
     pub retry: RetrySpec,
+    /// How many dead letters (messages the sink can never send) are kept for the stream, newest first; 0 keeps
+    /// none but still counts them.
+    #[serde(default = "d_dead_max")]
+    pub dead_max: i64,
+}
+
+fn d_dead_max() -> i64 {
+    1000
 }
 
 fn d_outbox_bytes() -> i64 {
@@ -279,6 +287,7 @@ impl Default for DeliverySpec {
             drop: DropPolicy::Oldest,
             rate_limit: None,
             retry: RetrySpec::default(),
+            dead_max: d_dead_max(),
         }
     }
 }
@@ -761,6 +770,7 @@ fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
 
 fn check_delivery(path: &str, d: &DeliverySpec) -> Result<(), String> {
     range(&format!("{path}.max_bytes"), d.max_bytes, 1024 * 1024, 1 << 40)?;
+    range(&format!("{path}.dead_max"), d.dead_max, 0, 100_000)?;
     if let Some(r) = &d.rate_limit {
         if !r.messages_per_s.is_finite() || r.messages_per_s <= 0.0 || r.messages_per_s > 100_000.0 {
             return Err(format!("{path}.rate_limit.messages_per_s: must be above 0 and at most 100000"));

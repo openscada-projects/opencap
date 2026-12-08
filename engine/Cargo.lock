@@ -2270,6 +2270,7 @@ dependencies = [
  "opencap-north-sparkplug",
  "opencap-streams",
  "opencap-testkit",
+ "rusqlite",
  "serde_json",
  "tokio",
  "tokio-util",

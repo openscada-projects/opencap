@@ -79,6 +79,8 @@ struct StreamsRun {
     /// Every stream of the project with its `enabled` flag, in the project's order.
     declared: Vec<(String, bool)>,
     delivery: HashMap<String, Arc<crate::streams_sink::DeliveryStats>>,
+    /// The dead letters of the streams (messages the sink can never send).
+    dead: Option<Arc<crate::streams_dead::DeadLetters>>,
     /// The sink the running streams deliver through (test-publish goes through its routes).
     sink: Option<Arc<crate::streams_sink::RoutingSink>>,
     /// The stream's connection, for every declared stream.
@@ -360,6 +362,8 @@ impl Poller {
             set(id, "rate_limited", d.rate_limited.load(Relaxed));
             set(id, "refused", d.refused.load(Relaxed));
             set(id, "paused_dropped", d.paused_dropped.load(Relaxed));
+            set(id, "rejected", d.rejected.load(Relaxed));
+            set(id, "ring_dropped", d.ring_dropped.load(Relaxed));
         }
         drop(run);
         let sg = &opencap_core::metrics::METRICS.stream;
@@ -659,7 +663,9 @@ impl Poller {
         let catalog = opencap_streams::catalog::Catalog::from_channels(&channels);
         let events = self.stream_events();
         let links = self.reconcile_stream_links(&specs).await;
-        let (routing, delivery) = crate::streams_sink::RoutingSink::new(&specs, &links);
+        let dead = Arc::new(crate::streams_dead::DeadLetters::open(std::path::Path::new(&node.outbox_dir)));
+        let (routing, delivery) = crate::streams_sink::RoutingSink::new(&specs, &links, &dead);
+        run.dead = Some(dead);
         {
             let paused = lock(&self.paused_streams);
             for (id, d) in &delivery {
@@ -723,7 +729,9 @@ impl Poller {
         for s in specs.iter().filter(|s| s.enabled) {
             let SinkSpec::Mqtt { connection, .. } = &s.sink;
             let e = wanted.entry(connection.clone()).or_insert((0, i64::MAX, 0));
-            e.0 = e.0.saturating_add(s.delivery.max_bytes);
+            if s.delivery.durable {
+                e.0 = e.0.saturating_add(s.delivery.max_bytes);
+            }
             e.1 = e.1.min(s.delivery.retry.initial_ms);
             e.2 = e.2.max(s.delivery.retry.max_ms);
         }
@@ -768,7 +776,12 @@ impl Poller {
             let agent = format!("streams-{name}");
             let path = PathBuf::from(&node.outbox_dir).join(format!("{name}.sqlite"));
             self.report_outbox_location(&agent, &path);
-            let saf = StoreAndForward::open_or_degraded(&path, *max_bytes, SafOptions::from_cfg(&agent, &saf_cfg));
+            // a connection of non-durable streams only keeps a small outbox (test messages)
+            let saf = StoreAndForward::open_or_degraded(
+                &path,
+                (*max_bytes).max(1024 * 1024),
+                SafOptions::from_cfg(&agent, &saf_cfg),
+            );
             let outbox: SafOutbox = Arc::new(StdMutex::new(saf));
             let opts = LinkOptions {
                 backoff_min_s: (*retry_min as f64 / 1000.0).max(0.05),
@@ -1483,6 +1496,11 @@ impl EngineView for Poller {
                     v["rate_limited"] = json!(d.rate_limited.load(std::sync::atomic::Ordering::Relaxed));
                     v["refused"] = json!(d.refused.load(std::sync::atomic::Ordering::Relaxed));
                     v["paused_dropped"] = json!(d.paused_dropped.load(std::sync::atomic::Ordering::Relaxed));
+                    v["rejected"] = json!(d.rejected.load(std::sync::atomic::Ordering::Relaxed));
+                    v["ring_dropped"] = json!(d.ring_dropped.load(std::sync::atomic::Ordering::Relaxed));
+                    if let Some(dead) = &run.dead {
+                        v["dead_letters"] = json!(dead.count(id));
+                    }
                     if let Some(e) = d.last_error() {
                         v["delivery_error"] = json!(e);
                     }
@@ -1829,7 +1847,8 @@ impl Source for Poller {
                 st.published = d.queued.load(Relaxed);
                 st.rate_limited = d.rate_limited.load(Relaxed);
                 st.paused_dropped = d.paused_dropped.load(Relaxed);
-                st.dropped = d.refused.load(Relaxed) + st.rate_limited;
+                st.rejected = d.rejected.load(Relaxed);
+                st.dropped = d.refused.load(Relaxed) + st.rate_limited + d.ring_dropped.load(Relaxed);
                 if st.last_error.is_none() {
                     st.last_error = d.last_error();
                 }

@@ -3955,3 +3955,14 @@ against a v2 node (no request to a removed route, a device with grants saves, Pu
 
 **Check.** `tests/streams_e2e.rs::a_streams_numbers_are_system_tags_and_prometheus_series`: with no broker the state is `connecting` or `backlog`, every tag and series exists, and the state is `ok` once the broker has the backlog.
 
+
+## D-436: `delivery.durable: false` is a bounded memory queue; a message the sink can never send is a dead letter (RFC 0006 §7)
+
+**Decision.** (1) A stream with `delivery.durable: false` no longer uses the outbox: `MqttLink::publish_volatile` puts its messages in a bounded in-memory queue (`delivery.max_bytes`; `drop: oldest` drops the oldest to make room and counts `ring_dropped`, `drop: newest` refuses and counts `refused`) that the link sends ahead of the outbox. They are lost when the process stops or a connection breaks while they are in flight. The size of a connection's outbox is the sum of its *durable* streams' `max_bytes` (at least 1 MiB). The queue is shared by the non-durable streams of one connection and bounded by the cap each message is offered with. (2) A message the link can never send (a topic the client refuses, a packet over the link's limit; `MqttLink::reject_reason`) is not queued: it is a dead letter, counted (`rejected`, `_Rejected`, `stream_rejected`), kept in `<streams.outbox_dir>/dead.sqlite` (the newest `delivery.dead_max` per stream, default 1000, 0 keeps none, up to 100000), and the stream goes on. If the file cannot be opened the letters are kept in memory. `GET /api/v1/streams/_status` has `rejected`, `ring_dropped` and `dead_letters` per stream.
+
+**What this does and does not cover.** The shaper already refuses a topic with `+`, `#`, NUL, a leading `$` or `/`, a trailing `/` or an empty level (the message is counted as a shape error), so over MQTT a dead letter can only be a packet over the link's limit (256 MiB by default); the mechanism is there for the sinks that can say "rejected for good" (HTTP 4xx, P2). Tested with a link with a small packet limit (`streams_sink::tests`), not through a live engine, for that reason.
+
+**Check.** Link unit tests (queue, drop oldest, drop newest, reasons), sink unit tests (dead letters trimmed to `dead_max`, ring counts), an e2e test that a non-durable stream leaves the outbox empty with no broker and delivers when the broker is there, the dead-letter store's own tests, and the conformance fixtures for `dead_max` (valid and out of range). The schemas and `api/openapi.json` have `dead_max`.
+
+**Not done.** The dead letters are not in the API yet (next: `GET`/`DELETE /streams/{id}/dead`); no `stream.dead_letter` Event Log entry beyond the warning line.
+

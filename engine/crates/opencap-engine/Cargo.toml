@@ -47,6 +47,7 @@ opencap-drivers.workspace = true
 opencap-north.workspace = true
 opencap-streams.workspace = true
 tokio-util.workspace = true
+rusqlite.workspace = true
 opencap-north-sparkplug = { path = "../../north/sparkplug" }
 opencap-north-opcua = { path = "../../north/opcua" }
 opencap-api.workspace = true

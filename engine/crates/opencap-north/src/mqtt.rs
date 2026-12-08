@@ -144,6 +144,9 @@ pub struct MqttLink {
     pub connects: AtomicU64,
     last_error: StdMutex<Option<String>>,
     tap: Option<StdMutex<std::fs::File>>,
+    /// Messages of non-durable streams (RFC 0006 §7 `durable: false`): a bounded in-memory queue sent ahead of the
+    /// outbox, lost when the process stops or the connection breaks while they are in flight.
+    volatile: StdMutex<(VecDeque<OutMsg>, usize)>,
 }
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -178,7 +181,72 @@ impl MqttLink {
             connects: AtomicU64::new(0),
             last_error: StdMutex::new(None),
             tap,
+            volatile: StdMutex::new((VecDeque::new(), 0)),
         }
+    }
+
+    /// Why a message can never be sent (an invalid topic, a packet over the link's limit), or `None`. The link
+    /// drops such a message at send time; a stream checks first so it can keep it as a dead letter.
+    pub fn reject_reason(&self, topic: &str, payload: &[u8]) -> Option<String> {
+        if let Err(e) = check_topic(topic) {
+            return Some(e);
+        }
+        if !rumqttc::valid_topic(topic) {
+            return Some("rejected by the MQTT client: not a valid topic".into());
+        }
+        if topic.len() + payload.len() + 16 > self.opts.max_packet_size {
+            return Some(format!("payload too large: the packet limit is {} bytes", self.opts.max_packet_size));
+        }
+        None
+    }
+
+    /// Queue a message of a non-durable stream in memory, ahead of the outbox. At most `max_bytes` wait: when full,
+    /// `drop_newest` refuses this message, otherwise the oldest are dropped to make room. Returns how many were
+    /// dropped. Never waits on the network.
+    pub fn publish_volatile(
+        &self,
+        topic: &str,
+        payload: &[u8],
+        qos: i64,
+        retain: bool,
+        max_bytes: usize,
+        drop_newest: bool,
+    ) -> Result<usize, String> {
+        check_topic(topic)?;
+        let size = topic.len() + payload.len();
+        let mut dropped = 0;
+        {
+            let mut q = lock(&self.volatile);
+            if size > max_bytes {
+                return Err(format!("the message ({size} bytes) is larger than the memory queue ({max_bytes} bytes)"));
+            }
+            while q.1 + size > max_bytes {
+                if drop_newest {
+                    return Err("the memory queue is full (drop: newest)".into());
+                }
+                let Some(old) = q.0.pop_front() else { break };
+                q.1 -= old.topic.len() + old.payload.len();
+                dropped += 1;
+            }
+            q.0.push_back(OutMsg { id: -1, topic: topic.to_string(), payload: payload.to_vec(), qos, retain });
+            q.1 += size;
+        }
+        self.wake.notify_one();
+        Ok(dropped)
+    }
+
+    /// Messages and bytes waiting in the memory queue of non-durable streams.
+    pub fn volatile_backlog(&self) -> (usize, usize) {
+        let q = lock(&self.volatile);
+        (q.0.len(), q.1)
+    }
+
+    fn take_volatile(&self, n: usize) -> Vec<OutMsg> {
+        let mut q = lock(&self.volatile);
+        let n = n.min(q.0.len());
+        let out: Vec<OutMsg> = q.0.drain(..n).collect();
+        q.1 -= out.iter().map(|m| m.topic.len() + m.payload.len()).sum::<usize>();
+        out
     }
 
     pub fn connected(&self) -> bool {
@@ -368,10 +436,11 @@ impl MqttLink {
                 }
                 return Ok(Ended::Stopped);
             }
-            let (batch, attend) = {
+            let (mut batch, attend) = {
                 let mut saf = lock(&self.saf);
                 (saf.peek_drain(self.opts.window).map_err(|e| e.to_string())?, saf.needs_attention())
             };
+            batch.extend(self.take_volatile(self.opts.window));
             if batch.is_empty() {
                 // a paused or unavailable outbox has nothing to wake this loop: look again every second
                 let recheck = async {
@@ -480,5 +549,64 @@ impl MqttLink {
             METRICS.mqtt_published.inc_by(outbox_acked.len() as u64);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod volatile_tests {
+    use super::*;
+
+    fn link() -> MqttLink {
+        let dir = std::env::temp_dir().join(format!(
+            "opencap-volatile-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saf = StoreAndForward::open(dir.join("o.sqlite"), 1 << 20).unwrap();
+        MqttLink::new(
+            serde_json::from_value(serde_json::json!({})).expect("MqttCfg defaults"),
+            "t",
+            Arc::new(StdMutex::new(saf)),
+            LinkOptions { max_packet_size: 1000, ..LinkOptions::default() },
+        )
+    }
+
+    #[test]
+    fn the_memory_queue_drops_the_oldest_to_make_room() {
+        let l = link();
+        // 3 messages of 10 + 40 bytes in a queue of 120 bytes: the third makes the first go
+        let payload = [b'x'; 40];
+        assert_eq!(l.publish_volatile("topic/aaa", &payload, 1, false, 120, false), Ok(0));
+        assert_eq!(l.publish_volatile("topic/bbb", &payload, 1, false, 120, false), Ok(0));
+        assert_eq!(l.publish_volatile("topic/ccc", &payload, 1, false, 120, false), Ok(1));
+        assert_eq!(l.volatile_backlog(), (2, 98));
+        let taken = l.take_volatile(10);
+        assert_eq!(taken.iter().map(|m| m.topic.as_str()).collect::<Vec<_>>(), ["topic/bbb", "topic/ccc"]);
+        assert_eq!(l.volatile_backlog(), (0, 0));
+        // nothing reached the outbox
+        assert_eq!(l.saf().lock().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn drop_newest_refuses_and_a_message_over_the_queue_is_an_error() {
+        let l = link();
+        let payload = [b'x'; 40];
+        assert!(l.publish_volatile("topic/aaa", &payload, 1, false, 120, true).is_ok());
+        assert!(l.publish_volatile("topic/bbb", &payload, 1, false, 120, true).is_ok());
+        let e = l.publish_volatile("topic/ccc", &payload, 1, false, 120, true).unwrap_err();
+        assert!(e.contains("drop: newest"), "{e}");
+        assert_eq!(l.volatile_backlog().0, 2);
+        let e = l.publish_volatile("topic/ddd", &[0u8; 500], 1, false, 120, false).unwrap_err();
+        assert!(e.contains("larger than the memory queue"), "{e}");
+    }
+
+    #[test]
+    fn what_can_never_be_sent_has_a_reason() {
+        let l = link();
+        assert!(l.reject_reason("plant/level", b"{}").is_none());
+        assert!(l.reject_reason("plant/#", b"{}").unwrap().contains("wildcard"));
+        assert!(l.reject_reason("", b"{}").is_some());
+        assert!(l.reject_reason("plant/level", &[0u8; 2000]).unwrap().contains("payload too large"));
     }
 }

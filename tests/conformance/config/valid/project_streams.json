@@ -72,7 +72,8 @@
           "retry": {
             "initial_ms": 500,
             "max_ms": 30000
-          }
+          },
+          "dead_max": 500
         }
       },
       {
