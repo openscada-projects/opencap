@@ -1353,6 +1353,7 @@
           <td x-text="stateText(s)"></td>
           <td class="run-cell"><span :class="runClass(s)" class="run-state" x-text="runState(s)"></span>
             <div class="muted small run-counters" x-show="runCounters(s)" x-text="runCounters(s)"></div>
+            <div class="muted small run-delivery" x-show="runDelivery(s)" x-text="runDelivery(s)"></div>
             <div class="small run-reason" x-show="runReason(s)" x-text="runReason(s)"></div>
             <div class="small error run-last-error" x-show="runLastError(s)" x-text="runLastError(s)"></div></td>
           <td x-text="triggerText(s)"></td>
@@ -1360,6 +1361,8 @@
           <td><code x-text="sinkText(s)"></code></td>
           <td class="actions">
             <a class="button" :href="editHref(s)" x-text="t('streams.edit')"></a>
+            <button type="button" class="stream-pause" x-show="mayAct(s)" :disabled="busy" @click="pauseToggle(s)" x-text="pauseText(s)"></button>
+            <button type="button" class="stream-test" x-show="mayAct(s)" :disabled="busy" @click="testPublish(s)" x-text="t('streams.test_publish')"></button>
             <button type="button" class="stream-toggle" x-show="mayEdit()" :disabled="busy" @click="toggle(s)" x-text="toggleText(s)"></button>
             <button type="button" class="danger stream-delete" x-show="mayEdit()" :disabled="busy" @click="ask(s)" x-text="t('streams.delete')"></button>
           </td>
@@ -1465,6 +1468,7 @@
       <label><span x-text="t('streams.drop')"></span><select name="drop" x-model="form.drop"><option value="oldest" x-text="t('streams.drop_oldest')"></option><option value="newest" x-text="t('streams.drop_newest')"></option></select></label>
       <label><span x-text="t('streams.retry_initial')"></span><input name="retry_initial" x-model="form.retry_initial" inputmode="numeric"></label>
       <label><span x-text="t('streams.retry_max')"></span><input name="retry_max" x-model="form.retry_max" inputmode="numeric"><span class="field-error" x-show="err('delivery.retry')" x-text="err('delivery.retry')"></span></label>
+      <label><span x-text="t('streams.dead_max')"></span><input name="dead_max" x-model="form.dead_max" inputmode="numeric"><span class="field-error" x-show="err('delivery.dead_max')" x-text="err('delivery.dead_max')"></span></label>
       <label><span x-text="t('streams.rate')"></span><input name="rate" x-model="form.rate" inputmode="decimal" :placeholder="t('streams.none_placeholder')"><span class="field-error" x-show="err('delivery.rate_limit')" x-text="err('delivery.rate_limit')"></span></label>
 
       <h3 x-text="t('streams.sec_preview')"></h3>

@@ -3975,3 +3975,12 @@ against a v2 node (no request to a removed route, a device with grants saves, Pu
 
 **Check.** `tests/streams_e2e.rs::a_stream_has_a_patch_metrics_outbox_dead_letters_and_events`: PATCH needs `If-Match` (428), refuses a trigger below the floor and a foreign `id` (422), keeps what it does not name, a stale revision is 412; metrics, outbox and dead answer and 404 for an unknown stream; clearing is admin-only and audited; the two events appear when the broker is away and when it is back. The OpenAPI drift tests pass.
 
+
+## D-438: The Streams page: pause, resume, test message, the dead-letter limit, and what the page says about delivery; a docs page for streams
+
+**Decision.** The Streams list shows, for an admin and a stream the engine runs, **Pause**/**Resume** and **Send a test message** (the routes of D-423), and the Running column says what the sink did: messages queued for the broker, and, when non-zero, how many were dropped (rate limit, full queue, paused, memory queue) and how many are dead letters. The editor has `delivery.dead_max`. Strings that said nothing was delivered ("checked and saved, but not run yet", "in this build nothing is delivered yet") are gone. `docs/configuration/streams.md` is the one page for streams (configuration, delivery, dead letters, controls, metrics, events, limits of the first release, the template language); the streams section of `configuration/index.md` points to it. `tests/ui/streams.js` (in `run_all.sh`) drives a real engine whose broker is away: the counters, pause turning into resume, a paused stream queueing nothing, a test message through a paused stream, the audit lines, the editor's range check and saved limit, a viewer without controls, and the pseudo language.
+
+**A bug found by that test.** A stream whose broker was away, once paused, reported `stream.recovered`: the state label became `paused`, which the event code read as "not faulted". The fault is now judged from the connection and the build (a paused stream whose broker is away is still faulted).
+
+**Check.** `tests/ui/streams.js` passes in English and pseudo; `tests/ui/outbox.js` and `alarms.js` still pass; `streams_e2e` passes.
+

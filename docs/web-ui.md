@@ -123,7 +123,7 @@ says so (Tools, Writes…: "this build of the engine has no write support") and 
 - **Roles:** operators and admins request, confirm, approve and cancel; viewers see the state only.
 - The browser cannot set the `Date` header the write API checks, so the UI sends the same value as `X-Request-Date`.
 
-## Streams (preview)
+## Streams
 
 ![Streams tab](assets/guide/17-streams.png)
 
@@ -135,7 +135,11 @@ sink (a connection of `node.yaml` and a topic, QoS, retain) and delivery (outbox
 enable, disable and delete; everyone else sees the list and the forms read-only. The page uses the stream routes of the
 engine with `If-Match`, so a change made by someone else since the page loaded is refused and the page says so. A trigger
 of kind `any_of`, a preset shape or a script kept in a file is shown but not editable here: it is saved unchanged.
-Below the form a **live preview** asks the engine what the stream would do with the current form (a second after you stop typing): how many tags match and which, the frame (and whether it was made from the live values, made up or supplied), the messages the shape produces (topic, content type, size, payload), warnings, and errors by stage. You can paste a frame of your own (a JSON object with a `samples` array) to shape instead of the live values. An error in the script with a line and column is also underlined in the editor. A shape the engine cannot run yet (jq, for now) is shown as a notice, not an error. The **Running** column shows what each stream is doing (running, waiting for data, disabled, or an error with the engine's reason) with its counters since the last reload; "messages produced" counts what the shape made, in this build nothing is delivered yet. A line above the table says when no stream runs on the node. The page refreshes every few seconds while it is open.
+Below the form a **live preview** asks the engine what the stream would do with the current form (a second after you stop typing): how many tags match and which, the frame (and whether it was made from the live values, made up or supplied), the messages the shape produces (topic, content type, size, payload), warnings, and errors by stage. You can paste a frame of your own (a JSON object with a `samples` array) to shape instead of the live values. An error in the script with a line and column is also underlined in the editor. A shape the engine cannot run yet (jq, for now) is shown as a notice, not an error.
+
+The **Running** column shows what each stream is doing (running, waiting for data, **paused**, disabled, or an error with the engine's reason) and its numbers since the last reload: frames, messages made, messages **queued for the broker**, skipped, filtered and errors, and, when there is something to say, how many were dropped (rate limit, full queue or paused) and how many are dead letters. A line above the table says when no stream runs on the node. The page refreshes every few seconds while it is open.
+
+Admins also see, for a running stream, **Pause** (it becomes **Resume**) and **Send a test message**. A paused stream drops what it makes and counts it; a test message goes through the stream's own connection, topic, QoS and retain flag even while paused. Both are audited. The delivery section of the editor has the outbox size, what to drop when it is full, the retry times, the rate limit, **Keep messages across restarts** (off keeps them in memory only) and **Dead letters kept**. More in [Output streams](configuration/streams.md).
 
 ## Script editor (preview)
 

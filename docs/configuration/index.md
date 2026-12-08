@@ -157,53 +157,7 @@ A grant is refused at load on a disabled tag, on a driver without write support 
 
 ## Output streams (project v2)
 
-A project v2 can list **output streams** (RFC 0006): each one selects tags, says when to send, shapes the data and names where it goes. The engine selects, triggers and shapes each enabled stream and puts the messages into the outbox of the stream's connection (`data/outbox/<connection>.sqlite`, agent `streams-<connection>`); the connection's MQTT link sends them to the broker named in `node.yaml` (`connections`), keeping them while the broker is away. What each stream did is in `GET /api/v1/streams/_status`; the outbox is paused, resumed and purged like the others (`/api/v1/north/streams-<connection>/outbox`). A `jq` or `script` shape is not available in this build: that stream is reported with its reason and the others run.
-
-`project.json`:
-
-```json
-"streams": [{
-  "id": "plant-a-json",
-  "select":   {"include": ["Plant A/**"], "exclude": ["**/_Debug*"], "quality": "any"},
-  "trigger":  {"kind": "on_change", "deadband": {"percent": 0.5}, "heartbeat_ms": 60000},
-  "shape":    {"kind": "template", "content_type": "json", "template": "{\"v\": {{value}}}"},
-  "sink":     {"type": "mqtt", "connection": "historian", "topic": "plant-a/{{device.name | slug}}/data", "qos": 1},
-  "delivery": {"durable": true, "max_bytes": 268435456, "drop": "oldest", "rate_limit": {"messages_per_s": 200}}
-}]
-```
-
-`node.yaml` holds the **connections** (a stream names one, never a host) and the limits:
-
-```yaml
-connections:
-  historian: {type: mqtt, host: 192.0.2.30, port: 8883, tls: true, username: opencap, password_env: HISTORIAN_PASSWORD}
-streams:
-  max_streams: 64
-  script: {wall_ms: 50, memory_mib: 16}
-```
-
-- A stream id is a slug (`[a-z0-9-]`, up to 40); ids starting with `_` are the built-in presets and cannot be used.
-- Triggers: `on_change`, `interval`, `quality_change`, `event`, `batch`, `any_of` (no nesting); every period is at least 50 ms.
-- Shapes: `template`, `jq`, `script` (`file: scripts/<name>.js` or `source`). `preset` cannot be written in a project.
-- No secret in a project: a stream has no host, user or password field (an unknown key is an error); a connection names the **environment variable** that holds its password.
-- Through the API (admin, `If-Match`): `GET/POST /api/v1/streams`, `GET/PUT/DELETE /api/v1/streams/{id}`, `GET /api/v1/connections`. Each change is audited (`stream.create`, `stream.update`, `stream.delete`) and shows as a pending reload.
-- `POST /api/v1/streams/_preview` (admin) is the dry run behind the editor: send a draft stream (and optionally a frame) and get the selected tags, the frame, the messages it would send and the errors by stage, with line and column. Nothing is stored or sent.
-- The load refuses: an unknown or wrong-typed connection, a duplicate id, a trigger below the floor, a topic with `+` or `#`, a script path that leaves `scripts/`, more streams than `streams.max_streams`.
-
-### Templates (level 1 shaping)
-
-A stream with `"shape": {"kind": "template", ...}` writes its message from text with `{{ }}` holes. They are checked when the engine starts (a mistake names the line and column), cannot read the environment, and are escaped for the content type, so a tag name with a quote cannot break a JSON document.
-
-```
-{"site":"{{channel}}","ts":"{{at | iso}}",
- "data":{ {{#each samples}}"{{tag | slug}}":{{value | round 2 | json}}{{#unless @last}},{{/unless}}{{/each}} }}
-```
-
-- **Names:** `at`, `now`, `trigger`, `stream.id`, `resync`, `count`, `samples`, `changed`; outside a loop also the fields of the first sample (`channel`, `device`, `tag`, `path`, `dtype`, `value`, `quality`, `ts`, `unit`, `prev.value`). `device.name` and `tag.name` are the same text as `device` and `tag`. A name that does not exist is empty.
-- **Blocks:** `{{#each samples}}…{{/each}}` (also `changed`; `this`, `@index`, `@first`, `@last`), `{{#if cond}}…{{else}}…{{/if}}`, `{{#unless cond}}…{{/unless}}`; conditions use `== != < <= > >=`, `and`, `or`, `not`. `{{! note }}` is a comment, `\{{` a literal `{{`.
-- **Filters** (`{{value | round 2 | json}}`): `round N` (floats only), `json` (a JSON literal, never escaped again), `iso`, `epoch_ms`, `local "Asia/Kolkata"`, `date "%Y-%m-%d"`, `slug`, `upper`, `lower`, `default x`, `rename {"FLOW_1":"flow"}`, `unit "degC" "degF"` (temperature, pressure, flow, volume, length, speed, energy; another pair is an error at start), `scale a b` (`value*a+b`).
-- **Escaping:** `json` content escapes string contents, `csv` quotes a field with a comma, quote or line break, `text` writes as is. 64-bit integers stay exact unless a numeric filter rounds them (then the message gets a `precision_loss` warning).
-- The sink's `topic` is a template of its own (text); a result with `+`, `#`, an empty level or a leading `$` drops the frame and counts it.
+A project v2 can list **output streams** (RFC 0006): each one selects tags, says when to send, shapes the data with a template and sends it to an MQTT broker named in `node.yaml` (`connections`), keeping the messages while the broker is away. Configuration, delivery, dead letters, controls, metrics and the template language are on the [Output streams](streams.md) page.
 
 ### Deleting through the API
 

@@ -348,7 +348,7 @@
       ev_status: true, ev_values: false, flush: "window", max_samples: "", window: "",
       skind: "template", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
       connection: "", topic: "", qos: "1", retain: false,
-      durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: ""
+      durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: "", dead_max: "1000"
     };
   }
   // a stored stream as form fields; what the form cannot edit (any_of triggers, presets, script files) is kept as it is
@@ -372,6 +372,7 @@
     f.durable = d.durable !== false; f.max_mb = d.max_bytes ? String(Math.round(d.max_bytes / 1048576)) : "256"; f.drop = d.drop || "oldest";
     f.retry_initial = String((d.retry && d.retry.initial_ms) || 500); f.retry_max = String((d.retry && d.retry.max_ms) || 30000);
     f.rate = d.rate_limit && d.rate_limit.messages_per_s ? String(d.rate_limit.messages_per_s) : "";
+    f.dead_max = d.dead_max === undefined ? "1000" : String(d.dead_max);
     return f;
   }
   // a number from a text field: undefined (and an error under `key`) when it is not one in range
@@ -443,6 +444,8 @@
     if (rm !== undefined) d.retry.max_ms = rm;
     var rl = numberField(f.rate, "delivery.rate_limit", errs, { optional: true, min: 0.001, max: 100000 });
     if (rl) d.rate_limit = { messages_per_s: rl };
+    var dm = numberField(f.dead_max, "delivery.dead_max", errs, { int: true, min: 0, max: 100000 });
+    if (dm !== undefined) d.dead_max = dm;
     s.delivery = d;
     return Object.keys(errs).length ? null : s;
   }
@@ -3236,7 +3239,33 @@
         runCounters: function (s) {
           var r = this.runOf(s);
           if (!r || r.state === "disabled" || r.state === "error") return "";
-          return tr("streams.run_counters", { frames: r.frames || 0, messages: r.messages || 0, skipped: r.skipped || 0, filtered: r.filtered || 0, errors: r.errors || 0, tags: r.selected_tags || 0 });
+          return tr("streams.run_counters", { frames: r.frames || 0, messages: r.messages || 0, queued: r.queued || 0, skipped: r.skipped || 0, filtered: r.filtered || 0, errors: r.errors || 0, tags: r.selected_tags || 0 });
+        },
+        // what the sink did not send: only shown when there is something to say
+        runDelivery: function (s) {
+          var r = this.runOf(s);
+          if (!r || r.state === "disabled" || r.state === "error") return "";
+          var drop = (r.rate_limited || 0) + (r.refused || 0) + (r.paused_dropped || 0) + (r.ring_dropped || 0), dead = r.dead_letters || r.rejected || 0;
+          if (!drop && !dead) return "";
+          return tr("streams.run_delivery", { dropped: drop, dead: dead });
+        },
+        runPaused: function (s) { var r = this.runOf(s); return !!r && r.state === "paused"; },
+        // pause, resume and test message: admin only, and only for a stream the engine is running
+        mayAct: function (s) { var r = this.runOf(s); return this.mayEdit() && !!r && (r.state === "running" || r.state === "idle" || r.state === "paused"); },
+        pauseText: function (s) { return tr(this.runPaused(s) ? "streams.resume" : "streams.pause"); },
+        pauseToggle: function (s) {
+          var self = this, op = this.runPaused(s) ? "resume" : "pause";
+          this.busy = true; this.error = "";
+          call("POST", "/api/v1/streams/" + enc(s.id) + "/" + op).then(function () {
+            self.busy = false; shellFlash(tr(op === "pause" ? "streams.paused" : "streams.resumed", { id: s.id }), "ok"); self.loadStatus();
+          }).catch(function (e) { self.busy = false; self.error = e.message || String(e); });
+        },
+        testPublish: function (s) {
+          var self = this;
+          this.busy = true; this.error = "";
+          call("POST", "/api/v1/streams/" + enc(s.id) + "/test-publish", { body: {} }).then(function (r) {
+            self.busy = false; shellFlash(tr("streams.test_sent", { id: s.id, topic: r.topic || "" }), "ok"); self.loadStatus();
+          }).catch(function (e) { self.busy = false; self.error = e.message || String(e); });
         },
         runReason: function (s) { var r = this.runOf(s); return r && r.reason ? r.reason : ""; },
         runLastError: function (s) {

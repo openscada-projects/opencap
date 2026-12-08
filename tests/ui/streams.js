@@ -1,0 +1,131 @@
+// Browser test of the Streams page (RFC 0006), against a real engine with a simulator device and a broker that is not there:
+//   PW_CHANNEL=chrome NODE_PATH=<dir with playwright-core> node tests/ui/streams.js <opencap-engine binary> [screenshot-dir]
+// The stream's status (running, counters, queued for the broker), pause and resume, a test message, the delivery fields of the
+// editor including the dead-letter limit, a viewer who sees and cannot touch, and the pseudo language. Fails on any assertion,
+// console error or Content-Security-Policy violation. No PLC, no broker, no real data.
+"use strict";
+// live_world.js reads <engine> <simulator> [shots]; this test needs no simulator
+process.argv.splice(3, 0, "unused");
+const w = require("./live_world.js");
+const { fs, os, path, check, shot, watch, waitFor, http, ADMIN, VIEWER, problems } = w;
+const engine = path.resolve(process.argv[2]);
+
+function project() {
+  return {
+    version: 2, revision: 1, name: "streams-ui", title: "Streams UI",
+    channels: [{ name: "Plant A", devices: [{ id: "Plant A/PLC1", channel: "Plant A", name: "PLC1", driver: "simulator", host: "sim", port: 0,
+      scan_ms: 200, min_scan_ms: 200, publish: { sub_device_id: "SIM_PLC1" },
+      tags: [{ name: "LEVEL", address: "SINE(20000, 50, 40)", dtype: "float32" }] }] }],
+    streams: [{ id: "to-hist", select: { include: ["Plant A/**"] }, trigger: { kind: "interval", every_ms: 300 },
+      shape: { kind: "template", content_type: "json", template: "{\"v\":{{value | json}}}" },
+      sink: { type: "mqtt", connection: "hist", topic: "plant/data", qos: 1 }, delivery: { retry: { initial_ms: 100, max_ms: 500 } } }],
+  };
+}
+
+async function main() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencap-ui-streams-"));
+  fs.mkdirSync(path.join(dir, "cfg"));
+  fs.writeFileSync(path.join(dir, "cfg/project.json"), JSON.stringify(project()));
+  const port = await w.freePort();
+  fs.writeFileSync(path.join(dir, "cfg/node.yaml"),
+    `instance: ui-streams\nmqtt: {host: 127.0.0.1, port: 1, client_id: ui-streams}\nsaf: {path: ${dir}/saf.sqlite}\napi:\n  bind: 127.0.0.1\n  port: ${port}\n  audit_log: ${dir}/audit.jsonl\n  tokens:\n    - {name: ada, role: admin, token_env: UI_ADMIN}\n    - {name: vera, role: viewer, token_env: UI_VIEWER}\n` +
+    `streams:\n  outbox_dir: '${dir}/streams-outbox'\nconnections:\n  hist: {type: mqtt, host: 127.0.0.1, port: 1}\n`);
+  w.spawnLogged(engine, ["run", "--config", path.join(dir, "cfg")], { cwd: dir, env: Object.assign({}, process.env, { UI_ADMIN: ADMIN, UI_VIEWER: VIEWER }) }, "engine");
+  const base = `http://127.0.0.1:${port}`;
+  const api = async (method, p, token, body) => (await http(port, method, p, token || ADMIN, body)).json;
+  await waitFor(async () => (await http(port, "GET", "/health/ready")).status === 200, "the engine");
+  const stat = async () => ((await api("GET", "/api/v1/streams/_status")).streams || []).find((s) => s.id === "to-hist") || {};
+  await waitFor(async () => (await stat()).queued >= 2, "messages queued for the broker", 30000);
+
+  const browser = await w.launch();
+  try {
+    for (const pseudo of [false, true]) {
+      w.setShooting(!pseudo);
+      const ctx = await w.newContext(browser, pseudo);
+      const page = await ctx.newPage();
+      watch(page, pseudo ? "pseudo" : "en");
+      const data = pseudo ? await w.collectData(page) : new Set();
+      // what the engine says, not the page: stream and connection ids, topics, the numbers
+      for (const s of ["to-hist", "hist", "plant/data", "mqtt", "template", "interval"]) data.add(s);
+      const translated = w.translator(page, data, pseudo);
+      await w.login(page, base);
+      await page.goto(base + "/ui/#/streams");
+      await page.waitForSelector("#streams-table tr[data-id=to-hist]");
+      const row = page.locator("#streams-table tr[data-id=to-hist]");
+
+      // ---- the status: running, with what it made and queued for the broker
+      await waitFor(async () => (await row.innerText()).includes("queued for the broker"), "the counters", 15000);
+      const text = await row.innerText();
+      check(text.includes("Running"), "the stream is running");
+      check(/\d+ queued for the broker/.test(text), "the page says how many messages are queued for the broker");
+      await translated("#view-streams", "the streams list");
+      await shot(page, "streams-running");
+
+      if (!pseudo) {
+        // ---- pause: the state says so, the button turns into resume, nothing more is queued
+        await row.locator("button.stream-pause").click();
+        await waitFor(async () => (await row.innerText()).includes("Paused"), "the paused state", 15000);
+        await waitFor(async () => (await row.locator("button.stream-pause").innerText()) === "Resume", "the pause button to turn into resume", 15000);
+        check(true, "pause turns into resume");
+        const queued = (await stat()).queued;
+        await new Promise((r) => setTimeout(r, 1200));
+        check((await stat()).queued === queued, "a paused stream queues nothing");
+        check((await stat()).paused_dropped > 0, "what it makes while paused is counted");
+        await waitFor(async () => (await row.innerText()).includes("dropped"), "the dropped count on the page", 15000);
+        await shot(page, "streams-paused");
+
+        // ---- a test message goes through while paused
+        const waiting = async () => (await api("GET", "/api/v1/north/streams-hist/outbox")).messages;
+        const before = await waiting();
+        await row.locator("button.stream-test").click();
+        await waitFor(async () => (await waiting()) === before + 1, "the test message to be queued", 15000);
+        check(true, "a test message is queued even while paused");
+
+        // ---- resume
+        await row.locator("button.stream-pause").click();
+        await waitFor(async () => (await row.innerText()).includes("Running"), "the resumed state", 15000);
+        await waitFor(async () => (await waiting()) > before + 1, "messages again", 15000);
+        const audit = fs.readFileSync(path.join(dir, "audit.jsonl"), "utf8");
+        check(audit.includes("stream.pause") && audit.includes("stream.resume") && audit.includes("stream.test_publish"), "pause, resume and the test message are in the audit log");
+      }
+
+      // ---- the editor has the dead-letter limit, and saves it
+      await page.goto(base + "/ui/#/stream/to-hist");
+      await page.waitForSelector("input[name=dead_max]");
+      check((await page.inputValue("input[name=dead_max]")) === (pseudo ? "25" : "1000"), pseudo ? "the dead-letter limit shows what was saved" : "the dead-letter limit shows its default");
+      await translated("#view-stream", "the editor");
+      if (!pseudo) {
+        await page.fill("input[name=dead_max]", "100001");
+        await page.click("#stream-save");
+        await page.waitForSelector(".field-error:visible");
+        check((await page.locator("input[name=dead_max]").locator("xpath=..").innerText()).includes("At most"), "a limit out of range is refused with a message");
+        await page.fill("input[name=dead_max]", "25");
+        await page.click("#stream-save");
+        await waitFor(async () => ((await api("GET", "/api/v1/streams/to-hist")).delivery || {}).dead_max === 25, "the saved limit", 15000);
+        check(true, "the limit is saved in the project");
+      }
+      await ctx.close();
+
+      // ---- a viewer sees the state and is offered no controls
+      if (!pseudo) {
+        const vctx = await w.newContext(browser, false);
+        const v = await vctx.newPage();
+        watch(v, "viewer");
+        await v.goto(base + "/ui/");
+        await v.waitForSelector("#view-login");
+        await v.fill("#view-login input[name=token]", VIEWER);
+        await v.click("#view-login button[type=submit]");
+        await waitFor(async () => !v.url().includes("login"), "the viewer's login", 15000);
+        await v.goto(base + "/ui/#/streams");
+        await v.waitForSelector("#streams-table tr[data-id=to-hist]");
+        check((await v.locator("#streams-table button:visible").count()) === 0, "a viewer has no pause, test, disable or delete button");
+        await vctx.close();
+      }
+    }
+    check(problems.length === 0, "no console errors, page errors or CSP violations: " + problems.join("; "));
+  } finally {
+    await browser.close();
+  }
+}
+
+main().then(() => w.cleanup(0)).catch((e) => { console.error(e); w.dump(); console.error(problems.join("\n")); w.cleanup(1); });

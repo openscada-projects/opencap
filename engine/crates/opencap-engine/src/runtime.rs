@@ -1931,8 +1931,11 @@ impl Source for Poller {
             .into();
             {
                 let mut prev = lock(&self.stream_prev);
+                // a pause hides the state, not the fault: a paused stream whose broker is away is still faulted
                 let was_faulted = prev.get(id.as_str()).is_some_and(|p| p == "faulted" || p == "connecting");
-                let is_faulted = st.state == "faulted" || st.state == "connecting";
+                let is_faulted = *enabled
+                    && run.idle.is_none()
+                    && (problems.contains_key(id.as_str()) || (d.is_some() && !connected));
                 let known = prev.contains_key(id.as_str());
                 if is_faulted && !was_faulted {
                     let why = st
@@ -1943,7 +1946,7 @@ impl Source for Poller {
                 } else if was_faulted && !is_faulted && known {
                     info!(stream = %id, state = %st.state, "stream.recovered");
                 }
-                prev.insert(id.clone(), st.state.clone());
+                prev.insert(id.clone(), if is_faulted { "faulted".into() } else { st.state.clone() });
             }
             let q = rates.entry(id.clone()).or_default();
             q.push_back((now, st.published));
