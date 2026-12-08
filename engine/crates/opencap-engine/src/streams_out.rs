@@ -434,11 +434,18 @@ impl Sender for HttpSender {
         };
         let url = format!("{}/{}", self.base, item.target.trim_start_matches('/'));
         let mut req = ureq::http::Request::builder().method(method.as_str()).uri(&url);
-        for (k, v) in &headers {
-            req = req.header(k, v);
-        }
-        for (k, v) in &item.env.headers {
-            req = req.header(k, v);
+        // the stream's own and the message's headers never replace what the connection and the engine set (a shape
+        // that returns an Authorization header must not add a second one)
+        let reserved = |k: &str| {
+            let k = k.to_ascii_lowercase();
+            ["host", "content-length", "transfer-encoding", "connection", "authorization", "idempotency-key"]
+                .contains(&k.as_str())
+                || (k == "content-type" && item.env.content_type.is_some())
+        };
+        for (k, v) in headers.iter().map(|(k, v)| (k, v)).chain(item.env.headers.iter().map(|(k, v)| (k, v))) {
+            if !reserved(k) {
+                req = req.header(k, v);
+            }
         }
         if let Some(ct) = &item.env.content_type {
             req = req.header("Content-Type", ct);
@@ -918,6 +925,37 @@ mod tests {
         .unwrap();
         HttpSender::new(&cfg, sinks).unwrap().send(&item).unwrap();
         assert!(seen.lock().unwrap()[0].to_lowercase().contains("authorization: bearer s3cret"));
+    }
+
+    #[test]
+    fn a_header_from_a_message_cannot_add_a_second_authorization_or_key() {
+        std::env::set_var("OPENCAP_TEST_TOKEN_VAR2", "real");
+        let (base, seen) = server(vec![200]);
+        let sinks = Arc::new(RwLock::new(HashMap::from([(
+            "s".to_string(),
+            serde_json::from_value::<SinkSpec>(json!({"type": "http", "connection": "c", "path": "p"})).unwrap(),
+        )])));
+        let mut e = env("s");
+        e.content_type = Some("text/plain".into());
+        e.headers = vec![
+            ("Authorization".into(), "Bearer forged".into()),
+            ("idempotency-key".into(), "forged".into()),
+            ("Content-Type".into(), "text/forged".into()),
+            ("X-Ok".into(), "1".into()),
+        ];
+        let item = Item { id: 1, target: "p".into(), env: e, payload: b"x".to_vec(), key: "k".into() };
+        let cfg = serde_json::from_value::<ConnectionCfg>(
+            json!({"type": "http", "base_url": base, "auth": "bearer_env", "token_env": "OPENCAP_TEST_TOKEN_VAR2"}),
+        )
+        .unwrap();
+        HttpSender::new(&cfg, sinks).unwrap().send(&item).unwrap();
+        let low = seen.lock().unwrap()[0].to_lowercase();
+        assert_eq!(low.matches("authorization:").count(), 1, "{low}");
+        assert!(low.contains("authorization: bearer real") && low.contains("idempotency-key: k"), "{low}");
+        assert!(
+            low.contains("content-type: text/plain") && !low.contains("forged") && low.contains("x-ok: 1"),
+            "{low}"
+        );
     }
 
     fn file_fixture(sink: serde_json::Value) -> (FileSender, PathBuf) {
