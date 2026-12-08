@@ -442,7 +442,7 @@ impl Sender for HttpSender {
                 .contains(&k.as_str())
                 || (k == "content-type" && item.env.content_type.is_some())
         };
-        for (k, v) in headers.iter().map(|(k, v)| (k, v)).chain(item.env.headers.iter().map(|(k, v)| (k, v))) {
+        for (k, v) in headers.iter().chain(item.env.headers.iter().map(|(k, v)| (k, v))) {
             if !reserved(k) {
                 req = req.header(k, v);
             }
