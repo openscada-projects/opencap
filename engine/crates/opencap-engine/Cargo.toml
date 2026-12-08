@@ -40,6 +40,7 @@ writes = ["opencap-core/writes", "opencap-api/writes", "opencap-drivers/writes"]
 [dev-dependencies]
 opencap-testkit = { path = "../opencap-testkit" }
 opencap-bacnet.workspace = true
+rand.workspace = true
 
 [dependencies]
 opencap-core.workspace = true
@@ -48,6 +49,9 @@ opencap-north.workspace = true
 opencap-streams.workspace = true
 tokio-util.workspace = true
 rusqlite.workspace = true
+ureq.workspace = true
+serde.workspace = true
+base64.workspace = true
 opencap-north-sparkplug = { path = "../../north/sparkplug" }
 opencap-north-opcua = { path = "../../north/opcua" }
 opencap-api.workspace = true

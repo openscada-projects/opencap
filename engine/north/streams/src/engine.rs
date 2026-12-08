@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use opencap_core::config::streams::{QualityFilter, ShapeSpec, SinkSpec, StreamSpec, TriggerSpec, STREAM_EVENTS};
+use opencap_core::config::streams::{QualityFilter, ShapeSpec, StreamSpec, TriggerSpec, STREAM_EVENTS};
 use opencap_core::store::{Change, ChangeBatch, DeviceId, TagLayout, TagStoreReader};
 use opencap_core::value::{Quality, TagValue};
 use opencap_north::plugin::{NorthContext, NorthError, NorthPlugin};
@@ -25,7 +25,7 @@ use tracing::warn;
 
 use crate::catalog::{Catalog, SelectionIndex, Selector};
 use crate::frame;
-use crate::shape::{Message, TemplateShaper};
+use crate::shape::{Message, TargetKind, TemplateShaper};
 use crate::trigger::{EventObs, Fired, Trigger};
 
 /// The `kind` of the north plugin (agent name `streams`).
@@ -150,10 +150,10 @@ impl StreamsPlugin {
                     continue;
                 }
             };
-            let SinkSpec::Mqtt { topic, .. } = &s.sink;
+            let target = s.sink.target();
             let shaper = match &s.shape {
                 ShapeSpec::Template { content_type, template } => {
-                    match TemplateShaper::new(*content_type, template, Some(topic)) {
+                    match TemplateShaper::for_target(TargetKind::of(&s.sink), *content_type, template, Some(target)) {
                         Ok(x) => x,
                         Err(e) => {
                             fail(e.to_string());

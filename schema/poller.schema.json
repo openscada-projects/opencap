@@ -197,6 +197,98 @@
           ],
           "title": "MqttConnection",
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "auth": {
+              "default": "none",
+              "enum": [
+                "none",
+                "bearer_env",
+                "basic_env"
+              ],
+              "type": "string"
+            },
+            "base_url": {
+              "maxLength": 2048,
+              "minLength": 8,
+              "pattern": "^https?://[^/@?#\\s][^@?#\\s]*$",
+              "type": "string"
+            },
+            "password_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "timeout_ms": {
+              "default": 5000,
+              "maximum": 600000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "token_env": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "const": "http",
+              "type": "string"
+            },
+            "username": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "base_url"
+          ],
+          "title": "HttpConnection",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "directory": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "directory"
+          ],
+          "title": "FileConnection",
+          "type": "object"
         }
       ],
       "title": "ConnectionCfg"

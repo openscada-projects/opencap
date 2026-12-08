@@ -390,3 +390,145 @@ fn a_stream_has_a_patch_metrics_outbox_dead_letters_and_events() {
     wait_for("delivery", || broker.published().len() >= 2);
     wait_for("the recovered event", || events(&n).iter().any(|e| e["event"] == "stream.recovered"));
 }
+
+/// A web server of the test: answers each request with the next status of `statuses` (the last one repeats) and keeps
+/// what it was asked: `METHOD path`, the headers in lower case, and the body.
+struct Web {
+    port: u16,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+}
+
+impl Web {
+    fn start(statuses: Vec<u16>) -> Web {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for (n, c) in l.incoming().enumerate() {
+                let Ok(mut c) = c else { break };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut want = None;
+                loop {
+                    let k = c.read(&mut chunk).unwrap_or(0);
+                    if k == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..k]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        want = Some(i + 4 + len);
+                    }
+                    if want.is_some_and(|w| buf.len() >= w) {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                let req = head.lines().next().unwrap_or("").split(' ').take(2).collect::<Vec<_>>().join(" ");
+                log.lock().unwrap().push((req, head.to_lowercase(), body.to_string()));
+                let status = statuses[n.min(statuses.len() - 1)];
+                let _ = c.write_all(
+                    format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+                );
+            }
+        });
+        Web { port, seen }
+    }
+
+    fn seen(&self) -> Vec<(String, String, String)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// Streams to a web service and to a file (RFC 0006 P2). The service answers 503 twice: the stream's first message
+/// waits at the head of its connection's outbox, then goes, with the stream's method, path, header and an
+/// idempotency key. A file stream writes a header and one line per message under the connection's directory, and a
+/// test message goes through the stream's own sink.
+#[test]
+fn http_and_file_streams_deliver_through_their_connections() {
+    let web = Web::start(vec![503, 503, 200]);
+    let mut p = project();
+    p["streams"] = json!([
+        {"id": "to-erp", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
+         "shape": {"kind": "template", "content_type": "json", "template": "{\"v\":{{value | json}}}"},
+         "sink": {"type": "http", "connection": "erp", "path": "v1/{{device.name | slug}}/level?src=opencap",
+                  "method": "PUT", "headers": {"X-Site": "plant"}},
+         "delivery": {"retry": {"initial_ms": 100, "max_ms": 300}}},
+        {"id": "to-csv", "select": {"include": ["Plant/**"]}, "trigger": {"kind": "interval", "every_ms": 200},
+         "shape": {"kind": "template", "content_type": "csv", "template": "{{at | iso}},{{value}}"},
+         "sink": {"type": "file", "connection": "exports", "path": "{{device.name | slug}}/level.csv",
+                  "header": "ts,value"}}
+    ]);
+    let mut n = Node::prepare("streams-web", p, false);
+    let exports = n.dir.join("exports");
+    let node = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(
+        &node,
+        format!(
+            "{text}connections:\n  erp: {{type: http, base_url: \"http://127.0.0.1:{}/api/\", timeout_ms: 2000}}\n  exports: {{type: file, directory: \"{}\"}}\n",
+            web.port,
+            exports.display()
+        ),
+    )
+    .unwrap();
+    n.start();
+
+    wait_for("web requests", || web.seen().len() >= 4);
+    let seen = web.seen();
+    let (req, head, body) = &seen[0];
+    assert_eq!(req, "PUT /api/v1/pump1/level?src=opencap", "{seen:?}");
+    assert!(head.contains("x-site: plant") && head.contains("content-type: application/json"), "{head}");
+    assert!(head.contains("idempotency-key: to-erp:"), "{head}");
+    assert!(serde_json::from_str::<Value>(body).unwrap()["v"].is_number(), "{body}");
+    // the 503s kept the first message at the head: it was sent three times, with the same key
+    let key = |h: &str| h.lines().find(|l| l.starts_with("idempotency-key:")).unwrap().to_string();
+    assert!(key(&seen[0].1) == key(&seen[1].1) && key(&seen[1].1) == key(&seen[2].1), "{seen:?}");
+    assert_ne!(key(&seen[2].1), key(&seen[3].1), "the next message has its own key");
+
+    // the file stream wrote its header once and a line per message
+    let csv = exports.join("pump1/level.csv");
+    wait_for("the csv file", || std::fs::read_to_string(&csv).is_ok_and(|t| t.lines().count() >= 3));
+    let text = std::fs::read_to_string(&csv).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("ts,value"));
+    assert_eq!(text.matches("ts,value").count(), 1, "{text}");
+    assert!(lines.all(|l| l.split(',').count() == 2 && l.contains('T')), "{text}");
+
+    // the connections are listed with their types, and the numbers are the streams'
+    wait_for("both connections", || {
+        let st = status(&n, "vera");
+        st["connections"].as_array().is_some_and(|c| c.len() == 2 && c.iter().all(|c| c["connected"] == json!(true)))
+    });
+    let st = status(&n, "vera");
+    let types: Vec<(String, String)> = st["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap().to_string(), c["type"].as_str().unwrap().to_string()))
+        .collect();
+    assert!(
+        types.contains(&("erp".into(), "http".into())) && types.contains(&("exports".into(), "file".into())),
+        "{types:?}"
+    );
+    wait_for("three queued messages", || stream(&status(&n, "vera"), "to-erp")["queued"].as_u64().unwrap_or(0) >= 3);
+    assert_eq!(stream(&st, "to-csv")["state"], json!("running"));
+
+    // a test message goes through the stream's own sink (here: one more request with the stream's header)
+    let before = web.seen().len();
+    let (code, out) = n.http("POST", "/api/v1/streams/to-erp/test-publish", "ada", Some(&json!({"frame": null})));
+    assert_eq!(code, 200, "{out}");
+    wait_for("the test request", || web.seen().len() > before);
+    // each connection has its outbox, like an MQTT one
+    let ob = n.http("GET", "/api/v1/north/streams-erp/outbox", "vera", None).1;
+    assert_eq!(ob["kind"], json!("streams"), "{ob}");
+}

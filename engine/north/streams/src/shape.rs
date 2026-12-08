@@ -56,21 +56,63 @@ fn render(what: &str, t: &Template, frame: &Json, max: usize) -> Result<Rendered
     })
 }
 
+/// What the sink's target template names, which decides what a rendered target may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TargetKind {
+    /// An MQTT publish topic.
+    #[default]
+    Topic,
+    /// The path of an HTTP request, below the connection's `base_url`.
+    HttpPath,
+    /// A relative file path below the connection's directory.
+    FilePath,
+}
+
+impl TargetKind {
+    pub fn of(sink: &opencap_core::config::streams::SinkSpec) -> TargetKind {
+        use opencap_core::config::streams::SinkSpec as S;
+        match sink {
+            S::Mqtt { .. } => TargetKind::Topic,
+            S::Http { .. } => TargetKind::HttpPath,
+            S::File { .. } => TargetKind::FilePath,
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            TargetKind::Topic => "sink.topic",
+            TargetKind::HttpPath | TargetKind::FilePath => "sink.path",
+        }
+    }
+}
+
 /// A level 1 shaper: the payload template, and the sink's topic template (`mqtt.topic`), compiled once at load.
 #[derive(Debug, Clone)]
 pub struct TemplateShaper {
     payload: Template,
     topic: Option<Template>,
+    kind: TargetKind,
     content_type: ContentType,
     output_max: usize,
 }
 
 impl TemplateShaper {
     pub fn new(content_type: ContentType, template: &str, topic: Option<&str>) -> Result<TemplateShaper, ShapeError> {
+        TemplateShaper::for_target(TargetKind::Topic, content_type, template, topic)
+    }
+
+    /// As [`TemplateShaper::new`] for a sink that names its target by `kind`.
+    pub fn for_target(
+        kind: TargetKind,
+        content_type: ContentType,
+        template: &str,
+        target: Option<&str>,
+    ) -> Result<TemplateShaper, ShapeError> {
         Ok(TemplateShaper {
             payload: compile("template", template, content_type)?,
-            // a topic is text whatever the payload is, and a hole in it must be a plain name: no escaping
-            topic: topic.map(|t| compile("sink.topic", t, ContentType::Text)).transpose()?,
+            // a target is text whatever the payload is, and a hole in it must be a plain name: no escaping
+            topic: target.map(|t| compile(kind.what(), t, ContentType::Text)).transpose()?,
+            kind,
             content_type,
             output_max: DEFAULT_OUTPUT_MAX,
         })
@@ -93,9 +135,11 @@ impl TemplateShaper {
         let topic = match &self.topic {
             None => None,
             Some(t) => {
-                let r = render("sink.topic", t, frame, 4096)?;
+                let what = self.kind.what();
+                let r = render(what, t, frame, 4096)?;
                 warnings.extend(r.warnings);
-                check_topic(&r.text).map_err(|m| ShapeError::Render(format!("sink.topic: {m} (got {:?})", r.text)))?;
+                check_target(self.kind, &r.text)
+                    .map_err(|m| ShapeError::Render(format!("{what}: {m} (got {:?})", r.text)))?;
                 Some(r.text)
             }
         };
@@ -113,6 +157,34 @@ impl TemplateShaper {
             messages: vec![Message { payload: body.text.into_bytes(), topic, content_type, ..Default::default() }],
             warnings,
         })
+    }
+}
+
+/// A rendered target: what its sink can take, so that a tag name cannot send a message somewhere nobody chose.
+pub fn check_target(kind: TargetKind, t: &str) -> Result<(), &'static str> {
+    match kind {
+        TargetKind::Topic => check_topic(t),
+        TargetKind::HttpPath => {
+            if t.is_empty()
+                || t.len() > 2048
+                || t.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\' || c == '#')
+            {
+                Err("the path is empty, too long, or has a space, a control character, '\\' or '#'")
+            } else if t.contains("://") || t.starts_with("//") || t.split(['/', '?']).any(|seg| seg == "..") {
+                Err("the path has a scheme, starts with '//' or has a '..' part")
+            } else {
+                Ok(())
+            }
+        }
+        TargetKind::FilePath => {
+            if t.is_empty() || t.len() > 512 || t.chars().any(|c| c.is_control() || c == '\\' || c == ':') {
+                Err("the file path is empty, too long, or has a control character, '\\' or ':'")
+            } else if t.starts_with('/') || t.split('/').any(|seg| seg.is_empty() || seg == ".." || seg == ".") {
+                Err("the file path is absolute, has an empty part or a '.' or '..' part")
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 

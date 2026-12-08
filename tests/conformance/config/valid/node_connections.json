@@ -14,6 +14,17 @@
         "type": "mqtt",
         "host": "192.0.2.31",
         "client_id": "opencap-erp"
+      },
+      "erp": {
+        "type": "http",
+        "base_url": "https://erp.example/api/",
+        "auth": "bearer_env",
+        "token_env": "ERP_TOKEN",
+        "timeout_ms": 5000
+      },
+      "exports": {
+        "type": "file",
+        "directory": "/var/lib/opencap/exports"
       }
     },
     "streams": {

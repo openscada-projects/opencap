@@ -7,14 +7,12 @@
 //! stops the ones after it that need its result; the earlier ones are still reported.
 
 use chrono::{DateTime, Utc};
-use opencap_core::config::streams::{
-    ContentType, QualityFilter, ShapeSpec, SinkSpec, StreamSpec, TriggerSpec, STREAM_EVENTS,
-};
+use opencap_core::config::streams::{ContentType, QualityFilter, ShapeSpec, StreamSpec, TriggerSpec, STREAM_EVENTS};
 use serde_json::{json, Value as Json};
 
 use crate::catalog::{Catalog, CatalogTag, Selector};
 use crate::frame::{iso, Frame, QualityClass, Sample};
-use crate::shape::{ShapeError, TemplateShaper};
+use crate::shape::{ShapeError, TargetKind, TemplateShaper};
 
 /// The current reading of a tag as the engine's API shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,7 +105,8 @@ pub fn preview(inp: &PreviewInput) -> Json {
         return json!({"ok": false, "stream": spec.id, "errors": [error("spec", e)], "warnings": warnings,
                       "select": null, "frame": null, "messages": []});
     }
-    let SinkSpec::Mqtt { connection, topic, .. } = &spec.sink;
+    let connection = spec.sink.connection();
+    let topic = spec.sink.target();
     if !inp.connections.iter().any(|c| c == connection) {
         let known = if inp.connections.is_empty() {
             "the node has none".to_string()
@@ -219,7 +218,7 @@ pub fn preview(inp: &PreviewInput) -> Json {
     if let Some(frame) = &frame_json {
         match &spec.shape {
             ShapeSpec::Template { content_type, template } => {
-                match TemplateShaper::new(*content_type, template, Some(topic)) {
+                match TemplateShaper::for_target(TargetKind::of(&spec.sink), *content_type, template, Some(topic)) {
                     Err(e) => errors.push(located("shape", &e)),
                     Ok(shaper) => match shaper.shape(frame) {
                         Err(e) => errors.push(located("shape", &e)),

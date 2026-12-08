@@ -1,0 +1,14 @@
+{
+  "document": "node",
+  "expected_error": "unknown field",
+  "data": {
+    "connections": {
+      "c": {
+        "type": "http",
+        "base_url": "https://erp.example/",
+        "auth": "bearer_env",
+        "token": "abc"
+      }
+    }
+  }
+}

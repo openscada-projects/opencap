@@ -17,7 +17,7 @@ use super::loader::{
     from_json, is_v2, load_config, load_node, DEVICES_FILE, MAP_FILE, NODE_FILE, OVERRIDES_FILE, POLLER_FILE,
     PROJECT_FILE,
 };
-use super::streams::{ConnectionCfg, StreamSpec};
+use super::streams::StreamSpec;
 use super::writer::{check_if_match, write_files};
 use super::writes::{devices_json_text, ConfigWriter, Outcome, WriteFailure};
 
@@ -70,12 +70,7 @@ pub fn read_connections(dir: &Path) -> Result<Json, WriteFailure> {
         .connections
         .iter()
         .map(|(name, c)| {
-            let ConnectionCfg::Mqtt { .. } = c;
-            let by: Vec<&str> = used
-                .iter()
-                .filter(|s| matches!(&s.sink, super::streams::SinkSpec::Mqtt { connection, .. } if connection == name))
-                .map(|s| s.id.as_str())
-                .collect();
+            let by: Vec<&str> = used.iter().filter(|s| s.sink.connection() == name).map(|s| s.id.as_str()).collect();
             json!({"name": name, "type": c.kind(), "used_by": by})
         })
         .collect();

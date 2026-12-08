@@ -1266,6 +1266,161 @@
           ],
           "title": "Mqtt",
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "connection": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "headers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "maxProperties": 32,
+              "type": "object"
+            },
+            "method": {
+              "default": "POST",
+              "enum": [
+                "POST",
+                "PUT",
+                "PATCH"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "http",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "connection",
+            "path"
+          ],
+          "title": "Http",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "connection": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            "header": {
+              "anyOf": [
+                {
+                  "maxLength": 4096,
+                  "pattern": "^[^\\r\\n\\u0000]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "max_files": {
+              "default": 0,
+              "maximum": 100000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "path": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "rotate": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "by": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "by"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "by": {
+                      "const": "size",
+                      "type": "string"
+                    },
+                    "max_bytes": {
+                      "maximum": 1099511627776,
+                      "minimum": 1024,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "by",
+                    "max_bytes"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "by": {
+                      "const": "hourly",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "by"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "by": {
+                      "const": "daily",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "by"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "default": {
+                "by": "none"
+              }
+            },
+            "type": {
+              "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "connection",
+            "path"
+          ],
+          "title": "File",
+          "type": "object"
         }
       ],
       "title": "SinkSpec"

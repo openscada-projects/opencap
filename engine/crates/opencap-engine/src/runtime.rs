@@ -59,13 +59,44 @@ struct RtState {
     channel_cfg: HashMap<String, String>,
 }
 
-/// One output connection of the streams (RFC 0006 §10.3): the MQTT link to another broker and its own outbox.
+/// One output connection of the streams (RFC 0006 §10.3): the MQTT link to another broker, or the drain of an HTTP
+/// or file connection, and its own outbox.
 struct StreamLink {
     /// What it was started from: an unchanged connection keeps running across a reload.
     fingerprint: Value,
-    link: Arc<MqttLink>,
+    kind: LinkKind,
     task: JoinHandle<()>,
     outbox: SafOutbox,
+    stop: tokio_util::sync::CancellationToken,
+}
+
+enum LinkKind {
+    Mqtt(Arc<MqttLink>),
+    Out(Arc<crate::streams_out::StreamOut>),
+}
+
+impl StreamLink {
+    /// An MQTT link is connected when its session is up; the others are in order until a send fails.
+    fn connected(&self) -> bool {
+        match &self.kind {
+            LinkKind::Mqtt(l) => l.connected(),
+            LinkKind::Out(o) => o.connected() != Some(false),
+        }
+    }
+
+    fn last_error(&self) -> Option<String> {
+        match &self.kind {
+            LinkKind::Mqtt(l) => l.last_error(),
+            LinkKind::Out(o) => o.last_error(),
+        }
+    }
+
+    fn type_name(&self) -> &'static str {
+        match &self.kind {
+            LinkKind::Mqtt(_) => "mqtt",
+            LinkKind::Out(o) => o.kind,
+        }
+    }
 }
 
 /// What the running streams task shows: the numbers of each stream and why a stream is not running.
@@ -665,9 +696,9 @@ impl Poller {
         channels.extend(derived);
         let catalog = opencap_streams::catalog::Catalog::from_channels(&channels);
         let events = self.stream_events();
-        let links = self.reconcile_stream_links(&specs).await;
+        let (links, outs) = self.reconcile_stream_links(&specs).await;
         let dead = Arc::new(crate::streams_dead::DeadLetters::open(std::path::Path::new(&node.outbox_dir)));
-        let (routing, delivery) = crate::streams_sink::RoutingSink::new(&specs, &links, &dead);
+        let (routing, delivery) = crate::streams_sink::RoutingSink::new(&specs, &links, &outs, &dead);
         run.dead = Some(dead);
         {
             let paused = lock(&self.paused_streams);
@@ -678,13 +709,7 @@ impl Poller {
         run.delivery = delivery;
         let routing = Arc::new(routing);
         run.sink = Some(routing.clone());
-        run.connection_of = specs
-            .iter()
-            .map(|s| {
-                let opencap_core::config::streams::SinkSpec::Mqtt { connection, .. } = &s.sink;
-                (s.id.clone(), connection.clone())
-            })
-            .collect();
+        run.connection_of = specs.iter().map(|s| (s.id.clone(), s.sink.connection().to_string())).collect();
         let sink: Arc<dyn opencap_streams::engine::MessageSink> = routing;
         let clock: opencap_streams::engine::Clock = Arc::new(chrono::Utc::now);
         let plugin = opencap_streams::engine::StreamsPlugin::build(&specs, catalog, sink, clock, Some(events));
@@ -707,7 +732,10 @@ impl Poller {
             names.into_iter().filter_map(|n| links.remove(&n).map(|l| (n, l))).collect()
         };
         for (_, mut l) in gone {
-            l.link.stop();
+            match &l.kind {
+                LinkKind::Mqtt(link) => link.stop(),
+                LinkKind::Out(_) => l.stop.cancel(),
+            }
             if tokio::time::timeout(Duration::from_secs(1), &mut l.task).await.is_err() {
                 l.task.abort();
             }
@@ -720,8 +748,8 @@ impl Poller {
     async fn reconcile_stream_links(
         &self,
         specs: &[opencap_core::config::streams::StreamSpec],
-    ) -> HashMap<String, Arc<MqttLink>> {
-        use opencap_core::config::streams::{ConnectionCfg, SinkSpec};
+    ) -> (HashMap<String, Arc<MqttLink>>, HashMap<String, Arc<crate::streams_out::StreamOut>>) {
+        use opencap_core::config::streams::ConnectionCfg;
         let (node, saf_cfg, instance) = {
             let l = rlock(&self.loaded);
             (l.poller.streams.clone(), l.poller.saf.clone(), l.poller.instance.clone())
@@ -730,8 +758,7 @@ impl Poller {
         // what each connection must carry: the size of its outbox and how fast it retries
         let mut wanted: std::collections::BTreeMap<String, (i64, i64, i64)> = std::collections::BTreeMap::new();
         for s in specs.iter().filter(|s| s.enabled) {
-            let SinkSpec::Mqtt { connection, .. } = &s.sink;
-            let e = wanted.entry(connection.clone()).or_insert((0, i64::MAX, 0));
+            let e = wanted.entry(s.sink.connection().to_string()).or_insert((0, i64::MAX, 0));
             if s.delivery.durable {
                 e.0 = e.0.saturating_add(s.delivery.max_bytes);
             }
@@ -762,9 +789,29 @@ impl Poller {
             if lock(&self.stream_links).contains_key(name) {
                 continue;
             }
-            let Some(ConnectionCfg::Mqtt { host, port, tls, username, password_env, client_id }) =
-                connections.get(name)
-            else {
+            let Some(conn) = connections.get(name) else { continue };
+            let ConnectionCfg::Mqtt { host, port, tls, username, password_env, client_id } = conn else {
+                // an HTTP or file connection: an outbox, a drain and a sender
+                let agent = format!("streams-{name}");
+                let path = PathBuf::from(&node.outbox_dir).join(format!("{name}.sqlite"));
+                self.report_outbox_location(&agent, &path);
+                let saf = StoreAndForward::open_or_degraded(
+                    &path,
+                    (*max_bytes).max(1024 * 1024),
+                    SafOptions::from_cfg(&agent, &saf_cfg),
+                );
+                let outbox: SafOutbox = Arc::new(StdMutex::new(saf));
+                let out = crate::streams_out::StreamOut::new(name, conn.kind(), outbox.clone(), &instance);
+                let Some(sender) = crate::streams_out::sender_for(conn, out.sinks()) else { continue };
+                let stop = tokio_util::sync::CancellationToken::new();
+                let retry = (
+                    Duration::from_millis(u64::try_from(*retry_min).unwrap_or(500).max(10)),
+                    Duration::from_millis(u64::try_from(*retry_max).unwrap_or(30_000).max(10)),
+                );
+                let task = tokio::spawn(out.clone().run(sender, retry, stop.clone()));
+                let fingerprint = fingerprints[name].clone();
+                lock(&self.stream_links)
+                    .insert(name.clone(), StreamLink { fingerprint, kind: LinkKind::Out(out), task, outbox, stop });
                 continue;
             };
             let cfg = opencap_core::config::MqttCfg {
@@ -795,9 +842,31 @@ impl Poller {
             let link = Arc::new(MqttLink::new(cfg, &instance, outbox.clone(), opts));
             let task = tokio::spawn(link.clone().run());
             let fingerprint = fingerprints[name].clone();
-            lock(&self.stream_links).insert(name.clone(), StreamLink { fingerprint, link, task, outbox });
+            lock(&self.stream_links).insert(
+                name.clone(),
+                StreamLink {
+                    fingerprint,
+                    kind: LinkKind::Mqtt(link),
+                    task,
+                    outbox,
+                    stop: tokio_util::sync::CancellationToken::new(),
+                },
+            );
         }
-        lock(&self.stream_links).iter().map(|(n, l)| (n.clone(), l.link.clone())).collect()
+        let links = lock(&self.stream_links);
+        let mut mqtt = HashMap::new();
+        let mut outs = HashMap::new();
+        for (n, l) in links.iter() {
+            match &l.kind {
+                LinkKind::Mqtt(m) => {
+                    mqtt.insert(n.clone(), m.clone());
+                }
+                LinkKind::Out(o) => {
+                    outs.insert(n.clone(), o.clone());
+                }
+            }
+        }
+        (mqtt, outs)
     }
 
     /// The engine's events a stream can trigger on, parsed from the log lines the formatter writes.
@@ -1573,8 +1642,12 @@ impl EngineView for Poller {
         let connections: Vec<Value> = lock(&self.stream_links)
             .iter()
             .map(|(name, l)| {
-                json!({"name": name, "agent": format!("streams-{name}"), "connected": l.link.connected(),
-                       "last_error": l.link.last_error()})
+                let delivered = match &l.kind {
+                    LinkKind::Out(o) => Some(o.delivered()),
+                    LinkKind::Mqtt(_) => None,
+                };
+                json!({"name": name, "type": l.type_name(), "agent": format!("streams-{name}"),
+                       "connected": l.connected(), "last_error": l.last_error(), "delivered": delivered})
             })
             .collect();
         json!({"running": run.idle.is_none(), "reason": run.idle, "streams": streams, "connections": connections})
@@ -1887,7 +1960,7 @@ impl Source for Poller {
             let mut st = opencap_core::system_tags::StreamState { id: id.clone(), ..Default::default() };
             let d = run.delivery.get(id.as_str());
             let connection = run.connection_of.get(id.as_str());
-            let connected = connection.and_then(|c| links.get(c)).is_some_and(|l| l.link.connected());
+            let connected = connection.and_then(|c| links.get(c)).is_some_and(|l| l.connected());
             if let Some(s) = stats.get(id.as_str()) {
                 st.frames = s.get(&s.frames);
                 st.messages = s.get(&s.messages);
@@ -1941,7 +2014,7 @@ impl Source for Poller {
                     let why = st
                         .last_error
                         .clone()
-                        .or_else(|| connection.and_then(|c| links.get(c)).and_then(|l| l.link.last_error()));
+                        .or_else(|| connection.and_then(|c| links.get(c)).and_then(|l| l.last_error()));
                     warn!(stream = %id, state = %st.state, reason = why.as_deref().unwrap_or(""), "stream.faulted");
                 } else if was_faulted && !is_faulted && known {
                     info!(stream = %id, state = %st.state, "stream.recovered");
@@ -1976,7 +2049,7 @@ impl Source for Poller {
                 }
                 "streams" => {
                     let name = agent.name.strip_prefix("streams-").unwrap_or_default();
-                    agent.connected = lock(&self.stream_links).get(name).is_some_and(|l| l.link.connected());
+                    agent.connected = lock(&self.stream_links).get(name).is_some_and(|l| l.connected());
                 }
                 "sparkplug" => {
                     agent.connected = opencap_north_sparkplug::node::connected();

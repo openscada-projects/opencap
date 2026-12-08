@@ -21,6 +21,7 @@ mod runtime;
 #[cfg(unix)]
 mod sdnotify;
 mod streams_dead;
+mod streams_out;
 mod streams_sink;
 mod support;
 #[cfg(any(windows, test))]
