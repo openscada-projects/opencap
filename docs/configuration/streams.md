@@ -87,9 +87,11 @@ sink's template, as with a template shape. The program is compiled with [jaq](ht
 stream is built and a compile error names the line and column; `env`, `$ENV`, `input`, `debug`, `stderr` and `halt` are not
 available, `now` and the date, string, math and regex functions are. Limits (node `streams.script`): `wall_ms` for one
 frame (default 50), `output_max_bytes` for everything one frame makes, 1000 messages per frame. A program that does not
-answer within `wall_ms` is **suspended**: its stream reports the error for every frame until the next reload, so it cannot
-stall the other streams. Because jaq cannot be interrupted, the worker thread of such a program keeps running until the node
-restarts; fix the program and reload. jaq is not 100 % jq (see its manual for the differences).
+answer within `wall_ms` (plus a quarter of a second for the thread to be scheduled) three frames in a row is **suspended**:
+its stream reports the error for every frame until the next reload, so it cannot stall the other streams; one slow frame is
+only an error of that frame. Because jaq cannot be interrupted, the worker thread of such a program keeps running until the
+node restarts; the node allows four of them, and after that no new jq program is built (the preview and a reload say why).
+Fix the program and restart. jaq is not 100 % jq (see its manual for the differences).
 
 ### Delivery
 

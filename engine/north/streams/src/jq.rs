@@ -4,16 +4,17 @@
 //! value as compact JSON (`application/json`), `null` is "nothing to send". The target (topic, path, file) is the
 //! sink's template, rendered from the frame as at level 1.
 //!
-//! `jaq` has no step budget, so a program does not run on the caller's thread: each program has its own worker thread,
-//! the caller waits at most `wall_ms` for the answer, and a program that does not answer in time is **suspended**
-//! (every later frame of the stream is an error until the next reload) so it cannot freeze the other streams. A
-//! program that loops for ever keeps its own worker thread busy until the node restarts: that thread is the cost of
-//! the guarantee, and the stream says why it stopped. The standard library has no I/O: `env`, `debug`, `stderr`,
+//! `jaq` has no step budget and cannot be interrupted, so a program does not run on the caller's thread: each program
+//! has its own worker thread and the caller waits for the answer (`wall_ms` plus a little for the thread to be
+//! scheduled). A program that misses it [`SUSPEND_AFTER`] frames in a row is **suspended** (every later frame of the
+//! stream is an error until the next reload) so it cannot freeze the other streams. A program that loops for ever keeps
+//! its worker thread busy until the node restarts, so the node allows only [`MAX_STUCK`] such threads at a time: after
+//! that no new jq program is built (previews and reloads say why) instead of leaking a busy thread for each attempt. The standard library has no I/O: `env`, `debug`, `stderr`,
 //! `input` and `halt` are removed.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use jaq_core::load::{Arena, File, Loader};
@@ -28,6 +29,46 @@ const BANNED_NATIVES: &[&str] = &["env"];
 /// Definitions of the standard library that write to the log or stop the process.
 const BANNED_DEFS: &[&str] = &["debug", "stderr", "halt", "halt_error"];
 
+/// Frames in a row that may miss their time before the program is suspended: one stall of a loaded node is not a verdict.
+const SUSPEND_AFTER: u32 = 3;
+/// What a caller waits beyond `wall_ms` for the worker thread to be scheduled and to answer.
+const SCHEDULING_SLACK: Duration = Duration::from_millis(250);
+/// Worker threads that were given up on and may still be running: more than this and no jq program is built.
+pub const MAX_STUCK: usize = 4;
+
+static STUCK: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a worker was given up on, counted in [`STUCK`] until the thread ends.
+#[derive(Default)]
+struct Abandon {
+    state: Mutex<(bool, bool)>, // (abandoned, exited)
+}
+
+impl Abandon {
+    fn give_up(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.0 && !st.1 {
+            st.0 = true;
+            STUCK.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    fn exited(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.1 = true;
+        if st.0 {
+            STUCK.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Runs [`Abandon::exited`] however the worker ends.
+struct ExitGuard(Arc<Abandon>);
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        self.0.exited();
+    }
+}
+
 struct Req {
     frame: String,
     reply: SyncSender<Result<Vec<String>, String>>,
@@ -38,6 +79,8 @@ pub struct JqShaper {
     target: Option<Target>,
     limits: ShapeLimits,
     suspended: AtomicBool,
+    late: AtomicU32,
+    abandon: Arc<Abandon>,
 }
 
 impl std::fmt::Debug for JqShaper {
@@ -76,7 +119,14 @@ fn compile_error(code: &str, e: &jaq_core::load::Error<&str>) -> String {
 
 /// Compile `code` and answer requests until the sender is dropped. The first answer on `init` says whether the
 /// program compiled.
-fn worker(code: String, rx: Receiver<Req>, init: SyncSender<Result<(), String>>, limits: ShapeLimits) {
+fn worker(
+    code: String,
+    rx: Receiver<Req>,
+    init: SyncSender<Result<(), String>>,
+    limits: ShapeLimits,
+    abandon: Arc<Abandon>,
+) {
+    let _exit = ExitGuard(abandon);
     let defs =
         jaq_core::defs().chain(jaq_std::defs()).chain(jaq_json::defs()).filter(|d| !BANNED_DEFS.contains(&d.name));
     let funs = jaq_core::funs()
@@ -136,7 +186,23 @@ fn worker(code: String, rx: Receiver<Req>, init: SyncSender<Result<(), String>>,
     }
 }
 
+impl Drop for JqShaper {
+    /// A shaper dropped while its last frame had not been answered (a preview, a reload) leaves a worker that may still
+    /// be running: it is counted until the thread ends.
+    fn drop(&mut self) {
+        if self.late.load(Ordering::Relaxed) > 0 {
+            self.abandon.give_up();
+        }
+    }
+}
+
 impl JqShaper {
+    /// Whether the worker was given up on (and counted as busy) because its program stopped answering.
+    #[cfg(test)]
+    fn given_up(&self) -> bool {
+        self.abandon.state.lock().unwrap_or_else(|e| e.into_inner()).0
+    }
+
     /// Compile the program. A compile error carries the line and column.
     pub fn new(
         program: &str,
@@ -145,19 +211,37 @@ impl JqShaper {
         limits: ShapeLimits,
     ) -> Result<JqShaper, ShapeError> {
         let target = target.map(|t| Target::new(kind, t)).transpose()?;
+        let stuck = STUCK.load(Ordering::SeqCst);
+        if stuck >= MAX_STUCK {
+            return Err(ShapeError::Compile(format!(
+                "jq: {stuck} earlier programs did not finish and still occupy a thread each; restart the node before \
+                 running another jq program"
+            )));
+        }
+        let abandon = Arc::new(Abandon::default());
         let (tx, rx) = channel();
         let (init_tx, init_rx) = sync_channel(1);
         let code = program.to_string();
         std::thread::Builder::new()
             .name("opencap-jq".into())
-            .spawn(move || worker(code, rx, init_tx, limits))
+            .spawn({
+                let abandon = abandon.clone();
+                move || worker(code, rx, init_tx, limits, abandon)
+            })
             .map_err(|e| ShapeError::Compile(format!("jq: cannot start the worker: {e}")))?;
         match init_rx.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(())) => {}
             Ok(Err(msg)) => return Err(ShapeError::Compile(msg)),
             Err(_) => return Err(ShapeError::Compile("jq: the program did not compile in 10 s".into())),
         }
-        Ok(JqShaper { tx: Mutex::new(Some(tx)), target, limits, suspended: AtomicBool::new(false) })
+        Ok(JqShaper {
+            tx: Mutex::new(Some(tx)),
+            target,
+            limits,
+            suspended: AtomicBool::new(false),
+            late: AtomicU32::new(0),
+            abandon,
+        })
     }
 
     pub fn shape(&self, frame: &Json) -> Result<Shaped, ShapeError> {
@@ -175,14 +259,26 @@ impl JqShaper {
             tx.send(Req { frame: frame.to_string(), reply: reply_tx })
                 .map_err(|_| ShapeError::Render("jq: the program's worker is gone".into()))?;
         }
-        let outputs = match reply_rx.recv_timeout(Duration::from_millis(self.limits.wall_ms)) {
-            Ok(r) => r.map_err(ShapeError::Render)?,
+        let wait = Duration::from_millis(self.limits.wall_ms) + SCHEDULING_SLACK;
+        let outputs = match reply_rx.recv_timeout(wait) {
+            Ok(r) => {
+                self.late.store(0, Ordering::Relaxed);
+                r.map_err(ShapeError::Render)?
+            }
             Err(RecvTimeoutError::Timeout) => {
+                let late = self.late.fetch_add(1, Ordering::Relaxed) + 1;
+                if late < SUSPEND_AFTER {
+                    return Err(ShapeError::Render(format!(
+                        "jq: the program did not answer in {} ms (missed {late} of {SUSPEND_AFTER} frames before it is suspended)",
+                        self.limits.wall_ms
+                    )));
+                }
                 self.suspended.store(true, Ordering::Relaxed);
-                // the worker may never come back: its queue is dropped, the thread ends if it ever returns
+                // the worker may never come back: its queue is dropped and it ends if it ever returns
                 *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.abandon.give_up();
                 return Err(ShapeError::Render(format!(
-                    "jq: the program did not answer in {} ms and is suspended; reload to start it again",
+                    "jq: the program did not answer in {} ms, {SUSPEND_AFTER} frames in a row, and is suspended; reload to start it again",
                     self.limits.wall_ms
                 )));
             }
@@ -232,6 +328,10 @@ mod tests {
                  {"channel": "Plant A", "device": "PLC1", "tag": "LEVEL", "path": "Plant A/PLC1/LEVEL", "dtype": "float32",
                   "value": 3, "quality": "bad", "ts": "2026-12-01T10:00:00.200Z"}],
                "changed": ["Plant A/PLC1/FLOW_1"]})
+    }
+
+    fn shaper_with(program: &str, limits: ShapeLimits) -> JqShaper {
+        JqShaper::new(program, TargetKind::Topic, Some("plant/{{device | slug}}/data"), limits).unwrap()
     }
 
     fn shaper(program: &str) -> JqShaper {
@@ -335,15 +435,62 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_never_answers_is_suspended_and_the_caller_is_not_blocked() {
+    fn a_program_that_never_answers_is_suspended_after_three_frames_and_the_caller_is_not_blocked() {
         let limits = ShapeLimits { wall_ms: 100, ..Default::default() };
         // `last(repeat(1))` never ends; the worker thread stays busy, the caller does not
         let s = JqShaper::new("last(repeat(1))", TargetKind::Topic, None, limits).unwrap();
         let t = Instant::now();
+        for n in 1..SUSPEND_AFTER {
+            let e = s.shape(&frame()).unwrap_err();
+            assert!(matches!(&e, ShapeError::Render(m) if m.contains(&format!("missed {n} of"))), "{e}");
+        }
+        assert!(!s.given_up(), "not given up on yet");
         let e = s.shape(&frame()).unwrap_err();
-        assert!(t.elapsed() < Duration::from_secs(2), "the caller waited {:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(5), "the caller waited {:?}", t.elapsed());
         assert!(matches!(&e, ShapeError::Render(m) if m.contains("suspended")), "{e}");
+        assert!(s.given_up() && STUCK.load(Ordering::SeqCst) > 0, "the busy worker is counted");
         let e = s.shape(&frame()).unwrap_err();
         assert!(matches!(&e, ShapeError::Render(m) if m.contains("suspended")), "{e}");
+    }
+
+    #[test]
+    fn one_missed_frame_does_not_suspend_a_program_that_answers_again() {
+        // calibrate: how many steps take about 700 ms here (longer than the 50 ms limit plus the slack)
+        let probe = shaper_with("last(range(0; 300000))", ShapeLimits { wall_ms: 60_000, ..Default::default() });
+        let t = Instant::now();
+        probe.shape(&frame()).unwrap();
+        let per_step = t.elapsed().as_secs_f64() / 300_000.0;
+        let n = (0.7 / per_step.max(1e-9)) as u64;
+        let program = format!("if .samples[0].value > 100 then last(range(0; {n})) else . end");
+        let s = shaper_with(&program, ShapeLimits { wall_ms: 50, ..Default::default() });
+        let mut slow = frame();
+        slow["samples"][0]["value"] = json!(500);
+        assert!(s.shape(&slow).is_err(), "the slow frame is an error");
+        // the worker finishes the slow frame, then answers the next one: one miss is not a verdict
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(s.shape(&frame()).is_ok(), "it answers again");
+        assert!(!s.suspended.load(Ordering::Relaxed) && !s.given_up());
+    }
+
+    #[test]
+    fn a_dropped_shaper_with_an_unanswered_frame_counts_its_worker_until_it_ends() {
+        let limits = ShapeLimits { wall_ms: 50, ..Default::default() };
+        let s = JqShaper::new("last(repeat(1))", TargetKind::Topic, None, limits).unwrap();
+        let _ = s.shape(&frame());
+        let a = s.abandon.clone();
+        drop(s);
+        assert!(a.state.lock().unwrap().0, "the dropped shaper's busy worker is counted");
+    }
+
+    #[test]
+    fn too_many_busy_workers_stop_new_programs() {
+        let a = Abandon::default();
+        a.give_up();
+        a.give_up(); // counted once
+        let n = STUCK.load(Ordering::SeqCst);
+        a.exited();
+        assert_eq!(STUCK.load(Ordering::SeqCst), n - 1, "counted once, released once");
+        a.give_up(); // after the exit: not counted
+        assert_eq!(STUCK.load(Ordering::SeqCst), n - 1);
     }
 }
