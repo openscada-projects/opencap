@@ -111,6 +111,8 @@ pub struct Poller {
     /// (`/api/v1/streams/_status`).
     streams_task: tokio::sync::Mutex<Option<NorthHandle>>,
     streams_status: StdMutex<StreamsRun>,
+    /// Published-message samples of the last minute per stream, for `_RatePerS`.
+    stream_rate: StdMutex<HashMap<String, std::collections::VecDeque<(std::time::Instant, u64)>>>,
     /// The streams' output connections by name (agent `streams-<name>`), kept across reloads while unchanged.
     stream_links: StdMutex<HashMap<String, StreamLink>>,
     /// Streams an operator paused: kept across a reload, not across a restart.
@@ -179,6 +181,7 @@ impl Poller {
             sparkplug_outbox: StdMutex::new(None),
             streams_task: tokio::sync::Mutex::new(None),
             streams_status: StdMutex::new(StreamsRun::default()),
+            stream_rate: StdMutex::new(HashMap::new()),
             stream_links: StdMutex::new(HashMap::new()),
             paused_streams: StdMutex::new(std::collections::HashSet::new()),
             opcua: tokio::sync::Mutex::new((None, None)),
@@ -247,6 +250,7 @@ impl Poller {
         self.restart_alarms().await;
         self.restart_logger().await;
         self.restart_streams().await;
+        self.systags.rebuild();
         self.restart_publisher().await;
         self.restart_sparkplug(true).await;
         self.restart_opcua(true).await;
@@ -356,6 +360,32 @@ impl Poller {
             set(id, "rate_limited", d.rate_limited.load(Relaxed));
             set(id, "refused", d.refused.load(Relaxed));
             set(id, "paused_dropped", d.paused_dropped.load(Relaxed));
+        }
+        drop(run);
+        let sg = &opencap_core::metrics::METRICS.stream;
+        for g in [&sg.published, &sg.dropped, &sg.skipped, &sg.script_errors, &sg.rejected] {
+            g.reset();
+        }
+        for g in [&sg.outbox_messages, &sg.outbox_bytes, &sg.state] {
+            g.reset();
+        }
+        sg.lag_seconds.reset();
+        sg.rate_per_second.reset();
+        let mut states = Vec::new();
+        Source::refresh_streams(self, &mut states);
+        let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        for st in &states {
+            let l = [st.id.as_str()];
+            sg.published.with_label_values(&l).set(n(st.published));
+            sg.dropped.with_label_values(&l).set(n(st.dropped));
+            sg.skipped.with_label_values(&l).set(n(st.skipped));
+            sg.script_errors.with_label_values(&l).set(n(st.errors));
+            sg.rejected.with_label_values(&l).set(n(st.rejected));
+            sg.outbox_messages.with_label_values(&l).set(n(st.outbox_messages));
+            sg.outbox_bytes.with_label_values(&l).set(n(st.outbox_bytes));
+            sg.lag_seconds.with_label_values(&l).set(st.lag_s);
+            sg.rate_per_second.with_label_values(&l).set(st.rate_per_s);
+            sg.state.with_label_values(&[st.id.as_str(), st.state.as_str()]).set(1);
         }
     }
 
@@ -987,6 +1017,7 @@ impl Poller {
         self.restart_alarms().await;
         self.restart_logger().await;
         self.restart_streams().await;
+        self.systags.rebuild();
         self.restart_publisher().await;
         self.restart_sparkplug(false).await;
         self.restart_opcua(false).await;
@@ -1765,6 +1796,78 @@ impl Source for Poller {
         let (n, max) = rlock(&self.state).workers.get(&ch.name).map_or((0, 0), |w| w.in_flight());
         ch.in_flight = n;
         ch.max_in_flight = max;
+    }
+
+    fn refresh_streams(&self, out: &mut Vec<opencap_core::system_tags::StreamState>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let statuses = self.outbox_statuses();
+        let run = lock(&self.streams_status);
+        let stats: HashMap<&str, &Arc<opencap_streams::engine::StreamStats>> =
+            run.stats.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        let problems: HashMap<&str, &str> = run.problems.iter().map(|(k, m)| (k.as_str(), m.as_str())).collect();
+        let links = lock(&self.stream_links);
+        let mut rates = lock(&self.stream_rate);
+        let now = std::time::Instant::now();
+        out.clear();
+        for (id, enabled) in &run.declared {
+            let mut st = opencap_core::system_tags::StreamState { id: id.clone(), ..Default::default() };
+            let d = run.delivery.get(id.as_str());
+            let connection = run.connection_of.get(id.as_str());
+            let connected = connection.and_then(|c| links.get(c)).is_some_and(|l| l.link.connected());
+            if let Some(s) = stats.get(id.as_str()) {
+                st.frames = s.get(&s.frames);
+                st.messages = s.get(&s.messages);
+                st.skipped = s.get(&s.skipped);
+                st.filtered = s.get(&s.filtered);
+                st.errors = s.get(&s.errors);
+                if let Some((at, why)) = s.last_error() {
+                    st.last_error = Some(why);
+                    st.last_error_time = Some(opencap_core::value::iso_utc(at));
+                }
+            }
+            if let Some(d) = d {
+                st.published = d.queued.load(Relaxed);
+                st.rate_limited = d.rate_limited.load(Relaxed);
+                st.paused_dropped = d.paused_dropped.load(Relaxed);
+                st.dropped = d.refused.load(Relaxed) + st.rate_limited;
+                if st.last_error.is_none() {
+                    st.last_error = d.last_error();
+                }
+            }
+            if let Some(why) = problems.get(id.as_str()) {
+                st.last_error = Some((*why).to_string());
+            }
+            if let Some(ob) = connection.and_then(|c| statuses.iter().find(|(_, o)| o.agent == format!("streams-{c}")))
+            {
+                st.outbox_messages = ob.1.messages;
+                st.outbox_bytes = ob.1.bytes;
+                st.lag_s = ob.1.oldest_age_s.unwrap_or(0.0);
+            }
+            let paused = d.is_some_and(|d| d.paused.load(Relaxed));
+            st.state = match () {
+                _ if !*enabled => "disabled",
+                _ if problems.contains_key(id.as_str()) => "faulted",
+                _ if run.idle.is_some() => "idle",
+                _ if paused => "paused",
+                _ if !connected => "connecting",
+                _ if st.outbox_messages > 0 => "backlog",
+                _ => "ok",
+            }
+            .into();
+            let q = rates.entry(id.clone()).or_default();
+            q.push_back((now, st.published));
+            while q.front().is_some_and(|(t, _)| now.duration_since(*t) > std::time::Duration::from_secs(60)) {
+                q.pop_front();
+            }
+            if let (Some((t0, n0)), Some((t1, n1))) = (q.front(), q.back()) {
+                let dt = t1.duration_since(*t0).as_secs_f64();
+                if dt >= 1.0 && n1 >= n0 {
+                    st.rate_per_s = (*n1 - *n0) as f64 / dt;
+                }
+            }
+            out.push(st);
+        }
+        rates.retain(|k, _| run.declared.iter().any(|(id, _)| id == k));
     }
 
     fn refresh_node(&self, _node: &mut NodeState, north: &mut Vec<NorthState>) {

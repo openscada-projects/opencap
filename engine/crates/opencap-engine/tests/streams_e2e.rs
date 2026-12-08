@@ -200,3 +200,84 @@ fn test_publish_and_pause_act_on_a_running_stream() {
     }
     assert!(n.audit_verify());
 }
+
+fn raw_get(n: &Node, path: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", n.port)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer t-vera\r\n\r\n").unwrap();
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).unwrap();
+    raw
+}
+
+/// A stream's numbers are system tags (`_System._Streams.<id>.*`, RFC 0006 §11.1) and `stream_*` series of
+/// `/metrics`; a stream with no broker is `connecting`, then `ok` once the broker is there and the outbox drained.
+#[test]
+fn a_streams_numbers_are_system_tags_and_prometheus_series() {
+    let port = common::free_port();
+    let mut p = project();
+    p["streams"] = json!([{"id": "to-hist", "select": {"include": ["Plant/**"]},
+        "trigger": {"kind": "interval", "every_ms": 200},
+        "shape": {"kind": "template", "content_type": "json", "template": "{\"v\":{{value | json}}}"},
+        "sink": {"type": "mqtt", "connection": "hist", "topic": "plant/data", "qos": 1},
+        "delivery": {"retry": {"initial_ms": 100, "max_ms": 500}}}]);
+    let mut n = Node::prepare("streams-systags", p, false);
+    let node = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(&node, format!("{text}connections:\n  hist: {{type: mqtt, host: 127.0.0.1, port: {port}}}\n"))
+        .unwrap();
+    n.start();
+
+    let tag = |name: &str| -> Option<Value> {
+        let (_, tags) = n.http("GET", "/api/v1/system/tags", "vera", None);
+        let want = format!("_System._Streams.to-hist.{name}");
+        tags["items"]
+            .as_array()?
+            .iter()
+            .find(|i| i["name"] == want || i["path"] == want || i.to_string().contains(&want))
+            .cloned()
+    };
+    wait_for("the stream folder", || tag("_State").is_some());
+    wait_for("queued messages", || stream(&status(&n, "vera"), "to-hist")["queued"].as_u64().unwrap_or(0) >= 3);
+    wait_for("connecting", || {
+        tag("_State").is_some_and(|t| t.to_string().contains("connecting") || t.to_string().contains("backlog"))
+    });
+    for name in [
+        "_Published",
+        "_Dropped",
+        "_Skipped",
+        "_ScriptErrors",
+        "_Rejected",
+        "_Lag",
+        "_OutboxCount",
+        "_OutboxBytes",
+        "_RatePerS",
+        "_LastError",
+        "_LastErrorTime",
+        "_Frames",
+        "_Messages",
+        "_Filtered",
+        "_RateLimited",
+        "_PausedDropped",
+    ] {
+        assert!(tag(name).is_some(), "{name} is a system tag");
+    }
+    let metrics = raw_get(&n, "/metrics");
+    for series in [
+        "stream_published{stream=\"to-hist\"}",
+        "stream_dropped{stream=\"to-hist\"}",
+        "stream_outbox_messages{stream=\"to-hist\"}",
+        "stream_lag_seconds{stream=\"to-hist\"}",
+        "stream_rate_per_second{stream=\"to-hist\"}",
+        "stream_state{state=\"",
+        "stream_count{counter=\"frames\"",
+    ] {
+        assert!(metrics.contains(series), "{series} in /metrics:\n{metrics}");
+    }
+
+    // the broker comes up and the backlog drains: the state is ok
+    let broker = MiniBroker::start(port);
+    wait_for("delivery", || broker.published().len() >= 3);
+    wait_for("ok", || tag("_State").is_some_and(|t| t.to_string().contains("\"ok\"")));
+}

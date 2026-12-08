@@ -3946,3 +3946,12 @@ Tests: `import_merge.js` asserts the file name `project.json` in the intro (the 
 derived tags, OPC UA server and the import merge pass on an engine that still has the old routes; the device, channel and config pages were checked by hand
 against a v2 node (no request to a removed route, a device with grants saves, Publishing round-trips, clearing SubDeviceId and topic removes them).
 
+
+## D-435: A stream's numbers are system tags `_System._Streams.<id>.*` and `stream_*` series of `/metrics` (RFC 0006 §11.1)
+
+**Decision.** Every declared stream has a folder `_System._Streams.<id>` (read-only like all system tags, selectable by other streams) with `_State`, `_Frames`, `_Messages`, `_Published`, `_Dropped`, `_RateLimited`, `_PausedDropped`, `_Skipped`, `_Filtered`, `_ScriptErrors`, `_Rejected`, `_Lag`, `_OutboxCount`, `_OutboxBytes`, `_RatePerS`, `_LastError`, `_LastErrorTime`. The state is `disabled`, `faulted` (the stream could not be built), `idle` (streams off or none enabled), `paused`, `connecting` (its connection's link is down), `backlog` (messages wait in the outbox) or `ok`. `/metrics` has the same numbers as `stream_published`, `stream_dropped`, `stream_skipped`, `stream_script_errors`, `stream_rejected`, `stream_outbox_messages`, `stream_outbox_bytes`, `stream_lag_seconds`, `stream_rate_per_second` (label `stream`) and `stream_state{stream,state}`; `stream_count{stream,counter}` stays.
+
+**Deviations from the RFC.** (1) The series are `stream_*`, not `opencap_stream_*`: no metric of this engine has a prefix, and the RFC's name would be the only one. (2) The outbox of a stream is the outbox of its connection (D-422), so `_OutboxCount`, `_OutboxBytes` and `_Lag` are that outbox's and are shared by the streams of one connection. (3) `_ShapeUsP99` is not provided: the shapers do not time themselves yet; `_Rejected` is 0 until dead letters exist. (4) `_RatePerS` is the rate over the samples of the last minute, taken when the system tags or `/metrics` are refreshed.
+
+**Check.** `tests/streams_e2e.rs::a_streams_numbers_are_system_tags_and_prometheus_series`: with no broker the state is `connecting` or `backlog`, every tag and series exists, and the state is `ok` once the broker has the backlog.
+

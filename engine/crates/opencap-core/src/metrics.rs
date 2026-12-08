@@ -36,6 +36,23 @@ pub struct Metrics {
     /// `stream` and `counter` (`frames`, `messages`, `skipped`, `filtered`, `errors`, `queued`, `rate_limited`,
     /// `refused`, `paused_dropped`).
     pub stream_count: IntGaugeVec,
+    /// The RFC 0006 §11.1 series, one per stream (`stream_*{stream}`), set when `/metrics` is read.
+    pub stream: StreamGauges,
+}
+
+/// `stream_*{stream="…"}`: the same numbers as the `_System._Streams.<id>` system tags.
+pub struct StreamGauges {
+    pub published: IntGaugeVec,
+    pub dropped: IntGaugeVec,
+    pub skipped: IntGaugeVec,
+    pub script_errors: IntGaugeVec,
+    pub rejected: IntGaugeVec,
+    pub outbox_messages: IntGaugeVec,
+    pub outbox_bytes: IntGaugeVec,
+    pub lag_seconds: GaugeVec,
+    pub rate_per_second: GaugeVec,
+    /// 1 for the stream's current state (`state` label), 0 elsewhere.
+    pub state: IntGaugeVec,
 }
 
 /// The gauges of one outbox (`north_backlog_*`, `saf_*`), labelled by agent.
@@ -158,6 +175,35 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     )
     .expect("metric");
     registry.register(Box::new(stream_count.clone())).expect("register");
+    let sg = |name: &str, help: &str| IntGaugeVec::new(Opts::new(name, help), &["stream"]).expect("metric");
+    let fg = |name: &str, help: &str| GaugeVec::new(Opts::new(name, help), &["stream"]).expect("metric");
+    let stream = StreamGauges {
+        published: sg("stream_published", "Messages the stream put into its outbox since the last reload"),
+        dropped: sg("stream_dropped", "Messages the stream dropped (outbox full, refused, rate limit)"),
+        skipped: sg("stream_skipped", "Frames the shape turned into nothing"),
+        script_errors: sg("stream_script_errors", "Frames the shape could not render"),
+        rejected: sg("stream_rejected", "Messages rejected for good by the sink (dead letters)"),
+        outbox_messages: sg("stream_outbox_messages", "Messages waiting in the stream's connection outbox"),
+        outbox_bytes: sg("stream_outbox_bytes", "Bytes waiting in the stream's connection outbox"),
+        lag_seconds: fg("stream_lag_seconds", "Seconds the oldest unsent message has waited (0 when drained)"),
+        rate_per_second: fg("stream_rate_per_second", "Messages a second over the last minute"),
+        state: IntGaugeVec::new(Opts::new("stream_state", "1 for the stream's current state"), &["stream", "state"])
+            .expect("metric"),
+    };
+    for g in [
+        &stream.published,
+        &stream.dropped,
+        &stream.skipped,
+        &stream.script_errors,
+        &stream.rejected,
+        &stream.outbox_messages,
+        &stream.outbox_bytes,
+        &stream.state,
+    ] {
+        registry.register(Box::new(g.clone())).expect("register");
+    }
+    registry.register(Box::new(stream.lag_seconds.clone())).expect("register");
+    registry.register(Box::new(stream.rate_per_second.clone())).expect("register");
     registry.register(Box::new(driver_panics.clone())).expect("register");
     registry.register(Box::new(north_lagged.clone())).expect("register");
     registry.register(Box::new(poll_requests.clone())).expect("register");
@@ -185,6 +231,7 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         saf_dropped_disk,
         saf_dropped_memory,
         stream_count,
+        stream,
     }
 });
 

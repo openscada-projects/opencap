@@ -32,6 +32,11 @@ Device ids contain `/` and spaces: `curl -H "Authorization: Bearer $T" 'http://1
 | `mqtt_published_total` | counter | messages acknowledged by the broker |
 | `saf_queue_messages` | gauge | messages waiting in the outbox |
 | `saf_dropped_total` | counter | messages dropped by the `saf.max_bytes` cap |
+| `stream_count` | gauge | `stream`, `counter` = `frames`, `messages`, `skipped`, `filtered`, `errors`, `queued`, `rate_limited`, `refused`, `paused_dropped`: what an [output stream](../configuration/index.md#output-streams-project-v2) did since the last reload |
+| `stream_published`, `stream_dropped`, `stream_skipped`, `stream_script_errors`, `stream_rejected` | gauge | `stream`: the same numbers as the `_System._Streams.<id>` system tags |
+| `stream_outbox_messages`, `stream_outbox_bytes` | gauge | `stream`: the backlog of the stream's connection outbox (shared by the streams of one connection) |
+| `stream_lag_seconds`, `stream_rate_per_second` | gauge | `stream`: age of the oldest unsent message (0 when drained); messages a second over the last minute |
+| `stream_state` | gauge | `stream`, `state` = `ok`, `connecting`, `backlog`, `paused`, `faulted`, `idle`, `disabled`: 1 for the current state |
 
 
 ## Configuration API (`/api/v1`)
