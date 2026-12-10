@@ -366,8 +366,16 @@ impl OpcUaNorth {
         let mut mirror_tick = tokio::time::interval(Duration::from_secs(5));
         let mut tick = tokio::time::interval(update);
         loop {
+            // when the next monitored item is due for its second look (D-490)
+            let look = async {
+                match crate::manager::next_look(&nm) {
+                    Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 _ = ctx.shutdown.cancelled() => break,
+                _ = look => crate::manager::resample_held(&nm, &subs),
                 // the server ends only on shutdown; if it ends before, say why (a port already in use
                 // was only visible as a log line, and the plugin went on as if it served)
                 ended = &mut server_task => {
