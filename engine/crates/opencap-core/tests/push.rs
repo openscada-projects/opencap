@@ -1138,3 +1138,82 @@ async fn a_sink_can_ask_for_the_wire_at_once_and_a_closed_sink_cannot() {
     assert_eq!(rig.script("S/D").service_calls.len(), 3, "a request of a closed sink is ignored");
     w.stop().await;
 }
+
+/// A device whose groups are folded into its tags, as the loader does it (D-511, D-512).
+fn grouped(id: &str, tags: &[(&str, &str)], groups: Vec<opencap_core::config::TagGroup>) -> Device {
+    let mut d = device(id, tags);
+    d.groups = groups;
+    opencap_core::config::groups::fold_device(&mut d);
+    d
+}
+
+fn group(path: &str, enabled: bool, scan_ms: Option<i64>) -> opencap_core::config::TagGroup {
+    opencap_core::config::TagGroup { enabled, scan_ms, ..opencap_core::config::TagGroup::new(path) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_group_puts_nothing_on_the_wire_and_nothing_in_a_subscription() {
+    // `Off.*` is switched off: its subscribed block (s1) and its polled block (p1) hold only its tags
+    let d = grouped(
+        "S/D",
+        &[("Off.A", "s1.0"), ("On.B", "s2.0"), ("Off.P", "p1.0"), ("On.Q", "p2.0"), ("Off.Deep.R", "p3.0")],
+        vec![group("Off", false, None)],
+    );
+    let rig = Rig::new(vec![d.clone()]);
+    let dp = plan_device(&d, &rig.factory);
+    let blocks: Vec<String> = dp.groups.iter().flat_map(|g| g.plan.blocks.iter().map(|b| b.describe())).collect();
+    assert_eq!(blocks, vec!["fake p2 [1 tags]".to_string(), "fake s2 [1 tags]".to_string()], "no block for a disabled tag");
+    assert_eq!((dp.subscribed_tags(), dp.wire_requests()), (1, 1));
+    let w = started(&rig, "S/D", opts()).await;
+    wait_for("a few polls of the enabled block", 5.0, || rig.script("S/D").reads.iter().filter(|k| *k == "p2").count() >= 3)
+        .await;
+    {
+        let s = rig.script("S/D");
+        assert_eq!(s.subscribes[0], vec![(50, vec!["On.B".to_string()])], "only the enabled tag is subscribed");
+        assert!(s.reads.iter().all(|k| k == "p2"), "no read of a disabled group's block: {:?}", s.reads);
+    }
+    // the store holds the enabled tags only, as it does for a tag with `enabled: false`
+    assert!(rig.store.get("S/D", "Off.P").is_none() && rig.store.get("S/D", "Off.A").is_none());
+    wait_for("the enabled tag", 5.0, || rig.store.get("S/D", "On.Q").is_some()).await;
+    w.stop().await;
+
+    // a disabled group is exactly a disabled tag: the same plan, tag for tag
+    let mut by_tag = device("S/D", &[("Off.A", "s1.0"), ("On.B", "s2.0"), ("Off.P", "p1.0"), ("On.Q", "p2.0"), ("Off.Deep.R", "p3.0")]);
+    for t in &mut by_tag.tags {
+        t.enabled = t.name.starts_with("On.");
+    }
+    let a = plan_device(&by_tag, &rig.factory);
+    assert_eq!(device_plan_json(&a, 10.0)["block_plan"], device_plan_json(&dp, 10.0)["block_plan"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_rate_is_the_rate_of_a_subscription_and_of_a_polled_block() {
+    // `Slow` asks for 400 ms; the device's rate is 50 ms; a tag's own rate still wins over the group's
+    let d = grouped(
+        "S/D",
+        &[("A", "s1.0"), ("Slow.B", "s1.1"), ("Slow.Own", "s1.2"), ("Q", "p2.0"), ("Slow.P", "p1.0")],
+        vec![group("Slow", true, Some(400))],
+    );
+    let mut d = d;
+    d.tags[2].scan_ms = Some(900);
+    let rig = Rig::new(vec![d.clone()]);
+    let w = started(&rig, "S/D", opts()).await;
+    assert_eq!(
+        rig.script("S/D").subscribes[0],
+        vec![
+            (50, vec!["A".to_string()]),
+            (400, vec!["Slow.B".to_string()]),
+            (900, vec!["Slow.Own".to_string()])
+        ],
+        "the subscribe request carries each group's rate, the inherited one included"
+    );
+    // polled: the fast block is read many times for each read of the slow one (tolerant: a ratio over a second or two)
+    wait_for("the fast block", 10.0, || rig.script("S/D").reads.iter().filter(|k| *k == "p2").count() >= 24).await;
+    let (fast, slow) = {
+        let s = rig.script("S/D");
+        (s.reads.iter().filter(|k| *k == "p2").count(), s.reads.iter().filter(|k| *k == "p1").count())
+    };
+    assert!(slow >= 1, "the slow block was read ({slow})");
+    assert!(slow * 3 <= fast, "a 400 ms group is polled far less often than a 50 ms device: {slow} against {fast}");
+    w.stop().await;
+}

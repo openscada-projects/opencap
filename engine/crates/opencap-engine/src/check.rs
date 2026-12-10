@@ -156,6 +156,18 @@ pub fn run_check(
                 py_fixed(dp.est_cycle_ms(rtt), 0),
                 py_percent0(load)
             ));
+            let (off, off_tags, rated) = opencap_core::config::groups::group_effects(device);
+            if off + rated > 0 {
+                // D-511, D-512: say what the group objects do, since a tag's own row does not show it
+                let mut parts = Vec::new();
+                if off > 0 {
+                    parts.push(format!("{off} tag group(s) disabled, {off_tags} tag(s) not read"));
+                }
+                if rated > 0 {
+                    parts.push(format!("{rated} tag group(s) set a scan rate"));
+                }
+                out(format!("      groups: {}", parts.join("; ")));
+            }
             if dp.subscribed_tags() > 0 {
                 // from the plan alone (D-460): what the device will be asked to report by itself
                 let polled: usize = dp
@@ -313,6 +325,12 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
                 errors.push(format!("{}: {e}", dev.id));
             }
             let mut j = device_plan_json(dp, rtt);
+            let (off, off_tags, rated) = opencap_core::config::groups::group_effects(dev);
+            if let (true, Some(o)) = (off + rated > 0, j.as_object_mut()) {
+                o.insert("groups_disabled".into(), json!(off));
+                o.insert("tags_in_disabled_groups".into(), json!(off_tags));
+                o.insert("groups_with_scan_rate".into(), json!(rated));
+            }
             if !verbose {
                 if let Some(o) = j.as_object_mut() {
                     o.remove("block_plan");
@@ -397,6 +415,31 @@ mod report_tests {
         )
         .unwrap();
         dir
+    }
+
+    /// D-511, D-512: a disabled group and a group rate are in the check, and the tag count is the tags that are read.
+    #[test]
+    fn disabled_groups_and_group_rates_are_said_and_their_tags_are_not_counted() {
+        let dir = project("groups", "instance: t\n");
+        std::fs::write(
+            dir.join("project.json"),
+            r#"{"version":2,"channels":[{"name":"A","devices":[{"id":"A/S","channel":"A","name":"S","driver":"simulator","host":"192.0.2.1","port":502,
+                "tags":[{"name":"T","address":"1","dtype":"int16"},{"name":"Off.X","address":"2","dtype":"int16"},{"name":"Off.In.Y","address":"3","dtype":"int16"},{"name":"Slow.Z","address":"4","dtype":"int16"}],
+                "groups":[{"path":"Off","enabled":false},{"path":"Slow","scan_ms":5000}]}]}]}"#,
+        )
+        .unwrap();
+        let factory = opencap_drivers::default_factory();
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0, "{errs:?}");
+        assert!(out.iter().any(|l| l.trim() == "groups: 1 tag group(s) disabled, 2 tag(s) not read; 1 tag group(s) set a scan rate"), "{out:?}");
+        let r = check_report(&dir, None, false, &factory);
+        let d = &r["channels"][0]["devices"][0];
+        assert_eq!(
+            (d["groups_disabled"].clone(), d["tags_in_disabled_groups"].clone(), d["groups_with_scan_rate"].clone()),
+            (json!(1), json!(2), json!(1))
+        );
+        assert_eq!(d["groups"].as_array().map(|g| g.iter().map(|x| x["rate_ms"].clone()).collect::<Vec<_>>()), Some(vec![json!(1000), json!(5000)]), "{d}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

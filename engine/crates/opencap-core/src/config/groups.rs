@@ -167,6 +167,19 @@ pub fn fold_device(dev: &mut Device) {
     }
 }
 
+/// What the group objects of a device do (D-511, D-512), for `check`: `(disabled groups, tags they switch off, groups
+/// that set a scan rate)`. Counted from the group objects, so it holds for a device that was folded too.
+pub fn group_effects(dev: &Device) -> (usize, usize, usize) {
+    let by_path: ByPath = dev.groups.iter().map(|g| (g.path.as_str(), g)).collect();
+    let off = dev.groups.iter().filter(|g| !g.enabled).count();
+    let tags = if off == 0 {
+        0
+    } else {
+        dev.tags.iter().filter(|t| disabled_by(&by_path, &t.name).is_some()).count()
+    };
+    (off, tags, dev.groups.iter().filter(|g| g.scan_ms.is_some_and(|v| v != 0)).count())
+}
+
 /// [`fold_device`] over a list of channels.
 pub fn fold_channels(channels: &[Channel]) -> Vec<Channel> {
     channels

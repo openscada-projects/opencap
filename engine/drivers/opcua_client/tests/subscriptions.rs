@@ -583,3 +583,35 @@ fn the_subscription_params_are_checked_in_subscribe_mode_only() {
     let p = params(json!({"update_mode": "poll", "publishing_interval_ms": 0, "sampling_interval_ms": "x"})).unwrap();
     assert_eq!((p.subscribe, p.publishing_interval_ms, p.sampling_interval_ms), (false, None, None));
 }
+
+/// D-511: the tags of a disabled group are not monitored, as a tag with `enabled: false` is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_group_is_not_subscribed_and_a_group_rate_reaches_the_plan() {
+    let s = serve(&["Pv", "A", "B"], &|_| {}).await;
+    let mut dev = device(s.port, &["Pv", "A", "B"], 60_000, json!({"publishing_interval_ms": 50, "sampling_interval_ms": 0}));
+    dev.tags[1].name = "Off.A".into();
+    dev.tags[2].name = "Slow.B".into();
+    dev.groups = vec![
+        opencap_core::config::TagGroup { enabled: false, ..opencap_core::config::TagGroup::new("Off") },
+        opencap_core::config::TagGroup { scan_ms: Some(30_000), ..opencap_core::config::TagGroup::new("Slow") },
+    ];
+    opencap_core::config::groups::fold_device(&mut dev);
+    // the plan: a 60 s class for `Pv` and a 30 s class for the group's tag; nothing for the disabled one
+    let factory: DriverFactory = Arc::new(|d| Ok(Box::new(OpcUaClientDriver::new(d)?) as Box<dyn Driver>));
+    let j = device_plan_json(&plan_device(&dev, &factory), 10.0);
+    let rates: Vec<(i64, i64)> =
+        j["groups"].as_array().unwrap().iter().map(|g| (g["rate_ms"].as_i64().unwrap(), g["tags"].as_i64().unwrap())).collect();
+    assert_eq!(rates, [(30_000, 1), (60_000, 1)], "{j}");
+    let c = Client::start(dev);
+    c.subscribed().await;
+    wait_for("the initial values", 20.0, || c.int("Pv") == Some(0) && c.int("Slow.B") == Some(2)).await;
+    assert_eq!(c.push().subscribed_tags, 2, "Pv and Slow.B; Off.A is not monitored");
+    assert!(c.store.get(&c.dev.id, "Off.A").is_none(), "the store has no such tag");
+    // a change of its node reaches nobody: the other two follow theirs
+    s.set("A", 7, now_utc());
+    s.set("Pv", 8, now_utc());
+    wait_for("the monitored change", 20.0, || c.int("Pv") == Some(8)).await;
+    assert!(c.store.get(&c.dev.id, "Off.A").is_none());
+    c.worker.stop().await;
+    s.stop().await;
+}

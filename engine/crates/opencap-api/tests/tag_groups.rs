@@ -189,7 +189,8 @@ async fn groups_are_listed_read_and_created_with_the_rules_of_config_writes() {
     assert_eq!(paths, ["Pump", "Pump.Motor", "Valve"]);
     assert_eq!(
         list["groups"][0],
-        json!({"path": "Pump", "name": "Pump", "parent": "", "explicit": false, "tags": 2, "total_tags": 3, "groups": 1})
+        json!({"path": "Pump", "name": "Pump", "parent": "", "explicit": false, "tags": 2, "total_tags": 3, "groups": 1,
+               "enabled": true, "effective_enabled": true})
     );
     let rev = list["revision"].as_str().unwrap().to_string();
     // the list takes the collection parameters
@@ -250,7 +251,7 @@ async fn groups_are_listed_read_and_created_with_the_rules_of_config_writes() {
     change(&a, "POST", &path, Some(json!({"path": "LEVEL"})), StatusCode::CONFLICT).await;
     let bad = change(&a, "POST", &path, Some(json!({"path": "_System"})), StatusCode::UNPROCESSABLE_ENTITY).await;
     assert_eq!(bad["detail"][0]["loc"], json!(["path"]));
-    change(&a, "POST", &path, Some(json!({"path": "A", "enabled": false})), StatusCode::UNPROCESSABLE_ENTITY).await;
+    change(&a, "POST", &path, Some(json!({"path": "A", "colour": "red"})), StatusCode::UNPROCESSABLE_ENTITY).await;
     let r = call(&a, "POST", &path, "adm", None, Some(&rev)).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "a body that is not JSON");
     // a group itself takes no POST and no PUT; the collection takes no PATCH
@@ -527,5 +528,129 @@ async fn a_device_put_or_patch_carries_its_group_objects() {
     .await;
     let more = get(&a, &format!("{DEV}/groups/More")).await;
     assert_eq!((more["group"]["tags"].clone(), more["group"]["explicit"].clone()), (json!(1), json!(true)));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn a_group_has_a_switch_and_a_scan_rate_with_the_bounds_of_a_tags() {
+    let (d, a) = setup("props");
+    let pump = format!("{DEV}/groups/Pump");
+    // describing a group that came from names makes it an object; switch and rate are read back with what they give
+    // (a derived tag reads the pump: switching it off is refused, as disabling its tag would be)
+    let r = change(&a, "PATCH", &pump, Some(json!({"enabled": false})), StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(r["message"].as_str().unwrap().contains("is not a tag of the project"), "{r}");
+    let o = change(&a, "PATCH", &pump, Some(json!({"scan_ms": 250})), StatusCode::OK).await;
+    assert_eq!((o["data"]["group"]["enabled"].clone(), o["data"]["group"]["scan_ms"].clone()), (json!(true), json!(250)));
+    assert_eq!(file(&d)["channels"][0]["devices"][0]["groups"], json!([{"path": "Pump", "scan_ms": 250}]));
+    // a group below inherits the rate
+    let motor = get(&a, &format!("{pump}.Motor")).await["group"].clone();
+    assert_eq!((motor["enabled"].clone(), motor["effective_enabled"].clone()), (json!(true), json!(true)));
+    assert_eq!(motor["effective_scan_ms"], 250);
+    assert!(motor.get("scan_ms").is_none());
+    // the inner rate overrides the outer one
+    change(&a, "PATCH", &format!("{pump}.Motor"), Some(json!({"scan_ms": 40})), StatusCode::OK).await;
+    assert_eq!(get(&a, &format!("{pump}.Motor")).await["group"]["effective_scan_ms"], 40);
+    assert_eq!(get(&a, &pump).await["group"]["effective_scan_ms"], 250);
+    // the audit keeps the new state
+    let lines = audit_lines(&d);
+    assert_eq!(lines[0]["changes"][0]["new"]["scan_ms"], json!(250));
+    // bounds as for a tag: not negative, 0 and null clear it; the switch is a boolean
+    change(&a, "PATCH", &pump, Some(json!({"scan_ms": -1})), StatusCode::UNPROCESSABLE_ENTITY).await;
+    change(&a, "PATCH", &pump, Some(json!({"scan_ms": "fast"})), StatusCode::UNPROCESSABLE_ENTITY).await;
+    change(&a, "PATCH", &pump, Some(json!({"enabled": "no"})), StatusCode::UNPROCESSABLE_ENTITY).await;
+    change(&a, "PATCH", &pump, Some(json!({"scan_ms": 0})), StatusCode::OK).await;
+    assert!(get(&a, &pump).await["group"].get("scan_ms").is_none());
+    // a switch: off and back on (the object stays, saying nothing)
+    let valve = format!("{DEV}/groups/Valve");
+    change(&a, "PATCH", &valve, Some(json!({"enabled": false})), StatusCode::OK).await;
+    assert_eq!(get(&a, &valve).await["group"]["effective_enabled"], false);
+    change(&a, "PATCH", &valve, Some(json!({"enabled": true})), StatusCode::OK).await;
+    assert!(file(&d)["channels"][0]["devices"][0]["groups"].as_array().unwrap().iter().all(|g| g.get("enabled").is_none()));
+    // a new group can be made off, and a rename carries both along
+    change(&a, "POST", &format!("{DEV}/groups"), Some(json!({"path": "Spare", "enabled": false, "scan_ms": 5000})), StatusCode::CREATED).await;
+    change(&a, "PATCH", &format!("{DEV}/groups/Spare"), Some(json!({"name": "Idle"})), StatusCode::OK).await;
+    let idle = get(&a, &format!("{DEV}/groups/Idle")).await["group"].clone();
+    assert_eq!((idle["enabled"].clone(), idle["scan_ms"].clone()), (json!(false), json!(5000)));
+    // the engine reads the tags under a disabled group as disabled
+    let loaded = opencap_core::config::load_config(&d).unwrap();
+    assert!(loaded.channels[0].devices[0].tags.iter().all(|t| t.enabled));
+    change(&a, "PATCH", &valve, Some(json!({"enabled": false})), StatusCode::OK).await;
+    let loaded = opencap_core::config::load_config(&d).unwrap();
+    let on: Vec<&str> = loaded.channels[0].devices[0].tags.iter().filter(|t| t.enabled).map(|t| t.name.as_str()).collect();
+    assert_eq!(on, ["LEVEL", "Pump.Speed", "Pump.Run", "Pump.Motor.Temp"]);
+    // a tag whose rate the group gave reads at the group's rate
+    let pump_rate: Vec<Option<i64>> = loaded.channels[0].devices[0].tags.iter().map(|t| t.scan_ms).collect();
+    assert_eq!(pump_rate, [None, None, None, Some(40), None], "Pump itself was cleared, Pump.Motor keeps 40");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn a_tag_rename_takes_what_names_it_along_and_says_what_a_pattern_does() {
+    let (d, a) = setup("tag-rename");
+    let tag = |n: &str| format!("{DEV}/tags/{n}");
+    // a tag nothing refers to: the answer is as before, with no new field
+    let o = change(&a, "PATCH", &tag("Valve.Open"), Some(json!({"name": "Valve.Opened"})), StatusCode::OK).await;
+    assert_eq!((o["action"].clone(), o["data"]["name"].clone()), (json!("tag.update"), json!("Valve.Opened")));
+    assert!(o.get("references_updated").is_none());
+    // renamed out of the groups the stream selects: the references that name it follow, the patterns are reported
+    let o = change(&a, "PATCH", &tag("Pump.Speed"), Some(json!({"name": "Speed2"})), StatusCode::OK).await;
+    assert_eq!(o["data"]["name"], "Speed2");
+    let updated = o["references_updated"].as_array().unwrap();
+    assert_eq!(updated.len(), 3, "{updated:?}");
+    assert!(updated.contains(&json!({"kind": "derived tag", "id": "d1", "field": "inputs.a",
+                                     "from": "Plant A/PLC1/Pump.Speed", "to": "Plant A/PLC1/Speed2"})));
+    let f = file(&d);
+    assert_eq!(f["derived"][0]["inputs"]["a"], "Plant A/PLC1/Speed2");
+    assert_eq!(f["log_groups"][0]["columns"], json!({"Plant A/PLC1/Speed2": "speed"}));
+    assert_eq!(f["log_groups"][0]["select"]["include"], json!(["Plant A/PLC1/Speed2"]));
+    assert!(o["warnings"].to_string().contains("stream exact no longer selects the tag"), "{}", o["warnings"]);
+    // one audit entry for the rename, with the rewritten references in it
+    let lines = audit_lines(&d);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[1]["changes"][1]["path"], "references");
+    // a rename the other way: into the pattern's reach
+    let o = change(&a, "PATCH", &tag("Speed2"), Some(json!({"name": "Pump.Speed"})), StatusCode::OK).await;
+    assert!(o["warnings"].to_string().contains("stream exact now also selects the tag"), "{}", o["warnings"]);
+    // PUT renames the same way
+    let o = change(&a, "PUT", &tag("Pump.Run"), Some(json!({"name": "Pump.Running", "address": "3", "dtype": "bool"})), StatusCode::OK).await;
+    assert_eq!(o["references_updated"][0]["field"], "tag");
+    assert_eq!(file(&d)["alarms"][0]["tag"], "Plant A/PLC1/Pump.Running");
+    // taken names and unknown tags are as before
+    change(&a, "PATCH", &tag("LEVEL"), Some(json!({"name": "Pump.Speed"})), StatusCode::CONFLICT).await;
+    change(&a, "PATCH", &tag("Nope"), Some(json!({"name": "X"})), StatusCode::NOT_FOUND).await;
+    // other fields of a referenced tag change without any of this
+    let o = change(&a, "PATCH", &tag("Pump.Speed"), Some(json!({"description": "rpm now"})), StatusCode::OK).await;
+    assert!(o.get("references_updated").is_none());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn a_tag_that_something_names_is_not_deleted_and_the_refusal_lists_it() {
+    let (d, a) = setup("tag-delete");
+    let tag = |n: &str| format!("{DEV}/tags/{n}");
+    // named by the alarm
+    let r = change(&a, "DELETE", &tag("Pump.Run"), None, StatusCode::CONFLICT).await;
+    assert_eq!(r["detail"].as_array().unwrap().len(), 1);
+    assert_eq!(r["detail"][0]["loc"], json!(["alarms", "pump-run", "tag"]));
+    assert_eq!(r["detail"][0]["type"], "reference");
+    // named by a derived tag and a log group (each line of the list)
+    let r = change(&a, "DELETE", &tag("Pump.Speed"), None, StatusCode::CONFLICT).await;
+    let locs: Vec<String> = r["detail"].as_array().unwrap().iter().map(|e| e["loc"].to_string()).collect();
+    assert_eq!(
+        locs,
+        [r#"["derived","d1","inputs.a"]"#, r#"["log_groups","pumps","columns.Plant A/PLC1/Pump.Speed"]"#, r#"["log_groups","pumps","select.include[0]"]"#]
+    );
+    assert_eq!(tag_names(&d).len(), 5, "nothing was written");
+    // several at once: the same refusal, nothing removed
+    let r = change(&a, "DELETE", &format!("{DEV}/tags"), Some(json!(["Valve.Open", "Pump.Run"])), StatusCode::CONFLICT).await;
+    assert_eq!(r["detail"][0]["loc"], json!(["alarms", "pump-run", "tag"]));
+    assert_eq!(tag_names(&d).len(), 5);
+    // reached only by a pattern (`Pump.*`, `Plant A/**`): deleted, as before
+    let o = change(&a, "DELETE", &tag("Pump.Motor.Temp"), None, StatusCode::OK).await;
+    assert_eq!(o["action"], "tag.delete");
+    change(&a, "DELETE", &format!("{DEV}/tags"), Some(json!(["Valve.Open"])), StatusCode::OK).await;
+    assert_eq!(tag_names(&d), ["LEVEL", "Pump.Speed", "Pump.Run"]);
+    // once nothing names it, the tag goes; here the list still holds named tags
+    change(&a, "DELETE", &format!("{DEV}/tags"), Some(json!(["Pump.Run", "Pump.Speed"])), StatusCode::CONFLICT).await;
     std::fs::remove_dir_all(&d).unwrap();
 }
