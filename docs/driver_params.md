@@ -238,8 +238,8 @@ properties read by key suffix and not verified; tag addresses are kept as they a
 | `max_items_per_subscription` | int \| null | null | — (subscribe mode; null = one subscription for the device) |
 | `certificate` | str \| null | null | — (client certificate path, DER or PEM; needed by a security policy other than None) |
 | `private_key` | str \| null | null | — (its key; a self-signed pair is generated at both paths when both files are missing) |
-| `private_key_password_env` | str \| null | null | — (name of the env var holding the key password, if the key is encrypted) |
-| `server_certificate` | str \| null | null | — (pin the server certificate; null = take it from GetEndpoints) |
+| `private_key_password_env` | str \| null | null | — (**not implemented yet**: the driver ignores it, so an encrypted private key is not read) |
+| `server_certificate` | str \| null | null | — (**not implemented yet**: the driver ignores it and takes the server's certificate from GetEndpoints; trust it with `pki_dir/trusted`) |
 | `application_uri` | str | "urn:opencap:client" | — (must match the client certificate's URI) |
 | `max_items` | int | 100 | — (monitored items per CreateMonitoredItems, nodes per Read, tags per block) |
 | `session_timeout_ms` | int | 60000 | — (requested session timeout; a dropped session is cleaned up on the server after it) |

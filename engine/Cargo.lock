@@ -2344,6 +2344,7 @@ dependencies = [
  "async-opcua",
  "async-trait",
  "chrono",
+ "futures-util",
  "indexmap",
  "opencap-core",
  "opencap-north",

@@ -31,7 +31,7 @@ done is in [gaps.md](gaps.md). Secure by default:
   certificate copied in by hand under another name is renamed within five seconds (D-400). A client certificate must always
   be trusted; there is no switch that accepts every certificate. `trusted_certs_dir` (without `pki_dir`) is a folder that is
   mirrored into the trust list and is changed there, not through the API;
-- behind NAT or a container port mapping, `advertised_endpoint` is the URL clients are given;
+- behind NAT or a container port mapping, `advertised_endpoint` is the discovery URL the server lists. The endpoints it returns from GetEndpoints still name the port the server listens on (the stack builds them from its listening port, found by a test in D-503), so a mapping that changes the port does not work for clients that connect to the endpoint URL; keep the same port on both sides;
 - limits (D-395), all keys of `opcua_server`, defaults in the annotated `node.yaml` template: `max_sessions`,
   `max_subscriptions_per_session`, `max_monitored_items` (server-wide, over every session),
   `max_monitored_items_per_subscription`, `min_publishing_interval_ms`, `min_sampling_interval_ms`, `max_queue_size`

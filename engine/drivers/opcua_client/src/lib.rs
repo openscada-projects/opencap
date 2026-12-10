@@ -22,7 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use opcua::client::{ClientBuilder, IdentityToken, Session};
+use futures_util::TryStreamExt;
+use opcua::client::{ClientBuilder, IdentityToken, Session, SessionPollResult};
 use opcua::types::{AttributeId, NodeId, ReadValueId, TimestampsToReturn};
 use serde_json::{Map, Value as Json};
 use tokio::task::JoinHandle;
@@ -336,7 +337,20 @@ impl Driver for OpcUaClientDriver {
         };
         let session_sink = self.session_sink.clone();
         let mut handle = tokio::spawn(async move {
-            let status = event_loop.run().await;
+            // Ends the session at the first loss of the connection. The stack would try once to connect again by itself
+            // (a fresh transport and channel, ActivateSession on the old session) before it gives up, even with
+            // `session_retry_limit(0)`, and a subscription does not deliver after that for as long as the keep-alive
+            // watchdog takes to notice (found by `subscriptions_secure.rs`, D-503: a value changed after a cut link
+            // arrived 15 s late). The worker owns reconnecting: a new session, new subscriptions, every item's value.
+            let stream = event_loop.enter();
+            futures_util::pin_mut!(stream);
+            let status = loop {
+                match stream.try_next().await {
+                    Ok(None) => break opcua::types::StatusCode::Good,
+                    Err(status) | Ok(Some(SessionPollResult::ConnectionLost(status))) => break status,
+                    Ok(Some(_)) => {}
+                }
+            };
             // the session is over (the server went away, the channel closed): its subscriptions are too
             if let Some(sink) = session_sink.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 sink.lost(format!("the session ended: {status}"));

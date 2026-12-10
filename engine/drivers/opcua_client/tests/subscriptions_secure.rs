@@ -472,13 +472,6 @@ async fn a_cut_link_gives_a_new_session_and_subscription_with_the_last_value_and
     initial_values(&c).await;
     s.set("Pv", 7, now_utc());
     wait_for("a change", 20.0, || c.int("Pv") == Some(7)).await;
-    eprintln!(
-        "DBG accepted={} opn={} proxy={} server={}",
-        proxy.accepted(),
-        proxy.open_secure_channels(),
-        proxy.port,
-        s.port
-    );
     let mut rx = c.store.subscribe("cut");
 
     // the link goes away and the server stays: the client's session is over, the server's lingers until it times out
@@ -507,6 +500,25 @@ async fn a_cut_link_gives_a_new_session_and_subscription_with_the_last_value_and
     assert_eq!(values, vec![9, 10], "{values:?}");
     assert!(proxy.accepted() >= 2);
     wait_for("state ok", 20.0, || c.worker.device_status(&c.dev.id).unwrap().state == State::Ok).await;
+
+    // a second cut with no change meanwhile: the new subscription reports the same value again, which is no change
+    let connections = proxy.accepted();
+    proxy.cut();
+    wait_for("the client to connect again", 30.0, || proxy.accepted() > connections).await;
+    c.subscribed().await;
+    s.set("Pv", 11, now_utc());
+    // well inside the 15 s the keep-alive watchdog needs: the stack reconnecting by itself once stalled the subscription for that long
+    wait_for("the next change", 8.0, || c.int("Pv") == Some(11)).await;
+    let mut seen = Vec::new();
+    changes_of(&mut rx, "Pv", &mut seen);
+    let again: Vec<i64> = seen
+        .iter()
+        .filter_map(|tv| match (&tv.value, tv.quality) {
+            (Some(Value::Int(v)), Quality::Good) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(again, vec![11], "an unchanged value was delivered again after the resubscription: {again:?}");
     c.worker.stop().await;
     s.stop().await;
 }

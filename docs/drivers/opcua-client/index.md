@@ -20,8 +20,10 @@
 | `channel_lifetime_ms` | int \| null | null | — (requested lifetime of the secure channel's security token, at least 1000; the stack renews the token after three quarters of it; null = 60000. Only a secure policy renews anything worth testing; a short value is for tests and slow links.) |
 | `certificate` | str \| null | null | — (client certificate path, DER or PEM; needed by a security policy other than None) |
 | `private_key` | str \| null | null | — (its key; a self-signed pair is generated at both paths when both files are missing) |
-| `private_key_password_env` | str \| null | null | — (name of the env var holding the key password, if the key is encrypted) |
-| `server_certificate` | str \| null | null | — (pin the server certificate; null = take it from GetEndpoints) |
+| `private_key_password_env` | str \| null | null | — (**not implemented yet**: the driver ignores it, so an encrypted private key is not read) |
+| `server_certificate` | str \| null | null | — (**not implemented yet**: the driver ignores it and takes the server's certificate from GetEndpoints; trust it with `pki_dir/trusted`) |
+| `pki_dir` | str \| null | null | — (the client's certificate store: `trusted/`, `rejected/`; null = a folder `opencap-opcua-client-pki` under the temporary directory. Give a folder of your own in production) |
+| `trust_server_certs` | bool | false | — (accept a server certificate that is not in `trusted/`; off = fail closed, see **Secure sessions**) |
 | `application_uri` | str | "urn:opencap:client" | — (must match the client certificate's URI) |
 | `max_items` | int | 100 | — (monitored items per CreateMonitoredItems, nodes per Read, tags per block) |
 | `session_timeout_ms` | int | 60000 | — (requested session timeout; a dropped session is cleaned up on the server after it) |
@@ -111,9 +113,43 @@ What to expect:
   `push_overflow_total{device}` those dropped because the engine could not keep up (the newest value of each tag is
   never dropped), `push_subscribed_tags{device}` the tags being delivered by subscription now.
 
+**Secure sessions and the certificate store.** With a security policy other than `None` the client has a certificate
+(`certificate` and `private_key`, generated at those paths when both are missing) and a store (`pki_dir`). The server's
+certificate must be in `<pki_dir>/trusted/` or the connection is refused (fail closed) unless `trust_server_certs` is
+true. A refused certificate is kept in `<pki_dir>/rejected/`, the tags go `bad_comm` and the device's last error says so,
+for example `connect failed: BadSecurityChecksFailed (a certificate was refused: this client keeps the server's
+certificate in .../rejected, move it to .../trusted to trust it, or set trust_server_certs; ...)`. **Move** the file from
+`rejected/` to `trusted/` (a certificate that is still in `rejected/` stays refused); the driver's next attempt uses it, no
+restart. The server has a list of its own: the client's certificate must be trusted there, and opencap's own server shows
+a refused one under `rejected` in its trust list (northbound OPC UA server page). A wrong user name or password is
+refused as `BadUserAccessDenied` or `BadIdentityTokenRejected` (the password is never in the message) and the driver
+tries again at the scan rate until it is corrected. `channel_lifetime_ms` sets the requested lifetime of the secure
+channel's token; the channel renews it in place after three quarters of it, with the subscription kept.
+
 Limits: one or more subscriptions on one session per device; no deadband or other filter (a change of value or status is
 reported); `update_mode` is not set by the KEPServerEX import, so an imported device is polled until it is set. A change
 that comes inside a monitored item's sampling interval is reported at the next sample, and the tag's source time is
 then that sample's, not the change's (the OPC UA server built into opencap does this since D-490; an earlier version
 held such a change back until the node changed again). For every change with its own time, ask for
 `sampling_interval_ms: 0`.
+
+### What the subscriptions are tested against
+
+All of it is simulation, none of it a real PLC or a commercial server (nothing here is field validation):
+
+- **opencap's own OPC UA server** (`engine/north/opcua`, async-opcua 0.19, the same stack as this driver, so a misreading
+  both share would pass): security policy `None` and anonymous (`tests/subscriptions.rs`, `tests/arrays.rs`), and
+  `Basic256Sha256`, `Aes128_Sha256_RsaOaep`, `Aes256_Sha256_RsaPss` with SignAndEncrypt (and `Basic256Sha256` Sign) with a
+  user name and password (`tests/subscriptions_secure.rs`, D-503): values in order with their source times, the trust flow
+  of both ends, a wrong password, the renewal of the secure channel's token with a 2 s lifetime while the subscription
+  lives, a cut link, a silent link whose session the server drops, and a restarted server.
+- **open62541 v1.4.22** (C, an independent stack that shares no code with this driver; MPL-2.0, a separate test process
+  built by `tests/scada/open62541-server/build.sh`, `.github/workflows/opcua-peer.yml`, `tests/open62541_peer.rs`, D-504):
+  every scalar type, strings, arrays, a timer-driven counter, changes with the server's own source times, the intervals the
+  server revises, a missing node refused with `BadNodeIdUnknown`, more items than the server's subscription holds
+  (`BadTooManyMonitoredItems`, polled; or split by `max_items_per_subscription`), a killed and restarted server, keep-alives
+  without changes, and one secured session (`Basic256Sha256`, SignAndEncrypt, user name and password) with a wrong password.
+  The tests are skipped where the server is not built; the CI job sets `OPENCAP_REQUIRE_OPCUA_PEER` so it cannot go missing.
+
+Not tested: a deadband (the driver has none), Sign-only or the Aes policies against open62541, a server that revises the
+queue size, TransferSubscriptions, certificates issued by a CA, X.509 user tokens, and any product of a PLC maker.
