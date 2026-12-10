@@ -400,7 +400,12 @@
             "uint64",
             "float32",
             "float64",
-            "string"
+            "string",
+            "int8",
+            "uint8",
+            "bcd16",
+            "bcd32",
+            "date"
           ],
           "type": "string"
         },
@@ -1507,7 +1512,12 @@
             "uint64",
             "float32",
             "float64",
-            "string"
+            "string",
+            "int8",
+            "uint8",
+            "bcd16",
+            "bcd32",
+            "date"
           ],
           "title": "Dtype",
           "type": "string"

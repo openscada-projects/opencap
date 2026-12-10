@@ -312,6 +312,16 @@ impl AdsDriver {
         let end = s.at + s.len;
         let raw = match bytes.get(s.at..end) {
             None => Err(value::Rejected { quality: Quality::BadDecode, reason: "the device sent fewer bytes".into() }),
+            Some(b) if s.dtype == "date" => {
+                // only DT, DATE, LDT and LDATE symbols get here (D-470)
+                match value::date_of(b, &self.params.zone) {
+                    Ok(v) => {
+                        out.insert(s.tag.clone(), TagValue::good(v, ts));
+                    }
+                    Err(r) => self.failed(&s.tag, r.quality, &r.reason, out, ts),
+                }
+                return;
+            }
             Some(b) => match base {
                 Some(base) => value::raw_of_base(base, b),
                 // a bit of the byte at an index group address: the byte is a number
@@ -415,6 +425,37 @@ impl AdsDriver {
                     Err(ResolveError::Invalid(m)) => self.failed(&s.tag, Quality::BadConfig, &m, out, ts),
                     Err(ResolveError::NeedTypes) => {
                         self.failed(&s.tag, Quality::BadConfig, "the device has no data type table", out, ts)
+                    }
+                    Ok(place) if s.dtype == "date" => {
+                        // a DT is a 4-byte count whatever base type the device reports for it
+                        if value::date_units(&place.type_name).is_some()
+                            && place.dims.is_empty()
+                            && matches!(place.size, 4 | 8)
+                        {
+                            wants.push(plan::Want {
+                                group: place.group,
+                                offset: place.offset,
+                                len: place.size,
+                                slice: plan::Slice {
+                                    tag: s.tag.clone(),
+                                    dtype: s.dtype.clone(),
+                                    at: 0,
+                                    len: place.size as usize,
+                                    bit: None,
+                                },
+                            });
+                        } else {
+                            self.failed(
+                                &s.tag,
+                                Quality::BadConfig,
+                                &format!(
+                                    "{} is a {}, not a DT, DATE, LDT or LDATE: dtype date reads only those",
+                                    s.text, place.type_name
+                                ),
+                                out,
+                                ts,
+                            );
+                        }
                     }
                     Ok(place) => match table.kind(&place) {
                         Kind::Value(base) => {

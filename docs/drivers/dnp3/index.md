@@ -97,7 +97,7 @@ An attribute after the index reads something else about the point:
 | `AI:4.FLAGS` | integer | the flags octet (binary and double-bit points with the state in the top bits) |
 | `AI:4.ONLINE`, `.RESTART`, `.COMM_LOST`, `.REMOTE_FORCED`, `.LOCAL_FORCED` | `bool` | one flag |
 | `BI:4.CHATTER`, `AI:4.OVER_RANGE`, `AI:4.REFERENCE_ERR`, `CNT:4.ROLLOVER`, `CNT:4.DISCONTINUITY` | `bool` | one flag |
-| `BI:4.TIME` | `string`, `int64`, `uint64`, `float64` | the time of the last event that had one (ISO 8601 text, or milliseconds since 1970); `stale` until there is one |
+| `BI:4.TIME` | `date`, `string`, `int64`, `uint64`, `float64` | the time of the last event that had one (a date, ISO 8601 text, or milliseconds since 1970); `stale` until there is one |
 
 ### KEPServerEX addresses
 
@@ -112,6 +112,10 @@ flags-and-state byte. Sub-types `Value`, `Explicit`, `Flags`, `Timestamp`, `Onli
 - forced points (`RemoteForce`, `LocalForce`) stay `good`; KEPServerEX marks them bad unless told to ignore the
   flag;
 - device attributes (group 0), deadbands (34), the clock (50), data sets and octet strings are not read.
+
+The types of D-470: `int8` and `uint8` are integer types like the others (a value outside the range is `bad_decode`). A
+`date` tag reads a point's `.TIME` (`AI:1.TIME`), the same instant an `int64` tag gets as milliseconds. `bcd16` and
+`bcd32` are refused when the tags are planned: DNP3 values are binary.
 
 ## Quality and time
 

@@ -19,6 +19,9 @@ pub enum Atomic {
     Int,
     Dint,
     Real,
+    Sint,
+    Usint,
+    Lint,
 }
 
 impl Atomic {
@@ -28,13 +31,17 @@ impl Atomic {
             Atomic::Int => 0xC3,
             Atomic::Dint => 0xC4,
             Atomic::Real => 0xCA,
+            Atomic::Sint => 0xC2,
+            Atomic::Usint => 0xC6,
+            Atomic::Lint => 0xC5,
         }
     }
     fn size(self) -> usize {
         match self {
-            Atomic::Bool => 1,
+            Atomic::Bool | Atomic::Sint | Atomic::Usint => 1,
             Atomic::Int => 2,
             Atomic::Dint | Atomic::Real => 4,
+            Atomic::Lint => 8,
         }
     }
 }
@@ -153,6 +160,13 @@ impl LogixSim {
     }
     pub fn real(&self, name: &str) -> f32 {
         self.bytes(name).try_into().map(f32::from_le_bytes).unwrap_or(0.0)
+    }
+    /// The one byte of a SINT or USINT.
+    pub fn set_byte(&self, name: &str, v: u8) {
+        self.set_bytes(name, vec![v]);
+    }
+    pub fn set_lint(&self, name: &str, v: i64) {
+        self.set_bytes(name, v.to_le_bytes().to_vec());
     }
     pub fn set_bool(&self, name: &str, v: bool) {
         self.set_bytes(name, vec![if v { 0xFF } else { 0 }]);

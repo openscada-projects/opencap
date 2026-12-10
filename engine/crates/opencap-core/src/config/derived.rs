@@ -228,6 +228,16 @@ impl DerivedSpec {
                 );
             }
         }
+        if matches!(self.dtype, DType::Bcd16 | DType::Bcd32 | DType::Date) {
+            // D-470: these say how a device stores a value; a calculation gives a number, a bool or text
+            return err(
+                "dtype",
+                &format!(
+                    "a derived tag cannot be {}: use an integer or float dtype (or string for a date and time)",
+                    self.dtype.as_str()
+                ),
+            );
+        }
         match self.kind {
             DerivedKind::Expression => {
                 let Some(e) = &self.expression else { return err("expression", "an expression tag needs one") };
@@ -579,6 +589,18 @@ mod tests {
         assert!(t(json!({"reset": "flow"})).unwrap_err().contains(".reset"));
         assert!(t(json!({"reset": "nope"})).unwrap_err().contains(".reset"));
         assert!(t(json!({"dtype": "string"})).unwrap_err().contains(".dtype"));
+        assert!(t(json!({"dtype": "int8"})).unwrap_err().contains("a totalizer is a float"));
+        for d in ["bcd16", "bcd32", "date"] {
+            let e = spec(json!({"id": "x", "path": "D/C/X", "dtype": d, "expression": "a", "inputs": {"a": "S/D/T"}}))
+                .validate("derived[0]")
+                .unwrap_err();
+            assert!(e.contains(".dtype") && e.contains(&format!("cannot be {d}")), "{e}");
+        }
+        for d in ["int8", "uint8"] {
+            spec(json!({"id": "x", "path": "D/C/X", "dtype": d, "expression": "a", "inputs": {"a": "S/D/T"}}))
+                .validate("derived[0]")
+                .unwrap();
+        }
         assert!(t(json!({"expression": "1"})).unwrap_err().contains(".expression"));
         let mut s = spec(json!({"id": "tot", "path": "D/C/TOTAL", "dtype": "float64", "kind": "totalizer",
                                 "inputs": {"flow": "Plant A/PLC1/FLOW_1"}, "rate": "flow", "per": "minute"}));

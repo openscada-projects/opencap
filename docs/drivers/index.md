@@ -46,7 +46,32 @@ Every device has these fields regardless of driver (see [Configuration](../confi
 ## Data types and quality
 
 `dtype` is one of `bool`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`, `float32`,
-`float64` and `string`, subject to what the driver supports. A value carries a quality:
+`float64`, `string`, `int8`, `uint8`, `bcd16`, `bcd32` and `date`, subject to what the driver supports.
+
+The last five are the KEPServerEX types Char, Byte, BCD, LBCD and Date (D-470). A driver reads each of them where its
+protocol has a natural form and refuses it otherwise when the tags are planned, with the reason (`check` shows it):
+
+| driver | `int8`, `uint8` | `bcd16`, `bcd32` | `date` |
+|---|---|---|---|
+| Modbus TCP, Modbus RTU | no (a register is 16 bits) | yes | no |
+| Siemens S7 | yes (`B`, `C`) | yes (`W`, `D`) | yes (`DT`, `DTL`, `DATE`) |
+| Allen-Bradley Logix | yes (SINT, USINT) | yes (INT, DINT) | yes (LINT, microseconds since 1970) |
+| Allen-Bradley PCCC, DF1 | no | yes | no |
+| MELSEC MC | no | yes | no |
+| Omron FINS | no | yes | no |
+| Beckhoff ADS | yes | no | yes (`DT`, `DATE`, `LDT`, `LDATE` symbols) |
+| OPC UA client | yes | no | yes (DateTime) |
+| BACnet/IP, SNMP | yes (range checked) | no | no |
+| DNP3, IEC 104 | yes (range checked) | no | yes (a point's `.TIME`) |
+| Simulator | yes | yes | yes |
+
+A `bcd16` tag is 0 to 9999 and a `bcd32` tag 0 to 99999999; the value is the decoded number, and a word that holds a
+digit above 9 is `bad_decode`. A `date` value is an instant in UTC, carried as ISO 8601 text with milliseconds
+(`2026-11-16T10:15:00.000Z`): that is what the API, MQTT payloads and derived tags see; the OPC UA server serves a
+DateTime, Sparkplug a DateTime metric and the data logger fills a timestamp column. A tag of one of these five types
+cannot be written, and `bcd16`, `bcd32` and `date` cannot be the type of a derived tag.
+
+A value carries a quality:
 `good`, `bad_comm` (the device did not answer), `bad_config` (the address cannot be read; `check`
 reports it before anything goes on the wire), `bad_decode` (the reply did not fit the data type)
 and `stale` (no good read for three scan periods).

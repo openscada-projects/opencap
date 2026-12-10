@@ -39,3 +39,7 @@ listed but not selectable.
 **Timestamps and staleness.** A tag's `source_ts` is the server's SourceTimestamp (the ServerTimestamp when the server sends
 none), so it is the time the value last changed at its source and can be much older than the last scan. A tag goes `stale`
 when it has had no good read within 3 x its scan rate, not because that time is old (D-326).
+
+8-bit and date types (D-470): `int8` and `uint8` take any integer value that fits (SByte and Byte fit by nature); `date`
+takes a DateTime node, or a String node that holds an ISO 8601 date and time, and stores it in UTC. `bcd16` and `bcd32`
+are refused when the tags are planned: a server says the type of every value and none of them is BCD.

@@ -19,7 +19,7 @@
               {
                 "name": "T1",
                 "address": "400001",
-                "dtype": "int8"
+                "dtype": "int12"
               }
             ]
           }

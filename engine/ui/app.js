@@ -11,7 +11,7 @@
 
   var TOKEN_KEY = "opencap.token";
   var BASE = (window.OPENCAP_API_BASE || "").replace(/\/$/, "");   // set by the desktop shell for remote nodes
-  var DTYPES = ["bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64", "string"];
+  var DTYPES = ["bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64", "string", "int8", "uint8", "bcd16", "bcd32", "date"];
   var DEVICE_INTS = ["port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"];
 
   // ---------------------------------------------------------------- API client
@@ -989,7 +989,10 @@
     // the well-known TCP port of a driver: a new device starts with it, as KEPServerEX's device wizard does
     var DEFAULT_PORTS = { modbus_tcp: "502", ab_logix: "44818", ab_pccc: "44818", s7: "102", omron_fins: "9600", bacnet_ip: "47808", opcua_client: "4840", dnp3: "20000", snmp: "161", ads: "48898", iec104: "2404" };
     // KEPServerEX's data type names, for tag CSV files exported from it
-    var KEP_DTYPES = { boolean: "bool", short: "int16", word: "uint16", long: "int32", dword: "uint32", llong: "int64", qword: "uint64", float: "float32", double: "float64", string: "string" };
+    var KEP_DTYPES = { boolean: "bool", short: "int16", word: "uint16", long: "int32", dword: "uint32", llong: "int64", qword: "uint64", float: "float32", double: "float64", string: "string",
+                       char: "int8", byte: "uint8", bcd: "bcd16", lbcd: "bcd32", date: "date" };
+    // a driver without 8-bit reads takes KEPServerEX Char and Byte as the 16-bit type, as the server's own import does
+    var KEP_WIDER = { int8: "int16", uint8: "uint16" };
     // one CSV (or tab/semicolon separated) text as rows of cells: quotes, doubled quotes, CRLF and a BOM are handled
     function parseCsv(text) {
       text = String(text || "").replace(/^\uFEFF/, "");
@@ -1911,6 +1914,7 @@
         },
         tagsFromCsv: function (text, file) {
           var rows = parseCsv(text), col = { name: 0, address: 1, dtype: 2 }, head = rows[0] || [], out = [], n;
+          var dc = this.cfg[this.selDeviceId()], di = dc && this.drvInfo[dc.driver], offered = di && di.dtypes && di.dtypes.length ? di.dtypes : DTYPES;
           var lower = head.map(function (h) { return String(h).trim().toLowerCase(); });
           if (lower.indexOf("address") >= 0) {
             col = { name: Math.max(lower.indexOf("tag name"), lower.indexOf("name")), address: lower.indexOf("address"),
@@ -1922,6 +1926,7 @@
             var name = String(r[col.name] || "").trim(), addr = String(r[col.address] || "").trim(), dt = col.dtype >= 0 ? String(r[col.dtype] || "").trim() : "";
             if (!name || !addr) return;
             dt = KEP_DTYPES[dt.toLowerCase()] || dt;
+            if (KEP_WIDER[dt] && offered.indexOf(dt) < 0) dt = KEP_WIDER[dt];
             out.push([name, addr, dt].join("\t"));
           });
           n = out.length;

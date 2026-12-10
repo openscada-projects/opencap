@@ -263,6 +263,41 @@ async fn connects_with_the_right_tsap_reads_and_sends_nothing_but_reads() {
 }
 
 #[tokio::test]
+async fn bytes_bcd_words_and_dates_are_read_over_the_wire() {
+    use opencap_core::value::Quality;
+    let p = plc(Mode::Normal, 480);
+    let port = serve(p.clone()).await;
+    let mut dev = device(port, serde_json::json!({"device_timezone": "+01:00"}));
+    // memory byte n holds n
+    dev.tags = vec![
+        Tag::new("U8", "DB1,B200", DType::Uint8),
+        Tag::new("I8", "DB1,B200", DType::Int8),
+        Tag::new("BCD", "DB1,W18", DType::Bcd16),
+        Tag::new("LBCD", "DB1,D32", DType::Bcd32),
+        Tag::new("NOT_BCD", "DB1,W10", DType::Bcd16),
+        Tag::new("WHEN", "DB1,DT16", DType::Date),
+    ];
+    let mut drv = S7Driver::new(&dev).unwrap();
+    drv.connect().await.unwrap();
+    let tags: Vec<&Tag> = dev.tags.iter().collect();
+    let plan = drv.plan(&tags);
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    let mut got = std::collections::HashMap::new();
+    for b in &plan.blocks {
+        got.extend(drv.read(b.as_ref()).await.unwrap());
+    }
+    assert_eq!(got["U8"].value, Some(Value::Int(200)));
+    assert_eq!(got["I8"].value, Some(Value::Int(-56)));
+    assert_eq!(got["BCD"].value, Some(Value::Int(1213)), "bytes 0x12 0x13");
+    assert_eq!(got["LBCD"].value, Some(Value::Int(20_212_223)), "bytes 0x20 0x21 0x22 0x23");
+    assert_eq!((got["NOT_BCD"].quality, got["NOT_BCD"].value.clone()), (Quality::BadDecode, None), "bytes 0x0A 0x0B");
+    // bytes 0x10..0x17: 2010-11-12 13:14:15.161 on the PLC's clock, one hour ahead of UTC
+    assert_eq!(got["WHEN"].value, Some(Value::Str("2010-11-12T12:14:15.161Z".into())));
+    let seen = p.seen.lock().unwrap().clone();
+    assert!(seen.iter().all(|(t, f)| (*t == 1 && (*f == 0xF0 || *f == 0x04)) || *t == 7), "{seen:?}");
+}
+
+#[tokio::test]
 async fn a_block_larger_than_the_negotiated_pdu_is_read_in_several_requests() {
     let p = plc(Mode::Normal, 480);
     let port = serve(p.clone()).await;

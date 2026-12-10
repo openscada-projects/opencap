@@ -80,6 +80,10 @@ pub fn plan_tags<'a>(params: &OpcUaParams, tags: impl IntoIterator<Item = &'a Ta
     let mut items: Vec<OpcUaItem> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for tag in tags.into_iter().filter(|t| t.enabled) {
+        if let Some(why) = values::no_opcua_form(tag.dtype) {
+            plan.invalid.insert(tag.name.clone(), why.to_string());
+            continue;
+        }
         match parse_node_id(&tag.address) {
             Err(e) => {
                 plan.invalid.insert(tag.name.clone(), e);

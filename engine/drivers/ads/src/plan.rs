@@ -201,6 +201,20 @@ pub fn plan_work(parsed: &[(String, AdsAddress, String)], p: &AdsParams) -> (Vec
     let mut symbols = Vec::new();
     let mut invalid = BTreeMap::new();
     for (name, address, dtype) in parsed {
+        if let Some(why) = crate::value::no_ads_form(dtype) {
+            invalid.insert(name.clone(), format!("{}: {why}", address.text()));
+            continue;
+        }
+        if dtype == "date" && (address.bit.is_some() || !matches!(address.target, Target::Symbol { .. })) {
+            invalid.insert(
+                name.clone(),
+                format!(
+                    "{}: a date is read from a DT, DATE, LDT or LDATE variable by its symbol name, not from an index group, an offset or a bit",
+                    address.text()
+                ),
+            );
+            continue;
+        }
         match &address.target {
             Target::Symbol { parts } => symbols.push(SymbolTag {
                 tag: name.clone(),

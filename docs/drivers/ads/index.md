@@ -95,6 +95,12 @@ A tag whose address the PLC does not have is `bad_config` (ADS errors 0x702, 0x7
 0x722 and similar: invalid index group, offset or size, symbol not found); any other ADS error, no answer, or a lost
 connection is `bad_comm`; a value that does not fit the dtype or comes back short is `bad_decode`.
 
+The 8-bit and date types (D-470): `int8` and `uint8` read a SINT, USINT or BYTE (or any integer whose value fits; one
+byte by index group and offset). `date` reads a `DT`, `DATE_AND_TIME` or `DATE` variable (seconds since 1970-01-01) and
+the 64-bit `LDT`, `LDATE_AND_TIME` and `LDATE` (nanoseconds), by symbol name only; the count is in the PLC's own clock, so
+set `params.device_timezone` when that is not UTC. A variable of another type as `date` is `bad_config`. `bcd16` and
+`bcd32` are refused when the tags are planned: TwinCAT variables are binary.
+
 ## Parameters
 
 | key | type | default | meaning |

@@ -111,3 +111,23 @@ fn bad_params_are_refused_when_the_device_is_built() {
     // planning needs no socket and no running engine
     assert!(driver("p/ok", json!({"discover": true, "device_instance": 7})).plan(&[]).blocks.is_empty());
 }
+
+/// D-470: 8-bit integers are planned like any integer; BCD and date have no BACnet form.
+#[test]
+fn the_dtypes_of_d470_are_planned_or_refused_with_a_reason() {
+    let d = driver("p/d470", json!({}));
+    let p = plan(
+        &d,
+        &[
+            ("i8", "AI:1", DType::Int8),
+            ("u8", "MSV:2", DType::Uint8),
+            ("flags", "BV:4.StatusFlags", DType::Uint8),
+            ("b", "AI:1", DType::Bcd16),
+            ("l", "AI:1", DType::Bcd32),
+            ("d", "AI:1", DType::Date),
+        ],
+    );
+    assert_eq!(p.invalid.keys().map(String::as_str).collect::<Vec<_>>(), ["b", "d", "l"]);
+    assert!(p.invalid["b"].contains("not BCD") && p.invalid["l"].contains("not BCD"), "{:?}", p.invalid);
+    assert!(p.invalid["d"].contains("dtype string"), "{:?}", p.invalid);
+}

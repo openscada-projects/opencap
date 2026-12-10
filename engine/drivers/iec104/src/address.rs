@@ -165,7 +165,17 @@ fn number(token: &str) -> Option<u64> {
 }
 
 fn is_integer(d: DType) -> bool {
-    matches!(d, DType::Int16 | DType::Uint16 | DType::Int32 | DType::Uint32 | DType::Int64 | DType::Uint64)
+    matches!(
+        d,
+        DType::Int8
+            | DType::Uint8
+            | DType::Int16
+            | DType::Uint16
+            | DType::Int32
+            | DType::Uint32
+            | DType::Int64
+            | DType::Uint64
+    )
 }
 
 fn is_float(d: DType) -> bool {
@@ -174,6 +184,20 @@ fn is_float(d: DType) -> bool {
 
 fn dtype_ok(address: &PointAddress, dtype: DType) -> Result<(), AddressError> {
     let bad = |what: &str| err(Reason::DType, format!("{what} cannot be read as {}", dtype.as_str()));
+    // the dtypes of D-470 that no information object reads as
+    if matches!(dtype, DType::Bcd16 | DType::Bcd32) {
+        return Err(err(
+            Reason::DType,
+            format!("IEC 104 values are binary, not BCD: use an integer or float type, not {}", dtype.as_str()),
+        ));
+    }
+    if dtype == DType::Date && address.attribute != Attribute::Time {
+        return Err(err(
+            Reason::DType,
+            "data type date reads the time tag of a point: add .TIME to the address (for example 1.1001.TIME)"
+                .to_string(),
+        ));
+    }
     match address.attribute {
         Attribute::Value => {
             if dtype == DType::String {
@@ -194,8 +218,10 @@ fn dtype_ok(address: &PointAddress, dtype: DType) -> Result<(), AddressError> {
         }
         Attribute::Flags if !is_integer(dtype) => Err(bad("the quality octet")),
         Attribute::Flag(_) if dtype != DType::Bool => Err(bad("a quality bit")),
-        Attribute::Time if !matches!(dtype, DType::Int64 | DType::Uint64 | DType::Float64 | DType::String) => {
-            Err(bad("a time in epoch milliseconds"))
+        Attribute::Time
+            if !matches!(dtype, DType::Date | DType::Int64 | DType::Uint64 | DType::Float64 | DType::String) =>
+        {
+            Err(bad("a time (a date, or epoch milliseconds)"))
         }
         _ => Ok(()),
     }
@@ -276,6 +302,22 @@ pub fn parse_address(text: &str, dtype: DType, default_ca: u16) -> Result<PointA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dtypes_of_d470_are_read_or_refused() {
+        assert!(parse_address("1.1001", DType::Int8, 1).is_ok() && parse_address("1.1001", DType::Uint8, 1).is_ok());
+        assert!(parse_address("1.1001.TIME", DType::Date, 1).is_ok());
+        for (text, dtype, why) in [
+            ("1.1001", DType::Bcd16, "not BCD"),
+            ("1.1001", DType::Bcd32, "not BCD"),
+            ("1.1001", DType::Date, "add .TIME"),
+            ("1.1001.TIME", DType::Int8, "a time"),
+        ] {
+            let e = parse_address(text, dtype, 1).unwrap_err();
+            assert_eq!(e.reason, Reason::DType, "{text}");
+            assert!(e.message.contains(why), "{text} as {dtype:?}: {}", e.message);
+        }
+    }
 
     #[test]
     fn forms() {

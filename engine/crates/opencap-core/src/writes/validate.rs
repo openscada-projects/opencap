@@ -91,6 +91,9 @@ fn allowed_has(allowed: &[Json], eng: &Value) -> bool {
 
 /// Validate `input` (the JSON value of the request) for `tag` under its grant.
 pub fn validate(tag: &Tag, grant: &TagWrite, input: &Json) -> Result<Validated, Refusal> {
+    if let Some(why) = crate::config::grants::dtype_write_refusal(tag.dtype) {
+        return Err(bad(Code::Type, format!("{}: {why}", tag.name)));
+    }
     match tag.dtype {
         DType::String => {
             let Json::String(s) = input else {
@@ -248,6 +251,16 @@ mod tests {
         assert_eq!(code(validate(&tag(DType::Float32), &g, &json!("1.5"))), Code::Type);
         assert_eq!(code(validate(&tag(DType::Bool), &g, &json!(1))), Code::Type);
         assert_eq!(code(validate(&tag(DType::String), &g, &json!(1))), Code::Type);
+    }
+
+    #[test]
+    fn the_dtypes_of_d470_are_never_written() {
+        let g = grant(Some(0.0), Some(100.0));
+        for d in [DType::Int8, DType::Uint8, DType::Bcd16, DType::Bcd32, DType::Date] {
+            let r = validate(&tag(d), &g, &json!(5)).unwrap_err();
+            assert_eq!(r.code, Code::Type, "{}", d.as_str());
+            assert!(r.message.contains(&format!("a {} tag is read-only", d.as_str())), "{}", r.message);
+        }
     }
 
     #[test]

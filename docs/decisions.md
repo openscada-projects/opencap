@@ -4061,3 +4061,65 @@ the SQLite3 driver: typed rows, once after a retry, a refused row rolled back, a
 with quotes, no variable, no driver, no file), `tests/odbc_pg.rs` (PostgreSQL through `psqlodbc`: DSN with login from the environment,
 2500 rows in arrays of 500, NULLs, a time in UTC, `schema.table`, a refused row, a stopped and restarted server, a connection string,
 one row a statement, two writers' positions), `opencap-core` config tests and the conformance fixtures `node_logger_odbc*.json`.
+
+## D-470: Char, Byte, BCD, LBCD and Date become real tag data types (`int8`, `uint8`, `bcd16`, `bcd32`, `date`)
+
+**Decision.** `DType` gains five scalars, appended after the ten older ones so nothing that exists changes: `int8` and `uint8`
+(KEPServerEX Char and Byte), `bcd16` (BCD, 0 to 9999), `bcd32` (LBCD, 0 to 99999999) and `date` (Date). The names follow the ones
+there already were: a width suffix, and `bcd16`/`bcd32` are the names the Omron FINS address vectors and TAG-04 already used. The
+checklist rows that say `bcd`/`lbcd` mean these two.
+
+*What a value is.* No new `Value` variant. A BCD tag's value is the decoded number (`Value::Int`), exactly as if the PLC had stored it
+in binary; a word with a digit above 9 is a decode error (`bad_decode`), never a value, in every driver. A `date` tag's value is
+`Value::Str` holding the instant in UTC as ISO 8601 with milliseconds and `Z` (`2026-11-16T10:15:00.000Z`, the form `iso_utc` already
+gives every timestamp in the product). The alternatives were a `Value::Time` variant, which touches every `match` on `Value` in the
+store, the API, five north crates and the scripting engine for a type most projects have a handful of, and `Value::Int` of epoch
+milliseconds, which makes a date indistinguishable from a counter in JSON and in a database. Text that every consumer already carries
+was the cheapest correct choice, and the consumers that have a time type of their own convert at their edge:
+
+| consumer | a `date` tag | `int8` / `uint8` | `bcd16` / `bcd32` |
+|---|---|---|---|
+| API, MQTT JSON payloads, derived tag inputs | the ISO 8601 text | number | number |
+| OPC UA server | `DateTime` | `SByte` / `Byte` | `UInt16` / `UInt32` |
+| Sparkplug B | `DateTime` (ms since 1970; before 1970 is refused) | `Int8` / `UInt8` | `UInt16` / `UInt32` |
+| data logger, wide layout | a timestamp column | integer column | integer column |
+| alarms | text: a digital alarm on a text state only | number: any alarm | number: any alarm |
+| derived tag output | refused at load | allowed | refused at load |
+| writes | refused at load and in `validate` | refused | refused |
+
+A device's local time (S7 `DT`/`DTL`, ADS `DT`) is converted with the device's `params.device_timezone` (DEV-13), UTC when it is not
+set. Sparkplug refuses a scaled `date` as it refuses a scaled string; a `scale` on a BCD tag works as on any number.
+
+*Who reads what.* Each driver reads a type where its protocol has a natural form and refuses it in `plan()` with a reason that says
+what to use instead; `docs/drivers/index.md` has the table. In short: 8-bit where the device has bytes or says the type of each value
+(S7, Logix, ADS, OPC UA, and range-checked in BACnet, SNMP, DNP3, IEC 104); BCD in the word-based protocols (Modbus, S7, Logix, PCCC and
+DF1, MELSEC, FINS); date where there is a time type (S7 `DT`/`DTL`/`DATE`, Logix LINT microseconds, ADS `DT`/`LDT` by symbol, an OPC UA
+DateTime, the `.TIME` attribute of a DNP3 or IEC 104 point). The simulator has all five. `catalogue.json` lists them per driver, so the
+UI's type picker offers only what the device's driver reads.
+
+*The importers.* Char, Byte, BCD, LBCD and Date now map to the real type when the target driver reads it
+(`config/dtype_support.rs::driver_reads`). Where it does not, Char and Byte still widen to the 16-bit type and BCD, LBCD and Date are
+imported with their real dtype and `enabled: false`; the report keeps a line for both, now naming the driver. The tag CSV writes the five
+types back under the KEPServerEX names.
+
+**Why.** A site that moves from KEPServerEX has tags of these types, and until now each became a wrong-width number, a disabled tag or
+a report line. FR-2 and TAG-04 list them.
+
+**Not done.** No write encodings (a new type is refused for writes, as the task said). No BCD for OPC UA, ADS, BACnet, SNMP, DNP3 or
+IEC 104: those protocols say the type of a value and none of them is BCD. No `date` for Modbus, PCCC, MELSEC or FINS (no time type; a
+site that packs a time into registers reads the registers), none for BACnet (Date and Time are separate values without a zone) or SNMP
+(DateAndTime's form depends on the agent). S7 `TOD`, `TIME`, `S5TIME` and `LDT` are not dates and stay as they were. Signed BCD stays
+the FINS `D` suffix on an integer tag; `bcd16`/`bcd32` are unsigned everywhere. The Logix `date` (LINT microseconds since 1970 UTC, the
+wall-clock form) and the ADS `DT` are from the vendors' documentation and were not read from a real controller: check on site. The
+OPC UA client refuses BCD with a four-line check in `plan_tags`, the one edit to that crate outside `values.rs`.
+
+**Check.** `opencap-drivers/tests/dtype_matrix.rs` plans a tag of each type with every driver and fails when the planner,
+`catalogue.json` and `driver_reads` disagree, or when a refusal has no usable reason. Per driver: `modbus_tcp/tests/modbus_bcd.rs`,
+`s7` (`the_dtypes_of_d470`, `the_three_date_types`, `tests/client.rs`), `ab_logix/tests/dtypes.rs` against the simulator,
+`ab_pccc/src/decode.rs`, `melsec_mc` (`bcd_words_and_a_digit_that_is_not_one`), `omron_fins/tests/plan_decode.rs`, `ads/tests/sim.rs`,
+`bacnet_ip/tests/plan.rs`, `snmp/tests/sim.rs`, `dnp3/tests/outstation.rs`, `iec104/tests/sim.rs`, `opcua_client/src/values.rs`,
+`simulator/tests/driver.rs`. Consumers: `north/opcua/src/values.rs`, `north/sparkplug/src/datatype.rs`, `north/datalogger/src/group.rs`,
+`config/alarms.rs`, `config/derived.rs`, `config/grants.rs`, `writes/validate.rs`. Importers: `tests/kep_csv.rs`
+(`the_types_of_d470_follow_the_target_driver`), `tests/kep_import.rs` and the golden `kep_import/project_sample.expected.json`. Vectors:
+`modbus/decode/bcd.json`; the S7 and PCCC `plan/rejected.json` messages. Drift: `schema_drift.rs` and `openapi_drift.rs` now compare
+every dtype list in the contract files with `DType::ALL`.

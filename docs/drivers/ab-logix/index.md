@@ -18,3 +18,9 @@
 programs, tags, structure members and array elements (arrays show their first 1000 elements); the chosen tags are added with
 `tags:generate`. Tags with External Access "None" are left out. A BOOL, SINT, INT, DINT, LINT (and their unsigned forms), REAL, LREAL and a Logix
 STRING are offered; other CIP types are listed but not selectable (D-240).
+
+8-bit, BCD and date types (D-470): `int8` and `uint8` read a SINT or USINT (a wider tag whose value does not fit 8 bits
+is `bad_decode`, it is never wrapped); browse proposes them for SINT and USINT tags. `bcd16` and `bcd32` read the bits of
+an INT or DINT as binary-coded decimal (a digit above 9 is `bad_decode`). `date` reads a LINT as microseconds since
+1970-01-01 UTC, the form of the controller's wall-clock time; check it against a real controller before relying on it.
+None of them reads from a bit address (`Word.3`).

@@ -106,6 +106,10 @@ repeated autumn hour it is. A time tag with its IV bit, or an implausible one, i
 `use_device_time: false` always uses the arrival time. The engine counts a tag's staleness from the read, not from the
 station's time (`stale_by_read_time`).
 
+The types of D-470: `int8` and `uint8` are integer types like the others (a value outside the range is `bad_decode`). A
+`date` tag reads a point's `.TIME` (`1.1001.TIME`), the station's time tag as an instant in UTC. `bcd16` and `bcd32` are
+refused when the tags are planned: the values of IEC 104 are binary.
+
 ## Parameters
 
 | key | type | default | meaning |

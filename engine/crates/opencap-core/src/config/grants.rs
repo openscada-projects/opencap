@@ -239,6 +239,17 @@ fn is_number(dtype: DType) -> bool {
     !matches!(dtype, DType::Bool | DType::String)
 }
 
+/// Why a tag of `dtype` can never be written, `None` for the dtypes the write path knows. The dtypes D-470 added are
+/// read-only: no write encoding exists for them and none is added.
+pub fn dtype_write_refusal(dtype: DType) -> Option<String> {
+    matches!(dtype, DType::Int8 | DType::Uint8 | DType::Bcd16 | DType::Bcd32 | DType::Date).then(|| {
+        format!(
+            "a {} tag is read-only: writes take bool, string, 16, 32 and 64 bit integer and float tags",
+            dtype.as_str()
+        )
+    })
+}
+
 /// Inclusive range of an integer dtype, `None` for floats.
 fn int_range(dtype: DType) -> Option<(f64, f64)> {
     Some(match dtype {
@@ -296,6 +307,9 @@ fn tag_problem(dev: &Device, tag: &Tag, w: &TagWrite) -> Result<(), String> {
     }
     if !WRITE_DRIVERS.contains(&dev.driver.as_str()) {
         return at(format!("driver {:?} has no write support (phase 1: {})", dev.driver, WRITE_DRIVERS.join(", ")));
+    }
+    if let Some(why) = dtype_write_refusal(tag.dtype) {
+        return at(why);
     }
     if w.roles.is_empty() {
         return at("roles must list at least one role".into());
@@ -584,6 +598,14 @@ mod tests {
         let t = parse_interlock("A == \"x y\" && B != 3.5").unwrap();
         assert_eq!((t[0].tag, t[0].equal, t[0].value.clone()), ("A", true, json!("x y")));
         assert_eq!((t[1].tag, t[1].equal, t[1].value.clone()), ("B", false, json!(3.5)));
+    }
+
+    #[test]
+    fn the_dtypes_of_d470_take_no_write_grant() {
+        for d in ["int8", "uint8", "bcd16", "bcd32", "date"] {
+            let e = check(good(), d).unwrap_err();
+            assert!(e.contains(&format!("a {d} tag is read-only")), "{e}");
+        }
     }
 
     #[test]

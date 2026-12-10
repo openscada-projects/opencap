@@ -140,15 +140,15 @@ fn flag_mask(name: &str, kind: PointKind) -> Option<u8> {
 
 fn dtype_fits(attribute: Attribute, kind: PointKind, dtype: DType) -> bool {
     use DType::*;
-    let integer = matches!(dtype, Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64);
+    let integer = matches!(dtype, Int8 | Uint8 | Int16 | Uint16 | Int32 | Uint32 | Int64 | Uint64);
     let number = integer || matches!(dtype, Float32 | Float64);
     match attribute {
         Attribute::Value if is_binary(kind) => dtype == Bool || integer,
         Attribute::Value => number,
         Attribute::Flags => integer,
         Attribute::Flag(_) => dtype == Bool,
-        // epoch milliseconds, or ISO 8601 text
-        Attribute::Time => matches!(dtype, String | Int64 | Uint64 | Float64),
+        // a date (D-470), epoch milliseconds, or ISO 8601 text
+        Attribute::Time => matches!(dtype, Date | String | Int64 | Uint64 | Float64),
     }
 }
 
@@ -268,13 +268,24 @@ pub fn parse_address(address: &str, dtype: DType) -> Result<PointAddress, Addres
     {
         point.attribute = Attribute::Flags;
     }
+    // the dtypes of D-470 that no DNP3 object reads as
+    if matches!(dtype, DType::Bcd16 | DType::Bcd32) {
+        return fail(Reason::DType, address, "DNP3 values are binary, not BCD: use an integer or float type");
+    }
+    if dtype == DType::Date && point.attribute != Attribute::Time {
+        return fail(
+            Reason::DType,
+            address,
+            "data type date reads the time of a point: add .TIME to the address (for example 30.0.5.TIME)",
+        );
+    }
     if !dtype_fits(point.attribute, point.kind, dtype) {
         let want = match point.attribute {
             Attribute::Value if is_binary(point.kind) => "bool or an integer type",
             Attribute::Value => "an integer or float type",
             Attribute::Flags => "an integer type",
             Attribute::Flag(_) => "bool",
-            Attribute::Time => "string, int64, uint64 or float64",
+            Attribute::Time => "date, string, int64, uint64 or float64",
         };
         let got = format!("{dtype:?}").to_ascii_lowercase();
         return fail(Reason::DType, address, format!("data type {got} does not fit: use {want}"));

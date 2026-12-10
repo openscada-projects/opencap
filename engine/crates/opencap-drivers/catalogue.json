@@ -20,7 +20,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "modbus_tcp",
       "params_schema": {
@@ -143,7 +145,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "ab_logix",
       "params_schema": {
@@ -229,7 +236,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "ab_pccc",
       "params_schema": {
@@ -308,7 +317,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "s7",
       "params_schema": {
@@ -393,7 +407,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "melsec_mc",
       "params_schema": {
@@ -511,7 +527,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "opcua_client",
       "params_schema": {
@@ -662,7 +681,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "modbus_rtu",
       "params_schema": {
@@ -848,7 +869,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "ab_df1",
       "params_schema": {
@@ -1017,7 +1040,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "simulator",
       "params_schema": {
@@ -1090,7 +1118,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "omron_fins",
       "params_schema": {
@@ -1238,7 +1268,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "dnp3",
       "params_schema": {
@@ -1340,7 +1373,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8"
       ],
       "name": "bacnet_ip",
       "params_schema": {
@@ -1474,7 +1509,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8"
       ],
       "name": "snmp",
       "params_schema": {
@@ -1635,7 +1672,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "ads",
       "params_schema": {
@@ -1732,7 +1772,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "iec104",
       "params_schema": {

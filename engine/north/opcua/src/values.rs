@@ -22,6 +22,13 @@ pub fn data_type_id(tag: &Tag) -> DataTypeId {
         DType::Float32 => DataTypeId::Float,
         DType::Float64 => DataTypeId::Double,
         DType::String => DataTypeId::String,
+        // D-470: the 8-bit integers have their own built-in types; a BCD tag's value is the decoded number, so it is
+        // the unsigned integer of its width; a date is a DateTime
+        DType::Int8 => DataTypeId::SByte,
+        DType::Uint8 => DataTypeId::Byte,
+        DType::Bcd16 => DataTypeId::UInt16,
+        DType::Bcd32 => DataTypeId::UInt32,
+        DType::Date => DataTypeId::DateTime,
     }
 }
 
@@ -29,6 +36,9 @@ pub fn data_type_id(tag: &Tag) -> DataTypeId {
 pub fn default_variant(t: DataTypeId) -> Variant {
     match t {
         DataTypeId::Boolean => Variant::from(false),
+        DataTypeId::SByte => Variant::from(0i8),
+        DataTypeId::Byte => Variant::from(0u8),
+        DataTypeId::DateTime => Variant::from(DateTime::null()),
         DataTypeId::Int16 => Variant::from(0i16),
         DataTypeId::UInt16 => Variant::from(0u16),
         DataTypeId::Int32 => Variant::from(0i32),
@@ -85,6 +95,15 @@ pub fn coerce(t: DataTypeId, v: &Value) -> Result<Variant, String> {
             Value::Str(s) => s.clone(),
             other => format!("{other:?}"),
         })),
+        DataTypeId::SByte => int!(i8, "SByte"),
+        DataTypeId::Byte => int!(u8, "Byte"),
+        // a date tag's value is ISO 8601 text (D-470)
+        DataTypeId::DateTime => match v {
+            Value::Str(s) => opencap_core::dtypes::parse_date(s)
+                .map(|t| Variant::from(DateTime::from(t)))
+                .ok_or_else(|| "not an ISO 8601 date and time".to_string()),
+            _ => Err("not a date".into()),
+        },
         DataTypeId::Int16 => int!(i16, "Int16"),
         DataTypeId::UInt16 => int!(u16, "UInt16"),
         DataTypeId::Int32 => int!(i32, "Int32"),
@@ -187,7 +206,30 @@ pub fn unece_unit_id(unit: &str) -> i32 {
 
 #[cfg(test)]
 mod unit_tests {
-    use super::unece_unit_id;
+    use super::*;
+
+    #[test]
+    fn the_dtypes_of_d470_have_their_own_data_types() {
+        let id = |d: DType| data_type_id(&Tag::new("T", "x", d));
+        assert_eq!(id(DType::Int8), DataTypeId::SByte);
+        assert_eq!(id(DType::Uint8), DataTypeId::Byte);
+        assert_eq!(id(DType::Bcd16), DataTypeId::UInt16);
+        assert_eq!(id(DType::Bcd32), DataTypeId::UInt32);
+        assert_eq!(id(DType::Date), DataTypeId::DateTime);
+        assert_eq!(coerce(DataTypeId::SByte, &Value::Int(-128)), Ok(Variant::from(-128i8)));
+        assert_eq!(coerce(DataTypeId::Byte, &Value::Int(255)), Ok(Variant::from(255u8)));
+        assert!(
+            coerce(DataTypeId::SByte, &Value::Int(128)).is_err() && coerce(DataTypeId::Byte, &Value::Int(-1)).is_err()
+        );
+        let Ok(Variant::DateTime(t)) = coerce(DataTypeId::DateTime, &Value::Str("2026-11-16T10:15:00.250Z".into()))
+        else {
+            panic!("a date is a DateTime")
+        };
+        assert_eq!(t.as_chrono().to_rfc3339(), "2026-11-16T10:15:00.250+00:00");
+        assert!(coerce(DataTypeId::DateTime, &Value::Str("soon".into())).is_err());
+        assert!(coerce(DataTypeId::DateTime, &Value::Int(5)).is_err());
+        assert_eq!(default_variant(DataTypeId::DateTime), Variant::from(DateTime::null()));
+    }
 
     #[test]
     fn units_map_to_their_unece_code() {

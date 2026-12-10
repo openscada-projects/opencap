@@ -38,18 +38,7 @@ pub struct Catalog {
 }
 
 fn dtype_name(d: DType) -> &'static str {
-    match d {
-        DType::Bool => "bool",
-        DType::Int16 => "int16",
-        DType::Uint16 => "uint16",
-        DType::Int32 => "int32",
-        DType::Uint32 => "uint32",
-        DType::Int64 => "int64",
-        DType::Uint64 => "uint64",
-        DType::Float32 => "float32",
-        DType::Float64 => "float64",
-        DType::String => "string",
-    }
+    d.as_str()
 }
 
 fn is_system_name(tag: &str) -> bool {

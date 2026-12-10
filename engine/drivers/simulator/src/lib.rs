@@ -146,16 +146,10 @@ fn literal(text: &str) -> Result<Lit, String> {
 
 // --- dtypes ---------------------------------------------------------------------------------
 
+/// The whole numbers an integer dtype holds. There is no wire here, so a `bcd16` or `bcd32` tag is simply an integer of
+/// 0 to 9999 or 0 to 99999999 (D-470).
 fn int_range(d: DType) -> Option<(i128, i128)> {
-    Some(match d {
-        DType::Int16 => (i16::MIN.into(), i16::MAX.into()),
-        DType::Uint16 => (0, u16::MAX.into()),
-        DType::Int32 => (i32::MIN.into(), i32::MAX.into()),
-        DType::Uint32 => (0, u32::MAX.into()),
-        DType::Int64 => (i64::MIN.into(), i64::MAX.into()),
-        DType::Uint64 => (0, u64::MAX.into()),
-        _ => return None,
-    })
+    d.int_range()
 }
 
 fn is_numeric(d: DType) -> bool {
@@ -188,6 +182,14 @@ fn check_value_for_dtype(value: &Lit, dtype: DType, what: &str) -> Result<(), St
         DType::String => {
             if !matches!(value, Lit::Str(_)) {
                 return Err(format!("{what} {value} is not a string (tag is string)"));
+            }
+        }
+        DType::Date => {
+            let ok = matches!(value, Lit::Str(s) if opencap_core::dtypes::parse_date(s).is_some());
+            if !ok {
+                return Err(format!(
+                    "{what} {value} is not an ISO 8601 date and time such as \"2026-11-16T10:15:00Z\" (tag is date)"
+                ));
             }
         }
         DType::Bool => {
@@ -389,8 +391,8 @@ pub fn parse_address(address: &str, dtype: DType, params: &SimParams) -> Result<
     let text = address.trim();
     let upper = text.to_ascii_uppercase();
     if upper == "TIME" {
-        if dtype != DType::String {
-            return Err(format!("TIME needs a string tag (tag is {})", dtype.as_str()));
+        if !matches!(dtype, DType::String | DType::Date) {
+            return Err(format!("TIME needs a string tag or a date tag (tag is {})", dtype.as_str()));
         }
         return Ok(SimAddress::plain(Func::Time));
     }
@@ -412,6 +414,11 @@ pub fn parse_address(address: &str, dtype: DType, params: &SimParams) -> Result<
                 v.clone()
             }
             None if dtype == DType::String => Lit::Str(String::new()),
+            None if dtype == DType::Date => {
+                return Err(format!(
+                    "register K{n} has no value: a date tag needs params.memory {n} set to an ISO 8601 date and time"
+                ))
+            }
             None => Lit::Num(Num::Int(0)),
         };
         return Ok(SimAddress { func: Func::K, args: Vec::new(), value: Some(value), register: Some(n) });
@@ -431,8 +438,8 @@ pub fn parse_address(address: &str, dtype: DType, params: &SimParams) -> Result<
     let Some((func, lo_n, hi_n)) = arity(&name) else {
         return Err(format!("unknown simulator function {}", py_repr_str(&c[1])));
     };
-    if dtype == DType::String {
-        return Err(format!("{name} needs a numeric or bool tag (tag is string)"));
+    if matches!(dtype, DType::String | DType::Date) {
+        return Err(format!("{name} needs a numeric or bool tag (tag is {})", dtype.as_str()));
     }
     let parts: Vec<&str> = if inner.trim().is_empty() { Vec::new() } else { inner.split(',').collect() };
     if !(lo_n..=hi_n).contains(&parts.len()) {
@@ -585,6 +592,11 @@ fn waveform(addr: &SimAddress, dtype: DType, elapsed_ms: i128) -> Value {
 
 fn static_value(addr: &SimAddress, dtype: DType) -> Value {
     match (addr.value.as_ref(), dtype) {
+        // the planner checked that it is a date; it is stored in the one form every consumer reads
+        (Some(Lit::Str(s)), DType::Date) => match opencap_core::dtypes::parse_date(s) {
+            Some(t) => opencap_core::dtypes::date_value(t),
+            None => Value::Str(s.clone()),
+        },
         (Some(Lit::Str(s)), _) => Value::Str(s.clone()),
         (Some(Lit::Bool(b)), DType::Bool) => Value::Bool(*b),
         (Some(Lit::Num(n)), DType::Bool) => Value::Bool(n.as_f64() != 0.0),

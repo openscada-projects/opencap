@@ -53,8 +53,34 @@ fn integer(v: &Variant) -> Option<i128> {
     })
 }
 
+/// Why a dtype has no OPC UA reading at all (D-470), found when the tags are planned.
+pub fn no_opcua_form(dtype: DType) -> Option<&'static str> {
+    match dtype {
+        DType::Bcd16 | DType::Bcd32 => Some(
+            "an OPC UA server says the type of every value and none of them is BCD: use the node's own integer type (uint16, uint32)",
+        ),
+        _ => None,
+    }
+}
+
 /// A Variant as the tag's dtype. `Err` is the decode failure (bad_decode).
 pub fn decode_value(dtype: DType, v: &Variant) -> Result<Value, String> {
+    if dtype == DType::Date {
+        // a DateTime, or a string that is one (ISO 8601); a number is not a date
+        return match v {
+            Variant::DateTime(t) => Ok(opencap_core::dtypes::date_value(t.as_chrono())),
+            Variant::String(s) => s
+                .value()
+                .as_deref()
+                .and_then(opencap_core::dtypes::parse_date)
+                .map(opencap_core::dtypes::date_value)
+                .ok_or_else(|| "the string is not an ISO 8601 date and time".to_string()),
+            other => Err(format!("cannot read {} as a date: the node is not a DateTime", variant_name(other))),
+        };
+    }
+    if let Some(why) = no_opcua_form(dtype) {
+        return Err(why.to_string());
+    }
     if dtype == DType::String {
         return match v {
             Variant::String(s) => Ok(Value::Str(s.value().clone().unwrap_or_default())),
@@ -90,6 +116,8 @@ pub fn decode_value(dtype: DType, v: &Variant) -> Result<Value, String> {
                 None => return Err(format!("{f} as {}", dtype.as_str())),
             };
             let (lo, hi): (i128, i128) = match dtype {
+                DType::Int8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
+                DType::Uint8 => (0, i128::from(u8::MAX)),
                 DType::Int16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
                 DType::Uint16 => (0, i128::from(u16::MAX)),
                 DType::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
@@ -139,6 +167,26 @@ mod tests {
         assert_eq!(status_quality(StatusCode::BadUserAccessDenied), Quality::BadConfig);
         assert_eq!(status_quality(StatusCode::BadCommunicationError), Quality::BadComm);
         assert_eq!(status_quality(StatusCode::BadNoCommunication), Quality::BadComm);
+    }
+
+    #[test]
+    fn the_dtypes_of_d470() {
+        use chrono::TimeZone;
+        assert_eq!(decode_value(DType::Int8, &Variant::from(-128i8)), Ok(Value::Int(-128)));
+        assert_eq!(decode_value(DType::Uint8, &Variant::from(255u8)), Ok(Value::Int(255)));
+        assert_eq!(decode_value(DType::Int8, &Variant::from(200u8)), Err("200 out of range for int8".into()));
+        assert_eq!(decode_value(DType::Uint8, &Variant::from(256i32)), Err("256 out of range for uint8".into()));
+        let t = chrono::Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 0).unwrap();
+        let ua = opcua::types::DateTime::from(t);
+        assert_eq!(decode_value(DType::Date, &Variant::from(ua)), Ok(Value::Str("2026-11-16T10:15:00.000Z".into())));
+        assert_eq!(
+            decode_value(DType::Date, &Variant::from("2026-11-16T11:15:00+01:00")),
+            Ok(Value::Str("2026-11-16T10:15:00.000Z".into()))
+        );
+        assert!(decode_value(DType::Date, &Variant::from("tomorrow")).is_err());
+        assert!(decode_value(DType::Date, &Variant::from(5i32)).unwrap_err().contains("not a DateTime"));
+        assert!(decode_value(DType::Bcd16, &Variant::from(0x1234u16)).is_err(), "never a silently wrong number");
+        assert!(no_opcua_form(DType::Bcd32).is_some() && no_opcua_form(DType::Date).is_none());
     }
 
     #[test]

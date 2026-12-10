@@ -77,8 +77,11 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 
 ### TAG-04 BCD, LBCD, Date and 8-bit types (manual p. 97)
 - **What:** Packed BCD in two or four bytes, an 8-byte OLE date, and signed/unsigned 8-bit integers.
-- **Decision:** Adopt — FR-2 lists them as planned; tags of these types are imported disabled today.
-- **Status:** Not started
+- **Decision:** Adopt — FR-2 lists them as planned.
+- **Status:** Done (D-470). `int8`, `uint8`, `bcd16`, `bcd32` and `date` are tag data types; each driver reads the
+  ones its protocol has a form for and refuses the others when the tags are planned (the table is in
+  `docs/drivers/index.md`). The Date of this page of the manual is an 8-byte OLE date on the wire of KEPServerEX's own
+  drivers; opencap's `date` is read from each protocol's own time type instead and is an instant in UTC.
 - **Requirements:**
   - New `DType` values `int8`, `uint8`, `bcd16`, `bcd32`, `date` (additive schema change); decoders in
     each driver that supports them; invalid BCD nibbles → `bad_decode`.
@@ -247,7 +250,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 | TAG-01 | Tag object, name and online edits | Adapt | Done | #63 | M1 |
 | TAG-02 | Address | Adopt | Done | #63, #64 | M2 |
 | TAG-03 | Core data types | Adapt | Done | #64 | M2 |
-| TAG-04 | BCD, LBCD, Date and 8-bit types | Adopt | Planned (#115) | #115 | — |
+| TAG-04 | BCD, LBCD, Date and 8-bit types | Adopt | Done (D-470) | #115 | — |
 | TAG-05 | Client access: read only | Adapt | Done | #77 (Rust guard) | M2 |
 | TAG-06 | Client access: read/write | Out of scope | Out of scope | #19 | — |
 | TAG-07 | Per-tag scan rate | Adapt | Done | #64 | M2 |

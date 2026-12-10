@@ -128,25 +128,63 @@ pub enum DType {
     Float32,
     Float64,
     String,
+    /// 8-bit integers (KEPServerEX Char and Byte), D-470.
+    Int8,
+    Uint8,
+    /// Packed BCD in 16 bits (0 to 9999, KEPServerEX BCD) and in 32 bits (0 to 99999999, LBCD). The value is the
+    /// decoded integer; a nibble above 9 is a decode error.
+    Bcd16,
+    Bcd32,
+    /// A point in time (KEPServerEX Date). The value is text: ISO 8601 in UTC with milliseconds, `2026-11-16T10:15:00.000Z`
+    /// ([`crate::dtypes::date_value`]).
+    Date,
 }
 
 impl DType {
+    /// Every dtype, in the order of the schema's enum.
+    pub const ALL: [DType; 15] = [
+        DType::Bool,
+        DType::Int16,
+        DType::Uint16,
+        DType::Int32,
+        DType::Uint32,
+        DType::Int64,
+        DType::Uint64,
+        DType::Float32,
+        DType::Float64,
+        DType::String,
+        DType::Int8,
+        DType::Uint8,
+        DType::Bcd16,
+        DType::Bcd32,
+        DType::Date,
+    ];
+
     /// The dtype named `name` (`float32`, ...), `None` when there is none.
     pub fn parse(name: &str) -> Option<DType> {
-        [
-            DType::Bool,
-            DType::Int16,
-            DType::Uint16,
-            DType::Int32,
-            DType::Uint32,
-            DType::Int64,
-            DType::Uint64,
-            DType::Float32,
-            DType::Float64,
-            DType::String,
-        ]
-        .into_iter()
-        .find(|d| d.as_str() == name)
+        DType::ALL.into_iter().find(|d| d.as_str() == name)
+    }
+
+    /// A number: every dtype but `bool`, `string` and `date`.
+    pub fn is_number(&self) -> bool {
+        !matches!(self, DType::Bool | DType::String | DType::Date)
+    }
+
+    /// The whole-number range of an integer dtype (the BCD types are the integers they decode to).
+    pub fn int_range(&self) -> Option<(i128, i128)> {
+        Some(match self {
+            DType::Int8 => (i8::MIN.into(), i8::MAX.into()),
+            DType::Uint8 => (0, u8::MAX.into()),
+            DType::Int16 => (i16::MIN.into(), i16::MAX.into()),
+            DType::Uint16 => (0, u16::MAX.into()),
+            DType::Int32 => (i32::MIN.into(), i32::MAX.into()),
+            DType::Uint32 => (0, u32::MAX.into()),
+            DType::Int64 => (i64::MIN.into(), i64::MAX.into()),
+            DType::Uint64 => (0, u64::MAX.into()),
+            DType::Bcd16 => (0, 9999),
+            DType::Bcd32 => (0, 99_999_999),
+            DType::Bool | DType::Float32 | DType::Float64 | DType::String | DType::Date => return None,
+        })
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -161,6 +199,11 @@ impl DType {
             DType::Float32 => "float32",
             DType::Float64 => "float64",
             DType::String => "string",
+            DType::Int8 => "int8",
+            DType::Uint8 => "uint8",
+            DType::Bcd16 => "bcd16",
+            DType::Bcd32 => "bcd32",
+            DType::Date => "date",
         }
     }
 }

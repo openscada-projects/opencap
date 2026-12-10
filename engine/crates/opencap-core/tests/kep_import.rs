@@ -211,20 +211,27 @@ fn what_is_left_out_says_why() {
 fn tags_are_mapped_with_their_problems() {
     let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", "tags": [
         tag("A", "400001", 2), tag("B", "400002", 10), tag("C", "", 4), tag("D", "400004", 99), tag("A", "400009", 4),
-        tag("_System", "400010", 4)],
+        tag("_System", "400010", 4), tag("E", "400011", 12), tag("F", "400012", 11)],
         "tag_groups": [{"common.ALLTYPES_NAME": "G", "tags": [tag("X", "400020", 8)]}]});
     let r = import_text("tags", &project("Modbus TCP/IP Ethernet", json!({}), dev));
     let tags = &r.devices_file.channels[0].devices[0].tags;
-    let names: Vec<(&str, bool)> = tags.iter().map(|t| (t.name.as_str(), t.enabled)).collect();
+    let names: Vec<(&str, &str, bool)> = tags.iter().map(|t| (t.name.as_str(), t.dtype.as_str(), t.enabled)).collect();
     assert_eq!(
         names,
-        [("A", true), ("B", false), ("G.X", true)],
-        "BCD is imported disabled; no address, unknown type and duplicates are skipped"
+        [
+            ("A", "int16", true),
+            ("B", "bcd16", true),
+            ("E", "date", false),
+            ("F", "bcd32", true),
+            ("G.X", "float32", true)
+        ],
+        "D-470: Modbus reads BCD and LBCD and has no date; no address, unknown type and duplicates are skipped"
     );
     let text = r.problems.join("\n");
+    assert!(!text.contains("BCD"), "a type the driver reads is not a problem\n{text}");
     for needle in [
-        "Char imported as int16",
-        "BCD has no decoder yet",
+        "Char imported as int16 (the modbus_tcp driver reads no 8-bit dtype)",
+        "KEPServer Date (date) is not read by the modbus_tcp driver; imported disabled",
         "has no address",
         "unsupported KEPServer data type",
         "duplicate tag name 'A'",

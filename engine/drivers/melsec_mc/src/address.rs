@@ -99,14 +99,26 @@ pub fn format_number(device: &str, number: u128) -> String {
     }
 }
 
-/// Word-unit count of a dtype (`WORDS_PER_DTYPE`); `None` for bool and string.
+/// Word-unit count of a dtype (`WORDS_PER_DTYPE`); `None` for bool and string, and for the dtypes that have no MELSEC
+/// form ([`no_melsec_form`] refuses those before anything asks).
 pub fn words_per_dtype(dtype: DType) -> Option<u128> {
     Some(match dtype {
-        DType::Int16 | DType::Uint16 => 1,
-        DType::Int32 | DType::Uint32 | DType::Float32 => 2,
+        DType::Int16 | DType::Uint16 | DType::Bcd16 => 1,
+        DType::Int32 | DType::Uint32 | DType::Float32 | DType::Bcd32 => 2,
         DType::Int64 | DType::Uint64 | DType::Float64 => 4,
-        DType::Bool | DType::String => return None,
+        DType::Bool | DType::String | DType::Int8 | DType::Uint8 | DType::Date => return None,
     })
+}
+
+/// Why a dtype cannot be read from any MELSEC device (D-470).
+fn no_melsec_form(dtype: DType) -> Option<&'static str> {
+    match dtype {
+        DType::Int8 | DType::Uint8 => Some(
+            "a MELSEC word is 16 bits, so there is no 8-bit read: use int16 or uint16 (or bool with a .bit suffix)",
+        ),
+        DType::Date => Some("the MC protocol has no date type: read the words as numbers"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +227,9 @@ pub fn parse_address(address: &str, dtype: DType) -> Result<McAddress, String> {
     let text = address.trim();
     if text.is_empty() {
         return Err(bad("empty address"));
+    }
+    if let Some(why) = no_melsec_form(dtype) {
+        return Err(bad(why));
     }
     let upper = text.to_uppercase();
     let found = prefixes().iter().find_map(|p| {
@@ -399,6 +414,8 @@ mod tests {
     #[test]
     fn arrays_and_strings() {
         assert_eq!(ok("D100 [2][3]", DType::Float32).words, 12);
+        assert_eq!((ok("D100", DType::Bcd16).words, ok("D100", DType::Bcd32).words), (1, 2));
+        assert_eq!((ok("TN5", DType::Bcd16).words, ok("W1F[3]", DType::Bcd32).words), (1, 6));
         let s = ok("DSL100:020", DType::String);
         assert_eq!((s.start, s.words, s.str_len, s.str_order), (100, 10, Some(20), Some('L')));
         assert_eq!(ok("WSH1F.004", DType::String).number, 0x1F);
@@ -407,7 +424,7 @@ mod tests {
 
     #[test]
     fn rejected_forms_name_the_reason() {
-        let cases: [(&str, DType, &str); 8] = [
+        let cases: [(&str, DType, &str); 15] = [
             ("D100", DType::Bool, "needs a .bit suffix"),
             ("D100.32", DType::Bool, "bit .32 out of range 0..31"),
             ("TN0", DType::Float32, "16-bit values only"),
@@ -416,6 +433,13 @@ mod tests {
             ("DSH100.003", DType::String, "2..128 and even"),
             ("D100", DType::String, "DSH100.020"),
             ("K4M0", DType::Uint16, "unknown device"),
+            ("D100", DType::Int8, "a MELSEC word is 16 bits"),
+            ("D100", DType::Uint8, "use int16 or uint16"),
+            ("D100", DType::Date, "no date type"),
+            ("TN0", DType::Bcd32, "16-bit values only"),
+            ("M16", DType::Bcd16, "is a bit device"),
+            ("D100.3", DType::Bcd16, "must have dtype bool"),
+            ("DSH100.020", DType::Bcd16, "needs dtype string"),
         ];
         for (a, d, reason) in cases {
             let e = parse_address(a, d).unwrap_err();

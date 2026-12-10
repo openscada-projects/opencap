@@ -151,7 +151,8 @@ asks for them, so that blocks read only once at start (outputs, alarm values) ge
 - **Decision:** Adapt: implement the planned `bcd`/`lbcd` data types (FR-2) in the drivers, then
   scale with a linear `scale` from 0–999 or 0–9999. An invalid digit makes the tag `bad_decode`
   (ADR-0006).
-- **Status:** Not started
+- **Status:** Done (D-470). The types are named `bcd16` and `bcd32`; they decode in Modbus, S7, Logix, PCCC and DF1,
+  MELSEC and FINS, take a `scale` like any number, and the importers bring BCD tags in enabled for those drivers.
 - **Requirements:**
   - `dtype: bcd` (16-bit, 4 digits) and `lbcd` (32-bit, 8 digits) decode in every word-based driver.
     The importer then imports BCD tags enabled instead of disabled (D-010).
@@ -228,7 +229,7 @@ asks for them, so that blocks read only once at start (outputs, alarm values) ge
 | IFIX-05 | Bit addressing through bool tags | Adapt | Done | — | M1 |
 | IFIX-06 | Array addressing over OPC UA | Adapt | Planned (#28) | #28, #29 | M3 |
 | IFIX-07 | Read-side signal conditioning presets | Adapt | Not started | #3 | — |
-| IFIX-08 | BCD signal conditioning | Adapt | Planned (#115) | #115 | — |
+| IFIX-08 | BCD signal conditioning | Adapt | Done (D-470) | #115 | — |
 | IFIX-09 | Out-of-range alarm variants | Defer | Not started | #24 | M5 |
 | IFIX-10 | Write side of conditioning, output blocks | Out of scope | Out of scope | ADR-0008, #19 | — |
 | IFIX-11 | Initial values at SCADA start | Adapt | Done | D-015 | M1 |

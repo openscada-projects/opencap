@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use opencap_core::config::{DType, Tag};
 use opencap_core::driver::{Block, BlockRef, Plan};
+use opencap_core::dtypes::bcd_decode;
 use opencap_core::value::Value;
 
-use crate::address::{device_spec, format_number, parse_address, AddrKey, Kind, McAddress};
+use crate::address::{device_spec, format_number, parse_address, words_per_dtype, AddrKey, Kind, McAddress};
 use crate::params::{McParams, MAX_WORDS};
 
 /// One distinct piece of data inside a block, served to every tag name that reads it.
@@ -221,12 +222,8 @@ fn decode_item(item: &McItem, data: &[u16], p: &McParams) -> Result<Value, Strin
     if let Some(bit) = a.bit {
         return Ok(Value::Bool((combine_words(words, p.first_word_low) >> bit) & 1 == 1));
     }
-    let n = match a.dtype {
-        DType::Int16 | DType::Uint16 => 1,
-        DType::Int32 | DType::Uint32 | DType::Float32 => 2,
-        _ => 4,
-    };
-    let values: Vec<Value> = words.chunks(n).map(|c| decode_scalar(c, a.dtype, p)).collect();
+    let n = words_per_dtype(a.dtype).ok_or_else(|| format!("dtype {} has no word size", a.dtype.as_str()))? as usize;
+    let values: Vec<Value> = words.chunks(n).map(|c| decode_scalar(c, a.dtype, p)).collect::<Result<_, _>>()?;
     Ok(shape(values, &a.dims))
 }
 
@@ -241,17 +238,22 @@ fn shape(mut values: Vec<Value>, dims: &[u128]) -> Value {
     }
 }
 
-fn decode_scalar(words: &[u16], dtype: DType, p: &McParams) -> Value {
+/// One element from its words. Only BCD can fail (a nibble above 9); a dtype the parser never lets through is an
+/// error too, not a guess.
+fn decode_scalar(words: &[u16], dtype: DType, p: &McParams) -> Result<Value, String> {
     let u = combine_words(words, p.first_word_low);
-    match dtype {
+    Ok(match dtype {
         DType::Uint16 | DType::Uint32 => Value::Int(u as i64),
         DType::Uint64 => Value::from_u64(u),
         DType::Int16 => Value::Int(i64::from(u as u16 as i16)),
         DType::Int32 => Value::Int(i64::from(u as u32 as i32)),
         DType::Int64 => Value::Int(u as i64),
         DType::Float32 => Value::Float(float32(u as u32, p)),
-        _ => Value::Float(float64(u, p)),
-    }
+        DType::Float64 => Value::Float(float64(u, p)),
+        DType::Bcd16 => Value::from_u64(bcd_decode(u, 4)?),
+        DType::Bcd32 => Value::from_u64(bcd_decode(u, 8)?),
+        other => return Err(format!("dtype {} is not read from words", other.as_str())),
+    })
 }
 
 fn float32(u: u32, p: &McParams) -> f64 {
@@ -339,6 +341,27 @@ mod tests {
         // 12.5f32 = 0x41480000: low word first
         assert_eq!(one("D2", DType::Float32, &[0x0000, 0x4148], &p), Ok(Value::Float(12.5)));
         assert_eq!(one("D0", DType::Uint64, &[0xFFFF; 4], &p), Ok(Value::UInt(u64::MAX)));
+    }
+
+    #[test]
+    fn bcd_words_and_a_digit_that_is_not_one() {
+        let p = McParams::default();
+        assert_eq!(one("D0", DType::Bcd16, &[0x1234], &p), Ok(Value::Int(1234)));
+        assert_eq!(one("D0", DType::Bcd16, &[0x9999], &p), Ok(Value::Int(9999)));
+        assert_eq!(one("TN0", DType::Bcd16, &[0x0042], &p), Ok(Value::Int(42)));
+        // low word first (the default), then high word first
+        assert_eq!(one("D0", DType::Bcd32, &[0x5678, 0x1234], &p), Ok(Value::Int(12_345_678)));
+        let q = McParams { first_word_low: false, ..McParams::default() };
+        assert_eq!(one("D0", DType::Bcd32, &[0x1234, 0x5678], &q), Ok(Value::Int(12_345_678)));
+        assert_eq!(one("D0", DType::Bcd32, &[0x9999, 0x9999], &p), Ok(Value::Int(99_999_999)));
+        assert_eq!(
+            one("D0[2]", DType::Bcd16, &[0x0010, 0x0200], &p),
+            Ok(Value::List(vec![Value::Int(10), Value::Int(200)]))
+        );
+        let e = one("D0", DType::Bcd16, &[0x12C4], &p).unwrap_err();
+        assert_eq!(e.0, "D0 (bcd16): 0x12C4 is not BCD (digit C at position 3)");
+        assert!(one("D0", DType::Bcd32, &[0x5678, 0xA234], &p).unwrap_err().0.contains("is not BCD"));
+        assert!(one("D0[2]", DType::Bcd16, &[0x0010, 0x0F00], &p).is_err());
     }
 
     #[test]

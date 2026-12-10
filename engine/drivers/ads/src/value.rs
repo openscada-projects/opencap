@@ -37,7 +37,7 @@ fn rejected(reason: impl Into<String>) -> Rejected {
 /// The width in bytes of a dtype that is read from an index group and offset; strings have no fixed width.
 pub fn dtype_width(dtype: &str) -> Option<usize> {
     match dtype {
-        "bool" => Some(1),
+        "bool" | "int8" | "uint8" => Some(1),
         "int16" | "uint16" => Some(2),
         "int32" | "uint32" | "float32" => Some(4),
         "int64" | "uint64" | "float64" => Some(8),
@@ -137,6 +137,8 @@ fn finite(f: f64) -> Result<Raw, Rejected> {
 pub fn raw_of_dtype(dtype: &str, bytes: &[u8]) -> Result<Raw, Rejected> {
     let base = match dtype {
         "bool" => adst::BIT,
+        "int8" => adst::INT8,
+        "uint8" => adst::UINT8,
         "int16" => adst::INT16,
         "uint16" => adst::UINT16,
         "int32" => adst::INT32,
@@ -157,6 +159,43 @@ fn fits(n: i128, lo: i128, hi: i128, dtype: &str) -> Result<Value, Rejected> {
     } else {
         Err(rejected(format!("{n} does not fit {dtype}")))
     }
+}
+
+/// Why a dtype has no ADS reading at all (D-470), found when the tags are planned.
+pub fn no_ads_form(dtype: &str) -> Option<&'static str> {
+    match dtype {
+        "bcd16" | "bcd32" => Some(
+            "TwinCAT variables are binary, not BCD: read the variable as uint16 or uint32 (bcd16 and bcd32 are for PLCs that store BCD)",
+        ),
+        _ => None,
+    }
+}
+
+/// The IEC date types a `date` tag reads, and how many of their units are in one second. DT and DATE count seconds
+/// since 1970-01-01, the 64-bit LDT and LDATE nanoseconds (TwinCAT 3). TIME and TOD are spans, not dates.
+pub fn date_units(type_name: &str) -> Option<u64> {
+    match type_name.trim().to_ascii_uppercase().as_str() {
+        "DT" | "DATE_AND_TIME" | "DATE" => Some(1),
+        "LDT" | "LDATE_AND_TIME" | "LDATE" => Some(1_000_000_000),
+        _ => None,
+    }
+}
+
+/// The bytes of a DT, DATE (4 bytes) or LDT, LDATE (8 bytes) variable as a `date` value. The PLC's count is in the
+/// device's own clock (`device_timezone`, UTC when it is not set).
+pub fn date_of(bytes: &[u8], zone: &opencap_core::device_time::DeviceZone) -> Result<Value, Rejected> {
+    let (secs, nanos) = match bytes.len() {
+        4 => (i64::from(u32::from_le_bytes(bytes.try_into().expect("4 bytes"))), 0),
+        8 => {
+            let n = u64::from_le_bytes(bytes.try_into().expect("8 bytes"));
+            ((n / 1_000_000_000) as i64, (n % 1_000_000_000) as u32)
+        }
+        n => return Err(rejected(format!("a date is 4 or 8 bytes, the device sent {n}"))),
+    };
+    let local = chrono::DateTime::from_timestamp(secs, nanos)
+        .ok_or_else(|| rejected("the date is outside the calendar"))?
+        .naive_utc();
+    Ok(opencap_core::dtypes::date_value(zone.local_to_utc(local).0))
 }
 
 /// `raw` as a value of `dtype`. `bit` picks one bit of an integer first.
@@ -192,6 +231,8 @@ pub fn decode(raw: &Raw, dtype: &str, bit: Option<u8>) -> Result<Value, Rejected
         },
         int_dtype => {
             let (lo, hi) = match int_dtype {
+                "int8" => (i128::from(i8::MIN), i128::from(i8::MAX)),
+                "uint8" => (0, i128::from(u8::MAX)),
                 "int16" => (i128::from(i16::MIN), i128::from(i16::MAX)),
                 "uint16" => (0, i128::from(u16::MAX)),
                 "int32" => (i128::from(i32::MIN), i128::from(i32::MAX)),
@@ -247,6 +288,38 @@ mod tests {
         assert_eq!(v(&Raw::Int(-5), "string"), Ok(Value::Str("-5".into())));
         assert_eq!(v(&Raw::Text("a".into()), "string"), Ok(Value::Str("a".into())));
         assert!(v(&Raw::Text("5".into()), "int16").is_err());
+    }
+
+    #[test]
+    fn the_dtypes_of_d470() {
+        let v = |raw: &Raw, dtype: &str| decode(raw, dtype, None);
+        assert_eq!(v(&Raw::Int(-128), "int8"), Ok(Value::Int(-128)));
+        assert_eq!(v(&Raw::Int(255), "uint8"), Ok(Value::Int(255)));
+        assert!(v(&Raw::Int(128), "int8").is_err() && v(&Raw::Int(256), "uint8").is_err());
+        assert!(v(&Raw::Int(-1), "uint8").is_err());
+        assert_eq!((dtype_width("int8"), dtype_width("uint8"), dtype_width("date")), (Some(1), Some(1), None));
+        assert_eq!(raw_of_dtype("int8", &[0xFE]), Ok(Raw::Int(-2)));
+        assert_eq!(raw_of_dtype("uint8", &[0xFE]), Ok(Raw::Int(254)));
+        assert!(no_ads_form("bcd16").unwrap().contains("uint16") && no_ads_form("int8").is_none());
+        assert_eq!(
+            (date_units("DT"), date_units("date_and_time"), date_units("LDT")),
+            (Some(1), Some(1), Some(1_000_000_000))
+        );
+        assert_eq!((date_units("TIME"), date_units("UDINT")), (None, None));
+        let utc = opencap_core::device_time::DeviceZone::Utc;
+        // 2026-11-16 10:15:00
+        assert_eq!(date_of(&1_794_824_100u32.to_le_bytes(), &utc), Ok(Value::Str("2026-11-16T10:15:00.000Z".into())));
+        assert_eq!(
+            date_of(&(1_794_824_100u64 * 1_000_000_000 + 250_000_000).to_le_bytes(), &utc),
+            Ok(Value::Str("2026-11-16T10:15:00.250Z".into()))
+        );
+        let berlin = opencap_core::device_time::DeviceZone::parse("Europe/Berlin").unwrap();
+        assert_eq!(
+            date_of(&1_794_824_100u32.to_le_bytes(), &berlin),
+            Ok(Value::Str("2026-11-16T09:15:00.000Z".into())),
+            "the PLC's clock is local time"
+        );
+        assert!(date_of(&[0; 2], &utc).is_err());
     }
 
     #[test]

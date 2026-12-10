@@ -105,6 +105,10 @@ pub fn plan_tags<'a>(p: &SnmpParams, tags: impl IntoIterator<Item = &'a Tag>, sh
         if !tag.enabled {
             continue;
         }
+        if let Some(why) = value::no_snmp_form(tag.dtype.as_str()) {
+            invalid.insert(tag.name.clone(), format!("{}: {why}", tag.address));
+            continue;
+        }
         match parse_snmp_address(&tag.address) {
             Ok(a) => parsed.push((tag.name.clone(), a, tag.dtype.as_str().to_string())),
             Err(e) => {

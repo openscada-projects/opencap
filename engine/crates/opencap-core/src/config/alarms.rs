@@ -536,17 +536,19 @@ pub fn tag_problem(a: &AlarmSpec, channels: &[Channel]) -> Option<String> {
     let Some(tag) = device.tags.iter().find(|t| t.name == name) else {
         return Some(format!("device {device_id:?} has no tag {name:?}"));
     };
-    let numeric = !matches!(tag.dtype, DType::Bool | DType::String);
+    // D-470: the 8-bit and BCD dtypes are numbers; a date is text (ISO 8601) and takes only a digital alarm on a text
+    let numeric = tag.dtype.is_number();
+    let text = matches!(tag.dtype, DType::String | DType::Date);
     match a.kind {
         AlarmKind::Limit | AlarmKind::RateOfChange if !numeric => {
             Some(format!("{} is a {} tag; this alarm needs a number", a.tag, tag.dtype.as_str()))
         }
-        AlarmKind::Digital => match (&a.state, tag.dtype) {
-            (Some(StateValue::Text(_)), DType::String) => None,
-            (Some(StateValue::Text(_)), _) => {
+        AlarmKind::Digital => match (&a.state, text) {
+            (Some(StateValue::Text(_)), true) => None,
+            (Some(StateValue::Text(_)), false) => {
                 Some(format!("{} is not a text tag; state must be a bool or number", a.tag))
             }
-            (_, DType::String) => Some(format!("{} is a text tag; state must be a text", a.tag)),
+            (_, true) => Some(format!("{} is a text tag; state must be a text", a.tag)),
             _ => None,
         },
         _ => None,
@@ -665,6 +667,9 @@ mod tests {
                 Tag::new("N", "a", DType::Float32),
                 Tag::new("B", "b", DType::Bool),
                 Tag::new("S", "c", DType::String),
+                Tag::new("I8", "d", DType::Int8),
+                Tag::new("BCD", "e", DType::Bcd16),
+                Tag::new("WHEN", "f", DType::Date),
             ],
         );
         let channels = vec![Channel { name: "P".into(), enabled: true, devices: vec![device] }];
@@ -673,6 +678,14 @@ mod tests {
         assert_eq!(tag_problem(&spec("P/D/B", AlarmKind::Digital, None), &channels), None);
         let text = Some(StateValue::Text("FAULT".into()));
         assert_eq!(tag_problem(&spec("P/D/S", AlarmKind::Digital, text.clone()), &channels), None);
+        // D-470: 8-bit and BCD tags are numbers, a date is text
+        assert_eq!(tag_problem(&spec("P/D/I8", AlarmKind::Limit, None), &channels), None);
+        assert_eq!(tag_problem(&spec("P/D/BCD", AlarmKind::RateOfChange, None), &channels), None);
+        assert_eq!(tag_problem(&spec("P/D/WHEN", AlarmKind::Digital, text.clone()), &channels), None);
+        assert!(tag_problem(&spec("P/D/WHEN", AlarmKind::Limit, None), &channels).unwrap().contains("needs a number"));
+        assert!(tag_problem(&spec("P/D/WHEN", AlarmKind::Digital, None), &channels)
+            .unwrap()
+            .contains("must be a text"));
         for (s, want) in [
             (spec("P/X/N", AlarmKind::Limit, None), "no device"),
             (spec("P/D/X", AlarmKind::Limit, None), "no tag"),

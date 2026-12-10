@@ -16,15 +16,17 @@ const MAX_ELEMENTS: u64 = 1000;
 pub fn atomic_dtype(code: u8) -> Option<&'static str> {
     Some(match code {
         0xC1 => "bool",
-        0xC2 | 0xC3 => "int16",  // SINT, INT
-        0xC4 => "int32",         // DINT
-        0xC5 => "int64",         // LINT
-        0xC6 | 0xC7 => "uint16", // USINT, UINT
-        0xC8 => "uint32",        // UDINT
-        0xC9 => "uint64",        // ULINT
-        0xCA => "float32",       // REAL
-        0xCB => "float64",       // LREAL
-        0xDA => "string",        // Micro800 STRING
+        0xC2 => "int8",    // SINT
+        0xC3 => "int16",   // INT
+        0xC4 => "int32",   // DINT
+        0xC5 => "int64",   // LINT
+        0xC6 => "uint8",   // USINT
+        0xC7 => "uint16",  // UINT
+        0xC8 => "uint32",  // UDINT
+        0xC9 => "uint64",  // ULINT
+        0xCA => "float32", // REAL
+        0xCB => "float64", // LREAL
+        0xDA => "string",  // Micro800 STRING
         _ => return None,
     })
 }
@@ -324,6 +326,7 @@ mod tests {
     fn dtypes_follow_the_cip_types() {
         assert_eq!(atomic_dtype(0xC1), Some("bool"));
         assert_eq!(atomic_dtype(0xC4), Some("int32"));
+        assert_eq!((atomic_dtype(0xC2), atomic_dtype(0xC6)), (Some("int8"), Some("uint8")), "SINT and USINT");
         assert_eq!(atomic_dtype(0xC7), Some("uint16"));
         assert_eq!(atomic_dtype(0xCA), Some("float32"));
         assert_eq!(atomic_dtype(0xCB), Some("float64"));

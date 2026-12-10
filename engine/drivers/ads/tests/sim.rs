@@ -375,6 +375,56 @@ async fn a_device_without_symbols_still_reads_by_index_group() {
     only_reads(&sim);
 }
 
+/// D-470: SINT and USINT as int8 and uint8, DT and LDT as dates in the device's clock; BCD has no ADS form.
+#[tokio::test]
+async fn bytes_and_dates_are_read_and_bcd_is_refused_when_planning() {
+    let sim = plc().await;
+    sim.add_symbol(SimSymbol::new("GVL.nShort", "SINT", G, 100, 1, 16));
+    sim.add_symbol(SimSymbol::new("GVL.nByte", "USINT", G, 101, 1, ADST_UINT8));
+    // a DT is a compound type to some runtimes and a UDINT to others: both read
+    sim.add_symbol(SimSymbol::new("GVL.dtStart", "DATE_AND_TIME", G, 104, 4, ADST_BIGTYPE));
+    sim.add_symbol(SimSymbol::new("GVL.dtStop", "DT", G, 108, 4, ADST_UINT32));
+    sim.add_symbol(SimSymbol::new("GVL.ldtLast", "LDT", G, 112, 8, ADST_UINT64));
+    sim.set_memory(G, 100, &[0x80, 0xC8]);
+    sim.set_u32(G, 104, 1_794_824_100);
+    sim.set_u32(G, 108, 1_794_824_100);
+    sim.set_memory(G, 112, &(1_794_824_100u64 * 1_000_000_000 + 250_000_000).to_le_bytes());
+    let tags = vec![
+        tag("Short", "GVL.nShort", DType::Int8),
+        tag("Byte", "GVL.nByte", DType::Uint8),
+        tag("Wide", "MAIN.nCounter", DType::Uint8),
+        tag("Start", "GVL.dtStart", DType::Date),
+        tag("Stop", "GVL.dtStop", DType::Date),
+        tag("Last", "GVL.ldtLast", DType::Date),
+        tag("NotADate", "MAIN.nCounter", DType::Date),
+        tag("M8", "%MB16", DType::Uint8),
+    ];
+    let mut d = connected(&sim, json!({"device_timezone": "+01:00"}), tags.clone()).await;
+    sim.clear_log();
+    let v = read_all(&mut d, &tags).await.unwrap();
+    assert_eq!(good(&v, "Short"), Value::Int(-128));
+    assert_eq!(good(&v, "Byte"), Value::Int(200));
+    assert_eq!(v["Wide"].quality, Quality::BadDecode, "123456 does not fit 8 bits");
+    assert_eq!(good(&v, "Start"), Value::Str("2026-11-16T09:15:00.000Z".into()), "10:15 on the PLC's clock");
+    assert_eq!(good(&v, "Stop"), Value::Str("2026-11-16T09:15:00.000Z".into()));
+    assert_eq!(good(&v, "Last"), Value::Str("2026-11-16T09:15:00.250Z".into()));
+    assert_eq!(v["NotADate"].quality, Quality::BadConfig, "a UDINT is not a DT");
+    assert_eq!(good(&v, "M8"), Value::Int(0b0000_1010));
+    only_reads(&sim);
+
+    let refused = [
+        tag("b", "MAIN.nCounter", DType::Bcd16),
+        tag("l", "%MD0", DType::Bcd32),
+        tag("d", "%MD0", DType::Date),
+        tag("ok", "MAIN.nCounter", DType::Uint32),
+    ];
+    let refs: Vec<&Tag> = refused.iter().collect();
+    let plan = d.plan(&refs);
+    assert!(plan.invalid["b"].contains("not BCD") && plan.invalid["l"].contains("not BCD"), "{:?}", plan.invalid);
+    assert!(plan.invalid["d"].contains("by its symbol name"), "{:?}", plan.invalid);
+    assert_eq!(plan.invalid.len(), 3);
+}
+
 #[tokio::test]
 async fn invalid_addresses_are_found_when_planning() {
     let sim = plc().await;

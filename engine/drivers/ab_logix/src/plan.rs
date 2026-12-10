@@ -22,10 +22,10 @@ const BIT_HOST_SIZE: usize = 4;
 /// 88-byte Logix STRING structure).
 fn dtype_size(dtype: DType) -> usize {
     match dtype {
-        DType::Bool => 1,
-        DType::Int16 | DType::Uint16 => 2,
-        DType::Int32 | DType::Uint32 | DType::Float32 => 4,
-        DType::Int64 | DType::Uint64 | DType::Float64 => 8,
+        DType::Bool | DType::Int8 | DType::Uint8 => 1,
+        DType::Int16 | DType::Uint16 | DType::Bcd16 => 2,
+        DType::Int32 | DType::Uint32 | DType::Float32 | DType::Bcd32 => 4,
+        DType::Int64 | DType::Uint64 | DType::Float64 | DType::Date => 8,
         DType::String => 88,
     }
 }
@@ -153,10 +153,13 @@ pub fn plan_tags<'a>(params: &AbParams, tags: impl IntoIterator<Item = &'a Tag>)
             continue;
         }
         match parse_logix_address(&tag.address, params.micro800) {
-            Ok(a) if a.bit.is_some() && tag.dtype == DType::String => {
+            Ok(a)
+                if a.bit.is_some()
+                    && matches!(tag.dtype, DType::String | DType::Bcd16 | DType::Bcd32 | DType::Date) =>
+            {
                 invalid.insert(
                     tag.name.clone(),
-                    format!("dtype string is not supported on a bit address ({})", tag.address),
+                    format!("dtype {} is not supported on a bit address ({})", tag.dtype.as_str(), tag.address),
                 );
             }
             Ok(a) => by_name.entry(a.read_name.clone()).or_default().push((tag, a)),

@@ -47,3 +47,7 @@ must be whole numbers within the dtype's range. float32 tags are rounded to the 
 `round(value) != 0`, and waveform `low`/`high` must be 0 or 1. Strings only from `CONST`, `K<n>` and `TIME`.
 Rejected addresses (unknown function, wrong argument count, `low > high`, a value that does not fit) become
 `bad_config` with the reason, as in every driver.
+
+The simulator has every data type (D-470). `int8`, `uint8`, `bcd16` and `bcd32` are integers within the type's range
+(a `bcd16` tag is 0 to 9999: there is no wire to encode it on). A `date` tag takes `TIME` (the clock), `CONST("...")`
+with an ISO 8601 date and time, or a `K` register whose `params.memory` value is one; the waveforms are refused.
