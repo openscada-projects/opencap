@@ -2,8 +2,14 @@
 
 Releases are published on [GitHub](https://github.com/openscada-projects/opencap/releases) with the Linux and Windows
 archives, the desktop installers, the container image and `SHA256SUMS`. Versions follow [SemVer](https://semver.org/):
-before 1.0.0 a minor release may still change the config files, the MQTT payload or the admin API, and its notes say so.
-Pre-releases (`0.2.0-rc.1`) are marked as such and are not `:latest`.
+an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
+Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
+
+## 1.0.1
+
+The first release with downloadable files. `v1.0.0` was tagged while the engine and the desktop app still said 0.1.0,
+so its release run stopped at the version check and nothing was attached. The engine, the payload's `FirmVersion` and
+the desktop installers now all say 1.0.1.
 
 ## 0.1.0
 

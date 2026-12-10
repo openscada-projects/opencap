@@ -6,7 +6,7 @@ This page takes you from an unpacked download to live PLC data on an MQTT broker
 
 opencap is an open-source industrial data collector. It polls PLCs (programmable logic controllers) over their industrial protocols, publishes the values as JSON to an MQTT broker, and keeps them in a local SQLite outbox while the broker is unreachable, so nothing is lost in a short outage. opencap reads from PLCs; it never writes a value to one.
 
-**Status: early release.** This is version 0.1.0. Try it on a test bench first: some drivers have not yet been checked against real equipment, and secure OPC UA is untested.
+**Status: early release.** This is version 1.0.1. Try it on a test bench first: some drivers have not yet been checked against real equipment, and secure OPC UA is untested.
 
 ## 2. Quick start with no PLC (simulator)
 
@@ -344,7 +344,7 @@ Read the output before you post it anywhere public.
 
 ## 8. Limits of this version
 
-- **Early release (0.1.0).** No driver has been validated on field equipment yet; the [roadmap](roadmap.md) lists each driver's status. S7, MELSEC, FINS, DNP3, BACnet/IP, SNMP, IEC 104, ADS and OPC UA are simulator-tested only, so check them on a bench first.
+- **Early release (1.0.1).** No driver has been validated on field equipment yet; the [roadmap](roadmap.md) lists each driver's status. S7, MELSEC, FINS, DNP3, BACnet/IP, SNMP, IEC 104, ADS and OPC UA are simulator-tested only, so check them on a bench first.
 - **opencap reads, it does not write.** There is no way to write a value to a PLC. When writes arrive they will be off by default and every write will be recorded in an audit log.
 - **OPC UA client:** polled reads only, no subscriptions. Security policy `None` is the tested path; secure policies are untested against a real PLC.
 - **OPC UA server** (for SCADA clients) is off by default and read-only; see [OPC UA server](northbound/opcua-server/index.md).
