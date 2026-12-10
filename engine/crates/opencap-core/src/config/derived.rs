@@ -422,6 +422,15 @@ pub fn check_derived(list: &[DerivedSpec], channels: &[Channel]) -> Result<Vec<S
         channels.iter().flat_map(|c| c.devices.iter().map(|d| format!("{}/{}", c.name, d.name))).collect();
     let tags = project_paths(channels);
     let derived: HashSet<&str> = list.iter().map(|s| s.path.as_str()).collect();
+    // D-471: an input is one value; the array tags of the project, by path
+    let mut arrays: std::collections::HashMap<String, Vec<u32>> = std::collections::HashMap::new();
+    for d in channels.iter().flat_map(|c| c.devices.iter()) {
+        for t in &d.tags {
+            if let Ok(Some(dims)) = super::arrays::tag_dims(&d.driver, t) {
+                arrays.insert(format!("{}/{}", d.id, t.name), dims);
+            }
+        }
+    }
     for (i, s) in list.iter().enumerate() {
         let at = format!("derived[{i}] ({})", s.id);
         if let Some(dev) = s.device_id() {
@@ -437,6 +446,12 @@ pub fn check_derived(list: &[DerivedSpec], channels: &[Channel]) -> Result<Vec<S
         for (name, path) in &s.inputs {
             if !tags.contains(path) && !derived.contains(path.as_str()) {
                 return Err(format!("{at}.inputs.{name}: {path:?} is not a tag of the project or a derived tag"));
+            }
+            if let Some(dims) = arrays.get(path.as_str()) {
+                return Err(format!(
+                    "{at}.inputs.{name}: {}",
+                    super::arrays::single_value_refusal(path, dims)
+                ));
             }
             if path == &s.path {
                 return Err(format!("derived tags form a cycle: {} -> {}", s.id, s.id));

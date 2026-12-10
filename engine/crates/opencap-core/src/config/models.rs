@@ -303,6 +303,10 @@ pub struct Tag {
     /// The write grant (project v2 only, RFC 0002 §4): absent = read-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write: Option<super::grants::TagWrite>,
+    /// Array shape (D-471): `[n]` or `[rows, cols]` elements of `dtype`; absent = a single value, or the shape an
+    /// address suffix gives (`400001[4]`). Ask [`super::arrays::tag_dims`], not this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array: Option<Vec<u32>>,
 }
 
 impl Tag {
@@ -316,6 +320,7 @@ impl Tag {
             enabled: true,
             description: None,
             write: None,
+            array: None,
         }
     }
 }
@@ -522,6 +527,11 @@ impl Device {
         dupes.dedup();
         if !dupes.is_empty() {
             return Err(format!("{}: duplicate tag names {}", self.id, py_repr_list(&dupes)));
+        }
+        // D-471: an array tag has one or two dimensions, on a driver that reads arrays, and says it one way
+        for t in &self.tags {
+            super::arrays::tag_dims(&self.driver, t)
+                .map_err(|e| format!("{}: tag {}: {e}", self.id, py_repr_str(&t.name)))?;
         }
         if let Some(word) = reserved_word(&self.name, &RESERVED_DEVICE_NAMES) {
             return Err(format!(

@@ -228,7 +228,9 @@ impl Driver for ModbusRtuDriver {
     }
 
     fn plan(&self, tags: &[&Tag]) -> Plan {
-        self.plan_tags(tags.iter().copied())
+        // an `array` field means the same as the address suffix (D-471)
+        let shaped: Vec<_> = tags.iter().map(|t| opencap_core::config::arrays::planned_tag("modbus_rtu", t)).collect();
+        self.plan_tags(shaped.iter().map(|t| t.as_ref()))
     }
 
     /// True while the line this driver joined is open: false after close(), a lost line, or a

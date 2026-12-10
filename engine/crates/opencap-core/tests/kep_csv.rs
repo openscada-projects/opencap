@@ -319,6 +319,7 @@ fn write_then_read_gives_the_same_tags_for_many_shapes() {
                     enabled: g.next() % 10 < 8,
                     description: text,
                     write: None,
+                    array: None,
                 }
             })
             .collect();

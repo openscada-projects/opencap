@@ -1580,6 +1580,7 @@ fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems:
             enabled,
             description: desc,
             write: None,
+            array: None,
         });
     }
     tags

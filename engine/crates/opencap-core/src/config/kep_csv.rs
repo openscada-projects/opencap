@@ -276,6 +276,7 @@ fn row_to_tag(
         enabled,
         description: Some(description).filter(|d| !d.is_empty()),
         write: None,
+        array: None,
     };
     if let Some(reason) = check(driver, &tag) {
         warn(format!("tag {}: address {} is not valid for driver {driver}: {reason}", q(&name), q(&address)));

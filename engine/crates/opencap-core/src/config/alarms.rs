@@ -536,6 +536,10 @@ pub fn tag_problem(a: &AlarmSpec, channels: &[Channel]) -> Option<String> {
     let Some(tag) = device.tags.iter().find(|t| t.name == name) else {
         return Some(format!("device {device_id:?} has no tag {name:?}"));
     };
+    // D-471: an alarm watches one value
+    if let Ok(Some(dims)) = super::arrays::tag_dims(&device.driver, tag) {
+        return Some(super::arrays::single_value_refusal(&a.tag, &dims));
+    }
     // D-470: the 8-bit and BCD dtypes are numbers; a date is text (ISO 8601) and takes only a digital alarm on a text
     let numeric = tag.dtype.is_number();
     let text = matches!(tag.dtype, DType::String | DType::Date);
@@ -670,6 +674,7 @@ mod tests {
                 Tag::new("I8", "d", DType::Int8),
                 Tag::new("BCD", "e", DType::Bcd16),
                 Tag::new("WHEN", "f", DType::Date),
+                Tag { array: Some(vec![4]), ..Tag::new("ARR", "g", DType::Float32) },
             ],
         );
         let channels = vec![Channel { name: "P".into(), enabled: true, devices: vec![device] }];
@@ -686,6 +691,9 @@ mod tests {
         assert!(tag_problem(&spec("P/D/WHEN", AlarmKind::Digital, None), &channels)
             .unwrap()
             .contains("must be a text"));
+        // D-471: an array tag has no single value to compare
+        let p = tag_problem(&spec("P/D/ARR", AlarmKind::Limit, None), &channels).unwrap();
+        assert!(p.contains("P/D/ARR is an array [4]") && p.contains("single value"), "{p}");
         for (s, want) in [
             (spec("P/X/N", AlarmKind::Limit, None), "no device"),
             (spec("P/D/X", AlarmKind::Limit, None), "no tag"),
