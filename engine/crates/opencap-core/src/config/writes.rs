@@ -794,13 +794,7 @@ impl ConfigWriter {
             let dev = Self::channels(doc)[ci]["devices"][di].clone();
             self.check_tags(&dev, &Self::channel_name(doc, ci), &[new_name])?;
             let (warnings, references_updated) = followed.map(|f| (f.warnings, f.updated)).unwrap_or_default();
-            Ok(super::references::Applied {
-                before: old,
-                after: new.clone(),
-                data: new,
-                warnings,
-                references_updated,
-            })
+            Ok(super::references::Applied { before: old, after: new.clone(), data: new, warnings, references_updated })
         })
     }
 

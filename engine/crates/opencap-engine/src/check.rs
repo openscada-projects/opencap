@@ -431,14 +431,23 @@ mod report_tests {
         let factory = opencap_drivers::default_factory();
         let (mut out, mut errs) = (Vec::new(), Vec::new());
         assert_eq!(run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0, "{errs:?}");
-        assert!(out.iter().any(|l| l.trim() == "groups: 1 tag group(s) disabled, 2 tag(s) not read; 1 tag group(s) set a scan rate"), "{out:?}");
+        assert!(
+            out.iter()
+                .any(|l| l.trim()
+                    == "groups: 1 tag group(s) disabled, 2 tag(s) not read; 1 tag group(s) set a scan rate"),
+            "{out:?}"
+        );
         let r = check_report(&dir, None, false, &factory);
         let d = &r["channels"][0]["devices"][0];
         assert_eq!(
             (d["groups_disabled"].clone(), d["tags_in_disabled_groups"].clone(), d["groups_with_scan_rate"].clone()),
             (json!(1), json!(2), json!(1))
         );
-        assert_eq!(d["groups"].as_array().map(|g| g.iter().map(|x| x["rate_ms"].clone()).collect::<Vec<_>>()), Some(vec![json!(1000), json!(5000)]), "{d}");
+        assert_eq!(
+            d["groups"].as_array().map(|g| g.iter().map(|x| x["rate_ms"].clone()).collect::<Vec<_>>()),
+            Some(vec![json!(1000), json!(5000)]),
+            "{d}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

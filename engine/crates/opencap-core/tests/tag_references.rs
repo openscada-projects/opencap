@@ -64,9 +64,7 @@ fn everything() -> Value {
 fn a_rename_rewrites_every_kind_of_literal_reference_and_leaves_the_patterns_alone() {
     let (d, w, audit) = setup("rename", everything());
     let rev = config_revision(&d);
-    let o = w
-        .update_tag(&audit, &actor(), ID, "Pump.Speed", &json!({"name": "Speed2"}), true, Some(&rev))
-        .unwrap();
+    let o = w.update_tag(&audit, &actor(), ID, "Pump.Speed", &json!({"name": "Speed2"}), true, Some(&rev)).unwrap();
     let f = file(&d);
     let me = "Plant A/PLC1/Speed2";
     assert_eq!(f["alarms"][0]["tag"], me);
@@ -85,7 +83,14 @@ fn a_rename_rewrites_every_kind_of_literal_reference_and_leaves_the_patterns_alo
         .map(|u| (u["kind"].as_str().unwrap().to_string(), u["field"].as_str().unwrap().to_string()))
         .collect();
     assert_eq!(kinds.len(), 6, "{kinds:?}");
-    for want in [("alarm", "tag"), ("derived tag", "inputs.a"), ("stream", "select.include[0]"), ("stream", "select.exclude[0]"), ("log group", "columns.Plant A/PLC1/Pump.Speed"), ("log group", "select.include[0]")] {
+    for want in [
+        ("alarm", "tag"),
+        ("derived tag", "inputs.a"),
+        ("stream", "select.include[0]"),
+        ("stream", "select.exclude[0]"),
+        ("log group", "columns.Plant A/PLC1/Pump.Speed"),
+        ("log group", "select.include[0]"),
+    ] {
         assert!(kinds.contains(&(want.0.to_string(), want.1.to_string())), "{want:?} in {kinds:?}");
     }
     // the patterns: the tag left `Pump.*` and the group of `group:Plant A/PLC1/Pump`, said in notices
@@ -96,7 +101,8 @@ fn a_rename_rewrites_every_kind_of_literal_reference_and_leaves_the_patterns_alo
     let loaded = load_config(&d).unwrap();
     assert!(loaded.warnings.iter().all(|x| !x.contains("a1")), "{:?}", loaded.warnings);
     // the audit entry has the tag and the references
-    let line: Value = serde_json::from_str(fs::read_to_string(d.join("audit.jsonl")).unwrap().lines().last().unwrap()).unwrap();
+    let line: Value =
+        serde_json::from_str(fs::read_to_string(d.join("audit.jsonl")).unwrap().lines().last().unwrap()).unwrap();
     assert_eq!(line["changes"][1]["path"], "references");
     fs::remove_dir_all(&d).unwrap();
 }
@@ -146,14 +152,23 @@ fn a_write_grant_stops_a_rename_and_an_interlock_that_reads_the_tag_does_too() {
     assert_eq!(e.errors[0]["type"], "write_grant");
     // PUT too
     let e = w
-        .update_tag(&audit, &actor(), ID, "Spare", &json!({"name": "Spare2", "address": "400103", "dtype": "int16"}), false, Some(&rev))
+        .update_tag(
+            &audit,
+            &actor(),
+            ID,
+            "Spare",
+            &json!({"name": "Spare2", "address": "400103", "dtype": "int16"}),
+            false,
+            Some(&rev),
+        )
         .unwrap_err();
     assert_eq!(e.status, 409);
     // another grant reads the tag in an interlock: refused for a rename and for a delete
     for e in [
         w.update_tag(&audit, &actor(), ID, "Pump.Run", &json!({"name": "Pump.Go"}), true, Some(&rev)).unwrap_err(),
         w.delete_tag(&audit, &actor(), ID, "Pump.Run", Some(&rev)).unwrap_err(),
-        w.delete_tags(&audit, &actor(), ID, &["Pump.Run".to_string(), "Pump.Speed".to_string()], Some(&rev)).unwrap_err(),
+        w.delete_tags(&audit, &actor(), ID, &["Pump.Run".to_string(), "Pump.Speed".to_string()], Some(&rev))
+            .unwrap_err(),
     ] {
         assert_eq!(e.status, 409, "{}", e.message);
         assert_eq!(e.errors[0]["loc"], json!(["tags", "LEVEL", "write.interlocks"]));

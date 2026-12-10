@@ -540,7 +540,10 @@ async fn a_group_has_a_switch_and_a_scan_rate_with_the_bounds_of_a_tags() {
     let r = change(&a, "PATCH", &pump, Some(json!({"enabled": false})), StatusCode::UNPROCESSABLE_ENTITY).await;
     assert!(r["message"].as_str().unwrap().contains("is not a tag of the project"), "{r}");
     let o = change(&a, "PATCH", &pump, Some(json!({"scan_ms": 250})), StatusCode::OK).await;
-    assert_eq!((o["data"]["group"]["enabled"].clone(), o["data"]["group"]["scan_ms"].clone()), (json!(true), json!(250)));
+    assert_eq!(
+        (o["data"]["group"]["enabled"].clone(), o["data"]["group"]["scan_ms"].clone()),
+        (json!(true), json!(250))
+    );
     assert_eq!(file(&d)["channels"][0]["devices"][0]["groups"], json!([{"path": "Pump", "scan_ms": 250}]));
     // a group below inherits the rate
     let motor = get(&a, &format!("{pump}.Motor")).await["group"].clone();
@@ -565,9 +568,20 @@ async fn a_group_has_a_switch_and_a_scan_rate_with_the_bounds_of_a_tags() {
     change(&a, "PATCH", &valve, Some(json!({"enabled": false})), StatusCode::OK).await;
     assert_eq!(get(&a, &valve).await["group"]["effective_enabled"], false);
     change(&a, "PATCH", &valve, Some(json!({"enabled": true})), StatusCode::OK).await;
-    assert!(file(&d)["channels"][0]["devices"][0]["groups"].as_array().unwrap().iter().all(|g| g.get("enabled").is_none()));
+    assert!(file(&d)["channels"][0]["devices"][0]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|g| g.get("enabled").is_none()));
     // a new group can be made off, and a rename carries both along
-    change(&a, "POST", &format!("{DEV}/groups"), Some(json!({"path": "Spare", "enabled": false, "scan_ms": 5000})), StatusCode::CREATED).await;
+    change(
+        &a,
+        "POST",
+        &format!("{DEV}/groups"),
+        Some(json!({"path": "Spare", "enabled": false, "scan_ms": 5000})),
+        StatusCode::CREATED,
+    )
+    .await;
     change(&a, "PATCH", &format!("{DEV}/groups/Spare"), Some(json!({"name": "Idle"})), StatusCode::OK).await;
     let idle = get(&a, &format!("{DEV}/groups/Idle")).await["group"].clone();
     assert_eq!((idle["enabled"].clone(), idle["scan_ms"].clone()), (json!(false), json!(5000)));
@@ -576,7 +590,8 @@ async fn a_group_has_a_switch_and_a_scan_rate_with_the_bounds_of_a_tags() {
     assert!(loaded.channels[0].devices[0].tags.iter().all(|t| t.enabled));
     change(&a, "PATCH", &valve, Some(json!({"enabled": false})), StatusCode::OK).await;
     let loaded = opencap_core::config::load_config(&d).unwrap();
-    let on: Vec<&str> = loaded.channels[0].devices[0].tags.iter().filter(|t| t.enabled).map(|t| t.name.as_str()).collect();
+    let on: Vec<&str> =
+        loaded.channels[0].devices[0].tags.iter().filter(|t| t.enabled).map(|t| t.name.as_str()).collect();
     assert_eq!(on, ["LEVEL", "Pump.Speed", "Pump.Run", "Pump.Motor.Temp"]);
     // a tag whose rate the group gave reads at the group's rate
     let pump_rate: Vec<Option<i64>> = loaded.channels[0].devices[0].tags.iter().map(|t| t.scan_ms).collect();
@@ -612,7 +627,14 @@ async fn a_tag_rename_takes_what_names_it_along_and_says_what_a_pattern_does() {
     let o = change(&a, "PATCH", &tag("Speed2"), Some(json!({"name": "Pump.Speed"})), StatusCode::OK).await;
     assert!(o["warnings"].to_string().contains("stream exact now also selects the tag"), "{}", o["warnings"]);
     // PUT renames the same way
-    let o = change(&a, "PUT", &tag("Pump.Run"), Some(json!({"name": "Pump.Running", "address": "3", "dtype": "bool"})), StatusCode::OK).await;
+    let o = change(
+        &a,
+        "PUT",
+        &tag("Pump.Run"),
+        Some(json!({"name": "Pump.Running", "address": "3", "dtype": "bool"})),
+        StatusCode::OK,
+    )
+    .await;
     assert_eq!(o["references_updated"][0]["field"], "tag");
     assert_eq!(file(&d)["alarms"][0]["tag"], "Plant A/PLC1/Pump.Running");
     // taken names and unknown tags are as before
@@ -638,11 +660,16 @@ async fn a_tag_that_something_names_is_not_deleted_and_the_refusal_lists_it() {
     let locs: Vec<String> = r["detail"].as_array().unwrap().iter().map(|e| e["loc"].to_string()).collect();
     assert_eq!(
         locs,
-        [r#"["derived","d1","inputs.a"]"#, r#"["log_groups","pumps","columns.Plant A/PLC1/Pump.Speed"]"#, r#"["log_groups","pumps","select.include[0]"]"#]
+        [
+            r#"["derived","d1","inputs.a"]"#,
+            r#"["log_groups","pumps","columns.Plant A/PLC1/Pump.Speed"]"#,
+            r#"["log_groups","pumps","select.include[0]"]"#
+        ]
     );
     assert_eq!(tag_names(&d).len(), 5, "nothing was written");
     // several at once: the same refusal, nothing removed
-    let r = change(&a, "DELETE", &format!("{DEV}/tags"), Some(json!(["Valve.Open", "Pump.Run"])), StatusCode::CONFLICT).await;
+    let r = change(&a, "DELETE", &format!("{DEV}/tags"), Some(json!(["Valve.Open", "Pump.Run"])), StatusCode::CONFLICT)
+        .await;
     assert_eq!(r["detail"][0]["loc"], json!(["alarms", "pump-run", "tag"]));
     assert_eq!(tag_names(&d).len(), 5);
     // reached only by a pattern (`Pump.*`, `Plant A/**`): deleted, as before

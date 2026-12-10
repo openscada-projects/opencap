@@ -160,7 +160,8 @@ mod tests {
             || vec![Tag::new("Pump.Motor.Speed", "40001", DType::Uint16), Tag::new("Level", "40002", DType::Uint16)];
         let plain = Device::new("S/P", "S", "P", "modbus_tcp", "192.0.2.1", 502, tags());
         let mut dev = plain.clone();
-        let group = |path: &str, d: Option<&str>| TagGroup { description: d.map(str::to_string), ..TagGroup::new(path) };
+        let group =
+            |path: &str, d: Option<&str>| TagGroup { description: d.map(str::to_string), ..TagGroup::new(path) };
         dev.groups = vec![
             group("Pump", Some("Feed pump")),
             group("Spare.One", None),

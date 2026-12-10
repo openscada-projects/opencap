@@ -243,9 +243,10 @@ pub(super) fn follow_rename(doc: &mut Json, id: &str, subject: &Subject, new: &s
         return Err(WriteFailure::new(500, "a list of tags is not renamed"));
     }
     let tags: Vec<String> = match locate(doc, id) {
-        Ok((ci, di)) => {
-            names(&doc["channels"][ci]["devices"][di], "tags", "name").into_iter().filter(|t| subject.holds(t)).collect()
-        }
+        Ok((ci, di)) => names(&doc["channels"][ci]["devices"][di], "tags", "name")
+            .into_iter()
+            .filter(|t| subject.holds(t))
+            .collect(),
         Err(_) => Vec::new(),
     };
     let mut blocked: Vec<Json> = Vec::new();

@@ -5184,7 +5184,7 @@ rename. These are recorded, not changed.
 
 **Not done.** **Device `PUT`, device delete and channel delete can still drop tags without a reference check**: a `PUT` that omits a
 tag, or a delete of a device or channel, can leave an alarm, derived input, log column or stream selection pointing at a tag that is
-gone. The project validation at load still reports such a dangling name, but the write itself is not refused with a list. Closing it
+gone. The write itself is not refused with a list. Closing it
 means deciding what a device or channel delete does to the alarms, derived tags and streams that name its tags (refuse, as for a tag, or
 cascade), which was not asked for here. The lead should decide.
 

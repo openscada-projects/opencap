@@ -1162,11 +1162,17 @@ async fn a_disabled_group_puts_nothing_on_the_wire_and_nothing_in_a_subscription
     let rig = Rig::new(vec![d.clone()]);
     let dp = plan_device(&d, &rig.factory);
     let blocks: Vec<String> = dp.groups.iter().flat_map(|g| g.plan.blocks.iter().map(|b| b.describe())).collect();
-    assert_eq!(blocks, vec!["fake p2 [1 tags]".to_string(), "fake s2 [1 tags]".to_string()], "no block for a disabled tag");
+    assert_eq!(
+        blocks,
+        vec!["fake p2 [1 tags]".to_string(), "fake s2 [1 tags]".to_string()],
+        "no block for a disabled tag"
+    );
     assert_eq!((dp.subscribed_tags(), dp.wire_requests()), (1, 1));
     let w = started(&rig, "S/D", opts()).await;
-    wait_for("a few polls of the enabled block", 5.0, || rig.script("S/D").reads.iter().filter(|k| *k == "p2").count() >= 3)
-        .await;
+    wait_for("a few polls of the enabled block", 5.0, || {
+        rig.script("S/D").reads.iter().filter(|k| *k == "p2").count() >= 3
+    })
+    .await;
     {
         let s = rig.script("S/D");
         assert_eq!(s.subscribes[0], vec![(50, vec!["On.B".to_string()])], "only the enabled tag is subscribed");
@@ -1178,7 +1184,10 @@ async fn a_disabled_group_puts_nothing_on_the_wire_and_nothing_in_a_subscription
     w.stop().await;
 
     // a disabled group is exactly a disabled tag: the same plan, tag for tag
-    let mut by_tag = device("S/D", &[("Off.A", "s1.0"), ("On.B", "s2.0"), ("Off.P", "p1.0"), ("On.Q", "p2.0"), ("Off.Deep.R", "p3.0")]);
+    let mut by_tag = device(
+        "S/D",
+        &[("Off.A", "s1.0"), ("On.B", "s2.0"), ("Off.P", "p1.0"), ("On.Q", "p2.0"), ("Off.Deep.R", "p3.0")],
+    );
     for t in &mut by_tag.tags {
         t.enabled = t.name.starts_with("On.");
     }
@@ -1200,11 +1209,7 @@ async fn a_group_rate_is_the_rate_of_a_subscription_and_of_a_polled_block() {
     let w = started(&rig, "S/D", opts()).await;
     assert_eq!(
         rig.script("S/D").subscribes[0],
-        vec![
-            (50, vec!["A".to_string()]),
-            (400, vec!["Slow.B".to_string()]),
-            (900, vec!["Slow.Own".to_string()])
-        ],
+        vec![(50, vec!["A".to_string()]), (400, vec!["Slow.B".to_string()]), (900, vec!["Slow.Own".to_string()])],
         "the subscribe request carries each group's rate, the inherited one included"
     );
     // polled: the fast block is read many times for each read of the slow one (tolerant: a ratio over a second or two)

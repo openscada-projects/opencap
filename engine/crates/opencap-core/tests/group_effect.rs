@@ -46,13 +46,13 @@ fn rates(cfg: &opencap_core::config::LoadedConfig) -> Vec<(String, i64)> {
 #[test]
 fn a_tag_takes_its_own_rate_else_the_nearest_group_that_sets_one_else_the_device() {
     let tags = json!([
-        tag("Own.Inner.T", Some(300)), // the tag's own rate wins over both groups
-        tag("Own.Inner.U", None),      // the inner group
-        tag("Own.Other", None),        // the outer group
-        tag("Own.Inner.Deep.V", None), // a group below the inner one that sets nothing: still the inner one
+        tag("Own.Inner.T", Some(300)),  // the tag's own rate wins over both groups
+        tag("Own.Inner.U", None),       // the inner group
+        tag("Own.Other", None),         // the outer group
+        tag("Own.Inner.Deep.V", None),  // a group below the inner one that sets nothing: still the inner one
         tag("Own.Inner.Zero", Some(0)), // 0 is "none", as for a tag today
-        tag("Bare", None),             // no group: the device
-        tag("Plain.W", None),          // a group with no rate: the device
+        tag("Bare", None),              // no group: the device
+        tag("Plain.W", None),           // a group with no rate: the device
     ]);
     let groups = json!([
         {"path": "Own", "scan_ms": 2000},
@@ -78,7 +78,12 @@ fn a_tag_takes_its_own_rate_else_the_nearest_group_that_sets_one_else_the_device
 fn the_device_minimum_still_raises_a_group_rate_as_it_does_a_tags() {
     let cfg = load(
         "min",
-        &project(json!([{"path": "G", "scan_ms": 50}]), json!([tag("G.A", None), tag("B", Some(50))]), json!({}), json!({})),
+        &project(
+            json!([{"path": "G", "scan_ms": 50}]),
+            json!([tag("G.A", None), tag("B", Some(50))]),
+            json!({}),
+            json!({}),
+        ),
     )
     .unwrap();
     assert_eq!(rates(&cfg), [("G.A".to_string(), 100), ("B".to_string(), 100)]);
@@ -86,7 +91,14 @@ fn the_device_minimum_still_raises_a_group_rate_as_it_does_a_tags() {
 
 #[test]
 fn a_disabled_group_disables_every_tag_below_it_and_only_those() {
-    let tags = json!([tag("Off.A", None), tag("Off.In.B", None), tag("On.C", None), tag("D", None), tag("Mixed.E", None), tag("Mixed.Sub.F", None)]);
+    let tags = json!([
+        tag("Off.A", None),
+        tag("Off.In.B", None),
+        tag("On.C", None),
+        tag("D", None),
+        tag("Mixed.E", None),
+        tag("Mixed.Sub.F", None)
+    ]);
     // an enabled group below a disabled one does not switch it back on; a disabled group below an enabled one switches only its own
     let groups = json!([
         {"path": "Off", "enabled": false},
@@ -136,16 +148,28 @@ fn a_write_grant_under_a_disabled_group_is_refused_like_one_on_a_disabled_tag() 
 
 #[test]
 fn a_negative_group_rate_is_refused_and_zero_is_none() {
-    let e = load("neg", &project(json!([{"path": "G", "scan_ms": -5}]), json!([tag("G.A", None)]), json!({}), json!({})))
-        .unwrap_err();
+    let e =
+        load("neg", &project(json!([{"path": "G", "scan_ms": -5}]), json!([tag("G.A", None)]), json!({}), json!({})))
+            .unwrap_err();
     assert!(e.contains("a scan rate cannot be negative (got -5)"), "{e}");
-    let cfg = load("zero", &project(json!([{"path": "G", "scan_ms": 0}]), json!([tag("G.A", None)]), json!({}), json!({}))).unwrap();
+    let cfg =
+        load("zero", &project(json!([{"path": "G", "scan_ms": 0}]), json!([tag("G.A", None)]), json!({}), json!({})))
+            .unwrap();
     assert_eq!(rates(&cfg), [("G.A".to_string(), 1000)]);
 }
 
 #[test]
 fn a_project_without_group_switches_is_read_exactly_as_before() {
-    let cfg = load("plain", &project(json!([{"path": "G", "description": "x"}]), json!([tag("G.A", Some(250)), tag("B", None)]), json!({}), json!({}))).unwrap();
+    let cfg = load(
+        "plain",
+        &project(
+            json!([{"path": "G", "description": "x"}]),
+            json!([tag("G.A", Some(250)), tag("B", None)]),
+            json!({}),
+            json!({}),
+        ),
+    )
+    .unwrap();
     assert_eq!(rates(&cfg), [("G.A".to_string(), 250), ("B".to_string(), 1000)]);
     assert!(cfg.channels[0].devices[0].tags.iter().all(|t| t.enabled));
     let dev = &cfg.channels[0].devices[0];

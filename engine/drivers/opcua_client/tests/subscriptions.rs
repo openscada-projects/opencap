@@ -588,7 +588,8 @@ fn the_subscription_params_are_checked_in_subscribe_mode_only() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disabled_group_is_not_subscribed_and_a_group_rate_reaches_the_plan() {
     let s = serve(&["Pv", "A", "B"], &|_| {}).await;
-    let mut dev = device(s.port, &["Pv", "A", "B"], 60_000, json!({"publishing_interval_ms": 50, "sampling_interval_ms": 0}));
+    let mut dev =
+        device(s.port, &["Pv", "A", "B"], 60_000, json!({"publishing_interval_ms": 50, "sampling_interval_ms": 0}));
     dev.tags[1].name = "Off.A".into();
     dev.tags[2].name = "Slow.B".into();
     dev.groups = vec![
@@ -599,8 +600,12 @@ async fn a_disabled_group_is_not_subscribed_and_a_group_rate_reaches_the_plan() 
     // the plan: a 60 s class for `Pv` and a 30 s class for the group's tag; nothing for the disabled one
     let factory: DriverFactory = Arc::new(|d| Ok(Box::new(OpcUaClientDriver::new(d)?) as Box<dyn Driver>));
     let j = device_plan_json(&plan_device(&dev, &factory), 10.0);
-    let rates: Vec<(i64, i64)> =
-        j["groups"].as_array().unwrap().iter().map(|g| (g["rate_ms"].as_i64().unwrap(), g["tags"].as_i64().unwrap())).collect();
+    let rates: Vec<(i64, i64)> = j["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| (g["rate_ms"].as_i64().unwrap(), g["tags"].as_i64().unwrap()))
+        .collect();
     assert_eq!(rates, [(30_000, 1), (60_000, 1)], "{j}");
     let c = Client::start(dev);
     c.subscribed().await;
