@@ -4493,7 +4493,7 @@ publish and serve the same NodeIds as before, and with this model it is not touc
 file is written as it was. What KEPServerEX has and a name cannot hold is small: an empty group and a description.
 
 **Not done.** A group has no `enabled` switch and no scan rate: both would change which tags are polled and how often by
-something that is not on the tag, and nothing asked for it; they stay open. No order of groups other than the file order. The
+something that is not on the tag, and nothing asked for it; they stay open. *(Update: both were added, see D-511 and D-512.)* No order of groups other than the file order. The
 group routes edit a project v2 only (`devices.json` of a v1 project accepts the key because it shares the device model).
 
 **Check.** `config::groups` unit tests; `opencap-core/tests/group_edit.rs` (`groups_are_listed_from_names_and_objects_and_an_empty_one_survives`,
@@ -4560,7 +4560,7 @@ always taken its grant with it, and so does deleting a group.
 **Not done.** No `?apply=true` on these routes (the Rust device and tag writes have none either). No `force` to rename past a
 refusal. Script and template text is not rewritten, and script files on disk are not scanned. A selection is compared over the
 tags of the group only, with the patterns as written. A single tag's rename and delete are as they were: they still do not look
-at what names the tag.
+at what names the tag. *(Update: they do now, see D-513; device `PUT`, device delete and channel delete still do not, D-514.)*
 
 **Check.** `opencap-core/tests/group_edit.rs` (rename in one audited change, references following, the selection refusals, the
 grant and interlock refusals, delete rules, `a_rename_carries_the_array_shape_and_every_dtype_of_a_tag_through`);
@@ -4637,7 +4637,8 @@ not enough for "this stream now also selects 12 tags of the group".
 **Not done.** A group is not a selectable node with a table of its own (a click still opens and closes it). No drag and drop to
 move a group. No group actions from the keyboard (F2, Del), because a group row cannot be selected. The filter box does not match
 group names and lists tags flat, so an empty group is not shown while it has text. The UI script runs in English only; the
-string-table test covers the strings.
+string-table test covers the strings. *(Update: Properties has the switch and the rate, the tag has Rename and a delete that lists
+references, and the script has a pseudo-language pass, see D-511 to D-513.)*
 
 **Check.** `tests/ui/tag_groups.js` (in `run_all.sh`): the tree, create, a tag in a group, a nested group, a refused name,
 rename with the list of what followed, description, a refused delete with its list, recursive delete, empty delete, values under
@@ -5097,3 +5098,94 @@ turns on exactly the point in question (a 99 at row 1 column 2 and a 7 at row 2 
 controller by the engineer; opencap does not write, and no write path was added.
 
 **Check.** `fieldcheck/expect.rs` tests (`booleans_strings_arrays_and_values_that_cannot_be_compared`), `field_check_recipes.rs`.
+
+## D-511: a tag group has an `enabled` switch, folded into its tags when the project loads
+
+**Decision.** `TagGroup` gets `enabled` (default `true`, written only when `false`). `finalize_project` folds the groups into the
+runtime tags (`config/groups.rs`: `fold_device`, `fold_channels`): a tag under a disabled group gets `enabled = false` in the loaded
+model, and everything downstream is the code that already handles a tag with its own `enabled: false`: the planner and
+`rate_groups`, the subscribe request of a push driver (the tag is not in it), the tag store, OPC UA and MQTT, streams, the logger,
+alarms, derived-tag and `check` validation. No second semantics exists. The files on disk are never written from the folded view;
+the group objects stay on the device and the tag's own `enabled` is untouched. The project is cloned only when a device has group
+objects. The group routes take `enabled` on create and PATCH; reads have `enabled` and `effective_enabled`; `check` prints
+`groups: N tag group(s) disabled, M tag(s) not read` and the JSON has `groups_disabled`, `tags_in_disabled_groups` (only when non-zero).
+Schema (`project`, `devices`), `api/openapi.json`, the web UI (a checkbox in Properties; the tree dims the group and its tags and says
+"disabled" or "disabled by <group>") and the docs carry it.
+
+**Why.** The brief asked that a group's switch behave exactly as if each tag under it were disabled. Folding at load is the only place
+that is certain to cover every consumer, including those added later, and it needs no second check in each of them.
+
+**Found while doing it.** (1) A derived tag whose input is in a disabled group is refused ("is not a tag of the project"), at load and
+on a write, like an input that is a disabled tag. So the API refuses to disable a group that a derived tag reads, and the test and
+the UI show that reason. (2) A write grant on a tag of a disabled group is refused at load for the same reason as on a disabled tag
+(`validate_groups`). (3) The KEPServerEX export has no enabled flag on a tag group (only name, description and the auto-generated
+mark), so the importer maps nothing and the merge treats `enabled` as any other leaf of the group object. (4) Push-path drivers: the
+subscription is built from the folded tags, so a disabled group is not subscribed; `push.rs` and the OPC UA client simulator tests
+check that nothing is requested and nothing is in the plan.
+
+**Not done.** No per-group switch in `devices.json` v1 beyond what shares the model. No "enabled by default for new tags in the
+group". Real PLC behaviour was not exercised; the tests use the fake driver and simulators.
+
+**Check.** `config::groups` unit tests; `opencap-core/tests/group_effect.rs` (inheritance at every level, a nested override, derived,
+alarms, grants); `tests/push.rs` (`a_disabled_group_puts_nothing_on_the_wire_and_nothing_in_a_subscription`); `drivers/opcua_client/tests/subscriptions.rs`
+(`a_disabled_group_is_not_subscribed_and_a_group_rate_reaches_the_plan`); `opencap-api/tests/tag_groups.rs`; `check.rs` test;
+`schema_drift`, `openapi_drift`, conformance fixtures; `tests/ui/tag_groups.js`.
+
+## D-512: a tag group has a `scan_ms`; a tag takes its own, else the nearest group's, else the device's
+
+**Decision.** `TagGroup.scan_ms` (`Option<i64>`, same name and unit as a tag's, 0 or absent is "not set", negative refused at load and
+on a write, skipped in the file when unset). The fold gives a tag whose `scan_ms` is unset the non-zero `scan_ms` of the nearest group
+above it. Precedence, as the docs say it: **a tag takes its own scan rate if set, else the nearest group above it that sets one, else the
+device's `scan_ms`; the device's `min_scan_ms` still applies.** The result goes through the existing mechanism: `effective_rate_ms`,
+scan classes (`rate_groups`) and, for a push driver, the sampling or publishing interval of the subscription (a rate per group of tags).
+Reads give `scan_ms` and `effective_scan_ms`; the tag table shows the rate in effect and its source, `check` counts the groups that set
+a rate (`groups_with_scan_rate`).
+
+**Why.** Same reason as D-511, and the existing bounds of a tag's rate stay the only ones, so a group cannot ask for what a tag cannot.
+
+**Not done.** The `Tag` read schema does not carry an effective rate; the UI computes it from the device's groups. A group rate has no
+"faster than the device" or "slower than" rule beyond `min_scan_ms`. Poll-period tests (`push.rs`, the OPC UA client plan) use generous
+tolerances and a fake driver; no field measurement was made.
+
+**Check.** `group_effect.rs`, `push.rs` (`a_group_rate_is_the_rate_of_a_subscription_and_of_a_polled_block`), the OPC UA client test above,
+`opencap-api/tests/tag_groups.rs` (`a_group_has_a_switch_and_a_scan_rate_with_the_bounds_of_a_tags`), `tests/ui/tag_groups.js`.
+
+## D-513: a single tag's rename and delete are reference-aware, through the code the group routes use
+
+**Decision.** The scan and the rewrite that `group_edit.rs` had for a group move to `config/references.rs` (`Subject::{Group, Tag, Tags}`,
+`follow_rename`, `delete_blockers`, `interlock_readers`, `ConfigWriter::run_project`), and a group change, a single tag `PATCH` that renames,
+`DELETE` of one tag and `DELETE` of several (`delete_tags`) all use it. **Rename:** alarm `tag`, derived input, wide log group column and a stream
+or log `select` entry that is the tag's path are rewritten in the same audited write and listed (`references_updated`, a new optional
+top-level field of the write answer; `data` stays the tag, so a client that ignores it is unaffected, and the audit gets a second
+change `{"path":"references"}`). A `select` pattern is not rewritten; a warning says when the new name enters or leaves a match set.
+A tag with a write grant, or one an interlock of another grant reads, is refused (409, `detail` list): no route changes a grant.
+**Delete:** refused (409, list) while an alarm, derived input, log column, exact `select` entry or interlock names the tag; patterns do
+not refuse; the tag's own grant goes with it and the answer says so. There is **no `force`**, as the group delete has none. A tag nobody
+refers to behaves as before. UI: **Rename tag…** in a tag's menu reuses the group dialog (`#ws-gdlg`, mode `trename`) and its strings;
+the delete dialog lists the 409 `detail` (`#ws-wr-errors`).
+
+**Why.** Deleting a tag that an alarm names leaves the alarm dangling; the import already refuses that (`Protect`), the single-tag routes
+were the gap. For a rename a pattern change is a notice, not a refusal, as the brief asked, whereas the group rename refuses when a stream
+would lose or gain an excluded tag (D-482): the group rename is the operation that renames many tags at once and has to be conservative.
+
+**Not done.** The rename dialog cannot show what will follow before it is pressed: there is no dry-run route, so the list comes with the
+answer (and the note under the field says what can follow and what refuses). No `force`. Script and template text is not rewritten.
+`PATCH /tags` (bulk) cannot rename, so it needs no check.
+
+**Check.** `opencap-core/tests/tag_references.rs`, `references.rs` unit tests, `opencap-api/tests/tag_groups.rs`
+(`a_tag_rename_takes_what_names_it_along_and_says_what_a_pattern_does`, `a_tag_that_something_names_is_not_deleted_and_the_refusal_lists_it`),
+`openapi_drift`, `tests/ui/tag_groups.js` (English and pseudo language).
+
+## D-514: which bulk paths check references, and which still do not
+
+**Findings.** `import_merge` already keeps, and reports as `removed_by_import`, any tag the export dropped that something references
+(`Protect`); it needs no new check. CSV tag import and `tags:generate` with `replace` never rename or drop a tag. `PATCH /tags` cannot
+rename. These are recorded, not changed.
+
+**Not done.** **Device `PUT`, device delete and channel delete can still drop tags without a reference check**: a `PUT` that omits a
+tag, or a delete of a device or channel, can leave an alarm, derived input, log column or stream selection pointing at a tag that is
+gone. The project validation at load still reports such a dangling name, but the write itself is not refused with a list. Closing it
+means deciding what a device or channel delete does to the alarms, derived tags and streams that name its tags (refuse, as for a tag, or
+cascade), which was not asked for here. The lead should decide.
+
+**Check.** None for the open items; the findings above rest on reading `import_merge`, the CSV path and `tags:generate`.

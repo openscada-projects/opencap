@@ -52,7 +52,10 @@ conflict "removed by import" and the reason. Devices you added yourself are kept
 **Tag group objects** (`groups` of a device) are merged like the tags, by their `path`: a group or a description you edited
 stays, one the export changed and you did not is taken, both changed is a conflict at `<device>/groups/<path>` (yours
 wins by default). A group you added stays; one the export dropped goes unless you changed it. A group object whose path
-is a tag of the merged device gives way to the tag and is reported as a conflict.
+is a tag of the merged device gives way to the tag and is reported as a conflict. A KEPServerEX tag group has no enabled
+flag and no scan rate in the export, so the importer sets neither `enabled` nor `scan_ms` on a group; one you set stays (the
+merge treats them like the description). The merge never drops a tag that an alarm, derived tag, stream or log group names,
+so the reference check of a single tag's delete is already what an import does.
 
 **Reported:** added, changed and removed devices and tags, what was kept because you changed it, the conflicts with both
 values and the result, devices the export dropped, the excluded list (entries for devices that are in the project are

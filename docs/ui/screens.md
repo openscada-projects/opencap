@@ -175,7 +175,8 @@ the selected row, not a right-click menu (keyboard and touch).
 - ✗ `GET /api/v1/browse?path=&depth=1&include_system=` (one level at a time, for 250k-tag projects;
   UI-08, #139). Until it exists, the tree loads the device's tags only when the device is opened.
 - ✓ Group routes `GET/POST /devices/{id}/groups`, `GET/PATCH/DELETE …/groups/{path}` (API-24, D-482); the tree's group
-  menu uses them (New Tag, New Tag Group, Rename or move, Properties, Delete; D-486).
+  menu uses them (New Tag, New Tag Group, Rename or move, Properties with the group's Enabled switch and scan rate, Delete; D-486,
+  D-511, D-512). A tag's menu has Rename tag…, and a tag delete lists what refuses it (D-513).
 - ✗ `tags` and `tags_enabled` on channels, `description` and `drivers` on channels (#103).
 
 **Roles.** viewer (browse); engineer (add, rename, delete).

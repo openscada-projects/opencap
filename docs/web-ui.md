@@ -82,9 +82,22 @@ Right-click a group (admin token):
   derived tags, log group columns and selections that name them follow; the dialog then lists what followed and any
   warning. When something cannot follow (a tag with a write grant, a selection that would stop matching), nothing is
   changed and the dialog lists what stands in the way.
-- **Properties** shows the group's path and counts and edits its description (read-only without an admin token).
+- **Properties** shows the group's path and counts and edits its description, its **Enabled** switch and its scan rate
+  (read-only without an admin token). A group that is not enabled stops the tags in and below it from being read, exactly as
+  if each had its own Enabled off: the tree dims the group and its tags and says "disabled" (or "disabled by" the group
+  above), and the tag table dims them. A scan rate on a group is the rate of the tags in and below it that have none of their
+  own; the group row shows it, and the tag table's scan column shows the **rate in effect** with the group it comes from (the
+  tooltip says whether it is the tag's own, a group's or the device's). The engine refuses to switch off a group that a
+  derived tag reads, and says which.
 - **Delete** asks first. A group with tags or groups in it is deleted only after you tick **Also delete the tags and groups in
   it**; a group that an alarm, a derived tag, a log group or a selection names is not deleted, and the dialog lists them.
+
+**Rename tag…** (right-click a tag) renames one tag. What names it (alarms, derived tags, log group columns, exact stream
+and log selections) follows in the same change and the dialog lists it; a selection pattern is not rewritten and a warning
+says when the new name enters or leaves one. A tag with a write grant, or one that an interlock reads, is not renamed: the
+dialog lists why. **Delete** of a tag (or of the tags you ticked) is refused, with the list, while an alarm, a derived tag, a
+log group or a stream names it. The dialogs cannot show what will follow before you press the button: the engine has no dry
+run for them, so the list appears with the answer.
 
 As with every edit here, the engine keeps polling the old names until **Reload**. An OPC UA client or a SCADA that addresses
 the tags by name must be given the new names: nothing forwards the old ones.

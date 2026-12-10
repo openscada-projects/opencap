@@ -122,14 +122,32 @@ exists while it has no tags, and its description.
 ```json
 "tags": [{"name": "Pump.Motor.Speed", "address": "400001", "dtype": "float32"}],
 "groups": [
-  {"path": "Pump", "description": "Feed pump P-101"},
-  {"path": "Spare"}
+  {"path": "Pump", "description": "Feed pump P-101", "scan_ms": 500},
+  {"path": "Spare", "enabled": false}
 ]
 ```
 
 A group exists when a tag name has it as a prefix, when it is listed in `groups`, or when a listed group lies below it.
-`groups` is left out of the file while it is empty, so a project without group objects is written as before. A group has
-only `path` and `description`: it has no enabled switch and no scan rate of its own.
+`groups` is left out of the file while it is empty, so a project without group objects is written as before. A group object
+has `path`, `description`, `enabled` and `scan_ms`; the last two are left out of the file while they are at their defaults
+(`true`, none), so a group written before they existed reads exactly as it did.
+
+**A group's `enabled`.** Default `true`. A group with `"enabled": false` stops every tag in it and in the groups below it from
+being read, **exactly as if each of those tags had `"enabled": false`**: no request on the wire, no subscription of a push
+driver, no value in the tag store, nothing published, no OPC UA node with a value, no alarm or stream on it, and a derived tag
+that reads one of them is refused like one that reads a disabled tag. A tag is read only if the tag, its device, its channel and
+every group above it are enabled. The tag's own `enabled` is not changed (a group switched off and on again leaves each tag as
+it was), and a tag cannot be switched on inside a disabled group. A [write grant](#write-grants-project-v2) on a tag of a
+disabled group is refused at load, as one on a disabled tag is.
+
+**A group's `scan_ms`.** Same name and unit as a tag's, whole milliseconds, 0 or absent is "not set", negative is refused.
+A tag is read at its own `scan_ms` if it has one; else at the `scan_ms` of the **nearest group above it that sets one**; else at
+the device's `scan_ms`. The device's `min_scan_ms` still applies to the result, as it does to a tag's own rate. The tags that
+end up with the same rate are read together, as before, and a push driver takes the rate as the sampling or publishing interval
+of its subscription. The web UI's tag table shows the rate in effect and which group it comes from; `opencap-engine check`
+counts the groups that set a rate and the groups that are switched off, and the tags that are not read because of them
+(JSON: `groups_with_scan_rate`, `groups_disabled`, `tags_in_disabled_groups`). Nothing is written to the file from this: the
+fold is made in memory when the project loads.
 
 Checked when the project is loaded and by `opencap-engine check` (an error; the project does not load):
 
@@ -143,7 +161,8 @@ A tag that is a group only through another tag's name (`Pump` next to `Pump.Spee
 objects existed and still loads, with a warning: one name cannot be a variable and a folder at the same time, so rename one.
 
 **Editing groups** (the [web UI](../web-ui.md#tag-groups) or the [API](../api/index.md)): create, describe, rename or move, delete.
-Renaming or moving a group renames every tag below it in one change with one audit entry. What names those tags
+Renaming or moving a group renames every tag below it in one change with one audit entry. A single tag is renamed and
+deleted the same way ([below](#renaming-and-deleting-one-tag)). What names those tags
 follows in the same change, or the change is refused (409) with the list of what stands in the way and nothing is written:
 
 | Refers to a tag by name | Rename or move of the group | Delete of the group |
@@ -160,6 +179,22 @@ Deleting a group that has tags or groups in it needs `?recursive=true` (409 with
 `PUT /api/v1/devices/{id}` replaces the device, so a body without `groups` drops its group objects, as a body without a
 tag drops the tag. Clients that address tags by name (OPC UA NodeIds, MQTT tag names, a SCADA's item list) see the new
 names after the reload; nothing forwards the old ones.
+
+#### Renaming and deleting one tag
+
+`PATCH /api/v1/devices/{id}/tags/{name}` with a new `name`, and `DELETE` of one tag or of several (`DELETE .../tags` with a list),
+look at what names the tag, by the same code as the group routes. A tag that nothing names is renamed and deleted as before.
+
+| Refers to the tag by name | Rename | Delete |
+|---|---|---|
+| alarm `tag`, derived tag input, column of a wide log group | rewritten; the answer lists it (`references_updated`) | refused |
+| stream or log group `select` entry that is the tag's path | rewritten | refused |
+| `select` entry that reaches the tag through a wildcard | not rewritten; a warning says that the stream no longer selects the tag, or now also selects it | not refused |
+| a write grant on the tag, or an interlock of another grant that reads it | refused | the grant goes with its tag (the answer says so); an interlock reading it refuses |
+
+A refusal is 409 with `detail` as a list of `{loc, msg, type}` and nothing written. There is no `force`. Unlike a group
+rename, a single tag's rename does not refuse when a wildcard would stop matching it: the warning is the notice. **Device `PUT`,
+device delete and channel delete can still drop tags without this check** (open, D-514).
 
 ### What a device write refuses
 
