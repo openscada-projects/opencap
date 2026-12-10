@@ -7,7 +7,9 @@ use crate::npdu;
 use crate::service::{confirmed, unconfirmed};
 
 /// `Ok` for Register-Foreign-Device, and for a unicast, broadcast or distributed datagram holding a Who-Is, a
-/// ReadProperty, ReadPropertyMultiple or SubscribeCOV request, or a client's SegmentACK.
+/// ReadProperty, ReadPropertyMultiple or SubscribeCOV request, a client's SegmentACK, or the SimpleACK of a
+/// ConfirmedCOVNotification (D-493): the reply a device waits for after it reports a change. That ACK answers a
+/// report; it names no object and carries no value, so it cannot change anything in a device.
 pub fn check_read_only(datagram: &[u8]) -> Result<(), String> {
     let refuse = |why: String| Err(format!("refused to send: {why} (read-only, ADR-0008)"));
     let link = match bvlc::parse(datagram) {
@@ -36,6 +38,7 @@ pub fn check_read_only(datagram: &[u8]) -> Result<(), String> {
         Ok(Apdu::Unconfirmed { service: unconfirmed::WHO_IS, .. }) => Ok(()),
         Ok(Apdu::Unconfirmed { service, .. }) => refuse(format!("unconfirmed service {service}")),
         Ok(Apdu::SegmentAck { server: false, .. }) => Ok(()),
+        Ok(Apdu::SimpleAck { service: confirmed::CONFIRMED_COV_NOTIFICATION, .. }) => Ok(()),
         Ok(other) => refuse(format!("{other:?}")),
         Err(e) => refuse(e.0),
     }
@@ -63,6 +66,8 @@ mod tests {
         }
         check_read_only(&unicast(&apdu::unconfirmed(unconfirmed::WHO_IS, &[]))).unwrap();
         check_read_only(&unicast(&apdu::segment_ack(false, 1, 0, 1))).unwrap();
+        // the acknowledgement of a ConfirmedCOVNotification: a SimpleACK of service 1, and no other
+        check_read_only(&unicast(&[0x20, 7, confirmed::CONFIRMED_COV_NOTIFICATION])).unwrap();
         check_read_only(&bvlc::register_foreign_device(600)).unwrap();
     }
 
@@ -77,9 +82,16 @@ mod tests {
         for service in (0..=255u8).filter(|s| *s != unconfirmed::WHO_IS) {
             assert!(check_read_only(&unicast(&[0x10, service])).is_err(), "unconfirmed {service}");
         }
-        // a segmented request, a SimpleACK, a server's SegmentACK, a network message
+        // a segmented request, a SimpleACK of any other service (the ack of a write is service 15), a server's
+        // SegmentACK, a network message
         assert!(check_read_only(&unicast(&[0x08, 0x05, 1, 0, 1, 12])).is_err());
-        assert!(check_read_only(&unicast(&[0x20, 1, 1])).is_err());
+        for service in (0..=255u8).filter(|s| *s != confirmed::CONFIRMED_COV_NOTIFICATION) {
+            assert!(check_read_only(&unicast(&[0x20, 1, service])).is_err(), "SimpleACK of service {service}");
+        }
+        // other replies: a ComplexACK, an Error, a Reject, an Abort
+        for pdu in [[0x30u8, 1, 1], [0x50, 1, 1], [0x60, 1, 1], [0x70, 1, 1]] {
+            assert!(check_read_only(&unicast(&pdu)).is_err(), "{pdu:?}");
+        }
         assert!(check_read_only(&unicast(&[0x41, 1, 0, 1])).is_err());
         assert!(check_read_only(&bvlc::frame(0x0A, &[1, 0x80, 0x01])).is_err());
         // Write-Broadcast-Distribution-Table and Delete-Foreign-Device-Table-Entry

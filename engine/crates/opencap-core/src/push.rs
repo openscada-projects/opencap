@@ -57,6 +57,8 @@ struct Inner {
     /// `mono()` of the last sign of life of the open sink.
     alive_at: f64,
     lost: Option<String>,
+    /// The driver asked for a `Driver::service` call now (`PushSink::request_service`, D-492).
+    service: bool,
 }
 
 /// The bounded queue between a driver's [`PushSink`] and the worker.
@@ -117,6 +119,7 @@ impl PushQueue {
         g.epoch += 1;
         g.open = true;
         g.lost = None;
+        g.service = false;
         g.alive_at = mono();
         PushSink { queue: self.clone(), epoch: g.epoch }
     }
@@ -127,6 +130,7 @@ impl PushQueue {
         let mut g = self.lock();
         g.open = false;
         g.lost = None;
+        g.service = false;
         g.epoch += 1;
         Self::drain(&mut g)
     }
@@ -156,6 +160,19 @@ impl PushQueue {
     /// Why the open sink's driver said its subscription is gone, if it did.
     pub fn lost(&self) -> Option<String> {
         self.lock().lost.clone()
+    }
+
+    /// True when the open sink's driver asked for a service call that has not been made yet.
+    pub fn service_wanted(&self) -> bool {
+        let g = self.lock();
+        g.open && g.service
+    }
+
+    /// Take the request for a service call: true if there was one. Called by the worker just before it calls
+    /// `Driver::service`, so a request made during the call is not lost.
+    pub fn take_service(&self) -> bool {
+        let mut g = self.lock();
+        std::mem::take(&mut g.service) && g.open
     }
 
     /// Seconds since the open sink last showed a sign of life (`alive`, a push, or being opened); `None`
@@ -270,6 +287,21 @@ impl PushSink {
         self.queue.notify.notify_one();
     }
 
+    /// The driver has wire work to do now that cannot wait for the time it gave in `Subscribed::service_in`: a
+    /// confirmation a device is waiting for, a reading that a received value made necessary (D-492). The worker
+    /// calls `Driver::service` as soon as the channel's wire is free and no request of the device is on it.
+    /// Never blocks; does nothing on a closed sink.
+    pub fn request_service(&self) {
+        {
+            let mut g = self.queue.lock();
+            if !g.open || g.epoch != self.epoch {
+                return;
+            }
+            g.service = true;
+        }
+        self.queue.notify.notify_one();
+    }
+
     /// False once the worker closed this sink: stop delivering.
     pub fn is_open(&self) -> bool {
         let g = self.queue.lock();
@@ -380,6 +412,27 @@ mod tests {
         assert_eq!(q.lost().as_deref(), Some("subscription deleted"));
         q.shut();
         assert_eq!(q.lost(), None);
+    }
+
+    #[test]
+    fn a_service_request_is_taken_once_and_dies_with_its_sink() {
+        let q = PushQueue::new(8);
+        let old = q.open();
+        assert!(!q.service_wanted());
+        old.request_service();
+        old.request_service();
+        assert!(q.service_wanted());
+        assert!(q.take_service());
+        assert!(!q.take_service(), "taken: one call for any number of requests");
+        old.request_service();
+        let new = q.open();
+        assert!(!q.service_wanted(), "a request of an earlier connection is gone");
+        old.request_service();
+        assert!(!q.service_wanted(), "and a closed sink cannot make one");
+        new.request_service();
+        assert!(q.service_wanted());
+        q.shut();
+        assert!(!q.service_wanted() && !q.take_service());
     }
 
     #[tokio::test]

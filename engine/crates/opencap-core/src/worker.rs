@@ -906,8 +906,8 @@ impl Runner {
                     tracing::error!(channel = %w.channel, device = %self.id, "device.push_error");
                 }
             }
-            if push.queue.lost().is_some() {
-                self.wake.notify_one(); // the poll loop reconnects without waiting for its next cycle
+            if push.queue.lost().is_some() || push.queue.service_wanted() {
+                self.wake.notify_one(); // the poll loop reconnects, or services the subscription, at once
             }
         }
     }
@@ -1379,6 +1379,9 @@ impl Runner {
                 if let Some(sub) = &st.sub {
                     service_in = sub.service_due.map(|d| d - now);
                     served_last = sub.served_last;
+                    if self.push.as_ref().is_some_and(|p| p.queue.service_wanted()) {
+                        service_in = Some(0.0); // the driver asked for the wire now (`PushSink::request_service`)
+                    }
                 }
             }
         }
@@ -1448,6 +1451,9 @@ impl Runner {
         let budget = Duration::from_secs_f64(self.safety_s)
             + self.sub_blocks.iter().flatten().map(|b| self.read_budget(b)).sum::<Duration>();
         let t0 = mono();
+        if let Some(push) = &self.push {
+            push.queue.take_service(); // a request made while the call runs asks for another one
+        }
         let res = {
             let drv = st.driver.as_mut().expect("a connected device has a driver");
             let _wire = w.wire().await;

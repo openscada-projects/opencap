@@ -1079,3 +1079,36 @@ async fn service_stops_with_the_subscription_and_with_the_device() {
     assert_eq!(rig.script("S/D").service_calls.len(), n, "no call after stop");
     wait_for("every task to end", 5.0, || alive_tasks() == baseline).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sink_can_ask_for_the_wire_at_once_and_a_closed_sink_cannot() {
+    // no time was given: the call comes because the driver's receive task asked (a confirmation to send, a
+    // reading a received value needs), long before the 20 s scan
+    let mut d = device("S/D", &[("A", "s1.0")]);
+    d.scan_ms = 20_000;
+    let rig = Rig::new(vec![d]);
+    rig.script("S/D").service_pushes = Some("A".into());
+    let w = started(&rig, "S/D", opts()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(rig.script("S/D").service_calls.is_empty(), "nothing asked, nothing called");
+    let old = rig.sink("S/D");
+    old.request_service();
+    wait_for("the call", 5.0, || rig.script("S/D").service_calls.len() == 1).await;
+    wait_for("what it pushed", 5.0, || rig.get("S/D", "A").value == Some(Value::Int(1))).await;
+    // asked three times while it runs: one more call, not three
+    rig.script("S/D").service_delay = Duration::from_millis(100);
+    old.request_service();
+    wait_for("the second call to start", 5.0, || rig.script("S/D").servicing == 1).await;
+    old.request_service();
+    old.request_service();
+    wait_for("the third", 5.0, || rig.script("S/D").service_calls.len() == 3).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.script("S/D").service_calls.len(), 3);
+    // after a reconnect the old sink asks for nothing
+    rig.sink("S/D").lost("test");
+    wait_for("a second connection", 5.0, || rig.script("S/D").subscribes.len() == 2).await;
+    old.request_service();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.script("S/D").service_calls.len(), 3, "a request of a closed sink is ignored");
+    w.stop().await;
+}

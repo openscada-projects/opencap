@@ -164,6 +164,11 @@ pub fn unconfirmed(service: u8, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The SimpleACK of a confirmed request (the client sends it for a ConfirmedCOVNotification, D-493).
+pub fn simple_ack(invoke: u8, service: u8) -> Vec<u8> {
+    vec![pdu::SIMPLE_ACK << 4, invoke, service]
+}
+
 /// The client's SegmentACK of a segmented reply.
 pub fn segment_ack(negative: bool, invoke: u8, sequence: u8, window: u8) -> Vec<u8> {
     let flags = if negative { FLAG_2 } else { 0 };
