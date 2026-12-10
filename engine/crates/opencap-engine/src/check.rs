@@ -156,10 +156,30 @@ pub fn run_check(
                 py_fixed(dp.est_cycle_ms(rtt), 0),
                 py_percent0(load)
             ));
+            if dp.subscribed_tags() > 0 {
+                // from the plan alone (D-460): what the device will be asked to report by itself
+                let polled: usize = dp
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.plan.blocks)
+                    .filter(|b| !b.subscribed())
+                    .map(|b| b.tags().len())
+                    .sum();
+                out(format!(
+                    "      subscribed: {} tags delivered by subscription, {polled} polled",
+                    dp.subscribed_tags()
+                ));
+            }
             if verbose {
                 for g in &dp.groups {
                     for block in &g.plan.blocks {
-                        out(format!("      [{}ms] {}  <- {}", g.rate_ms, block.describe(), block.tags().join(", ")));
+                        let how = if block.subscribed() { " subscribed" } else { "" };
+                        out(format!(
+                            "      [{}ms{how}] {}  <- {}",
+                            g.rate_ms,
+                            block.describe(),
+                            block.tags().join(", ")
+                        ));
                     }
                 }
                 for (name, reason) in dp.invalid() {
@@ -217,6 +237,12 @@ pub fn run_check(
         plans.iter().map(|dp| dp.wire_requests()).sum::<usize>(),
         plans.iter().map(|dp| dp.invalid().len()).sum::<usize>()
     ));
+    let subscribed: usize = plans.iter().map(|dp| dp.subscribed_tags()).sum();
+    if subscribed > 0 {
+        out(format!(
+            "subscribed tags: {subscribed} (delivered between scans, not polled; a tag the device refuses is polled)"
+        ));
+    }
     if !overloaded.is_empty() {
         out(format!("OVERLOAD (estimated load > 100%, cycles will overrun): {}", overloaded.join(", ")));
     }
@@ -321,6 +347,7 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
         "totals": {"channels": channels.len(), "devices": plans.len(), "excluded_at_import": loaded.excluded.len(),
             "blocks": plans.iter().map(|d| d.blocks()).sum::<usize>(),
             "wire_requests": plans.iter().map(|d| d.wire_requests()).sum::<usize>(),
+            "subscribed_tags": plans.iter().map(|d| d.subscribed_tags()).sum::<usize>(),
             "bad_config": plans.iter().map(|d| d.invalid().len()).sum::<usize>(), "by_driver": by_driver},
         "overloaded": overloaded, "warnings": warnings, "outboxes": outboxes.sizing,
     })
@@ -405,6 +432,48 @@ mod report_tests {
         assert!(out.iter().any(|l| l.starts_with("store and forward: sized for a 24 h outage")), "{out:?}");
         assert!(out.iter().any(|l| l.starts_with("WARNING: the mqtt outbox holds ")), "{out:?}");
         assert!(errs.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// D-460: `check` says which tags a device will be asked to report by itself, from the plan alone (the
+    /// address is a documentation range: nothing is connected).
+    #[test]
+    fn subscribed_tags_are_told_from_polled_ones_without_a_connection() {
+        let dir = std::env::temp_dir().join(format!("opencap-check-{}-subscribed", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("node.yaml"), "instance: t\n").unwrap();
+        let ua = |name: &str, params: &str| {
+            format!(
+                r#"{{"id":"A/{name}","channel":"A","name":"{name}","driver":"opcua_client","host":"192.0.2.7","port":4840,
+                "params":{params},"tags":[{{"name":"T1","address":"ns=2;s=T1","dtype":"int16"}},
+                {{"name":"T2","address":"ns=2;s=T2","dtype":"int16"}}]}}"#
+            )
+        };
+        let project = format!(
+            r#"{{"version":2,"channels":[{{"name":"A","devices":[{},{}]}}]}}"#,
+            ua("Sub", r#"{"update_mode":"subscribe"}"#),
+            ua("Poll", "{}")
+        );
+        std::fs::write(dir.join("project.json"), project).unwrap();
+        let factory = opencap_drivers::default_factory();
+
+        let r = check_report(&dir, None, true, &factory);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["totals"]["subscribed_tags"], 2);
+        let (sub, poll) = (&r["channels"][0]["devices"][0], &r["channels"][0]["devices"][1]);
+        assert_eq!((&sub["subscribed_tags"], &sub["block_plan"][0]["delivery"]), (&json!(2), &json!("subscribed")));
+        assert_eq!((&poll["subscribed_tags"], &poll["block_plan"][0]["delivery"]), (&json!(0), &json!("polled")));
+        assert_eq!((&sub["wire_requests"], &poll["wire_requests"]), (&json!(0), &json!(1)));
+
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, true, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0);
+        let text = out.join("\n");
+        assert!(text.contains("      subscribed: 2 tags delivered by subscription, 0 polled"), "{text}");
+        assert!(text.contains("      [1000ms subscribed] UA monitor 2 nodes  <- T1, T2"), "{text}");
+        assert!(text.contains("      [1000ms] UA read 2 nodes  <- T1, T2"), "{text}");
+        assert!(text.contains("subscribed tags: 2 (delivered between scans, not polled"), "{text}");
+        assert_eq!(out.iter().filter(|l| l.trim_start().starts_with("subscribed: ")).count(), 1, "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

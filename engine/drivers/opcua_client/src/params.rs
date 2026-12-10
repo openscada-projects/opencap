@@ -34,6 +34,48 @@ pub struct OpcUaParams {
     /// nodes per Read request (and per block)
     pub max_items: usize,
     pub session_timeout_ms: u32,
+    /// `update_mode: subscribe`: the tags are monitored items of a subscription and their values arrive
+    /// between scans (D-461). Off (`poll`, the default): the Read service at the scan rate.
+    pub subscribe: bool,
+    /// Subscription publishing interval; `None` = the device's fastest scan rate, at most
+    /// [`DEFAULT_PUBLISHING_MAX_MS`].
+    pub publishing_interval_ms: Option<u32>,
+    /// Monitored item sampling interval; `None` = each tag's scan rate, 0 = as fast as the server samples,
+    /// -1 = the publishing interval (OPC UA Part 4, 7.21).
+    pub sampling_interval_ms: Option<i64>,
+    /// Monitored item queue size; `None` = enough for the samples of one publishing interval.
+    pub queue_size: Option<u32>,
+    /// A subscription without changes sends a keep-alive about this often.
+    pub keepalive_ms: u32,
+    /// Monitored items per subscription; `None` = one subscription for the device.
+    pub max_items_per_subscription: Option<usize>,
+}
+
+/// The publishing interval is the fastest scan rate but not slower than this: a slow device still learns of
+/// a change, and of a dead subscription, within seconds.
+pub const DEFAULT_PUBLISHING_MAX_MS: u32 = 5000;
+
+fn clamp_u32(v: i64) -> u32 {
+    u32::try_from(v.max(0)).unwrap_or(u32::MAX)
+}
+
+fn opt_int(p: &Map<String, Json>, key: &str, min: i64) -> Result<Option<i64>, String> {
+    match p.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(_) => int(p, key, min, min).map(Some),
+    }
+}
+
+fn update_mode(p: &Map<String, Json>) -> Result<bool, String> {
+    // `exception` is KEPServerEX's name for the same mode
+    match string(p, "update_mode")?.map(|m| m.to_lowercase()).as_deref() {
+        None | Some("poll") => Ok(false),
+        Some("subscribe" | "exception") => Ok(true),
+        Some(other) => Err(format!(
+            "opcua_client param update_mode={}: expected poll or subscribe",
+            py_repr_json(&Json::String(other.into()))
+        )),
+    }
 }
 
 fn policy_of(text: &str) -> Option<SecurityPolicy> {
@@ -133,6 +175,10 @@ impl OpcUaParams {
                 ))
             }
         };
+        let subscribe = update_mode(raw)?;
+        // A polled device does not use the subscription params and, as before D-461, does not check them: a
+        // project imported from KEPServerEX carries the two intervals whatever its values were.
+        let sub_int = |key: &str, min: i64| if subscribe { opt_int(raw, key, min) } else { Ok(None) };
         Ok(Self {
             endpoint,
             policy,
@@ -146,6 +192,12 @@ impl OpcUaParams {
             application_uri: string(raw, "application_uri")?.unwrap_or_else(|| "urn:opencap:client".into()),
             max_items: int(raw, "max_items", 100, 1)? as usize,
             session_timeout_ms: int(raw, "session_timeout_ms", 60_000, 1000)? as u32,
+            subscribe,
+            publishing_interval_ms: sub_int("publishing_interval_ms", 1)?.map(clamp_u32),
+            sampling_interval_ms: sub_int("sampling_interval_ms", -1)?,
+            queue_size: sub_int("queue_size", 1)?.map(clamp_u32),
+            keepalive_ms: clamp_u32(sub_int("keepalive_ms", 100)?.unwrap_or(5000)),
+            max_items_per_subscription: sub_int("max_items_per_subscription", 1)?.map(|v| v as usize),
         })
     }
 }
