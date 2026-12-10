@@ -3,7 +3,9 @@
 The goal: everything a typical KEPServerEX installation does for data collection, in an
 open-source server you can read, test and run anywhere. Each item has an **acceptance
 criterion**: the item is done when that criterion is met by tests in CI (simulators, not
-real plants), plus the listed field check where one is needed.
+real plants), plus the listed field check where one is needed. A field check is run with
+`opencap-engine field-check` ([docs/commissioning/field-check.md](docs/commissioning/field-check.md)); its results are
+recorded in [docs/drivers/field-validation.md](docs/drivers/field-validation.md), where every driver still reads "not yet validated".
 
 Status: ✅ done · 🚧 in progress (open pull request) · 📋 next · 💡 later
 

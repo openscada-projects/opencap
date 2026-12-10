@@ -9,7 +9,8 @@ Legend: ✅ built · 🚧 in progress · 📋 planned · 💡 later
 !!! warning "Early release (0.1.0)"
     Every driver below is tested against simulators and, where one exists, an independent implementation of the protocol.
     **No driver has been validated on field equipment yet.** Compare one `read` with a value you know from the PLC before you
-    rely on the numbers.
+    rely on the numbers. [`opencap-engine field-check`](commissioning/field-check.md) is the tool for that first run, and
+    [Field validation](drivers/field-validation.md) records the results.
 
 ## Drivers that are built
 
@@ -43,7 +44,7 @@ That is **15 drivers**: 14 for real protocols and the simulator.
 | EtherNet/IP generic (CIP explicit and assembly) | assembly instances and CIP attributes of non-Logix devices: drives, I/O blocks | 📋 |
 | OPC UA client subscriptions | the existing `opcua_client` driver with subscriptions instead of polled reads | 📋 |
 | OPC DA client (Windows) | classic OPC DA servers through COM, so DA-only data sources can migrate | 📋 |
-| Field validation of the existing drivers | one real device per driver, starting with S7, MELSEC, FINS and OPC UA | 📋 |
+| Field validation of the existing drivers | one real device per driver, starting with S7, MELSEC, FINS and OPC UA; the tool is [`opencap-engine field-check`](commissioning/field-check.md), the results go to [Field validation](drivers/field-validation.md) | 📋 |
 
 ## Features
 

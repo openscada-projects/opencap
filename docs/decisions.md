@@ -4061,3 +4061,159 @@ the SQLite3 driver: typed rows, once after a retry, a refused row rolled back, a
 with quotes, no variable, no driver, no file), `tests/odbc_pg.rs` (PostgreSQL through `psqlodbc`: DSN with login from the environment,
 2500 rows in arrays of 500, NULLs, a time in UTC, `schema.table`, a refused row, a stopped and restarted server, a connection string,
 one row a statement, two writers' positions), `opencap-core` config tests and the conformance fixtures `node_logger_odbc*.json`.
+
+
+## D-450: `opencap-engine field-check`: the first run of a driver against a real device, as fixed steps with a verdict each
+
+**Decision.** A CLI subcommand, `opencap-engine field-check "<channel>/<device>" [--config DIR] [--expect FILE] [--cycles N]
+[--interval-ms MS] [--report OUT.md] [--json OUT.json] [--redact-names | --no-redact]` (`engine/crates/opencap-engine/src/fieldcheck.rs`
+and `fieldcheck/`; docs/commissioning/field-check.md). Seven steps, always in this order, each `pass`, `warning`, `fail` or `skipped`
+with a reason: `config` (the configuration loads, the device is in it, the driver's read plan, `bad_config` tags, the cycle time `check`
+estimates), `connect` (timed), `identity`, `read` (N cycles: min, average, p95 and max against the estimate and the fastest scan rate, a
+quality tally per tag, tags never good, tags that flapped), `expect` (D-452), `reconnect` (close, connect, read again) and `browse`
+(a first-level listing where the driver has a browse service). What fails: a configuration that does not load or has no plan for the
+device; a refused connect (every later step is then skipped); a planned tag that was not good in every cycle; an expected value that
+does not match or could not be compared; a tag that was good and is not after the reconnect; a browse the device does not answer. What
+only warns: tags the driver rejects (`bad_config`), an estimated or measured load above 100 %, a cycle longer than the fastest scan
+rate, an identity request that times out, an empty listing. Exit code 0 when no step failed, 1 when one did, 2 when the check could not
+run or a report file could not be written (a bad expected-values file, `--cycles` out of range; also what clap returns for a bad option).
+`--cycles` defaults to 10 (1 to 100000); cycles are paced at the device's fastest scan rate, at most 1 s apart, unless `--interval-ms`
+says otherwise; three cycles in a row without a good tag end the read step.
+
+**Why.** Every driver is proven against simulators only, and "compare one `read` with a value you know" was the whole field procedure.
+A fixed sequence makes two people's checks comparable and gives a report a maintainer can review. A flapping tag fails the step because
+a tag that is good in 7 cycles of 10 is the finding a first run exists to make; a rejected tag only warns because `check` already
+reports it before anything is on the wire and the rest of the device can still be validated. Exit 2 is kept apart from 1 so a script can
+tell "the device failed" from "the check did not run".
+
+**Not done.** No API route and no UI page (CLI only, as asked). No check of data that arrives without a read (COV, spontaneous values,
+events), of several devices on one channel, or of a link that drops under the connection (D-451). No step writes; none will.
+
+**Check.** `tests/field_check.rs` runs the binary: `a_simulator_device_passes_and_the_json_report_has_its_shape`,
+`a_modbus_device_passes_and_only_read_requests_go_on_the_wire` (testkit Modbus slave behind `CountingProxy`),
+`an_unreachable_device_fails_at_the_connect_step_and_says_why`, `tags_that_are_never_good_or_flap_fail_the_read_step`,
+`a_tag_the_driver_rejects_is_a_warning_and_a_device_without_tags_cannot_pass`,
+`a_check_that_cannot_run_exits_2_and_a_configuration_that_does_not_hold_the_device_fails`; `fieldcheck::stats::tests`.
+
+
+## D-451: the field check is built from the parts `check`, `identity`, `read` and `browse` use, with no change to core; it is read-only
+
+**Decision.** Nothing was added to `opencap-core`: no new public function, no change to `driver.rs`, `worker.rs` or `config/models.rs`,
+and no new dependency. The connect and identity steps use one driver from the factory, as `cmd_identity` does (`connect` under the
+driver's `connect_timeout` or the worker's safety timeout, `identity`, `close`). The read cycles go through a `ChannelWorker` for the
+one device and its `read_once`, as `cmd_read` does, so retries, scaling and quality are the engine's and not a second implementation.
+The reconnect step stops that worker (which closes the connection), builds a new one and reads once; the browse probe is the new worker's
+`browse` with depth 1 and a limit of 200, and `BrowseError::Unsupported` is a skipped step. The first cycle also opens the worker's
+connection, so with more than one cycle it is reported on its own and the statistics are over the cycles after it; the percentile is
+nearest-rank. The round trip per wire request is the average cycle divided by the plan's `wire_requests()`, and the "measured load" is
+the plan's own `est_load` at that round trip. Values are compared as JSON (`Value::to_json`) and data types by name (`DType::as_str`),
+so a new value or data type variant does not break this module. The command sets up no logging: the steps are the output, and a log line
+of a driver or a library (async-opcua logs the address it could not reach) would put on the console what the report has redacted.
+Read-only: the module names neither the driver's write capability nor the worker's write method.
+
+**Why.** Three other lanes are changing the driver trait, the worker and the config models at the same time; a field check that needed
+a hook in any of them would have been a merge problem and a second read path would have been a correctness problem. Timing the connect
+on a raw driver costs one extra connect and close, which is also a useful first reconnect.
+
+**Not done.** The worker's own reconnect after a lost connection (backoff, demotion, resume) is not exercised: that needs the link to
+drop under it, which a read-only tool cannot cause; the docs name it as a manual step. A driver's connect is timed as the driver
+implements it, so a lazy `connect` (a UDP driver) shows its real cost in the first cycle instead. If a later change gives the worker a
+timed connect or a per-request timing, the raw-driver step can go.
+
+**Check.** `fieldcheck::tests::the_source_never_names_the_write_path` (the module's sources are searched for the write capability, the
+write method, the write frame type and the `writes` module); on the wire, `CountingProxy::non_read_frames()` is empty after a passing
+run and after a run with the neighbour probes of D-452 (`tests/field_check.rs`); the same file checks that nothing is logged to the
+console.
+
+
+## D-452: expected values are a CSV file, a number matches at the precision it was written with, and hints come only from what was read
+
+**Decision.** `--expect FILE` is CSV: `tag,expected[,tolerance]`, an optional header, `#` comments, double quotes for a value with a
+comma, a UTF-8 byte order mark ignored; a semicolon-separated file, a duplicate tag, an empty value or a tolerance on a text are refused
+with the line number before anything runs (exit 2). A tolerance is absolute (`5`) or a share of the expected value (`1%`). Without one,
+a number matches within half a unit of the last decimal it was written with (`42.5` is 42.45 to 42.55), and two integers must be equal.
+Booleans accept `true`/`false`/`1`/`0`/`on`/`off`; strings must be equal; arrays are written in brackets and compared element by
+element. Every good read of the tag is compared, and the report says in how many it matched; the first mismatching value is shown. A tag
+of the file that is unknown, disabled, rejected by the driver or never good fails the step. A mismatch prints both values and the hints
+that can be computed from the value read: the same bits in each other word and byte order (16, 32, 64 bits), the same bits as another
+data type of the same width, a factor of 10, 100 or 1000, a string that differs only in case or outer spaces. Two hints need more than
+the value: (a) a float that reads exactly 0 on a driver with `nonnormal_float` (`modbus_tcp`, `modbus_rtu`, `s7`, `melsec_mc`), when
+the expected value in another word order is a denormal or not-a-number float, which those drivers report as 0 by default (42.5 with its
+words swapped is one); (b) for a mismatching tag of a Modbus driver with a plain 5- or 6-digit address, the references one below and one
+above are read once, through the same read path, and the hint appears only if one of them holds the expected value; the step lists the
+references it read.
+
+**Why.** CSV is what an operator writes on a laptop next to a panel and what a spreadsheet saves; JSON would add nothing but brackets.
+Matching at the written precision is what a display means: an operator who reads `42.5` has not seen `42.50000`. Hints are limited to
+what can be computed, because a guessed cause in a report that others read as evidence is worse than none: no bit-level hint for a tag
+with a `scale` (its raw bits are gone), no denormal offered as the explanation of an expected 0, nothing when no rule fits. The Modbus
+neighbour read was chosen over a guess because "off by one" (`zero_based`) is the commonest Modbus fault and one read settles it.
+
+**Not done.** No JSON form of the file. No BCD hint, no hint across widths (a 16-bit tag that should be 32-bit), no neighbour probe for
+other drivers or for addresses with a bit, length or array suffix. No "expected to change" or "expected to stay" check over time.
+
+**Check.** `fieldcheck::expect::tests` (the file and its refusals, numbers as written, precision and tolerance, booleans, strings and
+arrays, each hint and `no_hint_is_made_up`, `modbus_neighbours_of_a_plain_address_only`,
+`a_float_that_reads_zero_can_be_a_denormal_the_driver_zeroed`); `tests/field_check.rs`
+`a_value_that_does_not_match_fails_with_both_values_and_a_hint` (a Modbus slave with a word-swapped float, a zeroed denormal and a value
+one register further on).
+
+
+## D-453: a field-check report is redacted by default; names stay unless `--redact-names`
+
+**Decision.** The console output and both report files are redacted unless `--no-redact` is given. Replaced: the device's `host`
+(`[host]`), IPv4 and IPv6 addresses and AMS NetIds in any message (`[ip]`), MAC addresses (`[mac]`), the path of the config directory
+(`[config-dir]`); in `params`, the value of every key that holds a credential or names an environment variable (`*_env`, password,
+token, community, user, private key), every text under a key that holds an address (endpoint, uri, net id, mac, bbmd, server, gateway),
+and any other text that looks like an address, a URL or a path; the value of every environment variable a param names and every text
+replaced in `params`, wherever a later message repeats it; in the identity, serial numbers, addresses and the names a site sets (S7
+station and module names, a BACnet object name, SNMP name, location and contact). Kept: channel, device and tag names, tag addresses
+and data types, numbers and plain words in `params`, vendor, model and firmware, and the values read for the tags of the expected-values
+file (the report holds no other value). `--redact-names` also replaces the channel, device and tag names (`channel-1/device-1`,
+`tag-0001` in configuration order). Each foreign text is redacted once, where it enters the report, and the Markdown is rendered from
+the redacted structure. An OID or a dotted version is not taken for an address (four dotted numbers of at most 255 are; six are only when
+the first is 3 or more). The loader's warnings are counted, not quoted, because they can name other devices of the site. The report's
+header and its `redaction` block list what was and was not replaced.
+
+**Why.** The repository is public and CONTRIBUTING rule 2 forbids real site data, so a report that is safe only when the reporter
+remembers to clean it would not be posted or would leak. Names stay by default because the task said so and because a report without tag
+names is hard to act on; CONTRIBUTING already asks for invented names in anything posted, hence the flag for sites whose names give them
+away. Redacting once at entry avoids a second pass that would mangle its own placeholders.
+
+**Not done.** A host name inside free text that the device sends is recognised only when it is the device's `host` or an IP address. Tag
+addresses are never changed (an OPC UA NodeId or an ADS symbol can carry a name). Under `--redact-names`, names shorter than three
+characters or made of digits are not searched for inside messages. The names of the report files are printed as given. The lead may
+prefer `--redact-names` as the default: it is one line in `main.rs`.
+
+**Check.** `fieldcheck::redact::tests` (addresses in free text, OIDs and versions kept, params by key and by look, the environment
+variable's value, the identity, names and aliases, `no_redact_changes_nothing`); `tests/field_check.rs`
+`a_report_is_redacted_unless_no_redact_is_given` (an OPC UA client with a user from the environment on a host name: neither the host,
+the endpoint, the variable names, their values nor a log line is in the console output or either file; `--redact-names`; `--no-redact`)
+and `an_unreachable_device_fails_at_the_connect_step_and_says_why` (the same reason with and without the address).
+
+
+## D-454: the field report format, the field validation table and how a row gets filled
+
+**Decision.** One JSON structure (`"report": "opencap-field-check"`, `"format": 1`) holds the engine (version, kind, OS, architecture,
+Rust version, drivers built, whether the write path is built, config revision), the device (id, driver, port, rates, timeout, retries,
+redacted `params`), the identity, every step (`step`, `verdict`, `summary`, `details`, `data`), the cycle times, the expected-value rows
+and every enabled tag (reads, good reads, a count per quality, a state). `--json` writes it; `--report` renders it as Markdown (at most 60
+tag rows, the ones with a problem first) to paste into an issue. docs/drivers/field-validation.md is the matrix (driver, device model,
+firmware, engine version, date, result, report): all 14 drivers start as "not yet validated", a row is added by a maintainer after
+reviewing a **Field report** issue (`.github/ISSUE_TEMPLATE/field-report.md`), a failed check gets a row too, and a row is one device
+model on one firmware with one engine version. docs/commissioning/field-check.md has, per driver, what the repository itself says is not
+confirmed on real equipment, each with its source (driver page or decision number). The roadmap pages and the README got pointers to the
+tool and the table only.
+
+**Why.** A report and its rendering from one structure cannot disagree. The matrix replaces scattered "field check still to do" notes
+with one place that can be audited against issues, and recording failures keeps the table honest. The per-driver list cites instead of
+asserting: this change adds no protocol fact.
+
+**Not done.** No driver is claimed to be validated; no status in ROADMAP.md, docs/roadmap.md or README.md was changed. The ten ROADMAP
+rows that say "field check still to do" or "field check open" were left as they are (one pointer in the page's introduction covers them,
+which keeps the rows free for the lanes that own them). No schema file for the report, no upload service, no automatic check of a
+submitted report.
+
+**Check.** `fieldcheck::report::tests` (console lines, the Markdown sections, cells with a pipe, a report without a device, the 60-row
+cap); the JSON keys and their order in `a_simulator_device_passes_and_the_json_report_has_its_shape`; `mkdocs build --strict` with the
+two new pages in the nav.
