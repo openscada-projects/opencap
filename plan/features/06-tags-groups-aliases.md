@@ -21,7 +21,8 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
   names are unique per device; groups are kept as dot-joined names (`Group.Sub.TAG`), flattened by the
   importer (`_iter_tags` in `src/opencap/config/kep_import.py`, README "How KEPServerEX settings map").
 - **Types:** `bool`, `int16`…`uint64`, `float32`, `float64`, `string`, 1-D arrays through the address
-  syntax; Char → `int16`, Byte → `uint16` (warning); BCD, LBCD and Date imported disabled; Default takes
+  syntax (since D-471 also a tag's `array` field, one or two dimensions; Logix, ADS and the OPC UA client read
+  arrays from it since D-472); Char → `int16`, Byte → `uint16` (warning); BCD, LBCD and Date imported disabled; Default takes
   the device default (D-010, FR-2).
 - **Scaling:** Kepware formulas in `Scale.apply`, element-wise on arrays, scaling error → `bad_decode`
   (D-015); the scaled data type is dropped at import (D-010). Both engines (#64).
@@ -77,8 +78,11 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 
 ### TAG-04 BCD, LBCD, Date and 8-bit types (manual p. 97)
 - **What:** Packed BCD in two or four bytes, an 8-byte OLE date, and signed/unsigned 8-bit integers.
-- **Decision:** Adopt — FR-2 lists them as planned; tags of these types are imported disabled today.
-- **Status:** Not started
+- **Decision:** Adopt — FR-2 lists them as planned.
+- **Status:** Done (D-470). `int8`, `uint8`, `bcd16`, `bcd32` and `date` are tag data types; each driver reads the
+  ones its protocol has a form for and refuses the others when the tags are planned (the table is in
+  `docs/drivers/index.md`). The Date of this page of the manual is an 8-byte OLE date on the wire of KEPServerEX's own
+  drivers; opencap's `date` is read from each protocol's own time type instead and is an instant in UTC.
 - **Requirements:**
   - New `DType` values `int8`, `uint8`, `bcd16`, `bcd32`, `date` (additive schema change); decoders in
     each driver that supports them; invalid BCD nibbles → `bad_decode`.
@@ -247,7 +251,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 | TAG-01 | Tag object, name and online edits | Adapt | Done | #63 | M1 |
 | TAG-02 | Address | Adopt | Done | #63, #64 | M2 |
 | TAG-03 | Core data types | Adapt | Done | #64 | M2 |
-| TAG-04 | BCD, LBCD, Date and 8-bit types | Adopt | Planned (#115) | #115 | — |
+| TAG-04 | BCD, LBCD, Date and 8-bit types | Adopt | Done (D-470) | #115 | — |
 | TAG-05 | Client access: read only | Adapt | Done | #77 (Rust guard) | M2 |
 | TAG-06 | Client access: read/write | Out of scope | Out of scope | #19 | — |
 | TAG-07 | Per-tag scan rate | Adapt | Done | #64 | M2 |

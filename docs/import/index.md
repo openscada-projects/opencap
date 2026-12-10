@@ -152,6 +152,8 @@ opencap-engine tags import plc1.csv --driver modbus_tcp --out tags.json [--defau
 before importing the file into KEPServerEX). `import` converts a CSV to a JSON tag list for `project.json`: nothing is
 written when a row fails, every failing row is listed with its line number, and each tag's address is checked with the
 driver's planner (a bad address is a warning). `Read/Write` tags are imported as read-only: an import never creates a
-[write grant](../rfc/0002-write-safety.md). Char and Byte become `int16`/`uint16`, BCD, LBCD and Date are imported
-disabled, `Default` needs `--default-type`, array types are refused.
+[write grant](../rfc/0002-write-safety.md). Char, Byte, BCD, LBCD and Date become `int8`, `uint8`, `bcd16`, `bcd32` and `date` when the
+device's driver reads the type (D-470; the table is on the [drivers page](../drivers/index.md)); where it does not, Char and
+Byte become `int16`/`uint16` and BCD, LBCD and Date are imported disabled, with a warning either way. `Default` needs
+`--default-type`, array types are refused.
 

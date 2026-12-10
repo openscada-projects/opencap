@@ -161,7 +161,9 @@ impl Driver for MelsecMcDriver {
     }
 
     fn plan(&self, tags: &[&Tag]) -> Plan {
-        self.plan_tags(tags.iter().copied())
+        // an `array` field means the same as the address suffix (D-471)
+        let shaped: Vec<_> = tags.iter().map(|t| opencap_core::config::arrays::planned_tag("melsec_mc", t)).collect();
+        self.plan_tags(shaped.iter().map(|t| t.as_ref()))
     }
 
     /// True while the socket is believed usable. A TCP peer close is noticed on the next

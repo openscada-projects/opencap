@@ -353,6 +353,9 @@ are paged (100 rows) with a filter and sortable columns.
   group for all selected rows in one change, or delete them (one confirmation, one audit entry).
 - **Add a tag** (done), with **address help** beside the address field: the driver's syntax forms
   and examples, and a debounced "check address" that plans the draft tag without saving (#139).
+- **Array** (D-471): the tag dialog has an Array field (`4`, or `2 x 3` for rows and columns; empty is a single
+  value) when the device's driver reads arrays; the tag table shows the shape with the data type (`int16[4]`) and
+  the value as a list. Test `tests/ui/tag_types_arrays.js`, which also checks the type picker for the types of D-470.
 - **Scaling form** (UI-12): type (none, linear, square root), raw and engineering ranges, clamps,
   negate, units, scaled dtype (#115), and a preview of three raw values computed with the engine's
   arithmetic. An empty form removes `scale`.

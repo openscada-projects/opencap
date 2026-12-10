@@ -64,11 +64,13 @@ fn read_item(item: &Item, values: &impl Readings) -> Option<TagValue> {
     values.read(&item.device, &item.tag)
 }
 
-/// The wide column type of a tag: a scaled number is a float whatever it was on the wire.
+/// The wide column type of a tag: a scaled number is a float whatever it was on the wire. A `date` tag is a timestamp
+/// column (D-470); the 8-bit and BCD dtypes are integers.
 fn column_type(dtype: DType, scaled: bool) -> ColType {
     match dtype {
         DType::Bool => ColType::Bool,
         DType::String => ColType::Text,
+        DType::Date => ColType::Time,
         DType::Float32 | DType::Float64 => ColType::Float,
         _ if scaled => ColType::Float,
         DType::Uint64 => ColType::Numeric,
@@ -141,6 +143,9 @@ fn wide_value(kind: ColType, v: &Value) -> Cell {
         (ColType::Numeric, Value::Int(i)) => (*i >= 0).then(|| i.to_string()),
         (ColType::Float, Value::Bool(b)) => Some(u8::from(*b).to_string()),
         (ColType::Float, v) => v.as_f64().and_then(finite),
+        // a date tag's value is ISO 8601 text; the column is a timestamp
+        (ColType::Time, Value::Str(s)) => opencap_core::dtypes::parse_date(s).map(time_cell),
+        (ColType::Time, _) => None,
         (ColType::Text, Value::Str(s)) => Some(s.clone()),
         (ColType::Text, v) => Some(v.to_json().to_string()),
         _ => None,
@@ -154,7 +159,10 @@ impl Group {
         for ch in channels.iter().filter(|c| c.enabled) {
             for d in ch.devices.iter().filter(|d| d.enabled) {
                 for t in d.tags.iter().filter(|t| t.enabled) {
-                    let column = column_type(t.dtype, t.scale.is_some());
+                    // an array tag is one text column holding the JSON list (D-471): a column per element would
+                    // change the table when the array's length does
+                    let array = opencap_core::config::arrays::tag_dims(&d.driver, t).ok().flatten().is_some();
+                    let column = if array { ColType::Text } else { column_type(t.dtype, t.scale.is_some()) };
                     types.insert(format!("{}/{}", d.id, t.name), (d.id.clone(), t.name.clone(), column));
                 }
             }
@@ -479,5 +487,56 @@ mod tests {
         v.good("LEVEL", Value::Float(f64::NAN));
         assert_eq!(g.changed("P/D", &v, 2, at()).unwrap().rows[0][2], None, "not a number is empty");
         assert!(g.changed("P/D", &v, 3, at()).is_none());
+    }
+
+    #[test]
+    fn an_array_tag_is_one_text_column_holding_the_json_list() {
+        let tags = vec![
+            Tag::new("ROW", "40001[3]", DType::Int16),
+            Tag { array: Some(vec![2, 2]), ..Tag::new("GRID", "40010", DType::Float32) },
+        ];
+        let d = Device::new("P/D", "P", "D", "modbus_tcp", "192.0.2.1", 502, tags);
+        let channels = vec![Channel { name: "P".into(), enabled: true, devices: vec![d] }];
+        let mut g = Group::new(
+            spec(json!({"layout": "wide", "trigger": {"kind": "on_change"},
+                        "select": {"include": ["P/D/ROW", "P/D/GRID"]}})),
+            &channels,
+        )
+        .unwrap();
+        let kinds: Vec<ColType> = g.items().iter().map(|i| i.column).collect();
+        assert_eq!(kinds, [ColType::Text, ColType::Text]);
+        let ints = |v: &[i64]| Value::List(v.iter().map(|i| Value::Int(*i)).collect());
+        let v = Values::default();
+        v.good("ROW", ints(&[1, -2, 3]));
+        v.good("GRID", Value::List(vec![ints(&[1, 2]), ints(&[3, 4])]));
+        let r = g.changed("P/D", &v, 0, at()).unwrap();
+        assert_eq!(r.rows, [row(&[Some(T), Some("[1,-2,3]"), Some("[[1,2],[3,4]]")])]);
+    }
+
+    #[test]
+    fn a_date_tag_is_a_timestamp_column_and_bcd_and_bytes_are_integers() {
+        let tags = vec![
+            Tag::new("WHEN", "f", DType::Date),
+            Tag::new("BCD", "g", DType::Bcd16),
+            Tag::new("BYTE", "h", DType::Int8),
+        ];
+        let d = Device::new("P/D", "P", "D", "simulator", "192.0.2.1", 1, tags);
+        let channels = vec![Channel { name: "P".into(), enabled: true, devices: vec![d] }];
+        let mut g = Group::new(
+            spec(json!({"layout": "wide", "trigger": {"kind": "on_change"},
+                        "select": {"include": ["P/D/WHEN", "P/D/BCD", "P/D/BYTE"]}})),
+            &channels,
+        )
+        .unwrap();
+        let kinds: Vec<ColType> = g.items().iter().map(|i| i.column).collect();
+        assert_eq!(kinds, [ColType::Time, ColType::Int, ColType::Int]);
+        let v = Values::default();
+        v.good("WHEN", Value::Str("2026-11-16T10:15:00.250Z".into()));
+        v.good("BCD", Value::Int(1234));
+        v.good("BYTE", Value::Int(-5));
+        let r = g.changed("P/D", &v, 0, at()).unwrap();
+        assert_eq!(r.rows, [row(&[Some(T), Some("2026-11-16T10:15:00.250000Z"), Some("1234"), Some("-5")])]);
+        v.good("WHEN", Value::Str("not a date".into()));
+        assert_eq!(g.changed("P/D", &v, 1, at()).unwrap().rows[0][1], None, "never text in a timestamp column");
     }
 }

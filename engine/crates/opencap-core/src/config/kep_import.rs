@@ -16,8 +16,10 @@
 //!
 //! Mapping notes (the same as the Python importer; docs/import/index.md):
 //! - "Attempts Before Timeout" counts the first request, so `retries = attempts - 1`.
-//! - Types without an exact dtype: Char -> int16, Byte -> uint16 (widened, reported); BCD, LBCD and Date are
-//!   imported with `enabled: false` (no decoder yet).
+//! - Char, Byte, BCD, LBCD and Date become int8, uint8, bcd16, bcd32 and date where the device's driver reads the type
+//!   ([`super::dtype_support`], D-470). Where it does not: Char -> int16, Byte -> uint16 (widened, reported); BCD, LBCD
+//!   and Date keep their real dtype and are imported with `enabled: false` (reported), so nothing reads them as a
+//!   different number.
 //! - Same-address pairs are counted per (device, address) shared by n tags as n - 1 pairs.
 //! - "Allen-Bradley DF1" devices become `ab_df1` with `transport: unmapped` (host = the COM port name):
 //!   they are skipped until a device with the transport, host and port that reach the COM port is added.
@@ -31,6 +33,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value as Json};
 use unicode_normalization::UnicodeNormalization;
 
+use super::dtype_support::{kep_code_dtype, KepTypeNote};
 use super::models::{
     reserved_word, Channel, DType, Device, DeviceDefaults, DevicesFile, ExcludedDevice, Scale, ScaleType, Tag,
     RESERVED_CHANNEL_NAMES, RESERVED_DEVICE_NAMES, RESERVED_TAG_GROUPS,
@@ -190,32 +193,9 @@ fn kep_type_name(code: i64) -> String {
     .to_string()
 }
 
+/// The dtype for the reports, which are not about one driver: the exact dtype of the KEPServerEX type.
 fn kep_dtype(code: i64) -> Option<DType> {
-    Some(match code {
-        0 => DType::String,
-        1 => DType::Bool,
-        2 | 4 => DType::Int16,
-        3 | 5 => DType::Uint16,
-        6 => DType::Int32,
-        7 => DType::Uint32,
-        8 => DType::Float32,
-        9 => DType::Float64,
-        13 => DType::Int64,
-        14 => DType::Uint64,
-        // no decoder yet: imported with enabled = false (see map_dtype)
-        10 => DType::Uint16,
-        11 => DType::Uint32,
-        12 => DType::Float64,
-        _ => return None,
-    })
-}
-
-fn is_widened(code: i64) -> bool {
-    matches!(code, 2 | 3)
-}
-
-fn is_disabled_type(code: i64) -> bool {
-    matches!(code, 10..=12)
+    kep_code_dtype(code, "simulator").map(|(d, _)| d)
 }
 
 fn opcua_security_policy(code: i64) -> Option<&'static str> {
@@ -1504,6 +1484,7 @@ fn map_scale(raw: &Obj, dev_id: &str, name: &str, problems: &mut Vec<String>) ->
 fn map_dtype(
     code_raw: Option<&Json>,
     dev: &Obj,
+    driver: &str,
     dev_id: &str,
     name: &str,
     problems: &mut Vec<String>,
@@ -1521,7 +1502,7 @@ fn map_dtype(
             }
         }
     }
-    let Some(dtype) = kep_dtype(code) else {
+    let Some((dtype, note)) = kep_code_dtype(code, driver) else {
         problems.push(format!(
             "{dev_id}: tag {}: unsupported KEPServer data type {}; tag skipped",
             py_repr_str(name),
@@ -1530,24 +1511,26 @@ fn map_dtype(
         return (None, false);
     };
     let kep_name = kep_type_name(code);
-    if is_widened(code) {
-        problems.push(format!(
-            "{dev_id}: tag {}: KEPServer {kep_name} imported as {} (no 8-bit dtype); verify",
+    match note {
+        Some(KepTypeNote::Widened) => problems.push(format!(
+            "{dev_id}: tag {}: KEPServer {kep_name} imported as {} (the {driver} driver reads no 8-bit dtype); verify",
             py_repr_str(name),
             dtype.as_str()
-        ));
-    }
-    if is_disabled_type(code) {
-        problems.push(format!(
-            "{dev_id}: tag {}: KEPServer {kep_name} has no decoder yet; imported disabled",
-            py_repr_str(name)
-        ));
-        return (Some(dtype), false);
+        )),
+        Some(KepTypeNote::NotRead) => {
+            problems.push(format!(
+                "{dev_id}: tag {}: KEPServer {kep_name} ({}) is not read by the {driver} driver; imported disabled",
+                py_repr_str(name),
+                dtype.as_str()
+            ));
+            return (Some(dtype), false);
+        }
+        None => {}
     }
     (Some(dtype), true)
 }
 
-fn map_tags(dev: &Obj, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<String>) -> Vec<Tag> {
+fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<String>) -> Vec<Tag> {
     let mut tags = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for (name, raw) in tags_of(dev) {
@@ -1582,7 +1565,7 @@ fn map_tags(dev: &Obj, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<Stri
             problems.push(format!("{dev_id}: tag {} has no address; tag skipped", py_repr_str(&name)));
             continue;
         }
-        let (dtype, enabled) = map_dtype(raw.get(K_TAG_TYPE), dev, dev_id, &name, problems);
+        let (dtype, enabled) = map_dtype(raw.get(K_TAG_TYPE), dev, driver, dev_id, &name, problems);
         let Some(dtype) = dtype else { continue };
         seen.insert(name.clone());
         let scan = if per_tag_scan { int(raw.get(K_TAG_SCAN), None) } else { None };
@@ -1597,6 +1580,7 @@ fn map_tags(dev: &Obj, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<Stri
             enabled,
             description: desc,
             write: None,
+            array: None,
         });
     }
     tags
@@ -1670,7 +1654,7 @@ fn build_device(
         ("kep_scan_mode", json!(scan_mode)),
     ]);
     source.extend(mapped.source);
-    let tags = map_tags(dev, &dev_id, per_tag_scan, problems);
+    let tags = map_tags(dev, mapped.driver, &dev_id, per_tag_scan, problems);
     Ok(Device {
         id: dev_id,
         channel: channel_name.to_string(),

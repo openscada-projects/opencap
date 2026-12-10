@@ -170,6 +170,11 @@ pub fn run_check(
                     dp.subscribed_tags()
                 ));
             }
+            let (arrays, values) = opencap_core::config::arrays::device_arrays(&device.driver, &device.tags);
+            if arrays > 0 {
+                // D-471: an array tag is one tag that holds many values
+                out(format!("      arrays: {arrays} tags holding {values} values"));
+            }
             if verbose {
                 for g in &dp.groups {
                     for block in &g.plan.blocks {
@@ -432,6 +437,54 @@ mod report_tests {
         assert!(out.iter().any(|l| l.starts_with("store and forward: sized for a 24 h outage")), "{out:?}");
         assert!(out.iter().any(|l| l.starts_with("WARNING: the mqtt outbox holds ")), "{out:?}");
         assert!(errs.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// D-471: `check` knows an array tag whether its shape is in the `array` field or in the address, and refuses a
+    /// shape the driver cannot read before anything runs.
+    #[test]
+    fn array_tags_are_counted_and_a_bad_shape_fails_the_check() {
+        let dir = std::env::temp_dir().join(format!("opencap-check-{}-arrays", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("node.yaml"), "instance: t\n").unwrap();
+        let project = |extra: &str| {
+            format!(
+                r#"{{"version":2,"channels":[{{"name":"A","devices":[
+                {{"id":"A/Mb","channel":"A","name":"Mb","driver":"modbus_tcp","host":"192.0.2.7","port":502,"tags":[
+                  {{"name":"Row","address":"400001[4]","dtype":"int16"}},
+                  {{"name":"Grid","address":"400010","dtype":"float32","array":[2,3]}},
+                  {{"name":"One","address":"400030","dtype":"int16"}}]}},
+                {{"id":"A/Sim","channel":"A","name":"Sim","driver":"simulator","host":"sim","port":0,"tags":[
+                  {{"name":"Wave","address":"RAMP(1000, 0, 100, 1)","dtype":"int16","array":[5]}}]}},
+                {{"id":"A/Agent","channel":"A","name":"Agent","driver":"snmp","host":"192.0.2.8","port":161,"tags":[
+                  {{"name":"Up","address":"1.3.6.1.2.1.1.3.0","dtype":"uint32"{extra}}}]}}]}}]}}"#
+            )
+        };
+        std::fs::write(dir.join("project.json"), project("")).unwrap();
+        let factory = opencap_drivers::default_factory();
+        let r = check_report(&dir, None, true, &factory);
+        assert_eq!(r["ok"], true, "{r}");
+        let devices = r["channels"][0]["devices"].as_array().unwrap();
+        let counts: Vec<&Value> = devices.iter().map(|d| &d["array_tags"]).collect();
+        assert_eq!(counts, [&json!(2), &json!(1), &json!(0)]);
+        assert_eq!(devices[0]["bad_config"], 0, "the field and the suffix both plan: {r}");
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, true, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0);
+        let text = out.join("\n");
+        assert!(text.contains("      arrays: 2 tags holding 10 values"), "{text}");
+        assert!(text.contains("      arrays: 1 tags holding 5 values"), "{text}");
+        assert_eq!(out.iter().filter(|l| l.trim_start().starts_with("arrays: ")).count(), 2, "{text}");
+
+        // a driver that reads single values only: the project does not load, and the error says which tag and why
+        std::fs::write(dir.join("project.json"), project(r#","array":[4]"#)).unwrap();
+        let r = check_report(&dir, None, false, &factory);
+        assert_eq!(r["ok"], false, "{r}");
+        let why = r["errors"].to_string();
+        assert!(why.contains("tag 'Up': array [4]: the snmp driver reads single values only"), "{why}");
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 1);
+        assert!(errs.join("\n").contains("reads single values only"), "{errs:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

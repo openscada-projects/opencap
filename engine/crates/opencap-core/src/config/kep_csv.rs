@@ -9,9 +9,10 @@
 //! `Scaled High,Scaled Data Type,Clamp Low,Clamp High,Eng Units,Description,Negate Value`.
 //!
 //! - `Data Type`: Default, String, Boolean, Char, Byte, Short, Word, Long, DWord, Float, Double, BCD, LBCD, Date,
-//!   LLong, QWord, mapped as in the importer (`kep_import`): Char and Byte become int16 / uint16 with a warning,
-//!   BCD / LBCD / Date are imported **disabled**, Default takes the device's default type (without one the row
-//!   fails), array types fail.
+//!   LLong, QWord, mapped as in the importer (`kep_import`, [`super::dtype_support`]): Char, Byte, BCD, LBCD and Date
+//!   become int8, uint8, bcd16, bcd32 and date where the device's driver reads them; elsewhere Char and Byte become
+//!   int16 / uint16 with a warning and BCD / LBCD / Date are imported **disabled** with their real dtype. Default
+//!   takes the device's default type (without one the row fails), array types fail.
 //! - `Client Access`: `Read Only` written. `Read/Write` is imported as read-only with a warning (an import never
 //!   creates a write grant, RFC 0002 §14.2).
 //! - `Scan Rate`: milliseconds, empty or 0 = the device's rate. `Scaling`: `None`, `Linear` or `Square Root`
@@ -26,6 +27,7 @@
 
 use std::collections::HashMap;
 
+use super::dtype_support::{kep_code_dtype, kep_note_type_name, KepTypeNote};
 use super::models::{DType, Scale, ScaleType, Tag, KNOWN_DRIVERS, RESERVED_GROUP};
 
 pub const COLUMNS: [&str; 17] = [
@@ -71,36 +73,6 @@ const KEP_TYPES: [(&str, i64); 16] = [
     ("qword", 14),
 ];
 
-fn kep_type_name(code: i64) -> &'static str {
-    match code {
-        2 => "Char",
-        3 => "Byte",
-        10 => "BCD",
-        11 => "LBCD",
-        12 => "Date",
-        _ => "",
-    }
-}
-
-fn code_dtype(code: i64) -> Option<DType> {
-    Some(match code {
-        0 => DType::String,
-        1 => DType::Bool,
-        2 | 4 => DType::Int16,
-        3 | 5 => DType::Uint16,
-        6 => DType::Int32,
-        7 => DType::Uint32,
-        8 => DType::Float32,
-        9 => DType::Float64,
-        13 => DType::Int64,
-        14 => DType::Uint64,
-        10 => DType::Uint16,
-        11 => DType::Uint32,
-        12 => DType::Float64,
-        _ => return None,
-    })
-}
-
 /// dtype -> the KEPServerEX name written for it.
 pub fn dtype_to_kep(d: DType) -> &'static str {
     match d {
@@ -114,6 +86,11 @@ pub fn dtype_to_kep(d: DType) -> &'static str {
         DType::Float32 => "Float",
         DType::Float64 => "Double",
         DType::String => "String",
+        DType::Int8 => "Char",
+        DType::Uint8 => "Byte",
+        DType::Bcd16 => "BCD",
+        DType::Bcd32 => "LBCD",
+        DType::Date => "Date",
     }
 }
 
@@ -205,26 +182,26 @@ fn row_to_tag(
             return Err(format!("tag {}: array Data Type {} is not supported", q(&name), q(&type_text)));
         }
         let code = KEP_TYPES.iter().find(|(n, _)| *n == ntype).map(|(_, c)| *c);
-        let Some(d) = code.and_then(code_dtype) else {
+        let Some((d, note)) = code.and_then(|c| kep_code_dtype(c, driver)) else {
             return Err(format!("tag {}: unknown Data Type {}", q(&name), q(&type_text)));
         };
-        let code = code.unwrap_or(-1);
+        let kep_name = kep_note_type_name(code.unwrap_or(-1));
         dtype = d;
-        if matches!(code, 2 | 3) {
-            warn(format!(
-                "tag {}: KEPServerEX {} imported as {} (no 8-bit dtype); verify",
+        match note {
+            Some(KepTypeNote::Widened) => warn(format!(
+                "tag {}: KEPServerEX {kep_name} imported as {} (the {driver} driver reads no 8-bit dtype); verify",
                 q(&name),
-                kep_type_name(code),
                 dtype.as_str()
-            ));
-        }
-        if matches!(code, 10..=12) {
-            warn(format!(
-                "tag {}: KEPServerEX {} has no decoder yet; imported disabled",
-                q(&name),
-                kep_type_name(code)
-            ));
-            enabled = false;
+            )),
+            Some(KepTypeNote::NotRead) => {
+                warn(format!(
+                    "tag {}: KEPServerEX {kep_name} ({}) is not read by the {driver} driver; imported disabled",
+                    q(&name),
+                    dtype.as_str()
+                ));
+                enabled = false;
+            }
+            None => {}
         }
     }
     if let Some(v) = row.get(ENABLED_COLUMN) {
@@ -299,6 +276,7 @@ fn row_to_tag(
         enabled,
         description: Some(description).filter(|d| !d.is_empty()),
         write: None,
+        array: None,
     };
     if let Some(reason) = check(driver, &tag) {
         warn(format!("tag {}: address {} is not valid for driver {driver}: {reason}", q(&name), q(&address)));
@@ -429,8 +407,9 @@ pub fn parse_kep_csv(text: &str, driver: &str, default_dtype: Option<&str>, chec
                 out.errors.push(RowError {
                     line: 0,
                     message: format!(
-                        "unknown default type {} (one of: bool, int16, uint16, int32, uint32, int64, uint64, float32, float64, string)",
-                        q(d)
+                        "unknown default type {} (one of: {})",
+                        q(d),
+                        DType::ALL.map(|d| d.as_str()).join(", ")
                     ),
                 });
                 return out;

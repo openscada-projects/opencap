@@ -1399,7 +1399,7 @@
    "kind": "birth",
    "tag": {
     "name": "X",
-    "dtype": "int8",
+    "dtype": "int12",
     "scaled": false,
     "array": false
    },
@@ -1409,7 +1409,7 @@
     "quality": "good",
     "ts_ms": 1700000000123
    },
-   "error": "unknown dtype 'int8'"
+   "error": "unknown dtype 'int12'"
   },
   {
    "name": "error: NUL in a string array element",

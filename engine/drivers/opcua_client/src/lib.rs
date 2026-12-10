@@ -28,7 +28,7 @@ use serde_json::{Map, Value as Json};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
-use opencap_core::config::{DType, Device, Tag};
+use opencap_core::config::{Device, Tag};
 use opencap_core::driver::{
     Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, PushSink, ReadResult, SubscribeRequest,
     Subscribed,
@@ -36,7 +36,7 @@ use opencap_core::driver::{
 use opencap_core::value::{Quality, TagValue};
 
 pub use params::OpcUaParams;
-use values::data_value_to_tag;
+use values::{data_value_to_tag, Reading};
 
 /// The largest message a subscribing session accepts from the server (as our own OPC UA server sends).
 const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
@@ -50,7 +50,7 @@ pub struct OpcUaItem {
     pub node: NodeId,
     /// canonical text, the dedupe key
     pub key: String,
-    pub tags: Vec<(String, DType)>,
+    pub tags: Vec<(String, Reading)>,
 }
 
 #[derive(Debug)]
@@ -111,6 +111,22 @@ pub fn plan_tags<'a>(params: &OpcUaParams, tags: impl IntoIterator<Item = &'a Ta
     let mut items: Vec<OpcUaItem> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for tag in tags.into_iter().filter(|t| t.enabled) {
+        if let Some(why) = values::no_opcua_form(tag.dtype) {
+            plan.invalid.insert(tag.name.clone(), why.to_string());
+            continue;
+        }
+        // an array tag (D-472): the node's value is an array of this shape
+        let dims = match opencap_core::config::arrays::tag_dims("opcua_client", tag) {
+            Ok(d) => d,
+            Err(e) => {
+                plan.invalid.insert(tag.name.clone(), e);
+                continue;
+            }
+        };
+        if let Some(why) = dims.as_deref().and_then(values::array_refusal) {
+            plan.invalid.insert(tag.name.clone(), why);
+            continue;
+        }
         match parse_node_id(&tag.address) {
             Err(e) => {
                 plan.invalid.insert(tag.name.clone(), e);
@@ -121,7 +137,7 @@ pub fn plan_tags<'a>(params: &OpcUaParams, tags: impl IntoIterator<Item = &'a Ta
                     items.push(OpcUaItem { node, key, tags: Vec::new() });
                     items.len() - 1
                 });
-                items[i].tags.push((tag.name.clone(), tag.dtype));
+                items[i].tags.push((tag.name.clone(), Reading { dtype: tag.dtype, dims }));
             }
         }
     }
@@ -397,8 +413,8 @@ impl Driver for OpcUaClientDriver {
         }
         let mut out: HashMap<String, TagValue> = HashMap::new();
         for (item, dv) in block.items.iter().zip(&values) {
-            for (name, dtype) in &item.tags {
-                out.insert(name.clone(), data_value_to_tag(dv, *dtype));
+            for (name, reading) in &item.tags {
+                out.insert(name.clone(), data_value_to_tag(dv, reading));
             }
         }
         let _ = Quality::Good;

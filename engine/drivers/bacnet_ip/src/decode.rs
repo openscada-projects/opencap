@@ -119,6 +119,8 @@ fn scalar(v: &BacValue, dtype: &str, id: u32) -> Result<Value, String> {
             1 => Ok(Value::Bool(true)),
             n => Err(format!("{n} is not a bool")),
         },
+        "int8" => signed(i8::MIN.into(), i8::MAX.into()),
+        "uint8" => unsigned(u8::MAX.into()),
         "int16" => signed(i16::MIN.into(), i16::MAX.into()),
         "int32" => signed(i32::MIN.into(), i32::MAX.into()),
         "int64" => signed(i64::MIN, i64::MAX),
@@ -168,6 +170,11 @@ mod tests {
         assert_eq!(one(BacValue::Real(21.0), "int16", 85), Ok(Value::Int(21)));
         assert!(one(BacValue::Real(21.5), "int16", 85).is_err());
         assert!(one(BacValue::Real(40000.0), "int16", 85).is_err());
+        assert_eq!(one(BacValue::Signed(-128), "int8", 85), Ok(Value::Int(-128)));
+        assert_eq!(one(BacValue::Unsigned(255), "uint8", 85), Ok(Value::Int(255)));
+        assert!(
+            one(BacValue::Unsigned(128), "int8", 85).is_err() && one(BacValue::Unsigned(256), "uint8", 85).is_err()
+        );
         assert!(one(BacValue::Double(1e300), "float32", 85).is_err());
         assert_eq!(one(BacValue::Enumerated(1), "bool", 85), Ok(Value::Bool(true)));
         assert!(one(BacValue::Enumerated(2), "bool", 85).is_err());

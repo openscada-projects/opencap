@@ -89,6 +89,10 @@ A noSuchObject, noSuchInstance or endOfMibView answer makes that tag alone `bad_
 makes the device's tags `bad_comm`. v3 authentication failures are `bad_comm` too, with the reason in the
 device's last error (never with a secret).
 
+`int8` and `uint8` are integer dtypes like the others (a value outside the range is `bad_decode`). `bcd16`, `bcd32` and
+`date` are refused when the tags are planned (D-470): SNMP numbers are binary, and a DateAndTime is an octet string
+whose form depends on the agent, which reads as `string`.
+
 ## Parameters
 
 | key | type | default | meaning |

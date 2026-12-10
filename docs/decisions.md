@@ -4287,3 +4287,189 @@ There is still no write method and none of the three can send a value to a devic
 **Why.** The brief made it optional after the core path and OPC UA, and the move is not only wiring. A COV subscription has a lifetime that the driver renews with a request, and silent death is found by a periodic read (`cov_poll`); both are wire work between scans that must take the channel's wire lock, and the push path has no call for that yet (D-460, not done 1). The shape it would take: COV blocks answer `subscribed()`, `subscribe()` sends SubscribeCOV per object and refuses the objects whose device refuses it, the receive task pushes each notification with its arrival time, and a new worker call under the wire lock renews and checks.
 
 **Check.** The driver and its tests are unchanged.
+
+## D-470: Char, Byte, BCD, LBCD and Date become real tag data types (`int8`, `uint8`, `bcd16`, `bcd32`, `date`)
+
+**Decision.** `DType` gains five scalars, appended after the ten older ones so nothing that exists changes: `int8` and `uint8`
+(KEPServerEX Char and Byte), `bcd16` (BCD, 0 to 9999), `bcd32` (LBCD, 0 to 99999999) and `date` (Date). The names follow the ones
+there already were: a width suffix, and `bcd16`/`bcd32` are the names the Omron FINS address vectors and TAG-04 already used. The
+checklist rows that say `bcd`/`lbcd` mean these two.
+
+*What a value is.* No new `Value` variant. A BCD tag's value is the decoded number (`Value::Int`), exactly as if the PLC had stored it
+in binary; a word with a digit above 9 is a decode error (`bad_decode`), never a value, in every driver. A `date` tag's value is
+`Value::Str` holding the instant in UTC as ISO 8601 with milliseconds and `Z` (`2026-11-16T10:15:00.000Z`, the form `iso_utc` already
+gives every timestamp in the product). The alternatives were a `Value::Time` variant, which touches every `match` on `Value` in the
+store, the API, five north crates and the scripting engine for a type most projects have a handful of, and `Value::Int` of epoch
+milliseconds, which makes a date indistinguishable from a counter in JSON and in a database. Text that every consumer already carries
+was the cheapest correct choice, and the consumers that have a time type of their own convert at their edge:
+
+| consumer | a `date` tag | `int8` / `uint8` | `bcd16` / `bcd32` |
+|---|---|---|---|
+| API, MQTT JSON payloads, derived tag inputs | the ISO 8601 text | number | number |
+| OPC UA server | `DateTime` | `SByte` / `Byte` | `UInt16` / `UInt32` |
+| Sparkplug B | `DateTime` (ms since 1970; before 1970 is refused) | `Int8` / `UInt8` | `UInt16` / `UInt32` |
+| data logger, wide layout | a timestamp column | integer column | integer column |
+| alarms | text: a digital alarm on a text state only | number: any alarm | number: any alarm |
+| derived tag output | refused at load | allowed | refused at load |
+| writes | refused at load and in `validate` | refused | refused |
+
+A device's local time (S7 `DT`/`DTL`, ADS `DT`) is converted with the device's `params.device_timezone` (DEV-13), UTC when it is not
+set. Sparkplug refuses a scaled `date` as it refuses a scaled string; a `scale` on a BCD tag works as on any number.
+
+*Who reads what.* Each driver reads a type where its protocol has a natural form and refuses it in `plan()` with a reason that says
+what to use instead; `docs/drivers/index.md` has the table. In short: 8-bit where the device has bytes or says the type of each value
+(S7, Logix, ADS, OPC UA, and range-checked in BACnet, SNMP, DNP3, IEC 104); BCD in the word-based protocols (Modbus, S7, Logix, PCCC and
+DF1, MELSEC, FINS); date where there is a time type (S7 `DT`/`DTL`/`DATE`, Logix LINT microseconds, ADS `DT`/`LDT` by symbol, an OPC UA
+DateTime, the `.TIME` attribute of a DNP3 or IEC 104 point). The simulator has all five. `catalogue.json` lists them per driver, so the
+UI's type picker offers only what the device's driver reads.
+
+*The importers.* Char, Byte, BCD, LBCD and Date now map to the real type when the target driver reads it
+(`config/dtype_support.rs::driver_reads`). Where it does not, Char and Byte still widen to the 16-bit type and BCD, LBCD and Date are
+imported with their real dtype and `enabled: false`; the report keeps a line for both, now naming the driver. The tag CSV writes the five
+types back under the KEPServerEX names.
+
+**Why.** A site that moves from KEPServerEX has tags of these types, and until now each became a wrong-width number, a disabled tag or
+a report line. FR-2 and TAG-04 list them.
+
+**Not done.** No write encodings (a new type is refused for writes, as the task said). No BCD for OPC UA, ADS, BACnet, SNMP, DNP3 or
+IEC 104: those protocols say the type of a value and none of them is BCD. No `date` for Modbus, PCCC, MELSEC or FINS (no time type; a
+site that packs a time into registers reads the registers), none for BACnet (Date and Time are separate values without a zone) or SNMP
+(DateAndTime's form depends on the agent). S7 `TOD`, `TIME`, `S5TIME` and `LDT` are not dates and stay as they were. Signed BCD stays
+the FINS `D` suffix on an integer tag; `bcd16`/`bcd32` are unsigned everywhere. The Logix `date` (LINT microseconds since 1970 UTC, the
+wall-clock form) and the ADS `DT` are from the vendors' documentation and were not read from a real controller: check on site. The
+OPC UA client refuses BCD with a four-line check in `plan_tags`, the one edit to that crate outside `values.rs`.
+
+**Check.** `opencap-drivers/tests/dtype_matrix.rs` plans a tag of each type with every driver and fails when the planner,
+`catalogue.json` and `driver_reads` disagree, or when a refusal has no usable reason. Per driver: `modbus_tcp/tests/modbus_bcd.rs`,
+`s7` (`the_dtypes_of_d470`, `the_three_date_types`, `tests/client.rs`), `ab_logix/tests/dtypes.rs` against the simulator,
+`ab_pccc/src/decode.rs`, `melsec_mc` (`bcd_words_and_a_digit_that_is_not_one`), `omron_fins/tests/plan_decode.rs`, `ads/tests/sim.rs`,
+`bacnet_ip/tests/plan.rs`, `snmp/tests/sim.rs`, `dnp3/tests/outstation.rs`, `iec104/tests/sim.rs`, `opcua_client/src/values.rs`,
+`simulator/tests/driver.rs`. Consumers: `north/opcua/src/values.rs`, `north/sparkplug/src/datatype.rs`, `north/datalogger/src/group.rs`,
+`config/alarms.rs`, `config/derived.rs`, `config/grants.rs`, `writes/validate.rs`. Importers: `tests/kep_csv.rs`
+(`the_types_of_d470_follow_the_target_driver`), `tests/kep_import.rs` and the golden `kep_import/project_sample.expected.json`. Vectors:
+`modbus/decode/bcd.json`; the S7 and PCCC `plan/rejected.json` messages. Drift: `schema_drift.rs` and `openapi_drift.rs` now compare
+every dtype list in the contract files with `DType::ALL`.
+
+## D-471: an array is part of the tag (`array: [n]` or `[rows, cols]`), and the OPC UA server serves it as one
+
+**Decision.** A tag has an optional field `array`: `[n]` for n elements of its `dtype`, `[rows, cols]` for two dimensions. It is an
+explicit field of the tag, not something derived from a driver's plan, because the things that must know the shape run without a
+driver: loading and `check`, the API's validation, the UI's dialog, and the north side (the OPC UA server builds its address space
+from the project, before any device answers). The address suffix the word-based drivers have always had (`400001[4]`,
+`DB1,INT0[2][3]` in Modbus TCP and RTU, S7, MELSEC MC and Omron FINS) keeps working and means exactly the same, so a project written
+before the field existed is an array project without an edit. One function, `config::arrays::tag_dims(driver, tag)`, answers "is this
+tag an array, and of what shape" from either source; a tag that gives both must give the same shape, and one that differs does not
+load. For those five drivers `Driver::plan` appends the field's shape to the address before the driver's own planner sees it, so the
+field and the suffix are the same request on the wire and no address parser changed. The value of an array tag is what it was:
+`Value::List`, a list of rows for two dimensions, with one quality and one timestamp for the tag.
+
+Which drivers read arrays is said in three places that a test holds together (`opencap-drivers/tests/array_matrix.rs`): the planners,
+`arrays` in the driver catalogue (`GET /api/v1/drivers`, what the UI's tag dialog reads) and `driver_reads_arrays` in the core. A tag
+with `array` on any other driver is a load error that names the tag and lists the drivers that read arrays; an explicit shape has at
+most 10 000 elements.
+
+What each consumer does with an array tag:
+
+| consumer | an array tag |
+|---|---|
+| API, MQTT JSON payloads, UI | the JSON list, as before; the tag table shows the shape with the data type (`int16[4]`) |
+| `check` and `GET /project/validate` | a line per device (`arrays: 2 tags holding 10 values`), `array_tags` in the device's plan JSON |
+| OPC UA server | an array variable: `ValueRank` 1 or 2, `ArrayDimensions`, the element type as `DataType`; a scaled array is `Double`; a value that is not the declared shape is `BadDataEncodingInvalid` with the declared shape, never a shorter array |
+| Sparkplug B | born with the array datatype of the element type; two dimensions row by row (a Sparkplug array has one) |
+| data logger, wide layout | one `text` column holding the JSON list (a column per element would change the table when the length does); narrow rows already carried the JSON |
+| scaling | element by element, as before |
+| alarms | refused: the alarm is reported as a problem at load ("... is an array [4]: this needs a tag with a single value") and does not run |
+| derived tags | an array tag as an input is a load error with the same sentence |
+| write grants | refused at load: an array tag is read-only, whether the shape is in the field or in the address |
+| simulator | reads arrays from the field; the elements differ by a documented rule, so tests and demos have an array source without a device |
+
+*Element addressing over OPC UA.* A client of KEPServerEX's OPC UA server reads part of an array tag with the `IndexRange` of the Read
+or of the monitored item; KEPServerEX has no element NodeIds of its own. The stack (async-opcua 0.19) applies an `IndexRange` on Read
+correctly, so that came for free. On monitored items it did not: the stack samples a value with the item's range and the item then
+applies the range again, so `1:2` reported the third element alone, and a later index a `BadIndexRangeNoData`. Found by the test for
+it. The server now gives a monitored item the whole value, at creation and on every change (`north/opcua/src/manager.rs`,
+`set_values`), and the item slices it once.
+
+**Why.** The gaps list said the server could not serve arrays because the tag model had none; the model had them, but only inside five
+address parsers, so the server sent `BadDataEncodingInvalid` for every Modbus or S7 array tag. Making the shape a property of the tag
+closes that for the existing projects and gives the drivers without an address suffix (Logix, ADS, OPC UA) a place to say it.
+
+**Not done.** An `IndexRange` with a range per dimension (`0,1:2`) on a two-dimensional array: the stack applies it to the elements in
+row order instead of per dimension, and that is left as it is (gaps.md). Structures. The KEPServerEX importers still refuse the array
+data types (`Word Array` and the type codes from 20): a tag's shape is in its KEPServerEX address, whose array syntax differs per
+driver, and that mapping was not built. An array tag as a derived tag's input or output. BACnet list values are not array tags. The
+acceptance of IFIX-06 as one end-to-end run that compares the OPC UA array with the MQTT payload's list (each is tested on its own).
+
+**Check.** `config/arrays.rs` (unit tests), `config/models.rs` (`an_array_tag_is_part_of_the_tag_model_and_checked_at_load`),
+`config/alarms.rs`, `config/derived.rs` (`an_array_tag_is_not_an_input`), `config/grants.rs` (`an_array_tag_takes_no_write_grant`);
+`opencap-drivers/tests/array_matrix.rs`; `drivers/simulator/tests/driver.rs` (`an_array_tag_is_a_list_of_its_shape`);
+`north/opcua/src/values.rs`, `address.rs` and `north/opcua/tests/arrays.rs` (ValueRank, ArrayDimensions, DataType, typed values, the
+wrong shape, `IndexRange` on a read and on a monitored item); `north/sparkplug/src/node.rs` and `datatype.rs`;
+`north/datalogger/src/group.rs` (`an_array_tag_is_one_text_column_holding_the_json_list`); `opencap-engine/src/check.rs`
+(`array_tags_are_counted_and_a_bad_shape_fails_the_check`); the fixtures `tests/conformance/config/valid/*_array_tags.json` and
+`invalid/devices_array_*.json` with `schema_drift.rs`; `openapi_drift.rs` (`a_tag_of_the_contract_has_the_keys_of_the_model`);
+`tests/ui/tag_types_arrays.js` (the dialog, the table, the API's refusal, against a real engine).
+
+## D-472: Allen-Bradley Logix, Beckhoff ADS and the OPC UA client read array tags
+
+**Decision.** Three more drivers read a tag that has `array` (D-471). None of them has an array suffix in its address (a bracket in a
+Logix or ADS address is an element, in an OPC UA NodeId it is part of the id), so the shape comes from the field alone, and each driver
+reads the array the way its protocol does it in one request:
+
+| driver | an array tag reads | the shape |
+|---|---|---|
+| Allen-Bradley Logix (`ab_logix`) | one Read Tag of the tag's name with the element count of the shape (CIP has had that count in every Read Tag; the driver always sent 1). The address is where the read starts: `Recipe` with `array: [8]` is elements 0 to 7, `Recipe[4]` with `array: [4]` elements 4 to 7. A value longer than the connection is read in parts with Read Tag Fragmented, as a long string already was. | the tag's own: any count the controller's array holds from the start element. Two dimensions are `rows * cols` elements in the controller's order, the last index fastest. |
+| Beckhoff ADS (`ads`) | one Read of the whole array variable, found by its symbol name; the symbol and data type tables say where it is, how many elements it has and what type they are. It is merged with its neighbours in memory like any other variable. | the variable's own shape, exactly: the element count of each dimension (`ARRAY [1..3] OF INT` is `[3]`, `ARRAY [0..1,1..3] OF REAL` is `[2, 3]`). Anything else is `bad_config` for that tag, and the reason names the variable's shape. |
+| OPC UA client (`opcua_client`) | the node, as before: the value is an array Variant, or a ByteString for bytes. The polled Read and a monitored item's notification (`update_mode: subscribe`, D-461) go through the same decoder. | the node's own shape, exactly: the length, or the node's ArrayDimensions for two dimensions. Anything else is `bad_decode`. |
+
+Every element is decoded with the rules of a single value of the tag's dtype (the 8-bit, BCD and date types of D-470 included, where the
+driver has them), and one element that does not decode fails the tag: an array has one quality.
+
+What is refused, when the tags are planned unless it says otherwise:
+
+- Logix: an array on a bit address; an array of `string`; an array of `bool` (a BOOL array is 32-bit words in the controller: read it
+  as a `uint32` array, or address one bit). When the controller answers: an array of structures, and a count past the end of the
+  controller's array (`bad_config`, the controller's own status). A name that the uploaded tag list shows is not an array is not asked
+  for more than one element at all (`bad_config`, logged once).
+- ADS: an array at an index group, an offset or an absolute address (only the symbol table knows an array's elements), on a bit, or of
+  `date`. When the table is read: a variable that is not an array, another shape, elements that are structures, an array larger than
+  `params.max_read_bytes`.
+- OPC UA: an array of more than 1000 elements (the stack, async-opcua 0.19, refuses to decode a longer array and drops the whole
+  response that carries it, so the tag is refused before it can cost its neighbours their values); `bcd16` and `bcd32` stay refused
+  as for a single value.
+
+Tags of one Logix name share one read, as before, now of the most elements any of them asks for: a single-value tag on the same name
+takes the first element, an array tag its first n. If that count is more than the controller's array holds, every tag on the name is
+`bad_config`, the shorter ones included.
+
+The three sources of "who reads arrays" moved together (`FIELD_DRIVERS` in `config/arrays.rs`, `arrays` in the driver catalogue, the
+planners; `array_matrix.rs` holds them to each other), so `check`, the API, the tag dialog of the UI and the OPC UA server serve these
+tags with no further change.
+
+**Why.** These are the protocols in which an array is one natural request and the decode code was already there: CIP Read Tag has an
+element count, an ADS array variable is one run of bytes whose element type the data type table gives, and an OPC UA server sends the
+array as one value. PCCC, DF1, DNP3, IEC 104, SNMP and BACnet have no such thing as a typed array of one tag, or need a planner of
+their own for it, and stay single-value drivers.
+
+**Not done.** Nothing here has run against a real controller, PLC or third-party server: Logix arrays are proven against the testkit's
+ControlLogix simulator (extended to answer an element count, to answer a long value in parts and Read Tag Fragmented), ADS arrays
+against the testkit's ADS device, OPC UA arrays against opencap's own OPC UA server. In particular the element order of a
+two-dimensional Logix array read from its first element is taken from the CIP specification and libplctag's behaviour, not from a
+controller. Logix: arrays of structures, of strings and of BOOL; a Micro800 has not been looked at separately (it shares the code).
+ADS: a part of an array (a tag shorter than the variable), arrays of dates, arrays by index group. OPC UA client: the browse still lists
+an array variable as not selectable, because a browse result has no shape to hand to the tag: an array tag is added by hand. PCCC and
+DF1 (`N7:0` with a length), DNP3, IEC 104, SNMP and BACnet arrays. The KEPServerEX importers still refuse the array data types
+(D-471). `engine/drivers/opcua_client/src/lib.rs` and `subscribe.rs` changed by the few lines that carry a tag's shape to the decoder
+(the tags of an item are `(name, Reading)` instead of `(name, DType)`); the Read, the subscription and the push path are as D-460 to
+D-463 left them.
+
+**Check.** `drivers/ab_logix/tests/arrays.rs` (one read per name with the element count, a start element, two dimensions, BCD and date
+elements, a count past the end, a name that is not an array, a long array in parts with an element index above 255, the planner's
+refusals; reads only on the wire), `drivers/ab_logix/src/decode.rs` and `conn.rs` (unit tests); `drivers/ads/tests/sim.rs`
+(`an_array_tag_reads_the_whole_array_variable`), `drivers/ads/src/value.rs` (`an_array_is_its_elements_in_the_shape_of_the_tag`);
+`drivers/opcua_client/src/values.rs` (`an_array_tag_reads_an_array_of_its_shape`) and `drivers/opcua_client/tests/arrays.rs`, which
+reads arrays of one and two dimensions, a date and an array of dates from the OPC UA server both by a polled Read and through a
+monitored item and requires the same value, quality and source time from both, before and after a change; `array_matrix.rs`;
+`tests/ui/tag_types_arrays.js` (the Array field on a Logix device, the saved tag, the API's refusal of a BOOL array). The Python
+conformance vectors of the Logix planner and decoder pass unchanged: a read of one element is what it was, and a list given to a tag
+whose name was asked for one element is still the decode error of `ab_logix/decode/coerce/int-from-list`.

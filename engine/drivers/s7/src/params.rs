@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value as Json};
 
+use opencap_core::device_time::DeviceZone;
 use opencap_core::pyfmt::py_repr_json;
 
 /// S7 response overhead: 12 header + 2 parameter + 4 data item header.
@@ -23,6 +24,8 @@ pub struct S7Params {
     pub byte_order_big: bool,
     pub max_gap: usize,
     pub nonnormal_float: String,
+    /// Whose clock the PLC's date values are in (`device_timezone`, DEV-13): a `date` tag is that local time as UTC.
+    pub zone: DeviceZone,
 }
 
 impl Default for S7Params {
@@ -35,6 +38,7 @@ impl Default for S7Params {
             byte_order_big: true,
             max_gap: 16,
             nonnormal_float: "zero".into(),
+            zone: DeviceZone::Utc,
         }
     }
 }
@@ -104,6 +108,10 @@ impl S7Params {
             byte_order_big,
             max_gap: max_gap as usize,
             nonnormal_float,
+            // the device's validation has refused a bad zone already; here it is only read
+            zone: opencap_core::device_time::check_param(params.get("device_timezone"))
+                .map_err(|e| format!("s7 param device_timezone {e}"))?
+                .unwrap_or(DeviceZone::Utc),
         })
     }
 }

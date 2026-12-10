@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 opencap-core.workspace = true
 async-trait.workspace = true
+chrono.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

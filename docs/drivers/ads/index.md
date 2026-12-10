@@ -72,6 +72,15 @@ Symbol names are matched without regard to case, as in IEC 61131-3. `M`, `I` and
 0xF020 (inputs) and 0xF030 (outputs); in an absolute address the number is the byte offset in that group. `write:`, `set:`,
 `notify:`, `sum:` and similar prefixes are refused when the address is checked, with the reason.
 
+**Array tags (D-472).** A tag with `array` on a symbol address reads the whole array variable in one Read:
+`{"address": "MAIN.aLevels", "dtype": "int16", "array": [3]}` for `aLevels : ARRAY [1..3] OF INT`, `"array": [2, 3]`
+for `ARRAY [0..1,1..3] OF REAL` (rows of columns, the last index fastest). The shape is the variable's own: the number
+of elements of each dimension, whatever its lower bounds are. A tag whose shape differs, or whose variable is not an
+array, is `bad_config` (the debug log names the variable's shape). Elements are numbers, BOOLs or strings; an array of
+structures is read member by member (`GVL.Pumps[2].rSpeed`), and an array of dates, an array at an index group or an
+absolute address, and an array larger than `max_read_bytes` are refused. One element is still addressed as before
+(`MAIN.aLevels[2]`, no `array`).
+
 Symbols are looked up in the PLC's symbol table, which the driver reads when it connects. A symbol the PLC does not have
 makes that tag alone `bad_config`.
 
@@ -94,6 +103,12 @@ little-endian). `bool` is true when the byte is not zero; with a bit (`.3`) it i
 A tag whose address the PLC does not have is `bad_config` (ADS errors 0x702, 0x703, 0x704, 0x705, 0x706, 0x710, 0x711,
 0x722 and similar: invalid index group, offset or size, symbol not found); any other ADS error, no answer, or a lost
 connection is `bad_comm`; a value that does not fit the dtype or comes back short is `bad_decode`.
+
+The 8-bit and date types (D-470): `int8` and `uint8` read a SINT, USINT or BYTE (or any integer whose value fits; one
+byte by index group and offset). `date` reads a `DT`, `DATE_AND_TIME` or `DATE` variable (seconds since 1970-01-01) and
+the 64-bit `LDT`, `LDATE_AND_TIME` and `LDATE` (nanoseconds), by symbol name only; the count is in the PLC's own clock, so
+set `params.device_timezone` when that is not UTC. A variable of another type as `date` is `bad_config`. `bcd16` and
+`bcd32` are refused when the tags are planned: TwinCAT variables are binary.
 
 ## Parameters
 

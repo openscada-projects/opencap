@@ -228,6 +228,16 @@ impl DerivedSpec {
                 );
             }
         }
+        if matches!(self.dtype, DType::Bcd16 | DType::Bcd32 | DType::Date) {
+            // D-470: these say how a device stores a value; a calculation gives a number, a bool or text
+            return err(
+                "dtype",
+                &format!(
+                    "a derived tag cannot be {}: use an integer or float dtype (or string for a date and time)",
+                    self.dtype.as_str()
+                ),
+            );
+        }
         match self.kind {
             DerivedKind::Expression => {
                 let Some(e) = &self.expression else { return err("expression", "an expression tag needs one") };
@@ -412,6 +422,15 @@ pub fn check_derived(list: &[DerivedSpec], channels: &[Channel]) -> Result<Vec<S
         channels.iter().flat_map(|c| c.devices.iter().map(|d| format!("{}/{}", c.name, d.name))).collect();
     let tags = project_paths(channels);
     let derived: HashSet<&str> = list.iter().map(|s| s.path.as_str()).collect();
+    // D-471: an input is one value; the array tags of the project, by path
+    let mut arrays: std::collections::HashMap<String, Vec<u32>> = std::collections::HashMap::new();
+    for d in channels.iter().flat_map(|c| c.devices.iter()) {
+        for t in &d.tags {
+            if let Ok(Some(dims)) = super::arrays::tag_dims(&d.driver, t) {
+                arrays.insert(format!("{}/{}", d.id, t.name), dims);
+            }
+        }
+    }
     for (i, s) in list.iter().enumerate() {
         let at = format!("derived[{i}] ({})", s.id);
         if let Some(dev) = s.device_id() {
@@ -427,6 +446,9 @@ pub fn check_derived(list: &[DerivedSpec], channels: &[Channel]) -> Result<Vec<S
         for (name, path) in &s.inputs {
             if !tags.contains(path) && !derived.contains(path.as_str()) {
                 return Err(format!("{at}.inputs.{name}: {path:?} is not a tag of the project or a derived tag"));
+            }
+            if let Some(dims) = arrays.get(path.as_str()) {
+                return Err(format!("{at}.inputs.{name}: {}", super::arrays::single_value_refusal(path, dims)));
             }
             if path == &s.path {
                 return Err(format!("derived tags form a cycle: {} -> {}", s.id, s.id));
@@ -579,6 +601,18 @@ mod tests {
         assert!(t(json!({"reset": "flow"})).unwrap_err().contains(".reset"));
         assert!(t(json!({"reset": "nope"})).unwrap_err().contains(".reset"));
         assert!(t(json!({"dtype": "string"})).unwrap_err().contains(".dtype"));
+        assert!(t(json!({"dtype": "int8"})).unwrap_err().contains("a totalizer is a float"));
+        for d in ["bcd16", "bcd32", "date"] {
+            let e = spec(json!({"id": "x", "path": "D/C/X", "dtype": d, "expression": "a", "inputs": {"a": "S/D/T"}}))
+                .validate("derived[0]")
+                .unwrap_err();
+            assert!(e.contains(".dtype") && e.contains(&format!("cannot be {d}")), "{e}");
+        }
+        for d in ["int8", "uint8"] {
+            spec(json!({"id": "x", "path": "D/C/X", "dtype": d, "expression": "a", "inputs": {"a": "S/D/T"}}))
+                .validate("derived[0]")
+                .unwrap();
+        }
         assert!(t(json!({"expression": "1"})).unwrap_err().contains(".expression"));
         let mut s = spec(json!({"id": "tot", "path": "D/C/TOTAL", "dtype": "float64", "kind": "totalizer",
                                 "inputs": {"flow": "Plant A/PLC1/FLOW_1"}, "rate": "flow", "per": "minute"}));
@@ -657,6 +691,19 @@ mod tests {
         assert!(check_derived(&[ok], &ch).is_err(), "underscore");
         let ok = expr("a", "Plant A/Calc/T", &[("x", "Plant A/PLC1/FLOW_1")], "x");
         assert!(check_derived(&[ok], &ch).is_ok());
+    }
+
+    #[test]
+    fn an_array_tag_is_not_an_input() {
+        // D-471: by the address suffix or by the tag's own field
+        let mut ch = plant();
+        ch[0].devices[0].tags.push(Tag::new("ROW", "400010[4]", DType::Int16));
+        ch[0].devices[0].tags.push(Tag { array: Some(vec![2, 3]), ..Tag::new("GRID", "400020", DType::Int16) });
+        let e = check_derived(&[expr("a", "D/C/T", &[("x", "Plant A/PLC1/ROW")], "x")], &ch).unwrap_err();
+        assert!(e.contains("inputs.x: Plant A/PLC1/ROW is an array [4]: this needs a tag with a single value"), "{e}");
+        let e = check_derived(&[expr("a", "D/C/T", &[("x", "Plant A/PLC1/GRID")], "x")], &ch).unwrap_err();
+        assert!(e.contains("is an array [2][3]"), "{e}");
+        assert!(check_derived(&[expr("a", "D/C/T", &[("x", "Plant A/PLC1/FLOW_1")], "x")], &ch).is_ok());
     }
 
     #[test]

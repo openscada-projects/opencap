@@ -4,7 +4,7 @@
 // owns (`ui`) and merges what comes back into the view, so everything here is a method or state of the tree.
 (function () {
   "use strict";
-  var DTYPES = ["float64", "float32", "int32", "uint32", "int16", "uint16", "int64", "uint64", "bool", "string"];
+  var DTYPES = ["float64", "float32", "int32", "uint32", "int16", "uint16", "int64", "uint64", "int8", "uint8", "bool", "string"];
   var ID = /^[a-z0-9-]+$/;
   var NAME = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
   var PERS = ["second", "minute", "hour", "day"];

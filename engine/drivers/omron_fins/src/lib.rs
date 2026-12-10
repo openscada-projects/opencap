@@ -236,7 +236,9 @@ impl Driver for FinsDriver {
     }
 
     fn plan(&self, tags: &[&Tag]) -> Plan {
-        self.plan_tags(tags.iter().copied())
+        // an `array` field means the same as the address suffix (D-471)
+        let shaped: Vec<_> = tags.iter().map(|t| opencap_core::config::arrays::planned_tag("omron_fins", t)).collect();
+        self.plan_tags(shaped.iter().map(|t| t.as_ref()))
     }
 
     fn connected(&self) -> bool {

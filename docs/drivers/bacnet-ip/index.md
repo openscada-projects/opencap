@@ -72,6 +72,10 @@ KEPServerEX's form is read as it is: `AnalogValue.100.PresentValue`, `AnalogValu
 Any value can also be read as `string`. A priority-array slot that is relinquished (Null) is `bad_decode`
 in a numeric dtype.
 
+`int8` and `uint8` are integer dtypes like the others (a value outside the range is `bad_decode`). `bcd16`, `bcd32` and
+`date` are refused when the tags are planned (D-470): BACnet numbers are binary, and a Date and a Time are separate
+values without a time zone, which read as `string`.
+
 ## Quality
 
 A present value takes its quality from the object's `StatusFlags` and, in fault, its `Reliability`:

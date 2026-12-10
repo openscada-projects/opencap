@@ -50,6 +50,9 @@ An id (group, edge node, device, host) is a non-empty UTF-8 string without `+`, 
 | `string` | String (12) | `string_value` | StringArray (33): each UTF-8 string followed by NUL; an element containing NUL is an error |
 | any scaled tag | Double (10) | `double_value` | DoubleArray (31) |
 
+- **Array tags (D-471).** A tag that is an array (its `array` field, or the shape its address ends in) is born with
+  the array datatype of its dtype (a scaled one with `DoubleArray`). A Sparkplug array has one dimension: a
+  two-dimensional tag is sent row by row, and the shape stays in the project.
 - **Scaled tags are Double.** A scaled value is always a float, as in the Python engine. A `bool` or
   `string` tag cannot be scaled.
 - **Negative Int8/Int16/Int32.** The spec stores these in `uint32` without saying how a negative value

@@ -146,16 +146,10 @@ fn literal(text: &str) -> Result<Lit, String> {
 
 // --- dtypes ---------------------------------------------------------------------------------
 
+/// The whole numbers an integer dtype holds. There is no wire here, so a `bcd16` or `bcd32` tag is simply an integer of
+/// 0 to 9999 or 0 to 99999999 (D-470).
 fn int_range(d: DType) -> Option<(i128, i128)> {
-    Some(match d {
-        DType::Int16 => (i16::MIN.into(), i16::MAX.into()),
-        DType::Uint16 => (0, u16::MAX.into()),
-        DType::Int32 => (i32::MIN.into(), i32::MAX.into()),
-        DType::Uint32 => (0, u32::MAX.into()),
-        DType::Int64 => (i64::MIN.into(), i64::MAX.into()),
-        DType::Uint64 => (0, u64::MAX.into()),
-        _ => return None,
-    })
+    d.int_range()
 }
 
 fn is_numeric(d: DType) -> bool {
@@ -188,6 +182,14 @@ fn check_value_for_dtype(value: &Lit, dtype: DType, what: &str) -> Result<(), St
         DType::String => {
             if !matches!(value, Lit::Str(_)) {
                 return Err(format!("{what} {value} is not a string (tag is string)"));
+            }
+        }
+        DType::Date => {
+            let ok = matches!(value, Lit::Str(s) if opencap_core::dtypes::parse_date(s).is_some());
+            if !ok {
+                return Err(format!(
+                    "{what} {value} is not an ISO 8601 date and time such as \"2026-11-16T10:15:00Z\" (tag is date)"
+                ));
             }
         }
         DType::Bool => {
@@ -389,8 +391,8 @@ pub fn parse_address(address: &str, dtype: DType, params: &SimParams) -> Result<
     let text = address.trim();
     let upper = text.to_ascii_uppercase();
     if upper == "TIME" {
-        if dtype != DType::String {
-            return Err(format!("TIME needs a string tag (tag is {})", dtype.as_str()));
+        if !matches!(dtype, DType::String | DType::Date) {
+            return Err(format!("TIME needs a string tag or a date tag (tag is {})", dtype.as_str()));
         }
         return Ok(SimAddress::plain(Func::Time));
     }
@@ -412,6 +414,11 @@ pub fn parse_address(address: &str, dtype: DType, params: &SimParams) -> Result<
                 v.clone()
             }
             None if dtype == DType::String => Lit::Str(String::new()),
+            None if dtype == DType::Date => {
+                return Err(format!(
+                    "register K{n} has no value: a date tag needs params.memory {n} set to an ISO 8601 date and time"
+                ))
+            }
             None => Lit::Num(Num::Int(0)),
         };
         return Ok(SimAddress { func: Func::K, args: Vec::new(), value: Some(value), register: Some(n) });
@@ -431,8 +438,8 @@ pub fn parse_address(address: &str, dtype: DType, params: &SimParams) -> Result<
     let Some((func, lo_n, hi_n)) = arity(&name) else {
         return Err(format!("unknown simulator function {}", py_repr_str(&c[1])));
     };
-    if dtype == DType::String {
-        return Err(format!("{name} needs a numeric or bool tag (tag is string)"));
+    if matches!(dtype, DType::String | DType::Date) {
+        return Err(format!("{name} needs a numeric or bool tag (tag is {})", dtype.as_str()));
     }
     let parts: Vec<&str> = if inner.trim().is_empty() { Vec::new() } else { inner.split(',').collect() };
     if !(lo_n..=hi_n).contains(&parts.len()) {
@@ -585,6 +592,11 @@ fn waveform(addr: &SimAddress, dtype: DType, elapsed_ms: i128) -> Value {
 
 fn static_value(addr: &SimAddress, dtype: DType) -> Value {
     match (addr.value.as_ref(), dtype) {
+        // the planner checked that it is a date; it is stored in the one form every consumer reads
+        (Some(Lit::Str(s)), DType::Date) => match opencap_core::dtypes::parse_date(s) {
+            Some(t) => opencap_core::dtypes::date_value(t),
+            None => Value::Str(s.clone()),
+        },
         (Some(Lit::Str(s)), _) => Value::Str(s.clone()),
         (Some(Lit::Bool(b)), DType::Bool) => Value::Bool(*b),
         (Some(Lit::Num(n)), DType::Bool) => Value::Bool(n.as_f64() != 0.0),
@@ -596,12 +608,50 @@ fn static_value(addr: &SimAddress, dtype: DType) -> Value {
 
 /// The value of `addr` at `now`. `reads` is the 1-based read count (COUNTER only).
 pub fn compute(addr: &SimAddress, dtype: DType, now: DateTime<Utc>, epoch_ms: i64, reads: u64) -> Value {
+    compute_at(addr, dtype, now, epoch_ms, reads, 0)
+}
+
+/// [`compute`] with the waveform's clock `shift_ms` ahead.
+fn compute_at(addr: &SimAddress, dtype: DType, now: DateTime<Utc>, epoch_ms: i64, reads: u64, shift_ms: i128) -> Value {
     match addr.func {
         Func::Const | Func::K => static_value(addr, dtype),
         Func::Time => Value::Str(iso_utc(now)),
         Func::Counter if int_range(dtype).is_some() => int_value(wrap(reads, dtype)),
         Func::Counter => coerce(Num::Int(i128::from(reads)), dtype),
-        _ => waveform(addr, dtype, i128::from(now.timestamp_millis()) - i128::from(epoch_ms)),
+        _ => waveform(addr, dtype, i128::from(now.timestamp_millis()) - i128::from(epoch_ms) + shift_ms),
+    }
+}
+
+/// The value of an array tag of shape `dims` (D-471): a list of elements, or a list of rows. Element `i` (counted
+/// row by row from 0) of `n` is the single value's rule moved on, so the elements differ and a test can tell them
+/// apart: RAMP and RANDOM are `i` periods ahead (the next steps, the next draws), SINE and SQUARE `i/n` of a period
+/// ahead, COUNTER is the count plus `i`; CONST, K and TIME are the same in every element.
+pub fn compute_array(
+    addr: &SimAddress,
+    dtype: DType,
+    dims: &[u32],
+    now: DateTime<Utc>,
+    epoch_ms: i64,
+    reads: u64,
+) -> Value {
+    let n = opencap_core::config::arrays::element_count(dims);
+    let period = match addr.args.first() {
+        Some(Num::Int(p)) => *p,
+        _ => 0,
+    };
+    let mut flat = (0..n).map(|i| match addr.func {
+        Func::Ramp | Func::Random => compute_at(addr, dtype, now, epoch_ms, reads, period * i128::from(i)),
+        Func::Sine | Func::Square => {
+            compute_at(addr, dtype, now, epoch_ms, reads, period * i128::from(i) / i128::from(n.max(1)))
+        }
+        Func::Counter => compute_at(addr, dtype, now, epoch_ms, reads.wrapping_add(i), 0),
+        _ => compute_at(addr, dtype, now, epoch_ms, reads, 0),
+    });
+    match dims {
+        [rows, cols] => {
+            Value::List((0..*rows).map(|_| Value::List(flat.by_ref().take(*cols as usize).collect())).collect())
+        }
+        _ => Value::List(flat.collect()),
     }
 }
 
@@ -612,6 +662,8 @@ pub fn compute(addr: &SimAddress, dtype: DType, now: DateTime<Utc>, epoch_ms: i6
 pub struct SimBlock {
     tags: Vec<String>,
     items: HashMap<String, (SimAddress, DType)>,
+    /// the shape of the array tags (D-471)
+    shapes: HashMap<String, Vec<u32>>,
 }
 
 impl Block for SimBlock {
@@ -635,11 +687,22 @@ impl Block for SimBlock {
 /// Pure: parse every enabled tag; all valid ones go into one block.
 pub fn plan_tags(tags: &[&Tag], params: &SimParams) -> Plan {
     let mut items = HashMap::new();
+    let mut shapes = HashMap::new();
     let mut invalid = BTreeMap::new();
     for tag in tags.iter().filter(|t| t.enabled) {
+        let dims = match opencap_core::config::arrays::tag_dims("simulator", tag) {
+            Ok(dims) => dims,
+            Err(e) => {
+                invalid.insert(tag.name.clone(), e);
+                continue;
+            }
+        };
         match parse_address(&tag.address, tag.dtype, params) {
             Ok(a) => {
                 items.insert(tag.name.clone(), (a, tag.dtype));
+                if let Some(dims) = dims {
+                    shapes.insert(tag.name.clone(), dims);
+                }
             }
             Err(e) => {
                 invalid.insert(tag.name.clone(), e);
@@ -649,7 +712,7 @@ pub fn plan_tags(tags: &[&Tag], params: &SimParams) -> Plan {
     let mut names: Vec<String> = items.keys().cloned().collect();
     names.sort();
     let blocks: Vec<BlockRef> =
-        if names.is_empty() { Vec::new() } else { vec![Arc::new(SimBlock { tags: names, items })] };
+        if names.is_empty() { Vec::new() } else { vec![Arc::new(SimBlock { tags: names, items, shapes })] };
     Plan { blocks, invalid }
 }
 
@@ -781,7 +844,11 @@ impl Driver for SimulatorDriver {
                 out.insert(name.clone(), TagValue::good(v.clone(), now));
                 continue;
             }
-            out.insert(name.clone(), TagValue::good(compute(addr, *dtype, now, self.params.epoch_ms, served), now));
+            let value = match block.shapes.get(name) {
+                Some(dims) => compute_array(addr, *dtype, dims, now, self.params.epoch_ms, served),
+                None => compute(addr, *dtype, now, self.params.epoch_ms, served),
+            };
+            out.insert(name.clone(), TagValue::good(value, now));
         }
         Ok(out)
     }

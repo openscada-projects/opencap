@@ -159,6 +159,8 @@ pub fn device_plan_json(dp: &DevicePlan, rtt_ms: f64) -> serde_json::Value {
     out.insert("wire_requests".into(), json!(dp.wire_requests()));
     // tags the driver subscribes to instead of polling them (D-460); 0 for a device that is only polled
     out.insert("subscribed_tags".into(), json!(dp.subscribed_tags()));
+    // tags that are arrays (D-471), by the `array` field or the address; 0 for a device of single values
+    out.insert("array_tags".into(), json!(crate::config::arrays::device_arrays(&dev.driver, &dev.tags).0));
     out.insert("est_cycle_ms".into(), json!(round(dp.est_cycle_ms(rtt_ms), 1)));
     out.insert("load".into(), json!(round(dp.est_load(rtt_ms), 4)));
     out.insert(

@@ -286,7 +286,7 @@
        {
         "name": "TEMP_RAW",
         "address": "TEMP_RAW",
-        "dtype": "int16",
+        "dtype": "int8",
         "scan_ms": 100,
         "enabled": true
        }
@@ -914,7 +914,6 @@
   "tags_below_min_scan": 31,
   "problems": [
    "SITE M800/8 PUMP: DEVICE_ID_STRING '192.0.2.20 ' has surrounding whitespace; using host '192.0.2.20'",
-   "SITE LOGIX/STP: tag 'TEMP_RAW': KEPServer Char imported as int16 (no 8-bit dtype); verify",
    "SITE PCCC/7 PUMP: KEPServer scans every tag at 5000 ms; device scan_ms=5000, tag rates dropped",
    "SITE PCCC/7 PUMP: duplicate tag name 'PUMP_1_HOURS' (address 'N54:18'); kept the first",
    "SITE MELSEC/STP: Mitsubishi plc_type set to 'Q' (KEPServer model 5, CPU 1023); confirm before go-live",
