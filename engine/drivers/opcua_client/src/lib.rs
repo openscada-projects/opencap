@@ -128,8 +128,7 @@ pub fn plan_tags<'a>(params: &OpcUaParams, tags: impl IntoIterator<Item = &'a Ta
     for chunk in items.chunks(params.max_items) {
         let mut names: Vec<String> = chunk.iter().flat_map(|i| i.tags.iter().map(|(n, _)| n.clone())).collect();
         names.sort();
-        let block: BlockRef =
-            Arc::new(OpcUaBlock { items: chunk.to_vec(), tags: names, subscribed: params.subscribe });
+        let block: BlockRef = Arc::new(OpcUaBlock { items: chunk.to_vec(), tags: names, subscribed: params.subscribe });
         plan.blocks.push(block);
     }
     plan

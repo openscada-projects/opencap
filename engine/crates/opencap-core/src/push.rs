@@ -34,14 +34,16 @@ pub struct PushUpdate {
     pub value: TagValue,
 }
 
-/// The smallest queue a device gets, and the largest.
+/// The smallest queue a device gets, and the largest that "four updates a tag" asks for.
 pub const PUSH_QUEUE_MIN: usize = 1024;
 pub const PUSH_QUEUE_MAX: usize = 65_536;
 
 /// The queue of a device with `tags` tags: four updates a tag, so the initial values of a new subscription
-/// and a burst after them fit, within [`PUSH_QUEUE_MIN`] and [`PUSH_QUEUE_MAX`].
+/// and a burst after them fit, within [`PUSH_QUEUE_MIN`] and [`PUSH_QUEUE_MAX`], and never fewer than one a
+/// tag: the overflow slots (one a tag, as many as the capacity) then hold every tag of the device, so the
+/// newest value of each is kept however large the device is.
 pub fn queue_capacity(tags: usize) -> usize {
-    tags.saturating_mul(4).clamp(PUSH_QUEUE_MIN, PUSH_QUEUE_MAX)
+    tags.saturating_mul(4).clamp(PUSH_QUEUE_MIN, PUSH_QUEUE_MAX).max(tags)
 }
 
 #[derive(Default)]
@@ -394,6 +396,7 @@ mod tests {
     fn capacity_follows_the_tag_count_within_bounds() {
         assert_eq!(queue_capacity(0), PUSH_QUEUE_MIN);
         assert_eq!(queue_capacity(1000), 4000);
-        assert_eq!(queue_capacity(1_000_000), PUSH_QUEUE_MAX);
+        assert_eq!(queue_capacity(20_000), PUSH_QUEUE_MAX);
+        assert_eq!(queue_capacity(1_000_000), 1_000_000, "never fewer than one a tag");
     }
 }

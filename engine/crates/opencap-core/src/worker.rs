@@ -116,8 +116,8 @@ pub struct WorkerOptions {
     pub seed: Option<u64>,
     pub on_cycle: Option<OnCycle>,
     pub clock: Option<Clock>,
-    /// Updates a device's push queue holds (D-460); `None` = four per tag, within
-    /// `push::PUSH_QUEUE_MIN..=push::PUSH_QUEUE_MAX`.
+    /// Updates a device's push queue holds (D-460); `None` = `push::queue_capacity` of its tag count (four
+    /// per tag, at least 1024).
     pub push_queue: Option<usize>,
 }
 

@@ -68,7 +68,7 @@ Address `400001` is holding register 1; `dtype` is `uint16`, `int16`, `uint32`, 
 Same, with `"driver": "opcua_client"`, `"port": 4840`,
 `"params": {"security_policy": "None", "message_mode": "None"}` and OPC UA node ids as tag addresses
 (`ns=2;s=Name` or `i=1234`). The tag `{"name": "ServerState", "address": "i=2259", "dtype": "int32"}` is the
-server's own state and exists on any OPC UA server. The client does polled reads only (no subscriptions yet);
+server's own state and exists on any OPC UA server. The client polls by default; `"update_mode": "subscribe"` uses subscriptions instead;
 policy `None` is the tested path, secure policies against a real PLC are untested.
 
 ## MQTT broker

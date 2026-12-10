@@ -193,8 +193,7 @@ pub(crate) async fn establish(
             DriverError::Comm(format!("{where_}: {what}: {e}"))
         }
     };
-    let late =
-        |what: &str| DriverError::Comm(format!("{where_}: {what}: no reply within {} ms", timeout.as_millis()));
+    let late = |what: &str| DriverError::Comm(format!("{where_}: {what}: no reply within {} ms", timeout.as_millis()));
 
     let mut refused: BTreeMap<String, String> = BTreeMap::new();
     let refuse = |refused: &mut BTreeMap<String, String>, entry: &Entry, why: &str| {

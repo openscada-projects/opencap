@@ -1491,6 +1491,12 @@
             ],
             "title": "Port"
           },
+          "push": {
+            "additionalProperties": true,
+            "description": "Only for a device with tags delivered between scans (D-460): live (a subscription is established), subscribed_tags, refused (tag -> the device's reason; these tags are polled), updates and overflow (counters since the process started), queued, queue_capacity.",
+            "title": "Push",
+            "type": "object"
+          },
           "state": {
             "anyOf": [
               {

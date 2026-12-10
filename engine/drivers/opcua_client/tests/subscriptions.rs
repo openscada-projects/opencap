@@ -275,7 +275,8 @@ async fn several_changes_between_two_scans_are_all_seen_in_order() {
     wait_for("the last change", 20.0, || c.int("Pv") == Some(105)).await;
     let mut seen = Vec::new();
     changes_of(&mut rx, "Pv", &mut seen);
-    let got: Vec<(Option<Value>, Option<DateTime<Utc>>)> = seen.iter().map(|tv| (tv.value.clone(), tv.source_ts)).collect();
+    let got: Vec<(Option<Value>, Option<DateTime<Utc>>)> =
+        seen.iter().map(|tv| (tv.value.clone(), tv.source_ts)).collect();
     let want: Vec<(Option<Value>, Option<DateTime<Utc>>)> =
         (1..=5).map(|i| (Some(Value::Int(100 + i)), Some(at(i)))).collect();
     assert_eq!(got, want, "every change, in order, each with its own source time");
@@ -482,10 +483,7 @@ async fn the_driver_names_its_keep_alive_delivers_initial_values_and_reports_a_l
         got.len() == 2
     })
     .await;
-    assert_eq!(
-        got,
-        BTreeMap::from([("A".to_string(), Some(Value::Int(0))), ("B".to_string(), Some(Value::Int(1)))])
-    );
+    assert_eq!(got, BTreeMap::from([("A".to_string(), Some(Value::Int(0))), ("B".to_string(), Some(Value::Int(1)))]));
     assert_eq!(queue.lost(), None);
 
     s.stop().await;

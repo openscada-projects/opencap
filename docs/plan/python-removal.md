@@ -50,7 +50,7 @@ User-visible first. "Gap" means the Python engine has it and `opencap-engine` do
 
 | Gap | Detail |
 |---|---|
-| OPC UA client subscriptions | Python subscribes to its nodes and uses the server's SourceTimestamp; the Rust client does polled reads only |
+| OPC UA client subscriptions | Python subscribes to its nodes and uses the server's SourceTimestamp; the Rust client subscribes with `update_mode: subscribe` (D-461), polled reads stay the default |
 | OPC UA server | Python server (`north/opcua_server.py`, `opcua_security.py`, `opcua_services.py`): the Rust server exists (`engine/north/opcua`); security policies, users, X.509 users, limits and `Bad_NotWritable` behaviour: *check parity against `tests/integration/test_opcua_server_hardening.py` before deleting it* |
 | Sparkplug B, IoT Gateway JSON, system tags | present in Rust; conformance vectors exist for system tags, payload and sparkplug (section 3) |
 | Python driver host | dropped (#49): `plugin: python` devices stop working; `opencap-plugin`'s Python host tests go with it |
