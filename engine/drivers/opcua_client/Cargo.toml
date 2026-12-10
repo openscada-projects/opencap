@@ -1,6 +1,6 @@
 [package]
 name = "opencap-driver-opcua-client"
-description = "opencap engine driver (read-only): OPC UA client, polled Read service, on async-opcua (#46)"
+description = "opencap engine driver (read-only): OPC UA client, polled Read service or subscriptions, on async-opcua (#46)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

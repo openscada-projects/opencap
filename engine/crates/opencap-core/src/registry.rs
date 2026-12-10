@@ -16,12 +16,21 @@ pub struct RateGroupPlan {
     pub plan: Plan,
 }
 
+impl RateGroupPlan {
+    /// Tags of this group in blocks the driver subscribes to.
+    pub fn subscribed_tags(&self) -> usize {
+        self.plan.blocks.iter().filter(|b| b.subscribed()).map(|b| b.tags().len()).sum()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DevicePlan {
     pub device: Device,
     pub groups: Vec<RateGroupPlan>,
     /// Set when no plan could be built (e.g. driver not implemented).
     pub error: Option<String>,
+    /// The driver delivers values between scans without a subscribed block (`Driver::pushes`).
+    pub pushes: bool,
 }
 
 impl DevicePlan {
@@ -40,6 +49,17 @@ impl DevicePlan {
     /// Round trips for one pass over every rate group.
     pub fn wire_requests(&self) -> usize {
         self.groups.iter().map(|g| g.plan.wire_requests()).sum()
+    }
+
+    /// Tags the driver will deliver by subscription instead of polled reads (`Block::subscribed`). What the
+    /// device accepts is only known once it is connected: a tag it refuses is polled.
+    pub fn subscribed_tags(&self) -> usize {
+        self.groups.iter().map(|g| g.subscribed_tags()).sum()
+    }
+
+    /// True when the worker gives this device's driver a push sink.
+    pub fn uses_push(&self) -> bool {
+        self.pushes || self.groups.iter().any(|g| g.plan.blocks.iter().any(|b| b.subscribed()))
     }
 
     pub fn invalid(&self) -> BTreeMap<String, String> {
@@ -61,7 +81,7 @@ impl DevicePlan {
 }
 
 pub fn plan_device(device: &Device, factory: &DriverFactory) -> DevicePlan {
-    let mut result = DevicePlan { device: device.clone(), groups: Vec::new(), error: None };
+    let mut result = DevicePlan { device: device.clone(), groups: Vec::new(), error: None, pushes: false };
     let driver = match factory(device) {
         Ok(d) => d,
         Err(e) => {
@@ -69,6 +89,7 @@ pub fn plan_device(device: &Device, factory: &DriverFactory) -> DevicePlan {
             return result;
         }
     };
+    result.pushes = driver.pushes();
     for (rate_ms, tags) in device.rate_groups() {
         let plan = driver.plan(&tags);
         result.groups.push(RateGroupPlan { rate_ms, tag_count: tags.len(), plan });
@@ -129,13 +150,15 @@ pub fn device_plan_json(dp: &DevicePlan, rtt_ms: f64) -> serde_json::Value {
                 .iter()
                 .map(|g| {
                     json!({"rate_ms": g.rate_ms, "tags": g.tag_count, "blocks": g.plan.blocks.len(),
-                           "wire_requests": g.plan.wire_requests()})
+                           "wire_requests": g.plan.wire_requests(), "subscribed_tags": g.subscribed_tags()})
                 })
                 .collect(),
         ),
     );
     out.insert("blocks".into(), json!(dp.blocks()));
     out.insert("wire_requests".into(), json!(dp.wire_requests()));
+    // tags the driver subscribes to instead of polling them (D-460); 0 for a device that is only polled
+    out.insert("subscribed_tags".into(), json!(dp.subscribed_tags()));
     out.insert("est_cycle_ms".into(), json!(round(dp.est_cycle_ms(rtt_ms), 1)));
     out.insert("load".into(), json!(round(dp.est_load(rtt_ms), 4)));
     out.insert(
@@ -146,7 +169,8 @@ pub fn device_plan_json(dp: &DevicePlan, rtt_ms: f64) -> serde_json::Value {
                 .flat_map(|g| {
                     g.plan.blocks.iter().map(move |b| {
                         json!({"rate_ms": g.rate_ms, "describe": b.describe(), "tags": b.tags(),
-                               "wire_requests": b.wire_requests()})
+                               "wire_requests": b.wire_requests(),
+                               "delivery": if b.subscribed() { "subscribed" } else { "polled" }})
                     })
                 })
                 .collect(),

@@ -562,11 +562,25 @@
             "minLength": 1,
             "type": "string"
           },
+          "keepalive_ms": {
+            "default": 5000,
+            "description": "update_mode subscribe: a subscription without changes sends a keep-alive about this often",
+            "minimum": 100,
+            "type": "integer"
+          },
           "max_items": {
             "default": 100,
             "description": "monitored items per request, nodes per read, tags per block",
             "minimum": 1,
             "type": "integer"
+          },
+          "max_items_per_subscription": {
+            "description": "update_mode subscribe: monitored items per subscription (null: one subscription for the device)",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "message_mode": {
             "default": "None",
@@ -603,7 +617,15 @@
             ]
           },
           "publishing_interval_ms": {
-            "description": "subscription publishing interval (null: the fastest rate group)",
+            "description": "update_mode subscribe: subscription publishing interval (null: the fastest rate group, at most 5000)",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "queue_size": {
+            "description": "update_mode subscribe: monitored item queue size, the oldest is discarded (null: the samples of one publishing interval and one more)",
             "minimum": 1,
             "type": [
               "integer",
@@ -611,8 +633,8 @@
             ]
           },
           "sampling_interval_ms": {
-            "description": "monitored item sampling interval (null: each tag's rate)",
-            "minimum": 0,
+            "description": "update_mode subscribe: monitored item sampling interval (null: each tag's rate, 0: as fast as the server samples, -1: the publishing interval)",
+            "minimum": -1,
             "type": [
               "integer",
               "null"
@@ -644,6 +666,15 @@
             "description": "requested session timeout",
             "minimum": 1000,
             "type": "integer"
+          },
+          "update_mode": {
+            "default": "poll",
+            "description": "poll: the Read service at the scan rate; subscribe: monitored items, changes arrive between scans",
+            "enum": [
+              "poll",
+              "subscribe"
+            ],
+            "type": "string"
           },
           "username_env": {
             "description": "NAME of the environment variable holding the user name",

@@ -31,7 +31,7 @@ All drivers are read-only: no driver has a write service. Every one is part of t
 | [`snmp`](drivers/snmp/index.md) | SNMP v1, v2c, v3 | switches, UPSs, meters, any SNMP agent | ✅ | ✅ simulator and net-snmp `snmpd`; MIB files and traps open |
 | [`iec104`](drivers/iec104/index.md) | IEC 60870-5-104 controlling station | RTUs, substation gateways, protection relays | ✅ | ✅ simulator and lib60870-C; no redundancy groups or TLS |
 | [`ads`](drivers/ads/index.md) | Beckhoff ADS / TwinCAT | TwinCAT 2 and 3 PLCs, CX controllers | ✅ | ✅ simulator, pyads test server and ads-rs; notifications open |
-| [`opcua_client`](drivers/opcua-client/index.md) | OPC UA, polled reads | any OPC UA server | ✅ | ✅ simulator only; no subscriptions yet, secure policies untested |
+| [`opcua_client`](drivers/opcua-client/index.md) | OPC UA, polled reads or subscriptions | any OPC UA server | ✅ | ✅ simulator only (reads and subscriptions against our own OPC UA server); secure policies untested |
 | [`simulator`](drivers/simulator/index.md) | none (computed values) | demos and testing | | ✅ built in |
 
 That is **15 drivers**: 14 for real protocols and the simulator.
@@ -41,7 +41,7 @@ That is **15 drivers**: 14 for real protocols and the simulator.
 | Driver | What it will read | Status |
 |---|---|---|
 | EtherNet/IP generic (CIP explicit and assembly) | assembly instances and CIP attributes of non-Logix devices: drives, I/O blocks | 📋 |
-| OPC UA client subscriptions | the existing `opcua_client` driver with subscriptions instead of polled reads | 📋 |
+| OPC UA client subscriptions | the existing `opcua_client` driver with subscriptions instead of polled reads | ✅ built: `update_mode: subscribe` (D-461); field check open |
 | OPC DA client (Windows) | classic OPC DA servers through COM, so DA-only data sources can migrate | 📋 |
 | Field validation of the existing drivers | one real device per driver, starting with S7, MELSEC, FINS and OPC UA | 📋 |
 
@@ -65,7 +65,7 @@ promised.
 
 | Stage | Contents |
 |---|---|
-| **Next** | field checks of the built drivers; OPC UA client subscriptions; the generic EtherNet/IP driver; device map and overrides editable in the UI; deb and rpm packages; redundancy (active and warm standby) |
+| **Next** | field checks of the built drivers; the generic EtherNet/IP driver; device map and overrides editable in the UI; deb and rpm packages; redundancy (active and warm standby) |
 | **After that** | Modbus TCP, DNP3 and IEC 104 servers for SCADA; an OPC DA bridge and an OPC DA client on Windows; derived-tag aggregates; code signing for the Windows installer |
 | **Writes** | only after a reviewed safety design is accepted; off by default |
 
