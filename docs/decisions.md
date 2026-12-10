@@ -4335,7 +4335,7 @@ types back under the KEPServerEX names.
 **Why.** A site that moves from KEPServerEX has tags of these types, and until now each became a wrong-width number, a disabled tag or
 a report line. FR-2 and TAG-04 list them.
 
-**Not done.** No write encodings (a new type is refused for writes, as the task said). No BCD for OPC UA, ADS, BACnet, SNMP, DNP3 or
+**Not done.** *Update 2026-12-10, see D-509:* the Logix `date` (a LINT of microseconds since 1970 UTC) and the ADS 32-bit date and time types now have independent evidence from other implementations (what it proves and what it does not is in D-509); the 64-bit ADS dates and the behaviour on a real controller are still unchecked. No write encodings (a new type is refused for writes, as the task said). No BCD for OPC UA, ADS, BACnet, SNMP, DNP3 or
 IEC 104: those protocols say the type of a value and none of them is BCD. No `date` for Modbus, PCCC, MELSEC or FINS (no time type; a
 site that packs a time into registers reads the registers), none for BACnet (Date and Time are separate values without a zone) or SNMP
 (DateAndTime's form depends on the agent). S7 `TOD`, `TIME`, `S5TIME` and `LDT` are not dates and stay as they were. Signed BCD stays
@@ -4398,7 +4398,7 @@ it. The server now gives a monitored item the whole value, at creation and on ev
 address parsers, so the server sent `BadDataEncodingInvalid` for every Modbus or S7 array tag. Making the shape a property of the tag
 closes that for the existing projects and gives the drivers without an address suffix (Logix, ADS, OPC UA) a place to say it.
 
-**Not done.** An `IndexRange` with a range per dimension (`0,1:2`) on a two-dimensional array: the stack applies it to the elements in
+**Not done.** *Update 2026-12-10, see D-509:* the order of a two-dimensional array (last index fastest) was checked against `ab_server`'s own addressing and the element path against pycomm3; it is still not read from a real controller (`docs/commissioning/field-check.md` has the recipe). An `IndexRange` with a range per dimension (`0,1:2`) on a two-dimensional array: the stack applies it to the elements in
 row order instead of per dimension, and that is left as it is (gaps.md). Structures. The KEPServerEX importers still refuse the array
 data types (`Word Array` and the type codes from 20): a tag's shape is in its KEPServerEX address, whose array syntax differs per
 driver, and that mapping was not built (built 2026-12-10, D-508). An array tag as a derived tag's input or output. BACnet list values are not array tags (they are for three properties since 2026-12-10, D-506). The
@@ -4455,7 +4455,7 @@ element count, an ADS array variable is one run of bytes whose element type the 
 array as one value. PCCC, DF1, DNP3, IEC 104, SNMP and BACnet have no such thing as a typed array of one tag, or need a planner of
 their own for it, and stay single-value drivers.
 
-**Not done.** Nothing here has run against a real controller, PLC or third-party server: Logix arrays are proven against the testkit's
+**Not done.** *Update 2026-12-10, see D-509:* the two-dimensional order and the date types have independent evidence now, limited as D-509 says; "nothing ran against a real controller" is still true. Nothing here has run against a real controller, PLC or third-party server: Logix arrays are proven against the testkit's
 ControlLogix simulator (extended to answer an element count, to answer a long value in parts and Read Tag Fragmented), ADS arrays
 against the testkit's ADS device, OPC UA arrays against opencap's own OPC UA server. In particular the element order of a
 two-dimensional Logix array read from its first element is taken from the CIP specification and libplctag's behaviour, not from a
@@ -5028,3 +5028,72 @@ as asked and left to the driver. Array tags of BACnet need the length by hand.
 **Check.** `config/kep_arrays.rs` tests (codes, the syntax of each family, the refusals, the CSV address), `tests/kep_arrays.rs`
 (all 15 codes through the JSON importer, each driver family, the refusals and their reasons, the project loads and
 `tag_dims` agrees, the CSV both ways, a merge of a second import with a changed size and a conflict), `tests/kep_csv.rs`.
+
+## D-509: independent evidence for the two-dimensional Logix array order, the Logix `date` and the ADS date and time types
+
+**Decision.** D-470 to D-472 rested on the specifications alone. Where another implementation exists it now runs in a test, and
+where it does not, this entry says so. Added 2026-12-10, no change to any driver: no disagreement was found.
+(1) ADS, `drivers/ads/tests/dates.rs` (npm `ads-client` 2.2.0, MIT, pinned with a lock file in `tests/peer_node/`; pyads 3.6.0, MIT):
+ads-client encodes and decodes `DT`, `DATE_AND_TIME` and `DATE` as an unsigned 32-bit count of seconds since 1970-01-01, `TIME` and `TOD`
+as an unsigned 32-bit count of milliseconds and `LTIME` as an unsigned 64-bit count of nanoseconds, and returns the first three as
+dates and the others as numbers. The test feeds the same bytes to ads-client and to the driver's decoder (0, the leap day 2000-02-29,
+2038-01-19, 2^32-1 and others) and requires the same instant, and the same sizes and results for the numbers. pyads gives the
+widths, byte order and signedness of the same types (`peer_types.py`), and `peer.rs` reads `DT`, `TOD` and `TIME` variables
+that a pyads server holds, encoded by pyads.
+(2) Logix element addressing, `ab_logix/tests/peer.rs` with `peer_pycomm3.py` (pycomm3 1.2.14, MIT): the request path the driver
+builds for `Grid[1,2]`, `Grid[0,0,0]`, `Grid[255,256]`, `Grid[65535,0]`, `Program:Main.Grid[1,2]` and `Stations[3].Grid[1,2]` is
+byte for byte the one pycomm3 builds, one member segment per index. A LINT of microseconds since 1970 UTC is what pycomm3
+shows as the controller's wall-clock time (`get_plc_time`): the test decodes the same microsecond values both ways (0, 1, 999, the
+leap day, 2038, 2106 and the last microsecond of 9999) and requires the same instant, the driver truncating to milliseconds.
+(3) Logix order, `opencap-ab-server/tests/logix_arrays.rs`: libplctag's `ab_server` serves `DINT[3,4]` and `DINT[2,3,4]`, a
+libplctag client seeds each element, and the driver reads `Grid`, `Grid[1,2]`, sub-ranges and a three-dimensional element and must
+get the seeded values at the places the last-index-fastest rule gives (`cip.c`, `calculate_request_start_and_end_offsets`:
+`indexes[0]*dim1 + indexes[1]`). A small relay in the test answers List Identity and the tag-list upload, which `ab_server` does
+not implement, and passes the rest through in whole frames. `LogixSim` in the testkit now holds multi-dimensional tags
+(`add_grid`) and reads them by the same rule, with a test in `ab_logix/tests/arrays.rs`.
+CI: `.github/workflows/ads-peer.yml` (extended) and `.github/workflows/logix-peer.yml` (new; the `ab_server` test runs with the
+normal suite), mandatory under `OPENCAP_REQUIRE_ADS_PEER` and `OPENCAP_REQUIRE_LOGIX_PEER`, skipped when the tools are absent
+(also on Windows). Licences in `docs/architecture/oss-reuse.md` (pycomm3, ads-client; cpppo evaluated and not used: GPL-3 or
+proprietary, and its element resolver takes only the first index of a path, so it cannot serve a multi-dimensional array).
+
+**Why.** The order of a 2-D array and the epoch of a date are mistakes that give plausible numbers and no error. Two readers
+written without sight of this code agreeing on the bytes is better than the driver agreeing with a simulator written by the
+same hand.
+
+**Not done.** What this does not prove. `ab_server` and the libplctag client are by one author, so test (3) is not independent of
+libplctag's reading of the order; it is independent of this code, and only of that. Neither `ab_server` nor pycomm3 is a
+Rockwell controller: the order on a real ControlLogix and the epoch of a real wall clock are still unread (see field-check). The
+`ab_logix` driver is its own CIP client and does not use libplctag; only `ab_pccc_eip` does. pycomm3 treats a multi-dimensional
+array as flat and so says nothing about order; it only proves the path bytes. pycomm3 writes a 32-bit index segment as `0x2B`
+and libplctag and this driver as `0x2A`; that case was left out of the comparison and nobody has checked which one a controller
+takes (indexes above 65535 are rare). The driver does not compare a configured shape with the dimensions the controller reports:
+a `[4,3]` tag on a `[3,4]` array reads the same twelve elements in the same order, relabelled. No independent implementation
+exists for the 64-bit `LDT`, `LDATE_AND_TIME`, `LDATE`, `LTOD` (ads-client, pyads and ads-rs have none): those are
+nanoseconds since 1970 by the Beckhoff documentation and the tests only check the arithmetic. Not settled either: whether a
+real TwinCAT `DT` holds UTC or local time (ads-client treats it as an instant, the driver adds `device_timezone` if set), that
+`DATE` is seconds and not days, pyads reading `TOD` as signed (no difference below 86,400,000), and a negative LINT (the driver
+accepts it; pycomm3 reads unsigned). Vendor documents that bear on this, cited from memory and **not re-read in this session**:
+Rockwell 1756-PM020 (Logix 5000 Controllers Data Access: arrays), 1756-RM003 (GSV/SSV `WallClockTime` as microseconds since 1970
+UTC, `LocalDateTime` separate), ODVA CIP Volume 1 (logical segment formats); Beckhoff Infosys (`DT`, `DATE_AND_TIME`, `TIME`,
+`TOD`, `LTIME`, `LDT`, `LTOD`). Nothing was run against a real device.
+
+**Check.** `ads/tests/dates.rs`, `ads/tests/peer.rs` (`date_and_time_values_written_by_pyads_are_read_as_pyads_wrote_them`),
+`ab_logix/tests/peer.rs`, `ab_logix/tests/arrays.rs`, `opencap-ab-server/tests/logix_arrays.rs`. Mandatory with the two
+`OPENCAP_REQUIRE_*_PEER` variables in the peer workflows. On site: `docs/commissioning/field-check.md`, "Array order and date
+types".
+
+## D-510: field-check can describe a two-dimensional tag, and ships recipes for the order and the dates
+
+**Decision.** The `--expect` file for `field-check` accepts nested arrays (`[[0,0,0,0],[0,0,99,0],[7,0,0,0]]`; `parse_list` keeps
+bracketed groups, an unbalanced bracket is not comparable), so a grid is compared row by row with its shape. Example files under
+`docs/commissioning/examples/`: `logix-2d-array-order`, `logix-date`, `ads-date-and-time` (each as `.tags.json` and `.csv`). The
+test `opencap-engine/tests/field_check_recipes.rs` runs the real `field-check --expect` with them against the simulators and
+requires a pass for the right order and epoch and a fail (exit 1) for a swapped order and a shifted epoch.
+
+**Why.** Only a person at a real controller can settle D-509's open points, and they need a ready command and a verdict that
+turns on exactly the point in question (a 99 at row 1 column 2 and a 7 at row 2 column 0, which a swapped order cannot reproduce).
+
+**Not done.** The recipes were run against simulators only, not on a controller. The expected values must be entered in the
+controller by the engineer; opencap does not write, and no write path was added.
+
+**Check.** `fieldcheck/expect.rs` tests (`booleans_strings_arrays_and_values_that_cannot_be_compared`), `field_check_recipes.rs`.

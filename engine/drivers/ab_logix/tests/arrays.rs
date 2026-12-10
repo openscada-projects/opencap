@@ -124,6 +124,51 @@ async fn an_array_tag_is_one_read_of_its_elements() {
     driver.close().await;
 }
 
+/// A two-dimensional array of the simulator (D-509): `Grid[3,4]`, element `[r,c]` holding `10 * (4 * r + c)`, so the
+/// value says where it sits in memory. The simulator keeps the last index fastest. What this proves is that the
+/// driver's rows and columns, its element-addressed reads and its sub-ranges agree with each other on that order; that a
+/// CONTROLLER keeps it so is not proven by anything that runs here (see D-509 and `docs/drivers/field-validation.md`).
+#[tokio::test]
+async fn a_two_dimensional_array_is_rows_of_columns_and_is_addressed_by_element() {
+    let sim = LogixSim::start_full(&[], &[]).await.unwrap();
+    sim.add_grid("Grid", Atomic::Dint, &[3, 4]);
+    let values: Vec<i32> = (0..12).map(|i| i * 10).collect();
+    sim.set_elements("Grid", &le(values.iter().map(|v| v.to_le_bytes())));
+    let (proxy, mut driver) = rig(&sim).await;
+    let tags = [
+        shaped("ALL", "Grid", DType::Int32, &[3, 4]),
+        // one element by its two indexes: [1,2] is the seventh element, 60
+        Tag::new("ONE", "Grid[1,2]", DType::Int32),
+        Tag::new("LAST", "Grid[2,3]", DType::Int32),
+        // from row 1: two rows of four, the rows of the grid from the second
+        shaped("FROM_ROW_1", "Grid[1,0]", DType::Int32, &[2, 4]),
+        // a start in the middle of a row: the count runs on into the next row, as the controller's memory does
+        shaped("ACROSS", "Grid[1,2]", DType::Int32, &[3]),
+        // one row as one row
+        shaped("ROW_2", "Grid[2,0]", DType::Int32, &[1, 4]),
+        // the controller has no [0,4], and a grid is not addressed with one index
+        Tag::new("PAST_COLUMN", "Grid[0,4]", DType::Int32),
+        Tag::new("ONE_INDEX", "Grid[5]", DType::Int32),
+    ];
+    let got = read_all(&mut driver, &tags).await;
+    let rows = |r: &[&[i64]]| Value::List(r.iter().map(|row| ints(row)).collect());
+    assert_eq!(got["ALL"].value, Some(rows(&[&[0, 10, 20, 30], &[40, 50, 60, 70], &[80, 90, 100, 110]])));
+    assert_eq!(got["ONE"].value, Some(Value::Int(60)));
+    assert_eq!(got["LAST"].value, Some(Value::Int(110)));
+    assert_eq!(got["FROM_ROW_1"].value, Some(rows(&[&[40, 50, 60, 70], &[80, 90, 100, 110]])));
+    assert_eq!(got["ACROSS"].value, Some(ints(&[60, 70, 80])));
+    assert_eq!(got["ROW_2"].value, Some(rows(&[&[80, 90, 100, 110]])));
+    for bad in ["PAST_COLUMN", "ONE_INDEX"] {
+        assert_eq!((got[bad].quality, got[bad].value.clone()), (Quality::BadConfig, None), "{bad}");
+    }
+    // sixteen elements are more than the grid holds (a count past the end is the controller's refusal; on one name it
+    // fails every tag of the name, so it is asked on its own)
+    let big = read_all(&mut driver, &[shaped("TOO_BIG", "Grid", DType::Int32, &[4, 4])]).await;
+    assert_eq!((big["TOO_BIG"].quality, big["TOO_BIG"].value.clone()), (Quality::BadConfig, None));
+    assert!(proxy.non_read_frames().is_empty(), "{:?}", proxy.non_read_frames());
+    driver.close().await;
+}
+
 #[tokio::test]
 async fn a_long_array_is_read_in_parts() {
     // 1500 DINTs are 6000 bytes: more than a connection carries, and more than the simulator puts in one reply

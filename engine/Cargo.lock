@@ -2050,6 +2050,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "opencap-core",
+ "opencap-driver-ab-logix",
  "opencap-driver-ab-pccc-eip",
  "opencap-plctag-sys",
  "serde_json",

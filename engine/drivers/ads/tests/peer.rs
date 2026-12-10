@@ -216,3 +216,35 @@ async fn the_peer_accepts_the_add_and_delete_of_a_subscribing_driver() {
         "only reads and notification requests reached the peer: {seen:?}"
     );
 }
+
+/// The date and time types (D-509): the peer holds a DT, a TOD and a TIME that pyads' own encoders wrote (`PLCTYPE_DT`,
+/// `PLCTYPE_TOD`, `PLCTYPE_TIME`). The driver reads the counts as the numbers pyads put there, and the four bytes of
+/// the DT are the instant `date_of` says. pyads has no epoch of its own (a DT is a DWORD to it), so what this settles is
+/// the width, the sign and the byte order of the three types; the epoch is in `tests/dates.rs`.
+#[tokio::test]
+async fn date_and_time_values_written_by_pyads_are_read_as_pyads_wrote_them() {
+    let Some(peer) = start() else { return };
+    let tags = vec![
+        Tag::new("DT", "0x4020:48", DType::Uint32),
+        Tag::new("TOD", "0x4020:64", DType::Int32),
+        Tag::new("TIME", "0x4020:80", DType::Uint32),
+    ];
+    let mut d = AdsDriver::new(&device(peer.port, tags.clone())).unwrap();
+    d.connect().await.expect("connect");
+    let v = read(&mut d, &tags).await;
+    let val = |n: &str| {
+        assert_eq!(v[n].quality, Quality::Good, "{n}: {:?}", v[n]);
+        v[n].value.clone().unwrap()
+    };
+    assert_eq!(val("DT"), Value::Int(1_794_824_100));
+    assert_eq!(val("TOD"), Value::Int(86_399_999), "the last millisecond of a day");
+    assert_eq!(val("TIME"), Value::Int(90_000), "milliseconds");
+    let Value::Int(secs) = val("DT") else { unreachable!() };
+    let utc = opencap_core::device_time::DeviceZone::Utc;
+    assert_eq!(
+        opencap_driver_ads::value::date_of(&u32::try_from(secs).unwrap().to_le_bytes(), &utc),
+        Ok(Value::Str("2026-11-16T10:15:00.000Z".into()))
+    );
+    d.close().await;
+    assert!(peer.commands().iter().all(|c| [1, 2, 4].contains(c)), "{:?}", peer.commands());
+}

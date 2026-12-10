@@ -22,7 +22,9 @@ STRING are offered; other CIP types are listed but not selectable (D-240).
 8-bit, BCD and date types (D-470): `int8` and `uint8` read a SINT or USINT (a wider tag whose value does not fit 8 bits
 is `bad_decode`, it is never wrapped); browse proposes them for SINT and USINT tags. `bcd16` and `bcd32` read the bits of
 an INT or DINT as binary-coded decimal (a digit above 9 is `bad_decode`). `date` reads a LINT as microseconds since
-1970-01-01 UTC, the form of the controller's wall-clock time; check it against a real controller before relying on it.
+1970-01-01 UTC, the form of the controller's wall-clock time. pycomm3 decodes the controller's wall-clock time the same way
+(D-509); no controller has been read, so check it against one before relying on it (recipe in
+[field-check](../../commissioning/field-check.md#array-order-and-date-types)).
 None of them reads from a bit address (`Word.3`).
 
 **Array tags (D-472).** A tag with `"array": [n]` reads n elements of a controller array in one request (the element
@@ -33,5 +35,9 @@ connection carries is read in parts (Read Tag Fragmented). Tags on the same name
 any of them asks for; if that is more than the controller's array holds, all of them are `bad_config`. Not read as
 arrays: BOOL (a BOOL array is 32-bit words in the controller: read it as a `uint32` array, or address one bit),
 strings, structures (address a member of one element), and a bit address. A tag that the controller's tag list shows
-is not an array is `bad_config` without being asked. Proven against the simulator only: compare one array with the
-controller's own view before relying on it, a two-dimensional one above all.
+is not an array is `bad_config` without being asked. The element path (one segment per index) is byte for byte the one pycomm3 builds, and
+libplctag's `ab_server` stores and addresses a two-dimensional array with the last index fastest, as the driver reads it (D-509; `ab_server`
+is by the author of libplctag, so that is one reading, not two, and neither is a Rockwell controller). Not read from a real controller:
+compare one array with the controller's own view before relying on it, a two-dimensional one above all
+([recipe](../../commissioning/field-check.md#array-order-and-date-types)). The driver does not compare the configured shape with the
+controller's dimensions: a `[4,3]` tag on a `[3,4]` array reads the same elements relabelled.

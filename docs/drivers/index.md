@@ -71,6 +71,11 @@ digit above 9 is `bad_decode`. A `date` value is an instant in UTC, carried as I
 DateTime, Sparkplug a DateTime metric and the data logger fills a timestamp column. A tag of one of these five types
 cannot be written, and `bcd16`, `bcd32` and `date` cannot be the type of a derived tag.
 
+Of the date forms, the Logix LINT and the ADS 32-bit `DT`, `DATE_AND_TIME` and `DATE` were compared with other implementations
+(pycomm3, ads-client, pyads), and the two-dimensional Logix array order with libplctag's `ab_server` (D-509, 2026-12-10). The 64-bit ADS
+dates have no independent comparison, and none of it has been read from real equipment: the recipes are in
+[field check](../commissioning/field-check.md#array-order-and-date-types).
+
 ### Array tags
 
 A tag can be an array of its `dtype` (D-471, D-472, D-505 to D-507): `"array": [n]` for a list of n elements, `"array": [rows, cols]` for
