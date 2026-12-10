@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value as Json};
 
+use opencap_core::config::arrays::{element_count, tag_dims};
 use opencap_core::config::{DType, Tag};
 use opencap_core::driver::{Block, BlockRef, Plan};
 use opencap_core::pyfmt::py_repr_json;
 use std::sync::Arc;
 
 use crate::address::{
-    check_dtype, elem_size, parse_pccc_address, tc_fields, PcccAddress, PCCC_MAX_BYTES, STRING_MAX_COUNT,
+    check_dtype, elem_size, parse_pccc_address, tc_fields, PcccAddress, MAX_ELEMENT, PCCC_MAX_BYTES, STRING_MAX_COUNT,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +24,9 @@ pub struct PcccItem {
     pub dtype: DType,
     pub bit: Option<u32>,
     pub field: Option<&'static str>,
+    /// An array tag (D-505): the consecutive elements from `offset` that make up its value, `[n]` or `[rows, cols]`
+    /// (row by row). `None` for a single value.
+    pub array: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +47,33 @@ pub struct PcccBlock {
 impl PcccBlock {
     pub fn nbytes(&self) -> usize {
         self.count as usize * self.elem_size
+    }
+
+    /// The requests that read this block, as `(first element, count)` of at most `params`' size each. A block of
+    /// single values is already planned to fit one; an array block is cut here, so DF1 sends one protected typed
+    /// read per part and a reply never passes the frame (`request_size`, `max_elements`, two `ST` elements).
+    pub fn parts(&self, params: &PcccParams) -> Vec<(u32, u32)> {
+        let cap = max_count(self.file_type, params.max_elements, params.max_bytes);
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < self.count {
+            let n = cap.min(self.count - at);
+            out.push((self.start + at, n));
+            at += n;
+        }
+        out
+    }
+
+    /// The same read for elements `start..start + count` of the file only: what one part of [`Self::parts`] asks for.
+    pub fn part(&self, start: u32, count: u32) -> PcccBlock {
+        PcccBlock {
+            start,
+            count,
+            address: read_string(self.file_type, self.file_number, self.slot, start, count, self.field),
+            items: Vec::new(),
+            tags: Vec::new(),
+            ..self.clone()
+        }
     }
 }
 
@@ -190,6 +221,7 @@ fn make_block(key: &Key, start: u32, last: u32, run: &[(PcccAddress, &Tag)]) -> 
             dtype: t.dtype,
             bit: a.bit,
             field: a.field,
+            array: None,
         })
         .collect();
     PcccBlock {
@@ -206,15 +238,79 @@ fn make_block(key: &Key, start: u32, last: u32, run: &[(PcccAddress, &Tag)]) -> 
     }
 }
 
+/// Why an array cannot start at `a`, `None` when it can.
+fn array_refusal(a: &PcccAddress, dims: &[u32]) -> Option<String> {
+    if a.is_bit() {
+        return Some(format!(
+            "an array does not start at a bit ({}): read the words and take the bits from them, or use one tag per bit",
+            a.canonical()
+        ));
+    }
+    if tc_fields(a.file_type).is_some() {
+        return Some(format!(
+            "a timer or counter element is three words, not one value ({}): use one tag per element and sub-element \
+             (T4:0.ACC, T4:1.ACC, ...)",
+            a.canonical()
+        ));
+    }
+    let total = element_count(dims);
+    let last = u64::from(index(a)) + total - 1;
+    if last > MAX_ELEMENT as u64 {
+        return Some(format!(
+            "{total} elements from {} end at element {last}, past the {MAX_ELEMENT} an address can name",
+            a.canonical()
+        ));
+    }
+    None
+}
+
+fn make_array_block(key: &Key, a: &PcccAddress, tag: &Tag, dims: Vec<u32>) -> PcccBlock {
+    let count = element_count(&dims) as u32;
+    let start = index(a);
+    let ft: &'static str = a.file_type;
+    let slot = (key.2 >= 0).then_some(key.2 as u32);
+    let item =
+        PcccItem { tag: tag.name.clone(), offset: 0, dtype: tag.dtype, bit: None, field: None, array: Some(dims) };
+    PcccBlock {
+        file_type: ft,
+        file_number: key.1,
+        start,
+        count,
+        elem_size: elem_size(ft),
+        address: read_string(ft, key.1, slot, start, count, None),
+        tags: vec![tag.name.clone()],
+        items: vec![item],
+        slot,
+        field: None,
+    }
+}
+
 /// Parse PCCC addresses and merge them into file blocks (one PCCC read each). Pure.
 pub fn plan_pccc<'a>(params: &PcccParams, tags: impl IntoIterator<Item = &'a Tag>) -> Plan {
     let mut invalid: BTreeMap<String, String> = BTreeMap::new();
     let mut groups: BTreeMap<Key, Vec<(PcccAddress, &Tag)>> = BTreeMap::new();
+    let mut blocks: Vec<BlockRef> = Vec::new();
     for tag in tags {
         if !tag.enabled {
             continue;
         }
         let parsed = parse_pccc_address(&tag.address).and_then(|a| check_dtype(&a, tag.dtype).map(|()| a));
+        if let (Some(field), Ok(a)) = (&tag.array, &parsed) {
+            // an array tag is a block of its own: its elements are consecutive, whatever else is read around them
+            let shaped = tag_dims("ab_pccc", tag).map(|d| d.unwrap_or_else(|| field.clone()));
+            match shaped {
+                Err(e) => {
+                    invalid.insert(tag.name.clone(), e);
+                }
+                Ok(dims) => match array_refusal(a, &dims) {
+                    Some(why) => {
+                        invalid.insert(tag.name.clone(), why);
+                    }
+                    None => blocks.push(Arc::new(make_array_block(&group_key(a), a, tag, dims))),
+                },
+            }
+            continue;
+        }
         match parsed {
             Ok(a) => groups.entry(group_key(&a)).or_default().push((a, tag)),
             Err(e) => {
@@ -222,7 +318,6 @@ pub fn plan_pccc<'a>(params: &PcccParams, tags: impl IntoIterator<Item = &'a Tag
             }
         }
     }
-    let mut blocks: Vec<BlockRef> = Vec::new();
     for (key, mut entries) in groups {
         entries.sort_by(|x, y| {
             (index(&x.0), x.0.bit.map_or(-1, i64::from), &x.1.name).cmp(&(

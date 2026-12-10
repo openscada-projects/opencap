@@ -119,6 +119,29 @@ fn dtype_fits(a: &BacnetAddress, dtype: &str) -> Result<(), &'static str> {
     }
 }
 
+/// What an array tag (D-506) may name: a property that is a BACnet array or list, read whole. `Err` says why not.
+pub fn check_array_address(a: &BacnetAddress, dtype: &str) -> Result<(), String> {
+    use property as p;
+    if a.index.is_some() {
+        return Err(
+            "an array tag reads the whole property: leave out the index [n] (one element is a tag of its own)".into()
+        );
+    }
+    if a.cov {
+        return Err("an array tag is polled: COV notifies the present value and the status flags only".into());
+    }
+    match a.property {
+        p::PRIORITY_ARRAY | p::STATE_TEXT => Ok(()),
+        p::OBJECT_LIST if dtype == "string" => Ok(()),
+        p::OBJECT_LIST => Err("the ObjectList holds object identifiers: use dtype string".into()),
+        other => Err(format!(
+            "{} is not a BACnet array or list opencap reads as an array tag (PriorityArray, StateText and ObjectList \
+             are); use one tag per value",
+            names::property_name(other).map_or_else(|| other.to_string(), str::to_string)
+        )),
+    }
+}
+
 pub fn parse_bacnet_address(address: &str, dtype: Option<&str>) -> Result<BacnetAddress, AddressError> {
     let fail = |reason: Reason, why: &str| {
         Err(AddressError { reason, message: format!("bad BACnet address {:?}: {why}", address.trim()) })

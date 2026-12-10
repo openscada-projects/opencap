@@ -220,3 +220,11 @@ Before relying on it, on the real outstation: the link addresses and port; that 
 integrity poll and has an event class; the static and event variations (decimals for analogs); the outstation's
 clock and time base (UTC); event buffer size against the scan rate; whether it insists on the restart bit being
 cleared or on time synchronisation before it reports; behaviour after a cable pull and after a restart.
+
+## Array tags: none (D-507)
+
+A DNP3 point is read by its own index and the protocol has no array of points: the master polls classes, and the
+points in the reply are separate values. One tag per point (`AI:0`, `AI:1`, ...) costs no extra request, because the
+class polls read the outstation's points whether or not a tag names them. An octet string object is a string, not an
+array of bytes.
+A tag with `array` on this driver is refused when the project loads, with this advice in the message.

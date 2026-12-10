@@ -12,7 +12,10 @@
 //!   LLong, QWord, mapped as in the importer (`kep_import`, [`super::dtype_support`]): Char, Byte, BCD, LBCD and Date
 //!   become int8, uint8, bcd16, bcd32 and date where the device's driver reads them; elsewhere Char and Byte become
 //!   int16 / uint16 with a warning and BCD / LBCD / Date are imported **disabled** with their real dtype. Default
-//!   takes the device's default type (without one the row fails), array types fail.
+//!   takes the device's default type (without one the row fails). An array type (`Word Array`, `Float Array`, ...)
+//!   becomes the element type with `array: [n]` or `[rows, cols]`, the size being read from the address
+//!   (`400001 [10]`, `N7:0 [2][5]`, [`super::kep_arrays`], D-508); a row whose array has no size the driver can
+//!   read fails with the reason.
 //! - `Client Access`: `Read Only` written. `Read/Write` is imported as read-only with a warning (an import never
 //!   creates a write grant, RFC 0002 §14.2).
 //! - `Scan Rate`: milliseconds, empty or 0 = the device's rate. `Scaling`: `None`, `Linear` or `Square Root`
@@ -28,6 +31,7 @@
 use std::collections::HashMap;
 
 use super::dtype_support::{kep_code_dtype, kep_note_type_name, KepTypeNote};
+use super::kep_arrays::{address_with_dims, element_code, split_array_address, ARRAY_TYPES};
 use super::models::{DType, Scale, ScaleType, Tag, KNOWN_DRIVERS, RESERVED_GROUP};
 
 pub const COLUMNS: [&str; 17] = [
@@ -53,7 +57,8 @@ pub const COLUMNS: [&str; 17] = [
 pub const ENABLED_COLUMN: &str = "Enabled";
 const REQUIRED: [&str; 3] = ["Tag Name", "Address", "Data Type"];
 
-/// KEPServerEX type names with the codes of the JSON export (`kep_import`).
+/// KEPServerEX type names with the codes of the JSON export (`kep_import`). The array types are
+/// [`ARRAY_TYPES`], matched in `row_to_tag`.
 const KEP_TYPES: [(&str, i64); 16] = [
     ("default", -1),
     ("string", 0),
@@ -156,7 +161,8 @@ fn row_to_tag(
     let get = |k: &str| row.get(k).map(String::as_str).unwrap_or("");
     let mut warn = |msg: String| warnings.push(format!("line {line}: {msg}"));
     let name = get("Tag Name").trim().to_string();
-    let address = get("Address").trim().to_string();
+    let mut address = get("Address").trim().to_string();
+    let mut array: Option<Vec<u32>> = None;
     if name.is_empty() {
         return Err("empty Tag Name".into());
     }
@@ -178,13 +184,29 @@ fn row_to_tag(
         dtype = default_dtype
             .ok_or_else(|| format!("tag {}: Data Type 'Default' and no device default type to use", q(&name)))?;
     } else {
-        if ntype.ends_with(" array") || type_text.contains('[') {
-            return Err(format!("tag {}: array Data Type {} is not supported", q(&name), q(&type_text)));
+        if type_text.contains('[') {
+            return Err(format!(
+                "tag {}: unknown Data Type {} (an array's size is in its Address)",
+                q(&name),
+                q(&type_text)
+            ));
         }
-        let code = KEP_TYPES.iter().find(|(n, _)| *n == ntype).map(|(_, c)| *c);
+        let named = KEP_TYPES.iter().find(|(n, _)| *n == ntype).map(|(_, c)| *c);
+        let array_base = ARRAY_TYPES
+            .iter()
+            .find(|(n, _)| norm(n) == ntype)
+            .map(|(_, c)| *c)
+            .or_else(|| named.and_then(element_code));
+        let code = array_base.or(named);
         let Some((d, note)) = code.and_then(|c| kep_code_dtype(c, driver)) else {
             return Err(format!("tag {}: unknown Data Type {}", q(&name), q(&type_text)));
         };
+        if array_base.is_some() {
+            let (base, dims) = split_array_address(driver, &address)
+                .map_err(|why| format!("tag {}: {} is not imported as an array: {why}", q(&name), q(&type_text)))?;
+            address = base;
+            array = Some(dims);
+        }
         let kep_name = kep_note_type_name(code.unwrap_or(-1));
         dtype = d;
         match note {
@@ -276,7 +298,7 @@ fn row_to_tag(
         enabled,
         description: Some(description).filter(|d| !d.is_empty()),
         write: None,
-        array: None,
+        array,
     };
     if let Some(reason) = check(driver, &tag) {
         warn(format!("tag {}: address {} is not valid for driver {driver}: {reason}", q(&name), q(&address)));
@@ -492,8 +514,14 @@ fn row(tag: &Tag, with_enabled: bool) -> Vec<String> {
     let flag = |b: bool| if b { "1" } else { "0" }.to_string();
     let mut r = vec![
         tag.name.clone(),
-        tag.address.clone(),
-        dtype_to_kep(tag.dtype).to_string(),
+        match &tag.array {
+            Some(dims) => address_with_dims(&tag.address, dims),
+            None => tag.address.clone(),
+        },
+        match tag.array {
+            Some(_) => format!("{} Array", dtype_to_kep(tag.dtype)),
+            None => dtype_to_kep(tag.dtype).to_string(),
+        },
         "1".into(),
         "Read Only".into(),
         tag.scan_ms.filter(|m| *m != 0).map(|m| m.to_string()).unwrap_or_default(),
@@ -538,6 +566,9 @@ pub fn tag_json_without_defaults(tag: &Tag) -> serde_json::Value {
     o.insert("name".into(), json!(tag.name));
     o.insert("address".into(), json!(tag.address));
     o.insert("dtype".into(), json!(tag.dtype.as_str()));
+    if let Some(dims) = &tag.array {
+        o.insert("array".into(), json!(dims));
+    }
     if let Some(ms) = tag.scan_ms {
         o.insert("scan_ms".into(), json!(ms));
     }

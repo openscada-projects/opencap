@@ -161,6 +161,19 @@ device's object list and show a folder per object type with one tag per object: 
 (`Supply air temperature [°C]`). Other objects (trend logs, schedules, ...) are counted in a note, not
 listed; their properties can still be addressed by hand.
 
+## Array tags (D-506)
+
+`"array": [n]` on the address of a BACnet array or list reads it whole, in the same ReadPropertyMultiple as the other
+properties, and decodes each element as a single value of the tag's `dtype`. The properties are `PriorityArray` (16
+slots), `StateText` and `ObjectList` (dtype `string`: its elements are object identifiers). The device must hold
+exactly n elements, or the tag is `bad_decode`. An index (`[3]`) is a single element and a tag of its own, so an array
+tag with one is refused, as is `array` on any other property, a COV tag and two dimensions. A slot of a priority array
+nobody has written is Null: **no number stands for it**, so a numeric array holding one is `bad_decode` and the message
+names the priority; read the array with dtype `string`, where a Null is the text `null`, or read the present value.
+An array tag is always polled: COV notifies the present value and the status flags only. Without `array`, these three
+properties read as a list of whatever length the device holds, as before. Checked against the testkit's BACnet
+device, not a real one.
+
 ## Importing from KEPServerEX
 
 A KEPServerEX BACnet/IP device is named by its device instance and found with Who-Is, so the export holds

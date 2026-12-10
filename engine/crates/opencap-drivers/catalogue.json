@@ -228,7 +228,7 @@
         "ST10:0",
         "I:0/3"
       ],
-      "arrays": false,
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -905,7 +905,7 @@
         "T4:0.ACC",
         "ST10:0"
       ],
-      "arrays": false,
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1427,7 +1427,7 @@
         "AnalogValue.100.PresentValue",
         "2.100.85"
       ],
-      "arrays": false,
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",

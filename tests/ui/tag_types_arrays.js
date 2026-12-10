@@ -134,9 +134,12 @@ async function run(base) {
   const sim = (await api(base, "GET", "/api/v1/drivers/simulator")).json;
   const snmp = (await api(base, "GET", "/api/v1/drivers/snmp")).json;
   check(sim.arrays === true && snmp.arrays === false, "the driver catalogue says the simulator reads arrays and snmp does not");
+  const single = [];
+  for (const d of ["snmp", "dnp3", "iec104"]) single.push((await api(base, "GET", "/api/v1/drivers/" + d)).json.arrays);
+  check(single.every((a) => a === false), "and neither do SNMP, DNP3 and IEC 104 (D-507): " + single.join(" "));
   const fieldDrivers = [];
-  for (const d of ["ab_logix", "ads", "opcua_client"]) fieldDrivers.push((await api(base, "GET", "/api/v1/drivers/" + d)).json.arrays);
-  check(fieldDrivers.every((a) => a === true), "and that Logix, ADS and the OPC UA client read arrays (D-472): " + fieldDrivers.join(" "));
+  for (const d of ["ab_logix", "ads", "opcua_client", "ab_pccc", "ab_df1", "bacnet_ip"]) fieldDrivers.push((await api(base, "GET", "/api/v1/drivers/" + d)).json.arrays);
+  check(fieldDrivers.every((a) => a === true), "and that Logix, ADS, the OPC UA client (D-472), PCCC, DF1 and BACnet (D-505, D-506) read arrays: " + fieldDrivers.join(" "));
   check(["int8", "uint8", "bcd16", "bcd32", "date"].every((d) => sim.dtypes.includes(d)), "the simulator reads the five types of D-470");
 
   await page.goto(base + "/ui/");

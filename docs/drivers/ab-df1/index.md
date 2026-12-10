@@ -32,3 +32,11 @@ rejected by the PLC's STS 0x10 instead), unsolicited messages from the PLC (ACKe
 
 The data types are those of [PCCC](../ab-pccc/index.md): `bcd16` and `bcd32` are read, `int8`, `uint8` and `date` are
 refused when the tags are planned.
+
+## Array tags (D-505)
+
+The same as the [PCCC driver](../ab-pccc/index.md): `"array": [n]` or `[rows, cols]` on a data-table address, elements
+decoded as single values. DF1 sends one protected typed logical read per at most `request_size` bytes (232) and
+`max_elements` elements (two for `ST`, 84 bytes each) and puts the replies together, so 80 floats are two requests and
+five strings three. A reply that is shorter than asked ends the tag as `bad_decode` (the parts after it would sit at
+the wrong offsets). Checked against the in-process fake SLC of the driver's test, not a real processor.

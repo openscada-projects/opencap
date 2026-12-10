@@ -73,7 +73,7 @@ cannot be written, and `bcd16`, `bcd32` and `date` cannot be the type of a deriv
 
 ### Array tags
 
-A tag can be an array of its `dtype` (D-471, D-472): `"array": [n]` for a list of n elements, `"array": [rows, cols]` for
+A tag can be an array of its `dtype` (D-471, D-472, D-505 to D-507): `"array": [n]` for a list of n elements, `"array": [rows, cols]` for
 two dimensions. The value is a JSON list (a list of rows for two dimensions) with one quality and one timestamp for
 the whole tag; scaling applies to each element.
 
@@ -84,6 +84,9 @@ the whole tag; scaling applies to each element.
 | Allen-Bradley Logix | yes | the `array` field: that many elements of the tag in one read, from the element in the address when it has one (`Recipe[4]` with `"array": [4]` is elements 4 to 7). Not arrays of BOOL, strings or structures |
 | Beckhoff ADS | yes | the `array` field on a symbol address: the whole array variable in one read. The shape is the variable's own (`ARRAY [1..3] OF INT` is `[3]`) |
 | OPC UA client | yes | the `array` field: the node's value is an array of that shape, read or subscribed; at most 1000 elements |
+| Allen-Bradley PCCC (`ab_pccc`), DF1 (`ab_df1`) | yes (D-505) | the `array` field on a data-table address: that many consecutive elements of the file from the address (`N7:0` with `[10]` is `N7:0` to `N7:9`); two dimensions are row by row. Not timers, counters or bits |
+| BACnet/IP | yes, for three properties (D-506) | the `array` field `[n]` on `PriorityArray`, `StateText` or `ObjectList`, read whole, exactly n elements; polled, never COV |
+| SNMP, DNP3, IEC 104 | no (D-507) | one tag per OID, per point, per information object address: the error says so |
 | every other driver | no | the project does not load when a tag of the device has `array`; the error names the tag |
 
 `GET /api/v1/drivers` says the same per driver (`arrays`), and the tag dialog of the UI offers the Array field only

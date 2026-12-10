@@ -4401,7 +4401,7 @@ closes that for the existing projects and gives the drivers without an address s
 **Not done.** An `IndexRange` with a range per dimension (`0,1:2`) on a two-dimensional array: the stack applies it to the elements in
 row order instead of per dimension, and that is left as it is (gaps.md). Structures. The KEPServerEX importers still refuse the array
 data types (`Word Array` and the type codes from 20): a tag's shape is in its KEPServerEX address, whose array syntax differs per
-driver, and that mapping was not built. An array tag as a derived tag's input or output. BACnet list values are not array tags. The
+driver, and that mapping was not built (built 2026-12-10, D-508). An array tag as a derived tag's input or output. BACnet list values are not array tags (they are for three properties since 2026-12-10, D-506). The
 acceptance of IFIX-06 as one end-to-end run that compares the OPC UA array with the MQTT payload's list (each is tested on its own).
 
 **Check.** `config/arrays.rs` (unit tests), `config/models.rs` (`an_array_tag_is_part_of_the_tag_model_and_checked_at_load`),
@@ -4462,8 +4462,7 @@ two-dimensional Logix array read from its first element is taken from the CIP sp
 controller. Logix: arrays of structures, of strings and of BOOL; a Micro800 has not been looked at separately (it shares the code).
 ADS: a part of an array (a tag shorter than the variable), arrays of dates, arrays by index group. OPC UA client: the browse still lists
 an array variable as not selectable, because a browse result has no shape to hand to the tag: an array tag is added by hand. PCCC and
-DF1 (`N7:0` with a length), DNP3, IEC 104, SNMP and BACnet arrays. The KEPServerEX importers still refuse the array data types
-(D-471). `engine/drivers/opcua_client/src/lib.rs` and `subscribe.rs` changed by the few lines that carry a tag's shape to the decoder
+DF1 (`N7:0` with a length: done 2026-12-10, D-505), BACnet (D-506); DNP3, IEC 104 and SNMP have none and say why (D-507). The KEPServerEX importers read the array data types since D-508. `engine/drivers/opcua_client/src/lib.rs` and `subscribe.rs` changed by the few lines that carry a tag's shape to the decoder
 (the tags of an item are `(name, Reading)` instead of `(name, DType)`); the Read, the subscription and the push path are as D-460 to
 D-463 left them.
 
@@ -4885,3 +4884,147 @@ With `subscribe` the plan marks every block `subscribed()` (so `check` and the s
 **Not done.** No deadband: the driver has no filter (D-461), so there is nothing to test. The Aes policies and Sign-only are tested against opencap's own server (D-503), not against open62541. No queue-overflow case against open62541. No test against a real PLC or a commercial server. The server program is a test fixture; its stdin protocol is not a public interface.
 
 **Check.** `tests/scada/open62541-server/build.sh` then `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test -p opencap-driver-opcua-client --test open62541_peer`; `OPENCAP_OPEN62541_SERVER=/nonexistent` skips all nine, and with `OPENCAP_REQUIRE_OPCUA_PEER` set it fails all nine.
+
+## D-505: PCCC and DF1 read array tags: one read of consecutive elements, cut to the frame
+
+**Decision.** `ab_pccc` (EtherNet/IP) and `ab_df1` (serial) read a tag with `array`: `[n]` is n consecutive elements of
+the data file from the address, `[rows, cols]` the same elements row by row (a PLC file has one dimension; the second is
+only how the list is shaped). A PCCC data file is an array of elements by construction, and the protected typed logical
+read already returns consecutive elements, so this is natural and needed no new protocol. The two drivers share the planner
+and decoder (`opencap-driver-ab-pccc`), so it was done once there:
+
+- *Plan.* An array tag is a block of its own (`PcccItem.array`), never merged with the single-value tags around it, with
+  `count` = the elements. `N`, `B` (as words), `S`, `I`, `O` (slot, word), `L`, `F` and `ST` arrays; the dtypes are those
+  the scalar address allows (`int16`, `uint16`, `bcd16`, floats from words, `float32` for `F`, `bcd32` for `L`, string
+  for `ST`). Refused with a reason when the tags are planned: an array that starts at a bit, a timer or counter (an element
+  is three words, not a value: one tag per `T4:n.ACC`), and an array that ends past element 255, the highest element an
+  address can name. Bounds against the real length of the file are the PLC's (`STS 0x10` is `bad_config`, as for a single
+  value); the driver does not know file lengths (the `file_check` of the EtherNet/IP driver is a switch the planner does
+  not read).
+- *DF1 read.* `PcccBlock::parts` cuts the block into requests of at most `request_size` bytes (232, clamped to 255 by the
+  one-byte size field), `max_elements` elements, and two `ST` elements (84 bytes each), the limits single values already
+  obey; the replies are put together and decoded once. A short reply ends the loop: later parts would sit at the wrong
+  offsets, and the decoder reports the tag `bad_decode`.
+- *EtherNet/IP read.* The libplctag handle's `elem_count` is the block's count, as it always was; libplctag splits what does
+  not fit one packet.
+- *Decode.* Each element goes through the scalar decode of its dtype; one that fails fails the tag (one quality). A reply
+  with fewer elements than the shape is `bad_decode`.
+- `FIELD_DRIVERS`, `arrays` in the catalogue and the matrix test moved together (D-472's rule).
+
+**Why.** D-472 left them out because the planners merge by element and a count per tag did not fit; an own block per array
+tag does. They are the two drivers of the family that has arrays in the vendor's tools (KEPServerEX `N7:0 [10]`).
+
+**Not done.** Arrays of timers and counters (sub-element arrays: a stride of three words), of bits and of I/O bits;
+`B3:0/0 [16]`-style bit arrays. A file length check before sending. Nothing was run against a real SLC, MicroLogix or
+PLC-5: the DF1 side against the in-process fake SLC of `ab_df1/tests/driver.rs` (which is also where the 255-byte limit
+is exercised), the EtherNet/IP side against libplctag's `ab_server` in SLC 500 mode (which holds only `N7`, `F8`, `B3`,
+`L19` and `ST18`, ten elements each). That libplctag splits a read over the packet size for these CPUs is libplctag's
+documented behaviour, not something this repository exercised: the array there is 10 elements.
+
+**Check.** `ab_df1/tests/driver.rs` (`an_array_is_read_in_requests_that_fit_the_frame_and_put_together`,
+`the_request_size_cuts_an_array_even_when_max_elements_would_not`, `two_dimensions_are_the_elements_row_by_row`,
+`an_array_next_to_single_values_in_the_same_file_is_its_own_request`, the past-the-end and BCD cases,
+`what_a_data_file_cannot_hold_as_an_array_is_refused_with_the_reason`), `opencap-ab-server/tests/pccc_eip.rs`
+(`an_array_tag_is_read_with_its_element_count`), `opencap-drivers/tests/array_matrix.rs`, `catalogue.json`.
+
+## D-506: BACnet/IP reads array tags on three properties; a Null element is never turned into a number
+
+**Decision.** `bacnet_ip` reads `array: [n]` on the address of a BACnet array or list read whole (ReadProperty without
+index, inside the usual ReadPropertyMultiple): `PriorityArray` (16 slots), `StateText` and `ObjectList` (dtype `string`).
+These are the properties the driver already returned as lists. The tag must give exactly the length the device holds
+(`bad_decode` otherwise, naming both numbers) and each element is decoded as the single value of the dtype. One
+dimension only. Refused when the tags are planned: an index in the address (one element is a tag of its own), a COV tag,
+any other property, `bcd16`/`bcd32`/`date` (as for a single value), `ObjectList` with a non-string dtype, two dimensions.
+A tag without `array` on these properties reads as before (a list of any length), so no project changes.
+
+*The Null.* A priority array has a Null in every slot nobody wrote, and the tag model has no missing element: `Value::List`
+holds values. No number stands for a Null, so a numeric (or bool) array with a Null in it is `bad_decode` for the whole
+tag, and the debug log says `priority 3 is Null (not written): ... read the array as dtype string ... or read the present
+value`. As `string` a Null is the text `null`, which is what BACnet calls it and what the driver already gave a single
+Null read as text; the written slots are their value as text (`40`). No placeholder number, no quality per element.
+
+*COV.* A subscription notifies the present value and the status flags only (D-493), so an array tag is never subscribed:
+its block is a polled one, `subscribed()` is false, and the worker's push status counts only the COV tags. Asking for COV
+and an array on one tag is refused.
+
+**Why.** An array property is the one BACnet case where several values are one read of one property, and the decode was
+there. A numeric priority array that fails whenever a slot is empty is rarely useful; it is the honest result, and the
+string form carries the information a site wants (which priority holds what).
+
+**Not done.** Arrays of properties other than the three (a `WeeklySchedule` is a list of structures, a `LogBuffer` is
+not read); two dimensions; a count that follows the device (`array` must say the length). KEPServerEX's BACnet driver
+addresses give no length, so the importer refuses array types for BACnet (D-508). Only the testkit's device was used, not
+a real controller; its Null encoding is the standard application tag 0.
+
+**Check.** `bacnet_ip/src/decode.rs` (`an_array_tag_has_exactly_the_declared_elements_each_decoded_as_one_value`),
+`tests/sim.rs` (`an_array_tag_reads_a_whole_bacnet_array_with_its_declared_length`,
+`what_a_bacnet_property_cannot_hold_as_an_array_is_refused_with_the_reason`), `tests/push.rs`
+(`an_array_tag_stays_polled_next_to_a_cov_tag`), `array_matrix.rs`.
+
+## D-507: DNP3, IEC 104 and SNMP stay single-value drivers, and the refusal says what to do instead
+
+**Decision.** Read each driver; none has a natural array. The tag model is unchanged for them and the refusal was made
+explicit: the load error for `array` on these drivers (and on any single-value driver) now reads `the snmp driver reads
+single values only: <advice> (drivers that read arrays: ...)`, with `config::arrays::single_value_advice` giving the
+advice per driver:
+
+| driver | why not | what to do |
+|---|---|---|
+| DNP3 | a point is addressed by its group and index and arrives in a class poll; the protocol has no array of points, and a range read is how the master asks for points the tags name anyway. Octet strings are strings. | one tag per point; no extra request |
+| IEC 104 | a point is one information object with its own address, delivered by interrogation or spontaneously | one tag per information object address |
+| SNMP | a value is one OID; a table is columns of different types, a row is several OIDs. An OCTET STRING is already a string | one tag per OID (column OID plus row); the planner puts them in one GET |
+
+`array_matrix.rs` now also requires the refusal to carry the advice; the catalogue says `arrays: false` for the three;
+`docs/drivers/<driver>/index.md` says why. I found no natural case: DNP3 and IEC 104 read the whole image of the
+outstation or station per poll, so one tag per point is no more expensive than an array would be, and SNMP's GETBULK walk
+returns rows, which would need a table model of its own.
+
+**Not done.** SNMP table walks as a tag (a column as a list of rows), DNP3 octet string objects as byte arrays,
+`GETBULK`. They need a design of their own, not an `array` field.
+
+**Check.** `opencap-drivers/tests/array_matrix.rs`, `opencap-core/src/config/arrays.rs` tests,
+`tests/ui/tag_types_arrays.js` (the catalogue says false for the three; the API refuses an array on an SNMP device with the
+reason), `tests/conformance/config/invalid/devices_array_on_a_single_value_driver.json`.
+
+## D-508: the KEPServerEX importers read array data types and take the size from the address
+
+**Decision.** The JSON importer (`kep_import.rs`) and the tag CSV (`kep_csv.rs`) map KEPServerEX's array data types to the
+element type with `array: [n]` or `[rows, cols]`, through `config/kep_arrays.rs`:
+
+- *Codes and names.* `servermain.TAG_DATA_TYPE` 20 to 34 are String Array ... QWord Array, the scalar code plus 20
+  (`ARRAY_TYPES`), and the CSV writes and reads the names (`Word Array`, case and spacing ignored). **Source of the
+  numbers:** the repository had no table of array codes (the importer stopped at 14, D-470) and no export containing one.
+  The values are from KEPServerEX's documentation of the data type enumeration as I remember it; this session could not
+  fetch it, and **it was not checked against a real export**. The import report says so once per device that has
+  array tags, and `ARRAY_TYPES` is the one place to correct a number. A wrong code would give a wrong element type, which is
+  why the line is there; an unknown code is still "unsupported KEPServer data type".
+- *The size is in the address* (not the data type), in a syntax per driver family (`split_array_address`): brackets after
+  the address for Modbus, S7, MELSEC, FINS, PCCC and DF1 (`400001 [10]`, `N7:0[2][5]`, `D0 [2,3]`); brackets after a space
+  for ControlLogix, ADS and OPC UA (`Tag[0] [2,3]`: the first bracket is an element of the address, the size follows the
+  space). The dimensions are cut off the address and put in `array`; two dimensions are `[rows, cols]` in `[r][c]` or
+  `[r,c]` form. The CSV writes them back the same way (`Word Array`, `400001 [10]`), so `tags export` and `tags import`
+  round-trip.
+- *Refusals, per tag, never as a scalar.* The tag is skipped and the report (or the CSV row error) says why: no size in the
+  address (with an example for the driver), a size of 0 or not a number, more than two dimensions, more than 10 000
+  elements, a driver that reads single values only (SNMP, DNP3, IEC 104: the advice of D-507), and BACnet (a bracket is an
+  element index and an array's length is in no address). Only drivers that read arrays (`driver_reads_arrays`, the table the
+  catalogue is tested against) get array tags. An element type the driver does not read behaves as a single value does
+  (D-470): Char/Byte widen, BCD/LBCD/Date are imported disabled.
+- *Unchanged.* A scalar type with a bracket in the address keeps the address as before (the Modbus family reads the
+  suffix itself). The same-address report labels an array type `uint16[]`. Merging a second import treats `array` as an
+  ordinary tag field (per field, three way).
+
+**Why.** D-471 and D-472 left the importers refusing arrays because the size lives in the address syntax, which differs per
+driver. A site that moves from KEPServerEX has array tags, and an array tag skipped with a reason is something it can act
+on.
+
+**Not done.** The codes were not verified (above). The address forms are from the driver families' documentation as far as
+I know them and from the examples in the brief (`400001 [10]`, `N7:0 [10]`, `Tag[0] [2,3]`, `DB1.DBW0 [5]`), not from an
+export; the older comma form (`N7:0, 10`) and a KEPServerEX Logix array written without a space are not read (the latter
+reports "no dimension", which is the safe answer). Element types the planner of a driver refuses for an array (a string
+array on a Modbus register) are found by `check`, not by the import, which has no planner. Boolean arrays are imported
+as asked and left to the driver. Array tags of BACnet need the length by hand.
+
+**Check.** `config/kep_arrays.rs` tests (codes, the syntax of each family, the refusals, the CSV address), `tests/kep_arrays.rs`
+(all 15 codes through the JSON importer, each driver family, the refusals and their reasons, the project loads and
+`tag_dims` agrees, the CSV both ways, a merge of a second import with a changed size and a conflict), `tests/kep_csv.rs`.

@@ -34,6 +34,8 @@ use serde_json::{json, Map, Value as Json};
 use unicode_normalization::UnicodeNormalization;
 
 use super::dtype_support::{kep_code_dtype, KepTypeNote};
+use super::kep_arrays::array_type_name;
+use super::kep_arrays::{element_code, split_array_address};
 use super::models::TagGroup;
 use super::models::{
     reserved_word, Channel, DType, Device, DeviceDefaults, DevicesFile, ExcludedDevice, Scale, ScaleType, Tag,
@@ -189,7 +191,12 @@ fn kep_type_name(code: i64) -> String {
         12 => "Date",
         13 => "LLong",
         14 => "QWord",
-        other => return other.to_string(),
+        other => {
+            return match element_code(other).and_then(array_type_name) {
+                Some(name) => name.to_string(),
+                None => other.to_string(),
+            }
+        }
     }
     .to_string()
 }
@@ -563,7 +570,11 @@ fn default_data_type(dev: &Obj) -> Option<i64> {
 
 /// dtype for the reports (also for devices that are not imported).
 fn dtype_label(code: Option<&Json>) -> String {
-    match int(code, None).and_then(kep_dtype) {
+    let num = int(code, None);
+    if let Some(d) = num.and_then(element_code).and_then(kep_dtype) {
+        return format!("{}[]", d.as_str());
+    }
+    match num.and_then(kep_dtype) {
         Some(d) => d.as_str().to_string(),
         None => format!("kep:{}", str_or_none(code)),
     }
@@ -1481,15 +1492,25 @@ fn map_scale(raw: &Obj, dev_id: &str, name: &str, problems: &mut Vec<String>) ->
     Some(scale)
 }
 
-/// (dtype, enabled); a `None` dtype means the tag cannot be imported.
+/// What the KEPServerEX type and address of a tag make of it.
+struct TagType {
+    dtype: DType,
+    enabled: bool,
+    /// the address to keep (an array's dimensions are cut off) and the shape of an array tag
+    address: String,
+    array: Option<Vec<u32>>,
+}
+
+/// The type of a tag; `None` means the tag cannot be imported (the reason is in `problems`).
 fn map_dtype(
     code_raw: Option<&Json>,
     dev: &Obj,
     driver: &str,
     dev_id: &str,
     name: &str,
+    address: &str,
     problems: &mut Vec<String>,
-) -> (Option<DType>, bool) {
+) -> Option<TagType> {
     let mut code = int(code_raw, Some(-1)).unwrap_or(-1);
     if code == -1 {
         match default_data_type(dev) {
@@ -1499,19 +1520,40 @@ fn map_dtype(
                     "{dev_id}: tag {}: KEPServer 'Default' data type and no device default; tag skipped",
                     py_repr_str(name)
                 ));
-                return (None, false);
+                return None;
             }
         }
     }
+    // an array type (D-508): the element type is the scalar's, the size is in the address
+    let element = element_code(code);
+    let mut address = address.to_string();
+    let mut array = None;
+    if element.is_some() {
+        match split_array_address(driver, &address) {
+            Ok((base_address, dims)) => (address, array) = (base_address, Some(dims)),
+            Err(why) => {
+                problems.push(format!(
+                    "{dev_id}: tag {}: KEPServer {} (code {code}) not imported as an array: {why}; tag skipped",
+                    py_repr_str(name),
+                    kep_type_name(code)
+                ));
+                return None;
+            }
+        }
+    }
+    let code = element.unwrap_or(code);
     let Some((dtype, note)) = kep_code_dtype(code, driver) else {
         problems.push(format!(
             "{dev_id}: tag {}: unsupported KEPServer data type {}; tag skipped",
             py_repr_str(name),
             code_raw.map_or_else(|| "None".to_string(), py_repr_json)
         ));
-        return (None, false);
+        return None;
     };
-    let kep_name = kep_type_name(code);
+    let kep_name = match element {
+        Some(_) => array_type_name(code).map_or_else(|| kep_type_name(code), str::to_string),
+        None => kep_type_name(code),
+    };
     match note {
         Some(KepTypeNote::Widened) => problems.push(format!(
             "{dev_id}: tag {}: KEPServer {kep_name} imported as {} (the {driver} driver reads no 8-bit dtype); verify",
@@ -1524,15 +1566,16 @@ fn map_dtype(
                 py_repr_str(name),
                 dtype.as_str()
             ));
-            return (Some(dtype), false);
+            return Some(TagType { dtype, enabled: false, address, array });
         }
         None => {}
     }
-    (Some(dtype), true)
+    Some(TagType { dtype, enabled: true, address, array })
 }
 
 fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<String>) -> Vec<Tag> {
     let mut tags = Vec::new();
+    let mut array_names: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for (name, raw) in tags_of(dev) {
         let first = name.split('.').next().unwrap_or("");
@@ -1566,8 +1609,14 @@ fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems:
             problems.push(format!("{dev_id}: tag {} has no address; tag skipped", py_repr_str(&name)));
             continue;
         }
-        let (dtype, enabled) = map_dtype(raw.get(K_TAG_TYPE), dev, driver, dev_id, &name, problems);
-        let Some(dtype) = dtype else { continue };
+        let Some(TagType { dtype, enabled, address, array }) =
+            map_dtype(raw.get(K_TAG_TYPE), dev, driver, dev_id, &name, &address, problems)
+        else {
+            continue;
+        };
+        if array.is_some() {
+            array_names.push(name.clone());
+        }
         seen.insert(name.clone());
         let scan = if per_tag_scan { int(raw.get(K_TAG_SCAN), None) } else { None };
         let desc = raw.get(K_DESC).filter(|v| truthy(v)).map(pystr);
@@ -1581,8 +1630,19 @@ fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems:
             enabled,
             description: desc,
             write: None,
-            array: None,
+            array,
         });
+    }
+    if !array_names.is_empty() {
+        problems.push(format!(
+            "{dev_id}: {} array tag{} imported with the element type and the shape of the address ({}): the array data \
+             type codes 20 to 34 follow the KEPServerEX documentation and were not checked against a real export; verify \
+             each element type",
+            array_names.len(),
+            if array_names.len() == 1 { "" } else { "s" },
+            array_names.iter().take(5).map(|n| py_repr_str(n)).collect::<Vec<_>>().join(", ")
+                + if array_names.len() > 5 { ", ..." } else { "" }
+        ));
     }
     tags
 }
