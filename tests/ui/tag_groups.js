@@ -88,6 +88,23 @@ async function menu(page, rowSel, label) {
   await page.locator("#ws-ctx button:not([disabled])", { hasText: label }).first().click();
 }
 
+// Opens a tree row until its child row is there. The tree is drawn again after a reload, so "is it open?" and the
+// click on its toggle can fall on either side of that redraw: a click that closed the row is followed by another.
+async function expand(page, parent, child) {
+  const until = Date.now() + 30000;
+  while (Date.now() < until) {
+    if ((await page.locator(child).count()) > 0) return;
+    await page.click(parent + " .tree-toggle", { timeout: 5000 }).catch(() => {});
+    try {
+      await page.waitForSelector(child, { timeout: 1500 });
+      return;
+    } catch (_) {
+      // not there: closed by the click, or drawn again in between; look again
+    }
+  }
+  throw new Error("the row " + child + " did not appear under " + parent);
+}
+
 async function run(base) {
   const browser = await chromium.launch({ channel: process.env.PW_CHANNEL || undefined });
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
@@ -221,9 +238,8 @@ async function run(base) {
   // ---- after a reload the renamed tags are polled under their new names
   const res = await fetch(base + "/api/v1/reload", { method: "POST", headers: AUTH });
   check(res.ok, "reload");
-  if ((await page.locator(grp("Motors.P1")).count()) === 0) await page.click(grp("Motors") + " .tree-toggle");
-  await page.waitForSelector(grp("Motors.P1"));
-  if ((await page.locator(tag("Motors.P1.Speed")).count()) === 0) await page.click(grp("Motors.P1") + " .tree-toggle");
+  await expand(page, grp("Motors"), grp("Motors.P1"));
+  await expand(page, grp("Motors.P1"), tag("Motors.P1.Speed"));
   await page.waitForFunction(() => /42/.test(document.querySelector("#tree-list li[data-key='tag:Sim/S1/Motors.P1.Speed']")?.textContent || ""), null, { timeout: 30000 });
   check(true, "after the reload the renamed tag has its value under the new name");
   await shot(page, "groups-after-reload");
