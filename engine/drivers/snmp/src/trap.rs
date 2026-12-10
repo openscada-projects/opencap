@@ -709,6 +709,12 @@ async fn acknowledge(socket: &UdpSocket, to: SocketAddr, response: &[u8]) -> boo
     socket.send_to(response, to).await.is_ok()
 }
 
+/// A receive error that means "the datagram did not fit the buffer" (WSAEMSGSIZE). Only Windows reports it: elsewhere
+/// the datagram is cut to the buffer, which is why the buffer is one byte longer than [`MAX_PACKET`].
+fn too_long(e: &std::io::Error) -> bool {
+    cfg!(windows) && e.raw_os_error() == Some(10040)
+}
+
 async fn run(listener: Arc<Listener>, socket: UdpSocket) {
     // one byte more than the largest datagram taken in: a longer one is cut to this and seen as too long
     let mut buf = vec![0u8; MAX_PACKET + 1];
@@ -719,6 +725,11 @@ async fn run(listener: Arc<Listener>, socket: UdpSocket) {
         };
         let (n, src) = match received {
             Ok(x) => x,
+            Err(e) if too_long(&e) => {
+                // Windows gives a datagram longer than the buffer as an error, without where it came from
+                listener.stats.dropped(Event::Oversize, IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+                continue;
+            }
             Err(_) => {
                 // an ICMP error for an earlier reply is reported as a receive error on some systems: carry on
                 tokio::time::sleep(Duration::from_millis(1)).await;
