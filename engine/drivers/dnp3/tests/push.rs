@@ -350,7 +350,8 @@ async fn a_restart_asks_for_unsolicited_reporting_and_the_integrity_poll_again()
     wait_for("unsolicited reporting asked for again", 5.0, || rig.sim.seen().enabled.len() == 2).await;
     wait_for("on again", 5.0, || rig.sim.unsolicited_enabled() == [true; 3]).await;
     wait_for("the integrity poll", 5.0, || integrity_polls(&rig.sim.seen()) == 2).await;
-    assert_eq!(rig.float("ai1"), Some(99.0), "the static value that changed without an event");
+    // the outstation has counted the request; its answer still has to arrive and go through the push queue
+    wait_for("the static value that changed without an event", 5.0, || rig.float("ai1") == Some(99.0)).await;
     // and events flow again, by unsolicited response (no event poll runs)
     rig.sim.change(Type::Analog, 0, 3.0, ONLINE, T0_MS + 40);
     wait_for("an event after the restart", 5.0, || rig.float("ai0") == Some(3.0)).await;
@@ -373,9 +374,17 @@ async fn an_event_buffer_overflow_leads_to_an_integrity_poll_and_shows_in_the_st
     }
     wait_for("the newest event", 5.0, || rig.float("ai0") == Some(108.0)).await;
     wait_for("the integrity poll", 5.0, || integrity_polls(&rig.sim.seen()) == 2).await;
-    // the event of ai1 was lost with the overflow; the integrity poll brings its value
-    assert_eq!(rig.float("ai1"), Some(77.0));
-    let id = rig.worker.identity("S/D").await.unwrap().expect("connected");
+    // the event of ai1 was lost with the overflow; the integrity poll brings its value (the outstation has counted
+    // the request; its answer still has to arrive and go through the push queue)
+    wait_for("the value of the lost event", 5.0, || rig.float("ai1") == Some(77.0)).await;
+    let t0 = Instant::now();
+    let id = loop {
+        let id = rig.worker.identity("S/D").await.unwrap().expect("connected");
+        if id["integrity_pending"] == json!(false) || t0.elapsed() > Duration::from_secs(5) {
+            break id;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
     assert_eq!(id["event_buffer_overflows"], json!(1), "{id:?}");
     assert_eq!(id["integrity_pending"], json!(false), "{id:?}");
     assert_eq!(id["update_mode"], json!("subscribe"));
