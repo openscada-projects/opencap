@@ -59,6 +59,19 @@ struct Script {
     keepalive: Option<Duration>,
     /// the feeder task calls `alive()` every 10 ms while this is set
     beat: bool,
+    /// what subscribe answers as `service_in` (D-492)
+    service_first: Option<Duration>,
+    /// what service() answers: the next delay (`None`: nothing more is due)
+    service_next: Option<Duration>,
+    /// service() takes this long on the wire
+    service_delay: Duration,
+    /// service() fails with this, once
+    service_error: Option<DriverError>,
+    /// service() pushes this tag with a rising number, if set
+    service_pushes: Option<String>,
+    /// start (mono) of every service() call, and how many are running now
+    service_calls: Vec<f64>,
+    servicing: usize,
     /// pushed by subscribe for every accepted tag, as a device's initial notification
     initial: HashMap<String, Value>,
     read_delay: Duration,
@@ -237,7 +250,28 @@ impl Driver for FakeDriver {
                 }
             }
         }));
-        Ok(Subscribed { refused, keepalive: s.keepalive })
+        Ok(Subscribed { refused, keepalive: s.keepalive, service_in: s.service_first })
+    }
+
+    async fn service(&mut self) -> Result<Option<Duration>, DriverError> {
+        let _wire = self.probe.enter();
+        let delay = {
+            let mut s = self.script.lock().unwrap();
+            s.service_calls.push(mono());
+            s.servicing += 1;
+            s.service_delay
+        };
+        tokio::time::sleep(delay).await;
+        let mut s = self.script.lock().unwrap();
+        s.servicing -= 1;
+        if let Some(e) = s.service_error.take() {
+            return Err(e);
+        }
+        if let Some(tag) = s.service_pushes.clone() {
+            let n = s.service_calls.len() as i64;
+            s.sink.as_ref().expect("a sink").push(tag, TagValue::new(Some(Value::Int(n)), Quality::Good, None));
+        }
+        Ok(s.service_next)
     }
 
     async fn read(&mut self, block: &dyn Block) -> ReadResult {
@@ -860,4 +894,188 @@ async fn a_device_that_is_only_polled_has_no_push_status_and_no_push_series() {
     assert_eq!(alive_tasks() - baseline, 2, "the poll loop and the housekeeping, no pump");
     assert!(!opencap_core::metrics::render().contains("push_updates_total{device=\"S/Polled\"}"));
     w.stop().await;
+}
+
+// --- periodic wire work of a subscription: `Driver::service` (D-492) ---------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn service_runs_at_the_time_the_driver_asked_for_and_again_when_it_says_so() {
+    let mut d = device("S/D", &[("A", "s1.0")]);
+    d.scan_ms = 20_000; // no scan interferes
+    let rig = Rig::new(vec![d]);
+    {
+        let mut s = rig.script("S/D");
+        s.service_first = Some(Duration::from_millis(100));
+        s.service_next = Some(Duration::from_millis(60));
+        s.service_pushes = Some("A".into());
+    }
+    let w = rig.worker("S", opts());
+    let t0 = mono();
+    w.start();
+    wait_for("four service calls", 5.0, || rig.script("S/D").service_calls.len() >= 4).await;
+    let calls = rig.script("S/D").service_calls.clone();
+    assert!(calls[0] - t0 >= 0.09, "not before the time the driver gave: {}", calls[0] - t0);
+    for pair in calls.windows(2) {
+        assert!(pair[1] - pair[0] >= 0.05, "the driver's delay between two calls is kept: {calls:?}");
+    }
+    // what a service call pushes reaches the store like any pushed value
+    wait_for("the pushed value", 5.0, || rig.get("S/D", "A").value == Some(Value::Int(4))).await;
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_driver_that_asks_for_no_service_is_never_called_and_one_that_says_none_is_called_once() {
+    let mut d = device("S/D", &[("A", "s1.0"), ("P", "p1.0")]);
+    d.scan_ms = 20;
+    let rig = Rig::new(vec![d]);
+    let w = started(&rig, "S/D", opts()).await;
+    wait_for("some scans", 5.0, || rig.script("S/D").reads.len() >= 5).await;
+    assert!(rig.script("S/D").service_calls.is_empty());
+    w.stop().await;
+
+    let mut d = device("S/E", &[("A", "s1.0")]);
+    d.scan_ms = 20;
+    let rig = Rig::new(vec![d]);
+    {
+        let mut s = rig.script("S/E");
+        s.service_first = Some(Duration::from_millis(20));
+        s.service_next = None;
+    }
+    let w = started(&rig, "S/E", opts()).await;
+    wait_for("the one call", 5.0, || rig.script("S/E").service_calls.len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.script("S/E").service_calls.len(), 1, "nothing more is due");
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn service_and_scans_of_two_devices_never_overlap_on_the_wire() {
+    let mut a = device("S/A", &[("A", "s1.0"), ("P", "p1.0")]);
+    let mut b = device("S/B", &[("P", "p1.0")]);
+    a.scan_ms = 30;
+    b.scan_ms = 30;
+    let rig = Rig::new(vec![a, b]);
+    {
+        let mut s = rig.script("S/A");
+        s.service_first = Some(Duration::from_millis(10));
+        s.service_next = Some(Duration::from_millis(10));
+        s.service_delay = Duration::from_millis(15);
+        s.read_delay = Duration::from_millis(15);
+    }
+    rig.script("S/B").read_delay = Duration::from_millis(15);
+    let w = rig.worker("S", opts());
+    w.start();
+    wait_for("both kinds of traffic", 10.0, || {
+        rig.script("S/A").service_calls.len() >= 8
+            && rig.script("S/A").reads.len() >= 8
+            && rig.script("S/B").reads.len() >= 8
+    })
+    .await;
+    assert_eq!(rig.probes["S"].max.load(Ordering::SeqCst), 1, "service, scans and subscribe: one request on the wire");
+    assert_eq!(w.in_flight().1, 1);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_that_is_always_due_does_not_starve_the_scans_and_scans_do_not_starve_it() {
+    let mut d = device("S/D", &[("P", "p1.0"), ("A", "s1.0")]);
+    d.scan_ms = 10;
+    let rig = Rig::new(vec![d]);
+    {
+        let mut s = rig.script("S/D");
+        s.service_first = Some(Duration::from_millis(1));
+        s.service_next = Some(Duration::from_millis(1)); // raised to the 10 ms minimum
+        s.service_delay = Duration::from_millis(20);
+    }
+    let w = rig.worker("S", opts());
+    w.start();
+    wait_for("both", 10.0, || rig.script("S/D").service_calls.len() >= 6 && rig.script("S/D").reads.len() >= 6).await;
+    let s = rig.script("S/D");
+    assert!(
+        s.reads.len() * 2 >= s.service_calls.len() && s.service_calls.len() * 2 >= s.reads.len(),
+        "neither starves the other: {} scans, {} service calls",
+        s.reads.len(),
+        s.service_calls.len()
+    );
+    drop(s);
+    assert_eq!(rig.probes["S"].max.load(Ordering::SeqCst), 1);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_service_is_a_lost_subscription_and_the_device_comes_back() {
+    let mut d = device("S/D", &[("A", "s1.0")]);
+    d.scan_ms = 20_000;
+    let rig = Rig::new(vec![d]);
+    {
+        let mut s = rig.script("S/D");
+        s.service_first = Some(Duration::from_millis(50));
+        s.service_next = Some(Duration::from_millis(50));
+        s.service_error = Some(DriverError::Comm("the device did not answer a renewal".into()));
+        s.initial.insert("A".into(), Value::Int(7));
+    }
+    let w = rig.worker("S", opts());
+    w.start();
+    // the failing call closes the connection and subscribes again, long before the 20 s scan
+    wait_for("a second subscription", 5.0, || rig.script("S/D").subscribes.len() == 2).await;
+    assert_eq!(rig.script("S/D").connects_ok, 2, "on a new connection");
+    wait_for("live again", 5.0, || w.device_status("S/D").unwrap().push.is_some_and(|p| p.live)).await;
+    wait_for("service on the new connection", 5.0, || rig.script("S/D").service_calls.len() >= 3).await;
+    assert_eq!(rig.get("S/D", "A").value, Some(Value::Int(7)));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_that_fails_with_the_device_gone_makes_the_tags_bad_comm_and_they_return() {
+    let mut d = device("S/D", &[("A", "s1.0")]);
+    d.scan_ms = 100;
+    let rig = Rig::new(vec![d]);
+    {
+        let mut s = rig.script("S/D");
+        s.service_first = Some(Duration::from_millis(50));
+        s.service_next = Some(Duration::from_millis(100));
+        s.initial.insert("A".into(), Value::Int(7));
+    }
+    let w = started(&rig, "S/D", opts()).await;
+    wait_for("the value", 5.0, || rig.get("S/D", "A").value == Some(Value::Int(7))).await;
+    {
+        let mut s = rig.script("S/D");
+        s.down = true;
+        s.service_error = Some(DriverError::Comm("no reply to a renewal".into()));
+    }
+    wait_for("bad_comm", 10.0, || rig.get("S/D", "A").quality == Quality::BadComm).await;
+    rig.script("S/D").down = false;
+    wait_for("the value is back", 10.0, || rig.get("S/D", "A").quality == Quality::Good).await;
+    assert_eq!(rig.get("S/D", "A").value, Some(Value::Int(7)));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn service_stops_with_the_subscription_and_with_the_device() {
+    let mut d = device("S/D", &[("A", "s1.0")]);
+    d.scan_ms = 200; // a reconnect after a failed attempt waits for the scan period
+    let rig = Rig::new(vec![d]);
+    {
+        let mut s = rig.script("S/D");
+        s.service_first = Some(Duration::from_millis(20));
+        s.service_next = Some(Duration::from_millis(20));
+    }
+    let baseline = alive_tasks();
+    let w = started(&rig, "S/D", opts()).await;
+    wait_for("service", 5.0, || rig.script("S/D").service_calls.len() >= 3).await;
+    // the subscription is lost and cannot be made again: no service call while there is none
+    rig.script("S/D").down = true;
+    rig.sink("S/D").lost("gone");
+    wait_for("the subscription to end", 5.0, || !w.device_status("S/D").unwrap().push.unwrap().live).await;
+    let n = rig.script("S/D").service_calls.len();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.script("S/D").service_calls.len(), n, "no service call without a subscription");
+    // it comes back, is serviced again, and stop ends it
+    rig.script("S/D").down = false;
+    wait_for("serviced again", 10.0, || rig.script("S/D").service_calls.len() > n).await;
+    w.stop().await;
+    let n = rig.script("S/D").service_calls.len();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.script("S/D").service_calls.len(), n, "no call after stop");
+    wait_for("every task to end", 5.0, || alive_tasks() == baseline).await;
 }

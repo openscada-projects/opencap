@@ -333,6 +333,10 @@ struct SubState {
     live_total: usize,
     /// Longest silence before it counts as dead (`Subscribed::keepalive`).
     keepalive_s: Option<f64>,
+    /// `mono()` time at which the driver wants `Driver::service` called (`Subscribed::service_in`, D-492).
+    service_due: Option<f64>,
+    /// The last step of the poll loop was a service call: a due scan goes before the next one.
+    served_last: bool,
 }
 
 /// The push side of a device (D-460): the queue its driver's sink feeds and what the pump needs.
@@ -351,6 +355,9 @@ struct Live {
     tags: Vec<TagIndex>,
     keepalive_s: Option<f64>,
 }
+
+/// The shortest wait between two `Driver::service` calls of a device, whatever the driver asks for.
+const MIN_SERVICE_S: f64 = 0.01;
 
 /// An overflowing push queue is logged at most this often per device.
 const OVERFLOW_LOG_INTERVAL_S: f64 = 10.0;
@@ -756,7 +763,11 @@ impl Runner {
         let outcome = match res {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(DriverError::NotImplemented(why))) => {
-                Subscribed { refused: request.tags().map(|t| (t.clone(), why.clone())).collect(), keepalive: None }
+                Subscribed {
+                    refused: request.tags().map(|t| (t.clone(), why.clone())).collect(),
+                    keepalive: None,
+                    service_in: None,
+                }
             }
             Ok(Err(e)) => {
                 self.end_subscription(st, w);
@@ -802,7 +813,15 @@ impl Runner {
         let keepalive_s = outcome.keepalive.map(|k| k.as_secs_f64());
         *lock(&push.live) = Some(Live { tags: live_tags, keepalive_s });
         st.fallback = fallback;
-        st.sub = Some(SubState { refused: outcome.refused, live, live_total, keepalive_s });
+        let service_due = outcome.service_in.map(|d| mono() + d.as_secs_f64().max(MIN_SERVICE_S));
+        st.sub = Some(SubState {
+            refused: outcome.refused,
+            live,
+            live_total,
+            keepalive_s,
+            service_due,
+            served_last: false,
+        });
         METRICS.push_subscribed_tags.with_label_values(&[&self.id]).set(live_total as i64);
         Ok(None)
     }
@@ -1347,12 +1366,29 @@ impl Runner {
         let now = mono();
         let slot = sched.due().expect("schedule not empty");
         let mut wait = slot.next_due - now;
+        // Seconds until the driver wants its subscription serviced (D-492); only while it is connected, not
+        // demoted and its subscription is the live one.
+        let mut service_in: Option<f64> = None;
+        let mut served_last = false;
         {
             let st = self.state.lock().await;
             if st.health.state == State::Demoted {
                 let backoff = if st.connected { 0.0 } else { st.backoff.remaining(now) };
                 wait = wait.max(st.health.demoted_remaining(now)).max(backoff);
+            } else if st.connected {
+                if let Some(sub) = &st.sub {
+                    service_in = sub.service_due.map(|d| d - now);
+                    served_last = sub.served_last;
+                }
             }
+        }
+        // A due service call goes before a scan, except right after one: the two alternate, so a driver that
+        // keeps asking for the wire cannot starve the scans, and a scan that overruns cannot starve a renewal.
+        if service_in.is_some_and(|s| s <= 0.0) && !(wait <= 0.0 && served_last) {
+            return self.service_step(w, slot.index).await;
+        }
+        if let Some(s) = service_in {
+            wait = wait.min(s.max(0.0));
         }
         if wait > 0.0 {
             if self.push.as_ref().is_some_and(|p| p.queue.lost().is_some()) {
@@ -1374,6 +1410,9 @@ impl Runner {
         if st.health.state == State::Demoted && !st.health.probe_due(mono()) {
             return Ok(()); // a read_once() demoted the device while we waited
         }
+        if let Some(sub) = st.sub.as_mut() {
+            sub.served_last = false;
+        }
         let probe = st.health.state == State::Demoted;
         let blocks = Self::cycle_blocks(&st, slot.index);
         let started = mono();
@@ -1391,6 +1430,55 @@ impl Runner {
         }
         if self.group_idle(&st, slot.index) {
             sched.remove(slot.index);
+        }
+        self.refresh_status(&st, w);
+        drop(st);
+        w.notify(&self.id);
+        Ok(())
+    }
+
+    /// One `Driver::service` call (D-492), in the poll task, under the device's state lock and the channel's
+    /// wire lock. Whatever it asks for next is scheduled; an error is a lost subscription: the connection is
+    /// closed and made again at once, as when the driver reports `lost`.
+    async fn service_step(&self, w: &Shared, group: usize) -> Result<(), Unsupported> {
+        let mut st = self.state.lock().await;
+        if st.health.state == State::Demoted || !st.connected || st.sub.is_none() {
+            return Ok(()); // the connection went while this task waited for the lock: nothing to service
+        }
+        let budget = Duration::from_secs_f64(self.safety_s)
+            + self.sub_blocks.iter().flatten().map(|b| self.read_budget(b)).sum::<Duration>();
+        let t0 = mono();
+        let res = {
+            let drv = st.driver.as_mut().expect("a connected device has a driver");
+            let _wire = w.wire().await;
+            tokio::time::timeout(budget, drv.service()).await
+        };
+        let failed = match res {
+            Ok(Ok(next)) => {
+                if let Some(sub) = st.sub.as_mut() {
+                    sub.service_due = next.map(|d| mono() + d.as_secs_f64().max(MIN_SERVICE_S));
+                    sub.served_last = true;
+                }
+                debug!(channel = %w.channel, device = %self.id, ms = round1((mono() - t0) * 1000.0),
+                       next_ms = next.map(|d| d.as_millis() as u64), "device.service");
+                None
+            }
+            Ok(Err(DriverError::NotImplemented(_))) => {
+                if let Some(sub) = st.sub.as_mut() {
+                    sub.service_due = None;
+                }
+                None
+            }
+            Ok(Err(e)) => Some(e.describe()),
+            Err(_) => Some("no answer within the safety timeout".to_string()),
+        };
+        if let Some(why) = failed {
+            let reason = format!("subscription lost: service failed: {why}");
+            self.counts.request("conn_error");
+            info!(channel = %w.channel, device = %self.id, reason = %reason, "device.subscription_lost");
+            self.drop_conn(&mut st, w, &reason).await;
+            // look after it now: one reconnect attempt, inside the backoff; a failure marks the tags
+            self.cycle(&mut st, w, &[], Some(group), false, false).await?;
         }
         self.refresh_status(&st, w);
         drop(st);

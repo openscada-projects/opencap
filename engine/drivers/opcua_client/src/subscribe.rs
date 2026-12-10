@@ -299,6 +299,8 @@ pub(crate) async fn establish(
         refused,
         // two keep-alives missed, and the time a reply may take: then the subscription is dead
         keepalive: (subscriptions > 0).then(|| silence.saturating_mul(2) + timeout),
+        // the stack's own Publish traffic is all the wire work a subscription needs (D-461)
+        service_in: None,
     })
 }
 

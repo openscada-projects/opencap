@@ -283,6 +283,11 @@ pub struct Subscribed {
     /// subscription as dead and connects again. `None` = the driver has no keep-alive; the worker then
     /// relies on [`Driver::connected`] and [`PushSink::lost`].
     pub keepalive: Option<Duration>,
+    /// When the subscription next needs the wire for work of its own (renewing a lifetime, a check poll): the
+    /// worker then calls [`Driver::service`] under the channel's wire lock, between scans and never overlapping
+    /// one (D-492). `None` = this subscription needs none, and `service` is never called; a driver that does not
+    /// say pays nothing.
+    pub service_in: Option<Duration>,
 }
 
 #[async_trait]
@@ -373,7 +378,27 @@ pub trait Driver: Send {
         Ok(Subscribed {
             refused: request.tags().map(|t| (t.clone(), "the driver has no subscriptions".to_string())).collect(),
             keepalive: None,
+            service_in: None,
         })
+    }
+
+    /// Wire work a live subscription needs between scans: BACnet COV renewals and the check read of an object
+    /// that has been quiet, a DNP3 integrity or event poll, an ADS notification that has to be added again.
+    /// Called by the worker when the time the driver asked for ([`Subscribed::service_in`], then the answer of
+    /// the last call) has come, never before a `subscribe` of this connection and never after it ended. It runs
+    /// in the device's poll task, so it never overlaps a scan of the device, and under the channel's wire lock,
+    /// so it never overlaps a request of another device of the channel (D-015); the worker alternates it with
+    /// due scans, so neither starves the other. Bounded by the same budget as `subscribe`; do a bounded amount
+    /// of work per call and ask to be called again at once for the rest.
+    ///
+    /// It is a read-side call like `read`: it has the means the driver has, and the trait has no write. Values
+    /// found go to the sink ([`PushSink::push`]), and a successful call is a sign of life ([`PushSink::alive`]).
+    ///
+    /// `Ok(Some(d))`: call again in `d` (at least 10 ms). `Ok(None)`: nothing more is due until the next
+    /// `subscribe`. `Err`: the subscription is not usable: the worker closes the connection and connects and
+    /// subscribes again, with the usual backoff, as after a lost connection on a read.
+    async fn service(&mut self) -> Result<Option<Duration>, DriverError> {
+        Ok(None)
     }
 
     /// The write capability of this driver (RFC 0002 §10), only in a build with the `writes` feature. `None` = the
