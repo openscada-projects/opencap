@@ -9,7 +9,8 @@ Legend: ✅ built · 🚧 in progress · 📋 planned · 💡 later
 !!! warning "Early release (0.1.0)"
     Every driver below is tested against simulators and, where one exists, an independent implementation of the protocol.
     **No driver has been validated on field equipment yet.** Compare one `read` with a value you know from the PLC before you
-    rely on the numbers.
+    rely on the numbers. [`opencap-engine field-check`](commissioning/field-check.md) is the tool for that first run, and
+    [Field validation](drivers/field-validation.md) records the results.
 
 ## Drivers that are built
 
@@ -31,7 +32,7 @@ All drivers are read-only: no driver has a write service. Every one is part of t
 | [`snmp`](drivers/snmp/index.md) | SNMP v1, v2c, v3 | switches, UPSs, meters, any SNMP agent | ✅ | ✅ simulator and net-snmp `snmpd`; MIB files and traps open |
 | [`iec104`](drivers/iec104/index.md) | IEC 60870-5-104 controlling station | RTUs, substation gateways, protection relays | ✅ | ✅ simulator and lib60870-C; no redundancy groups or TLS |
 | [`ads`](drivers/ads/index.md) | Beckhoff ADS / TwinCAT | TwinCAT 2 and 3 PLCs, CX controllers | ✅ | ✅ simulator, pyads test server and ads-rs; notifications open |
-| [`opcua_client`](drivers/opcua-client/index.md) | OPC UA, polled reads | any OPC UA server | ✅ | ✅ simulator only; no subscriptions yet, secure policies untested |
+| [`opcua_client`](drivers/opcua-client/index.md) | OPC UA, polled reads or subscriptions | any OPC UA server | ✅ | ✅ simulator only (reads and subscriptions against our own OPC UA server); secure policies untested |
 | [`simulator`](drivers/simulator/index.md) | none (computed values) | demos and testing | | ✅ built in |
 
 That is **15 drivers**: 14 for real protocols and the simulator.
@@ -41,9 +42,9 @@ That is **15 drivers**: 14 for real protocols and the simulator.
 | Driver | What it will read | Status |
 |---|---|---|
 | EtherNet/IP generic (CIP explicit and assembly) | assembly instances and CIP attributes of non-Logix devices: drives, I/O blocks | 📋 |
-| OPC UA client subscriptions | the existing `opcua_client` driver with subscriptions instead of polled reads | 📋 |
+| OPC UA client subscriptions | the existing `opcua_client` driver with subscriptions instead of polled reads | ✅ built: `update_mode: subscribe` (D-461); field check open |
 | OPC DA client (Windows) | classic OPC DA servers through COM, so DA-only data sources can migrate | 📋 |
-| Field validation of the existing drivers | one real device per driver, starting with S7, MELSEC, FINS and OPC UA | 📋 |
+| Field validation of the existing drivers | one real device per driver, starting with S7, MELSEC, FINS and OPC UA; the tool is [`opencap-engine field-check`](commissioning/field-check.md), the results go to [Field validation](drivers/field-validation.md) | 📋 |
 
 ## Features
 
@@ -51,7 +52,7 @@ That is **15 drivers**: 14 for real protocols and the simulator.
 |---|---|---|
 | **Collecting** | polling engine with retries, backoff, auto-demotion and stale marking; scaling; `check`, `read`, `identity`, `browse`; config reload without a restart | derived-tag time-window aggregates and a persisted totalizer |
 | **Publishing** | MQTT QoS 1 with a store-and-forward outbox; retained status topics and last will; Sparkplug B and IoT Gateway JSON payloads | Sparkplug B compatibility checks against Eclipse Tahu |
-| **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only), limits, trust list and a settings page | Modbus TCP server; DNP3 and IEC 104 servers; an OPC DA bridge on Windows; OPC UA Alarms & Conditions |
+| **For SCADA** | OPC UA server with KEPServerEX-style NodeIds (off by default, read-only; array tags as arrays), limits, trust list and a settings page | Modbus TCP server; DNP3 and IEC 104 servers; an OPC DA bridge on Windows; OPC UA Alarms & Conditions |
 | **Web UI** | Project tree, wizards, Quick Client, diagnostics, event log, alarms, data logger, OPC UA server page, import, audit log, dark theme, desktop app | edit the device map and overrides in the UI |
 | **Data features** | derived tags, alarms (limit, digital, rate of change), data logger to CSV, SQLite and PostgreSQL | more KEPServerEX import coverage |
 | **Migration** | `import-kep` and the staged import in the UI, with a three-way merge for re-imports | |
@@ -65,7 +66,7 @@ promised.
 
 | Stage | Contents |
 |---|---|
-| **Next** | field checks of the built drivers; OPC UA client subscriptions; the generic EtherNet/IP driver; device map and overrides editable in the UI; deb and rpm packages; redundancy (active and warm standby) |
+| **Next** | field checks of the built drivers; the generic EtherNet/IP driver; device map and overrides editable in the UI; deb and rpm packages; redundancy (active and warm standby) |
 | **After that** | Modbus TCP, DNP3 and IEC 104 servers for SCADA; an OPC DA bridge and an OPC DA client on Windows; derived-tag aggregates; code signing for the Windows installer |
 | **Writes** | only after a reviewed safety design is accepted; off by default |
 

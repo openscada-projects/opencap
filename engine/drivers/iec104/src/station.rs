@@ -312,12 +312,16 @@ impl Station {
                 },
                 bad => TagValue::bad(bad, Some(ts)),
             },
-            Attribute::Flags => TagValue::good(Value::Int(i64::from(point.flags)), ts),
+            Attribute::Flags => match integer(i128::from(point.flags), dtype) {
+                Some(v) => TagValue::good(v, ts),
+                None => TagValue::bad(Quality::BadDecode, Some(ts)),
+            },
             Attribute::Flag(flag) => TagValue::good(Value::Bool(point.flags & flag.mask() != 0), ts),
             Attribute::Time => match point.device_time {
                 None => TagValue::bad(Quality::Stale, None),
                 Some(t) => match dtype {
                     DType::String => TagValue::good(Value::Str(iso_utc(t)), ts),
+                    DType::Date => TagValue::good(opencap_core::dtypes::date_value(t), ts),
                     DType::Float64 => TagValue::good(Value::Float(t.timestamp_millis() as f64), ts),
                     DType::Int64 => TagValue::good(Value::Int(t.timestamp_millis()), ts),
                     DType::Uint64 => TagValue::good(Value::from_u64(t.timestamp_millis().unsigned_abs()), ts),
@@ -346,6 +350,8 @@ pub fn quality_of(point: &Point) -> Quality {
 
 fn integer(n: i128, dtype: DType) -> Option<Value> {
     let (lo, hi): (i128, i128) = match dtype {
+        DType::Int8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        DType::Uint8 => (0, i128::from(u8::MAX)),
         DType::Int16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
         DType::Uint16 => (0, i128::from(u16::MAX)),
         DType::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
@@ -391,6 +397,15 @@ pub fn convert(value: PointValue, dtype: DType) -> Option<Value> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn eight_bit_integers_fit_or_are_no_value() {
+        assert_eq!(convert(PointValue::Int(-128), DType::Int8), Some(Value::Int(-128)));
+        assert_eq!(convert(PointValue::Int(255), DType::Uint8), Some(Value::Int(255)));
+        assert_eq!(convert(PointValue::Int(128), DType::Int8), None);
+        assert_eq!(convert(PointValue::Int(-1), DType::Uint8), None);
+        assert_eq!(convert(PointValue::Int(12), DType::Bcd16), None, "the planner refuses it; never a wrong number");
+    }
 
     #[allow(clippy::too_many_arguments)]
     fn cp56(day: u8, month: u8, year: u8, hour: u8, minute: u8, millis: u16, summer: bool, invalid: bool) -> Cp56 {

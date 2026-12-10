@@ -194,6 +194,7 @@ impl Station {
                 Some(t) => {
                     let v = match dtype {
                         DType::String => Some(Value::Str(iso_utc(t))),
+                        DType::Date => Some(opencap_core::dtypes::date_value(t)),
                         DType::Float64 => Some(Value::Float(t.timestamp_millis() as f64)),
                         _ => integer(i128::from(t.timestamp_millis()), dtype),
                     };
@@ -237,6 +238,8 @@ pub fn quality_of(kind: PointKind, point_flags: Option<u8>) -> Quality {
 
 fn integer(n: i128, dtype: DType) -> Option<Value> {
     let (lo, hi): (i128, i128) = match dtype {
+        DType::Int8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        DType::Uint8 => (0, i128::from(u8::MAX)),
         DType::Int16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
         DType::Uint16 => (0, i128::from(u16::MAX)),
         DType::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),

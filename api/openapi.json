@@ -1201,6 +1201,25 @@
             "title": "Address",
             "type": "string"
           },
+          "array": {
+            "anyOf": [
+              {
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Array shape (D-471): [n] or [rows, cols] elements of dtype. Absent or null: a single value, or the shape the address ends in for the drivers that take one there (400001[4]). GET /api/v1/drivers says which drivers read arrays (`arrays`); another driver refuses the field.",
+            "title": "Array"
+          },
           "description": {
             "anyOf": [
               {
@@ -1224,7 +1243,12 @@
               "uint64",
               "float32",
               "float64",
-              "string"
+              "string",
+              "int8",
+              "uint8",
+              "bcd16",
+              "bcd32",
+              "date"
             ],
             "title": "Dtype",
             "type": "string"
@@ -1285,6 +1309,32 @@
               }
             ]
           },
+          "array": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "maxItems": 2,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Array shape (D-471): [n] or [rows, cols] elements of dtype. Absent or null: a single value, or the shape the address ends in for the drivers that take one there (400001[4]). GET /api/v1/drivers says which drivers read arrays (`arrays`); another driver refuses the field.",
+                "title": "Array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "description": {
             "anyOf": [
               {
@@ -1317,7 +1367,12 @@
                   "uint64",
                   "float32",
                   "float64",
-                  "string"
+                  "string",
+                  "int8",
+                  "uint8",
+                  "bcd16",
+                  "bcd32",
+                  "date"
                 ],
                 "title": "Dtype",
                 "type": "string"
@@ -1398,6 +1453,25 @@
             "title": "Address",
             "type": "string"
           },
+          "array": {
+            "anyOf": [
+              {
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Array shape (D-471): [n] or [rows, cols] elements of dtype. Absent or null: a single value, or the shape the address ends in for the drivers that take one there (400001[4]). GET /api/v1/drivers says which drivers read arrays (`arrays`); another driver refuses the field.",
+            "title": "Array"
+          },
           "description": {
             "anyOf": [
               {
@@ -1421,7 +1495,12 @@
               "uint64",
               "float32",
               "float64",
-              "string"
+              "string",
+              "int8",
+              "uint8",
+              "bcd16",
+              "bcd32",
+              "date"
             ],
             "title": "Dtype",
             "type": "string"
@@ -1526,6 +1605,12 @@
               }
             ],
             "title": "Port"
+          },
+          "push": {
+            "additionalProperties": true,
+            "description": "Only for a device with tags delivered between scans (D-460): live (a subscription is established), subscribed_tags, refused (tag -> the device's reason; these tags are polled), updates and overflow (counters since the process started), queued, queue_capacity.",
+            "title": "Push",
+            "type": "object"
           },
           "state": {
             "anyOf": [
@@ -2093,6 +2178,11 @@
             },
             "title": "Address Examples",
             "type": "array"
+          },
+          "arrays": {
+            "description": "Whether the driver reads array tags (a tag's `array` field, D-471)",
+            "title": "Arrays",
+            "type": "boolean"
           },
           "dtypes": {
             "items": {
@@ -4981,7 +5071,12 @@
               "uint64",
               "float32",
               "float64",
-              "string"
+              "string",
+              "int8",
+              "uint8",
+              "bcd16",
+              "bcd32",
+              "date"
             ],
             "type": "string"
           },

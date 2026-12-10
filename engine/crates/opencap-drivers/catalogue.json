@@ -10,6 +10,7 @@
         "400001[8]",
         "400010.10H"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -20,7 +21,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "modbus_tcp",
       "params_schema": {
@@ -133,6 +136,7 @@
         "Motor1.Status.Running",
         "Flags.5"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -143,7 +147,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "ab_logix",
       "params_schema": {
@@ -219,6 +228,7 @@
         "ST10:0",
         "I:0/3"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -229,7 +239,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "ab_pccc",
       "params_schema": {
@@ -298,6 +310,7 @@
         "T1",
         "C2"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -308,7 +321,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "s7",
       "params_schema": {
@@ -383,6 +401,7 @@
         "DSH100.020",
         "ZR500"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -393,7 +412,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "melsec_mc",
       "params_schema": {
@@ -501,6 +522,7 @@
         "ns=4;g=09087e75-8e5e-499b-954f-f2a9603db28a",
         "nsu=urn:example:plant;s=Tank1.Level"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -511,7 +533,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "opcua_client",
       "params_schema": {
@@ -543,11 +568,25 @@
             "minLength": 1,
             "type": "string"
           },
+          "keepalive_ms": {
+            "default": 5000,
+            "description": "update_mode subscribe: a subscription without changes sends a keep-alive about this often",
+            "minimum": 100,
+            "type": "integer"
+          },
           "max_items": {
             "default": 100,
             "description": "monitored items per request, nodes per read, tags per block",
             "minimum": 1,
             "type": "integer"
+          },
+          "max_items_per_subscription": {
+            "description": "update_mode subscribe: monitored items per subscription (null: one subscription for the device)",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "message_mode": {
             "default": "None",
@@ -584,7 +623,15 @@
             ]
           },
           "publishing_interval_ms": {
-            "description": "subscription publishing interval (null: the fastest rate group)",
+            "description": "update_mode subscribe: subscription publishing interval (null: the fastest rate group, at most 5000)",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "queue_size": {
+            "description": "update_mode subscribe: monitored item queue size, the oldest is discarded (null: the samples of one publishing interval and one more)",
             "minimum": 1,
             "type": [
               "integer",
@@ -592,8 +639,8 @@
             ]
           },
           "sampling_interval_ms": {
-            "description": "monitored item sampling interval (null: each tag's rate)",
-            "minimum": 0,
+            "description": "update_mode subscribe: monitored item sampling interval (null: each tag's rate, 0: as fast as the server samples, -1: the publishing interval)",
+            "minimum": -1,
             "type": [
               "integer",
               "null"
@@ -626,6 +673,15 @@
             "minimum": 1000,
             "type": "integer"
           },
+          "update_mode": {
+            "default": "poll",
+            "description": "poll: the Read service at the scan rate; subscribe: monitored items, changes arrive between scans",
+            "enum": [
+              "poll",
+              "subscribe"
+            ],
+            "type": "string"
+          },
           "username_env": {
             "description": "NAME of the environment variable holding the user name",
             "minLength": 1,
@@ -652,6 +708,7 @@
         "400001[8]",
         "400010.10H"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -662,7 +719,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "modbus_rtu",
       "params_schema": {
@@ -838,6 +897,7 @@
         "T4:0.ACC",
         "ST10:0"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -848,7 +908,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "ab_df1",
       "params_schema": {
@@ -1007,6 +1069,7 @@
         "TIME",
         "COUNTER"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1017,7 +1080,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "simulator",
       "params_schema": {
@@ -1080,6 +1148,7 @@
         "D200.10H",
         "D300[4]"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1090,7 +1159,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "omron_fins",
       "params_schema": {
@@ -1228,6 +1299,7 @@
         "BI:3.TIME",
         "30.0.12.Value"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1238,7 +1310,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "dnp3",
       "params_schema": {
@@ -1330,6 +1405,7 @@
         "AnalogValue.100.PresentValue",
         "2.100.85"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1340,7 +1416,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8"
       ],
       "name": "bacnet_ip",
       "params_schema": {
@@ -1464,6 +1542,7 @@
         "next:ifDescr",
         "1.3.6.1.4.1.2021.10.1.3.1"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1474,7 +1553,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8"
       ],
       "name": "snmp",
       "params_schema": {
@@ -1625,6 +1706,7 @@
         "M:100.2",
         "%MW50"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1635,7 +1717,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "ads",
       "params_schema": {
@@ -1722,6 +1807,7 @@
         "47.1001.NT",
         "47.1001.TIME"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1732,7 +1818,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "iec104",
       "params_schema": {

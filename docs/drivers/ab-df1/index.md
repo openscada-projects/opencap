@@ -29,3 +29,6 @@ DLE stuffing, ACK/NAK/ENQ with retries, embedded response symbols, duplicate det
 (`opencap-engine identity`). **Not supported:** half-duplex master/slave, PLC-5 typed reads with
 system addresses, DH+/DH-485 routing beyond DST/SRC, the file-directory check `ab_pccc` does (a missing file is
 rejected by the PLC's STS 0x10 instead), unsolicited messages from the PLC (ACKed and dropped), and any write.
+
+The data types are those of [PCCC](../ab-pccc/index.md): `bcd16` and `bcd32` are read, `int8`, `uint8` and `date` are
+refused when the tags are planned.

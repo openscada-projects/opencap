@@ -18,3 +18,20 @@
 programs, tags, structure members and array elements (arrays show their first 1000 elements); the chosen tags are added with
 `tags:generate`. Tags with External Access "None" are left out. A BOOL, SINT, INT, DINT, LINT (and their unsigned forms), REAL, LREAL and a Logix
 STRING are offered; other CIP types are listed but not selectable (D-240).
+
+8-bit, BCD and date types (D-470): `int8` and `uint8` read a SINT or USINT (a wider tag whose value does not fit 8 bits
+is `bad_decode`, it is never wrapped); browse proposes them for SINT and USINT tags. `bcd16` and `bcd32` read the bits of
+an INT or DINT as binary-coded decimal (a digit above 9 is `bad_decode`). `date` reads a LINT as microseconds since
+1970-01-01 UTC, the form of the controller's wall-clock time; check it against a real controller before relying on it.
+None of them reads from a bit address (`Word.3`).
+
+**Array tags (D-472).** A tag with `"array": [n]` reads n elements of a controller array in one request (the element
+count of CIP Read Tag); `"array": [rows, cols]` reads `rows * cols` elements and gives them as rows, the last index
+fastest, as the controller stores them. The address says where the read starts: `Recipe` is from the first element,
+`Recipe[4]` from element 4, so `{"address": "Recipe[4]", "array": [4]}` is elements 4 to 7. An array longer than the
+connection carries is read in parts (Read Tag Fragmented). Tags on the same name share one read of the most elements
+any of them asks for; if that is more than the controller's array holds, all of them are `bad_config`. Not read as
+arrays: BOOL (a BOOL array is 32-bit words in the controller: read it as a `uint32` array, or address one bit),
+strings, structures (address a member of one element), and a bit address. A tag that the controller's tag list shows
+is not an array is `bad_config` without being asked. Proven against the simulator only: compare one array with the
+controller's own view before relying on it, a two-dimensional one above all.

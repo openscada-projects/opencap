@@ -3,6 +3,7 @@
 
 use indexmap::IndexMap;
 
+use opencap_core::dtypes::bcd_decode;
 use opencap_core::value::Value;
 
 use super::address::{regs_per_dtype, ModbusAddress};
@@ -75,7 +76,7 @@ fn decode_item(item: &ModbusItem, data: Reply<'_>, p: &ModbusParams) -> Result<V
         return Ok(Value::Bool((words[0] >> bit) & 1 == 1));
     }
     let n = regs_per_dtype(a.dtype) as usize;
-    let values = words.chunks(n).map(|c| decode_scalar(c, a, p)).collect();
+    let values = words.chunks(n).map(|c| decode_scalar(c, a, p)).collect::<Result<Vec<_>, _>>()?;
     Ok(shape(values, &a.dims))
 }
 
@@ -98,14 +99,15 @@ fn dword(first: u16, second: u16, first_word_low: bool) -> u64 {
     }
 }
 
-fn decode_scalar(words: &[u16], a: &ModbusAddress, p: &ModbusParams) -> Value {
-    match words.len() {
+/// One element from its registers. Only a BCD element can fail: a nibble above 9 is not a digit.
+fn decode_scalar(words: &[u16], a: &ModbusAddress, p: &ModbusParams) -> Result<Value, String> {
+    Ok(match words.len() {
         1 => {
             let w = words[0];
-            if a.dtype == "int16" {
-                Value::Int(w as i16 as i64)
-            } else {
-                Value::Int(w as i64)
+            match a.dtype {
+                "int16" => Value::Int(w as i16 as i64),
+                "bcd16" => Value::from_u64(bcd_decode(u64::from(w), 4)?),
+                _ => Value::Int(w as i64),
             }
         }
         2 => {
@@ -113,6 +115,7 @@ fn decode_scalar(words: &[u16], a: &ModbusAddress, p: &ModbusParams) -> Value {
             match a.dtype {
                 "uint32" => Value::Int(u as i64),
                 "int32" => Value::Int(u as i32 as i64),
+                "bcd32" => Value::from_u64(bcd_decode(u64::from(u), 8)?),
                 _ => Value::Float(float32(u, p)),
             }
         }
@@ -126,7 +129,7 @@ fn decode_scalar(words: &[u16], a: &ModbusAddress, p: &ModbusParams) -> Value {
                 _ => Value::Float(float64(u, p)),
             }
         }
-    }
+    })
 }
 
 fn float32(u: u32, p: &ModbusParams) -> f64 {

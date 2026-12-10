@@ -17,3 +17,16 @@
 **No browse.** S7 has no service that lists tags: symbol names exist only in the TIA Portal project, so the browse route
 answers 409 with that reason. Add tags by hand (`DB1,REAL8`, `M10.3`, `I0.0`, `QW4`) or generate many from a template
 (`tags:generate`, `step: "auto"` with `unit_bits: 8`).
+
+8-bit, BCD and date types (D-470):
+
+| dtype | S7 address | read as |
+|---|---|---|
+| `int8`, `uint8` | `B`, `BYTE`, `C`, `CHAR` (`DB1,B0`, `MB10`) | one byte, signed or unsigned (KEPServerEX Char and Byte) |
+| `bcd16` | `W`, `WORD` | four BCD digits, 0 to 9999 |
+| `bcd32` | `D`, `DWORD` | eight BCD digits, 0 to 99999999 |
+| `date` | `DT` (DATE_AND_TIME, 8 bytes BCD), `DTL` (12 bytes), `DATE` (days since 1990-01-01) | an instant in UTC |
+
+A digit above 9 is `bad_decode`. `DT` and `DTL` hold the PLC's local time: set `params.device_timezone` (an IANA name or
+a fixed offset) and the value is converted to UTC; without it the PLC's clock is taken as UTC. A `date` tag is published
+as ISO 8601 text (`2026-11-16T10:15:00.000Z`) and is a DateTime in the OPC UA server and in Sparkplug.

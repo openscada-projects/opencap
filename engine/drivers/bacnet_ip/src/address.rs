@@ -77,7 +77,7 @@ fn digits(s: &str) -> Option<u64> {
     (!s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
 }
 
-const INTEGERS: [&str; 6] = ["int16", "uint16", "int32", "uint32", "int64", "uint64"];
+const INTEGERS: [&str; 8] = ["int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"];
 const FLOATS: [&str; 2] = ["float32", "float64"];
 
 /// Which dtypes can hold what the property is, as far as the address alone says.
@@ -87,6 +87,14 @@ fn dtype_fits(a: &BacnetAddress, dtype: &str) -> Result<(), &'static str> {
     let numeric = integer || FLOATS.contains(&dtype);
     let t = a.object.object_type;
     let fits = |ok: bool, why: &'static str| ok.then_some(()).ok_or(why);
+    // the dtypes no BACnet value reads as (D-470)
+    match dtype {
+        "bcd16" | "bcd32" => return Err("BACnet numbers are binary, not BCD: use an integer or float dtype"),
+        "date" => {
+            return Err("a BACnet Date and a Time are separate values without a time zone: read them with dtype string")
+        }
+        _ => {}
+    }
     match a.property {
         p::PRESENT_VALUE | p::RELINQUISH_DEFAULT | p::PRIORITY_ARRAY if names::is_point(t) => fits(
             dtype != "bool" || names::is_binary(t),

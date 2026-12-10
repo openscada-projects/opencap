@@ -71,12 +71,44 @@ fn the_sample_file_reads_fully() {
     );
     assert_eq!(by("LEVEL_2").scale.as_ref().map(|s| (s.kind, s.negate)), Some((ScaleType::Sqrt, true)));
     assert_eq!((by("Tank1.Temp").dtype, by("Tank1.Mode").dtype), (DType::Int16, DType::Uint16));
-    assert!(!by("Meter.Raw").enabled && r.tags.iter().filter(|t| t.name != "Meter.Raw").all(|t| t.enabled));
-    assert_eq!(r.warnings.len(), 4, "{:?}", r.warnings);
+    // D-470: Modbus reads BCD, so the tag is a real bcd16 tag; a register has no 8-bit read, so Char and Byte widen
+    assert_eq!(by("Meter.Raw").dtype, DType::Bcd16);
+    assert!(r.tags.iter().all(|t| t.enabled));
+    assert_eq!(r.warnings.len(), 3, "{:?}", r.warnings);
     assert!(r.warnings.iter().any(|w| w.starts_with("line 6:") && w.contains("Read/Write")));
     assert!(r.warnings.iter().any(|w| w.starts_with("line 7:") && w.contains("Char") && w.contains("int16")));
     assert!(r.warnings.iter().any(|w| w.starts_with("line 8:") && w.contains("Byte")));
-    assert!(r.warnings.iter().any(|w| w.starts_with("line 9:") && w.contains("BCD") && w.contains("disabled")));
+}
+
+/// D-470: Char, Byte, BCD, LBCD and Date become the real dtype where the target driver reads it; where it does not, the
+/// 8-bit types widen and the others are imported disabled, and the report says so either way.
+#[test]
+fn the_types_of_d470_follow_the_target_driver() {
+    let lines = rows(&["C,DB1.B0,Char", "B,DB1.B1,Byte", "W,DB1.W2,BCD", "L,DB1.D4,LBCD", "D,DB1.DT8,Date"]);
+    let s7 = parse_kep_csv(&lines, "s7", None, &no_check);
+    assert!(s7.errors.is_empty() && s7.warnings.is_empty(), "{:?} {:?}", s7.errors, s7.warnings);
+    assert_eq!(
+        s7.tags.iter().map(|t| (t.dtype, t.enabled)).collect::<Vec<_>>(),
+        [(DType::Int8, true), (DType::Uint8, true), (DType::Bcd16, true), (DType::Bcd32, true), (DType::Date, true)]
+    );
+    let snmp = parse_kep_csv(&lines, "snmp", None, &no_check);
+    assert_eq!(
+        snmp.tags.iter().map(|t| (t.dtype, t.enabled)).collect::<Vec<_>>(),
+        [(DType::Int8, true), (DType::Uint8, true), (DType::Bcd16, false), (DType::Bcd32, false), (DType::Date, false)]
+    );
+    assert_eq!(snmp.warnings.len(), 3, "{:?}", snmp.warnings);
+    assert!(snmp.warnings.iter().all(|w| w.contains("not read by the snmp driver") && w.contains("disabled")));
+    let modbus = parse_kep_csv(&lines, "modbus_tcp", None, &no_check);
+    assert_eq!(
+        modbus.tags.iter().map(|t| (t.dtype, t.enabled)).collect::<Vec<_>>(),
+        [(DType::Int16, true), (DType::Uint16, true), (DType::Bcd16, true), (DType::Bcd32, true), (DType::Date, false)]
+    );
+    assert_eq!(modbus.warnings.len(), 3, "{:?}", modbus.warnings);
+    // and they are written back under the KEPServerEX names
+    let text = render_kep_csv(&s7.tags);
+    for name in ["Char", "Byte", "BCD", "LBCD", "Date"] {
+        assert!(text.lines().any(|l| l.split(',').nth(2) == Some(name)), "{name}: {text}");
+    }
 }
 
 #[test]
@@ -109,8 +141,8 @@ fn data_types() {
     for t in ["Word Array", "Boolean Array", "Word[4]", "Quad", "Float64"] {
         assert_eq!(errors(&format!("T,400001,{t}")).len(), 1, "{t}");
     }
-    let r = parse(&rows(&["T,400001,BCD"]));
-    assert!(!r.tags[0].enabled);
+    let r = parse(&rows(&["T,400001,Date"]));
+    assert!(!r.tags[0].enabled, "Modbus has no date: imported disabled");
 }
 
 #[test]
@@ -287,6 +319,7 @@ fn write_then_read_gives_the_same_tags_for_many_shapes() {
                     enabled: g.next() % 10 < 8,
                     description: text,
                     write: None,
+                    array: None,
                 }
             })
             .collect();

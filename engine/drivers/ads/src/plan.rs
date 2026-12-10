@@ -28,6 +28,8 @@ pub struct Slice {
     pub at: usize,
     pub len: usize,
     pub bit: Option<u8>,
+    /// The shape of an array tag: the bytes are that many elements one after another (D-472).
+    pub dims: Option<Vec<u32>>,
 }
 
 /// One Read of the device's memory.
@@ -47,6 +49,8 @@ pub struct SymbolTag {
     pub bit: Option<u8>,
     /// The address as written, for messages.
     pub text: String,
+    /// The shape of an array tag: the whole array variable is read (D-472).
+    pub dims: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,7 +195,7 @@ pub fn want_of_location(tag: &str, dtype: &str, address: &AdsAddress, max_read: 
         group: *group,
         offset,
         len,
-        slice: Slice { tag: tag.to_string(), dtype: dtype.to_string(), at: 0, len: len as usize, bit },
+        slice: Slice { tag: tag.to_string(), dtype: dtype.to_string(), at: 0, len: len as usize, bit, dims: None },
     })
 }
 
@@ -201,6 +205,20 @@ pub fn plan_work(parsed: &[(String, AdsAddress, String)], p: &AdsParams) -> (Vec
     let mut symbols = Vec::new();
     let mut invalid = BTreeMap::new();
     for (name, address, dtype) in parsed {
+        if let Some(why) = crate::value::no_ads_form(dtype) {
+            invalid.insert(name.clone(), format!("{}: {why}", address.text()));
+            continue;
+        }
+        if dtype == "date" && (address.bit.is_some() || !matches!(address.target, Target::Symbol { .. })) {
+            invalid.insert(
+                name.clone(),
+                format!(
+                    "{}: a date is read from a DT, DATE, LDT or LDATE variable by its symbol name, not from an index group, an offset or a bit",
+                    address.text()
+                ),
+            );
+            continue;
+        }
         match &address.target {
             Target::Symbol { parts } => symbols.push(SymbolTag {
                 tag: name.clone(),
@@ -208,6 +226,7 @@ pub fn plan_work(parsed: &[(String, AdsAddress, String)], p: &AdsParams) -> (Vec
                 parts: parts.clone(),
                 bit: address.bit,
                 text: address.text(),
+                dims: None,
             }),
             Target::Location { .. } => match want_of_location(name, dtype, address, p.max_read_bytes) {
                 Ok(w) => wants.push(w),

@@ -233,8 +233,8 @@ fn dtype_class(addr: &PcccAddress) -> &'static str {
 fn allowed(class: &str) -> &'static [&'static str] {
     match class {
         "bit" => &["bool", "float32", "float64", "int16", "int32", "int64", "uint16", "uint32", "uint64"],
-        "word" => &["bool", "float32", "float64", "int16", "uint16"],
-        "L" => &["bool", "float32", "float64", "int32", "int64", "uint32", "uint64"],
+        "word" => &["bool", "float32", "float64", "int16", "uint16", "bcd16"],
+        "L" => &["bool", "float32", "float64", "int32", "int64", "uint32", "uint64", "bcd32"],
         "F" => &["float32", "float64"],
         _ => &["string"],
     }

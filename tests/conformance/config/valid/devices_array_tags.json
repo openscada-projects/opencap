@@ -1,0 +1,50 @@
+{
+  "document": "devices",
+  "data": {
+    "version": 1,
+    "channels": [
+      {
+        "name": "SITE_A",
+        "devices": [
+          {
+            "id": "SITE_A/PLC1",
+            "channel": "SITE_A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "ROW",
+                "address": "400001[4]",
+                "dtype": "int16"
+              },
+              {
+                "name": "GRID",
+                "address": "400010",
+                "dtype": "float32",
+                "array": [
+                  2,
+                  3
+                ]
+              },
+              {
+                "name": "BOTH",
+                "address": "400030[8]",
+                "dtype": "uint16",
+                "array": [
+                  8
+                ]
+              },
+              {
+                "name": "ONE",
+                "address": "400040",
+                "dtype": "int16"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

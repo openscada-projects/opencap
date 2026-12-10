@@ -24,7 +24,7 @@ use crate::auth::Authenticator;
 use crate::config::{policy_of, split_endpoint, users_of, USER_ANONYMOUS};
 use crate::manager::{tag_node_manager, TagNodeManager};
 use crate::status::OpcUaStatus;
-use crate::values::{data_value, default_variant, unece_unit_id};
+use crate::values::{default_array, default_variant, shaped_value, unece_unit_id};
 
 /// Largest array in a request (a Read, CreateMonitoredItems or TranslateBrowsePaths of many nodes).
 const MAX_ARRAY_LENGTH: usize = 100_000;
@@ -36,6 +36,8 @@ const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 struct Var {
     node: NodeId,
     data_type: DataTypeId,
+    /// the shape of an array tag (D-471)
+    dims: Option<Vec<u32>>,
 }
 
 pub struct OpcUaNorth {
@@ -216,9 +218,13 @@ fn add_device(
         if v.analog {
             b = b.has_type_definition(opcua::types::VariableTypeId::AnalogItemType);
         }
+        if let Some(dims) = &v.dims {
+            // an array tag (D-471): ValueRank is the number of dimensions, ArrayDimensions their lengths
+            b = b.value_rank(dims.len() as i32).array_dimensions(dims).value(default_array(v.data_type, dims));
+        }
         b.insert(&mut *sp);
         add_properties(&mut sp, ns, &id, v);
-        vars.insert(v.tag.clone(), Var { node: id, data_type: v.data_type });
+        vars.insert(v.tag.clone(), Var { node: id, data_type: v.data_type, dims: v.dims.clone() });
     }
     vars
 }
@@ -312,6 +318,12 @@ impl OpcUaNorth {
                 None => server.run().await,
             }
         });
+        // the array variables and their shape (D-471)
+        let shapes: HashMap<NodeId, Vec<u32>> = map
+            .values()
+            .flat_map(|vars| vars.values())
+            .filter_map(|v| Some((v.node.clone(), v.dims.clone()?)))
+            .collect();
         let update = Duration::from_millis(u64::try_from(self.cfg.update_ms).unwrap_or(250).max(10));
         let subs = handle.subscriptions().clone();
         let mut pending: HashMap<NodeId, (DataTypeId, TagValue)> = HashMap::new();
@@ -319,9 +331,14 @@ impl OpcUaNorth {
             if pending.is_empty() {
                 return;
             }
-            let batch: Vec<(NodeId, opcua::types::DataValue)> =
-                pending.drain().map(|(id, (t, tv))| (id, data_value(t, &tv))).collect();
-            let _ = nm.set_values(&subs, batch.iter().map(|(id, dv)| (id, None, dv.clone())));
+            let batch: Vec<(NodeId, opcua::types::DataValue)> = pending
+                .drain()
+                .map(|(id, (t, tv))| {
+                    let dv = shaped_value(t, shapes.get(&id).map(Vec::as_slice), &tv);
+                    (id, dv)
+                })
+                .collect();
+            crate::manager::set_values(&nm, &subs, batch);
         };
         let load = |pending: &mut HashMap<NodeId, (DataTypeId, TagValue)>,
                     device: &str,

@@ -11,7 +11,7 @@
 
   var TOKEN_KEY = "opencap.token";
   var BASE = (window.OPENCAP_API_BASE || "").replace(/\/$/, "");   // set by the desktop shell for remote nodes
-  var DTYPES = ["bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64", "string"];
+  var DTYPES = ["bool", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64", "string", "int8", "uint8", "bcd16", "bcd32", "date"];
   var DEVICE_INTS = ["port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"];
 
   // ---------------------------------------------------------------- API client
@@ -989,7 +989,20 @@
     // the well-known TCP port of a driver: a new device starts with it, as KEPServerEX's device wizard does
     var DEFAULT_PORTS = { modbus_tcp: "502", ab_logix: "44818", ab_pccc: "44818", s7: "102", omron_fins: "9600", bacnet_ip: "47808", opcua_client: "4840", dnp3: "20000", snmp: "161", ads: "48898", iec104: "2404" };
     // KEPServerEX's data type names, for tag CSV files exported from it
-    var KEP_DTYPES = { boolean: "bool", short: "int16", word: "uint16", long: "int32", dword: "uint32", llong: "int64", qword: "uint64", float: "float32", double: "float64", string: "string" };
+    var KEP_DTYPES = { boolean: "bool", short: "int16", word: "uint16", long: "int32", dword: "uint32", llong: "int64", qword: "uint64", float: "float32", double: "float64", string: "string",
+                       char: "int8", byte: "uint8", bcd: "bcd16", lbcd: "bcd32", date: "date" };
+    // a driver without 8-bit reads takes KEPServerEX Char and Byte as the 16-bit type, as the server's own import does
+    var KEP_WIDER = { int8: "int16", uint8: "uint16" };
+  // An array tag's shape (D-471) as text: "4" or "2 x 3"; and as typed: "4", "2 x 3", "2,3", "[2][3]". null: not a shape.
+  function arrayText(a) { return a && a.length ? a.join(" x ") : ""; }
+  function arraySuffix(a) { return a && a.length ? "[" + a.join("][") + "]" : ""; }
+  function parseArrayShape(text) {
+    var m = /^\[?\s*(\d{1,5})\s*\]?(?:\s*[x*,]?\s*\[?\s*(\d{1,5})\s*\]?)?$/i.exec(String(text).trim());
+    if (!m) return null;
+    var dims = [parseInt(m[1], 10)];
+    if (m[2] !== undefined) dims.push(parseInt(m[2], 10));
+    return dims.every(function (n) { return n >= 1; }) ? dims : null;
+  }
     // one CSV (or tab/semicolon separated) text as rows of cells: quotes, doubled quotes, CRLF and a BOM are handled
     function parseCsv(text) {
       text = String(text || "").replace(/^\uFEFF/, "");
@@ -1960,9 +1973,9 @@
           });
         },
         // ---- tag changes (D-164 routes): New, Add in bulk, Edit, Delete. Edit sends a merge patch of the changed keys.
-        tagFieldKeys: function () { return ["name", "address", "dtype", "scan_ms", "description", "enabled", "scale"]; },
+        tagFieldKeys: function () { return ["name", "address", "dtype", "array", "scan_ms", "description", "enabled", "scale"]; },
         blankTag: function (prefix) {
-          return { name: prefix || "", address: "", dtype: "float32", scan_ms: "", description: "", enabled: true,
+          return { name: prefix || "", address: "", dtype: "float32", array: "", scan_ms: "", description: "", enabled: true,
                    scaled: false, stype: "linear", raw_lo: "0", raw_hi: "1000", eng_lo: "0", eng_hi: "1000", units: "", clamp_lo: false, clamp_hi: false, negate: false };
         },
         openNewTag: function (bulk) {
@@ -1980,6 +1993,7 @@
           var f = this.blankTag(""), sc = t.scale;
           f.name = t.name; f.address = t.address; f.dtype = t.dtype; f.enabled = t.enabled !== false; f.description = t.description || "";
           f.scan_ms = t.scan_ms === undefined || t.scan_ms === null ? "" : String(t.scan_ms);
+          f.array = arrayText(t.array);
           if (sc) {
             f.scaled = true; f.stype = sc.type || "linear";
             ["raw_lo", "raw_hi", "eng_lo", "eng_hi"].forEach(function (k) { if (sc[k] !== undefined && sc[k] !== null) f[k] = String(sc[k]); });
@@ -1996,6 +2010,8 @@
         tgExamples: function () { var i = this.tgInfo(); return i && i.address_examples ? i.address_examples : []; },
         tgDtypes: function () { var i = this.tgInfo(); return i && i.dtypes && i.dtypes.length ? i.dtypes : DTYPES; },
         tgPickExample: function (a) { this.tagDlg.f.address = a; },
+        // the Array field (D-471) is offered for a driver that reads arrays (the catalogue's `arrays`), and for a tag that has one
+        tgArrays: function () { var i = this.tgInfo(); return !!(i && i.arrays) || !!String(this.tagDlg.f.array || "").trim(); },
         // ---- tag CSV: export the selected device's tags; import a file (KEPServerEX column and data type names too) into the bulk box
         exportTagsCsv: function () {
           var id = this.selDeviceId(), c = id ? this.cfg[id] : null, tags = (c && c.tags) || [];
@@ -2025,6 +2041,7 @@
         },
         tagsFromCsv: function (text, file) {
           var rows = parseCsv(text), col = { name: 0, address: 1, dtype: 2 }, head = rows[0] || [], out = [], n;
+          var dc = this.cfg[this.selDeviceId()], di = dc && this.drvInfo[dc.driver], offered = di && di.dtypes && di.dtypes.length ? di.dtypes : DTYPES;
           var lower = head.map(function (h) { return String(h).trim().toLowerCase(); });
           if (lower.indexOf("address") >= 0) {
             col = { name: Math.max(lower.indexOf("tag name"), lower.indexOf("name")), address: lower.indexOf("address"),
@@ -2036,6 +2053,7 @@
             var name = String(r[col.name] || "").trim(), addr = String(r[col.address] || "").trim(), dt = col.dtype >= 0 ? String(r[col.dtype] || "").trim() : "";
             if (!name || !addr) return;
             dt = KEP_DTYPES[dt.toLowerCase()] || dt;
+            if (KEP_WIDER[dt] && offered.indexOf(dt) < 0) dt = KEP_WIDER[dt];
             out.push([name, addr, dt].join("\t"));
           });
           n = out.length;
@@ -2087,6 +2105,8 @@
           var sc = String(f.scan_ms === undefined ? "" : f.scan_ms).trim();
           if (sc) { if (/^[0-9]+$/.test(sc)) out.scan_ms = parseInt(sc, 10); else errs.scan_ms = tr("ws.field_integer"); }
           if (String(f.description || "").trim()) out.description = String(f.description).trim();
+          var ar = String(f.array || "").trim();
+          if (ar) { var shape = parseArrayShape(ar); if (shape) out.array = shape; else errs.array = tr("ws.array_bad"); }
           if (f.scaled) {
             var scale = { type: f.stype }, ok = true;
             ["raw_lo", "raw_hi", "eng_lo", "eng_hi"].forEach(function (k) {
@@ -2106,6 +2126,7 @@
           if ((vals.description || "") !== (o.description || "")) patch.description = vals.description || null;
           if (vals.scan_ms !== (o.scan_ms === undefined ? undefined : o.scan_ms)) patch.scan_ms = vals.scan_ms === undefined ? null : vals.scan_ms;
           if (JSON.stringify(vals.scale || null) !== JSON.stringify(o.scale || null)) patch.scale = vals.scale || null;
+          if (JSON.stringify(vals.array || null) !== JSON.stringify(o.array || null)) patch.array = vals.array || null;
           return patch;
         },
         submitTg: function () {
@@ -2995,7 +3016,7 @@
             if (v || tc) {
               add(tr("common.tag"), s.tag); add(tr("common.device"), s.id);
               if (tc) {
-                add(tr("common.address"), tc.address); add(tr("tree.dtype"), tc.dtype); add(tr("common.enabled"), this.yesNo(tc.enabled !== false));
+                add(tr("common.address"), tc.address); add(tr("tree.dtype"), tc.dtype); if (tc.array && tc.array.length) add(tr("ws.tag_array"), arrayText(tc.array)); add(tr("common.enabled"), this.yesNo(tc.enabled !== false));
                 if (tc.scan_ms) add(tr("tree.tag_scan"), this.ms(tc.scan_ms));
                 if (tc.scale) add(tr("tree.scaling"), this.short(tc.scale, 200));
                 if (tc.description) add(tr("tree.description"), tc.description);
@@ -3052,7 +3073,7 @@
           return names.map(function (n) {
             var c = self.tagConf(id, n) || {}, v = (e && e.values && e.values[n]) || null;
             var scan = c.scan_ms || (cd && cd.scan_ms) || null;
-            return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: c.dtype || "", on: c.enabled !== false,
+            return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: (c.dtype || "") + arraySuffix(c.array), on: c.enabled !== false,
                      scan: scan ? self.ms(scan) : "—", scaling: c.scale ? self.short(c.scale, 60) : "—", description: c.description || "",
                      value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false,
                      selected: self.markedCount() ? self.isMarked(n) : (s.kind === "tag" && s.tag === n), icon: "ico-q ico-q-" + (v ? v.quality : "none") };

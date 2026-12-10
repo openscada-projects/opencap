@@ -147,6 +147,12 @@ fn coerce(dtype: DType, r: &Res) -> Result<Value, String> {
             Res::Str(_) => return Err("the result is text, not a boolean".into()),
             Res::Null => return Err("the expression gave no value".into()),
         },
+        DType::Int8 => Value::Int(int(f64::from(i8::MIN), f64::from(i8::MAX))? as i64),
+        DType::Uint8 => Value::Int(int(0.0, f64::from(u8::MAX))? as i64),
+        // refused when the project is loaded (D-470); never a value here
+        DType::Bcd16 | DType::Bcd32 | DType::Date => {
+            return Err(format!("a derived tag cannot be {}", dtype.as_str()));
+        }
         DType::Int16 => Value::Int(int(f64::from(i16::MIN), f64::from(i16::MAX))? as i64),
         DType::Uint16 => Value::Int(int(0.0, f64::from(u16::MAX))? as i64),
         DType::Int32 => Value::Int(int(f64::from(i32::MIN), f64::from(i32::MAX))? as i64),
@@ -306,7 +312,10 @@ impl DerivedSet {
                 DerivedTrigger::OnChange => None,
             };
             let text_input = paths.iter().any(|p| {
-                matches!(dtype_of(p).or_else(|| derived_dtype.get(p.as_str()).copied()), Some(DType::String) | None)
+                matches!(
+                    dtype_of(p).or_else(|| derived_dtype.get(p.as_str()).copied()),
+                    Some(DType::String | DType::Date) | None
+                )
             });
             let built: Result<Engine, String> = match spec.kind {
                 DerivedKind::Expression => {

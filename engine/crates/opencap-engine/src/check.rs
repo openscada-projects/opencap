@@ -156,10 +156,35 @@ pub fn run_check(
                 py_fixed(dp.est_cycle_ms(rtt), 0),
                 py_percent0(load)
             ));
+            if dp.subscribed_tags() > 0 {
+                // from the plan alone (D-460): what the device will be asked to report by itself
+                let polled: usize = dp
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.plan.blocks)
+                    .filter(|b| !b.subscribed())
+                    .map(|b| b.tags().len())
+                    .sum();
+                out(format!(
+                    "      subscribed: {} tags delivered by subscription, {polled} polled",
+                    dp.subscribed_tags()
+                ));
+            }
+            let (arrays, values) = opencap_core::config::arrays::device_arrays(&device.driver, &device.tags);
+            if arrays > 0 {
+                // D-471: an array tag is one tag that holds many values
+                out(format!("      arrays: {arrays} tags holding {values} values"));
+            }
             if verbose {
                 for g in &dp.groups {
                     for block in &g.plan.blocks {
-                        out(format!("      [{}ms] {}  <- {}", g.rate_ms, block.describe(), block.tags().join(", ")));
+                        let how = if block.subscribed() { " subscribed" } else { "" };
+                        out(format!(
+                            "      [{}ms{how}] {}  <- {}",
+                            g.rate_ms,
+                            block.describe(),
+                            block.tags().join(", ")
+                        ));
                     }
                 }
                 for (name, reason) in dp.invalid() {
@@ -217,6 +242,12 @@ pub fn run_check(
         plans.iter().map(|dp| dp.wire_requests()).sum::<usize>(),
         plans.iter().map(|dp| dp.invalid().len()).sum::<usize>()
     ));
+    let subscribed: usize = plans.iter().map(|dp| dp.subscribed_tags()).sum();
+    if subscribed > 0 {
+        out(format!(
+            "subscribed tags: {subscribed} (delivered between scans, not polled; a tag the device refuses is polled)"
+        ));
+    }
     if !overloaded.is_empty() {
         out(format!("OVERLOAD (estimated load > 100%, cycles will overrun): {}", overloaded.join(", ")));
     }
@@ -321,6 +352,7 @@ pub fn check_report(config_dir: &Path, site: Option<&str>, verbose: bool, factor
         "totals": {"channels": channels.len(), "devices": plans.len(), "excluded_at_import": loaded.excluded.len(),
             "blocks": plans.iter().map(|d| d.blocks()).sum::<usize>(),
             "wire_requests": plans.iter().map(|d| d.wire_requests()).sum::<usize>(),
+            "subscribed_tags": plans.iter().map(|d| d.subscribed_tags()).sum::<usize>(),
             "bad_config": plans.iter().map(|d| d.invalid().len()).sum::<usize>(), "by_driver": by_driver},
         "overloaded": overloaded, "warnings": warnings, "outboxes": outboxes.sizing,
     })
@@ -405,6 +437,96 @@ mod report_tests {
         assert!(out.iter().any(|l| l.starts_with("store and forward: sized for a 24 h outage")), "{out:?}");
         assert!(out.iter().any(|l| l.starts_with("WARNING: the mqtt outbox holds ")), "{out:?}");
         assert!(errs.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// D-471: `check` knows an array tag whether its shape is in the `array` field or in the address, and refuses a
+    /// shape the driver cannot read before anything runs.
+    #[test]
+    fn array_tags_are_counted_and_a_bad_shape_fails_the_check() {
+        let dir = std::env::temp_dir().join(format!("opencap-check-{}-arrays", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("node.yaml"), "instance: t\n").unwrap();
+        let project = |extra: &str| {
+            format!(
+                r#"{{"version":2,"channels":[{{"name":"A","devices":[
+                {{"id":"A/Mb","channel":"A","name":"Mb","driver":"modbus_tcp","host":"192.0.2.7","port":502,"tags":[
+                  {{"name":"Row","address":"400001[4]","dtype":"int16"}},
+                  {{"name":"Grid","address":"400010","dtype":"float32","array":[2,3]}},
+                  {{"name":"One","address":"400030","dtype":"int16"}}]}},
+                {{"id":"A/Sim","channel":"A","name":"Sim","driver":"simulator","host":"sim","port":0,"tags":[
+                  {{"name":"Wave","address":"RAMP(1000, 0, 100, 1)","dtype":"int16","array":[5]}}]}},
+                {{"id":"A/Agent","channel":"A","name":"Agent","driver":"snmp","host":"192.0.2.8","port":161,"tags":[
+                  {{"name":"Up","address":"1.3.6.1.2.1.1.3.0","dtype":"uint32"{extra}}}]}}]}}]}}"#
+            )
+        };
+        std::fs::write(dir.join("project.json"), project("")).unwrap();
+        let factory = opencap_drivers::default_factory();
+        let r = check_report(&dir, None, true, &factory);
+        assert_eq!(r["ok"], true, "{r}");
+        let devices = r["channels"][0]["devices"].as_array().unwrap();
+        let counts: Vec<&Value> = devices.iter().map(|d| &d["array_tags"]).collect();
+        assert_eq!(counts, [&json!(2), &json!(1), &json!(0)]);
+        assert_eq!(devices[0]["bad_config"], 0, "the field and the suffix both plan: {r}");
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, true, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0);
+        let text = out.join("\n");
+        assert!(text.contains("      arrays: 2 tags holding 10 values"), "{text}");
+        assert!(text.contains("      arrays: 1 tags holding 5 values"), "{text}");
+        assert_eq!(out.iter().filter(|l| l.trim_start().starts_with("arrays: ")).count(), 2, "{text}");
+
+        // a driver that reads single values only: the project does not load, and the error says which tag and why
+        std::fs::write(dir.join("project.json"), project(r#","array":[4]"#)).unwrap();
+        let r = check_report(&dir, None, false, &factory);
+        assert_eq!(r["ok"], false, "{r}");
+        let why = r["errors"].to_string();
+        assert!(why.contains("tag 'Up': array [4]: the snmp driver reads single values only"), "{why}");
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, false, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 1);
+        assert!(errs.join("\n").contains("reads single values only"), "{errs:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// D-460: `check` says which tags a device will be asked to report by itself, from the plan alone (the
+    /// address is a documentation range: nothing is connected).
+    #[test]
+    fn subscribed_tags_are_told_from_polled_ones_without_a_connection() {
+        let dir = std::env::temp_dir().join(format!("opencap-check-{}-subscribed", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("node.yaml"), "instance: t\n").unwrap();
+        let ua = |name: &str, params: &str| {
+            format!(
+                r#"{{"id":"A/{name}","channel":"A","name":"{name}","driver":"opcua_client","host":"192.0.2.7","port":4840,
+                "params":{params},"tags":[{{"name":"T1","address":"ns=2;s=T1","dtype":"int16"}},
+                {{"name":"T2","address":"ns=2;s=T2","dtype":"int16"}}]}}"#
+            )
+        };
+        let project = format!(
+            r#"{{"version":2,"channels":[{{"name":"A","devices":[{},{}]}}]}}"#,
+            ua("Sub", r#"{"update_mode":"subscribe"}"#),
+            ua("Poll", "{}")
+        );
+        std::fs::write(dir.join("project.json"), project).unwrap();
+        let factory = opencap_drivers::default_factory();
+
+        let r = check_report(&dir, None, true, &factory);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["totals"]["subscribed_tags"], 2);
+        let (sub, poll) = (&r["channels"][0]["devices"][0], &r["channels"][0]["devices"][1]);
+        assert_eq!((&sub["subscribed_tags"], &sub["block_plan"][0]["delivery"]), (&json!(2), &json!("subscribed")));
+        assert_eq!((&poll["subscribed_tags"], &poll["block_plan"][0]["delivery"]), (&json!(0), &json!("polled")));
+        assert_eq!((&sub["wire_requests"], &poll["wire_requests"]), (&json!(0), &json!(1)));
+
+        let (mut out, mut errs) = (Vec::new(), Vec::new());
+        assert_eq!(run_check(&dir, None, true, &factory, &mut |l| out.push(l), &mut |l| errs.push(l)), 0);
+        let text = out.join("\n");
+        assert!(text.contains("      subscribed: 2 tags delivered by subscription, 0 polled"), "{text}");
+        assert!(text.contains("      [1000ms subscribed] UA monitor 2 nodes  <- T1, T2"), "{text}");
+        assert!(text.contains("      [1000ms] UA read 2 nodes  <- T1, T2"), "{text}");
+        assert!(text.contains("subscribed tags: 2 (delivered between scans, not polled"), "{text}");
+        assert_eq!(out.iter().filter(|l| l.trim_start().starts_with("subscribed: ")).count(), 1, "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -150,3 +150,81 @@ fn bad_params_and_addresses_are_reported() {
     assert_eq!(plan.blocks[0].tags(), ["z"]);
     assert_eq!(plan.wire_requests(), 0);
 }
+
+/// D-470: the simulator has every dtype, so a project can be tried without a device.
+#[tokio::test]
+async fn the_dtypes_of_d470_are_simulated() {
+    let (mut drv, _now) = driver(json!({"memory": {"K1": 99, "K2": "2026-11-16T11:15:00+01:00"}}));
+    drv.connect().await.unwrap();
+    let t = tags(&[
+        ("i8", "RAMP(1000, -128, 127, 1)", DType::Int8),
+        ("u8", "CONST(255)", DType::Uint8),
+        ("bcd", "CONST(9999)", DType::Bcd16),
+        ("lbcd", "K1", DType::Bcd32),
+        ("count", "COUNTER", DType::Uint8),
+        ("now", "TIME", DType::Date),
+        ("at", "CONST(\"2026-11-16T10:15:00Z\")", DType::Date),
+        ("k", "K2", DType::Date),
+    ]);
+    let out = read_all(&mut drv, &t).await.unwrap();
+    assert_eq!(out["i8"].value, Some(Value::Int(-118)), "ten steps up from -128");
+    assert_eq!(out["u8"].value, Some(Value::Int(255)));
+    assert_eq!(out["bcd"].value, Some(Value::Int(9999)));
+    assert_eq!(out["lbcd"].value, Some(Value::Int(99)));
+    assert_eq!(out["count"].value, Some(Value::Int(1)));
+    assert_eq!(out["now"].value, Some(Value::Str("1970-01-01T00:00:10.000Z".into())));
+    assert_eq!(out["at"].value, Some(Value::Str("2026-11-16T10:15:00.000Z".into())));
+    assert_eq!(out["k"].value, Some(Value::Str("2026-11-16T10:15:00.000Z".into())), "stored as UTC");
+
+    let bad = tags(&[
+        ("a", "CONST(128)", DType::Int8),
+        ("b", "CONST(256)", DType::Uint8),
+        ("c", "CONST(10000)", DType::Bcd16),
+        ("d", "RAMP(1000, 0, 100000000, 1)", DType::Bcd32),
+        ("e", "CONST(\"tomorrow\")", DType::Date),
+        ("f", "SINE(1000, 0, 1)", DType::Date),
+        ("g", "K7", DType::Date),
+        ("h", "CONST(5)", DType::Date),
+    ]);
+    let refs: Vec<&Tag> = bad.iter().collect();
+    let plan = drv.plan(&refs);
+    assert_eq!(plan.invalid.len(), 8, "{:?}", plan.invalid);
+    assert!(plan.invalid["a"].contains("out of range for int8 (-128..127)"), "{}", plan.invalid["a"]);
+    assert!(plan.invalid["c"].contains("out of range for bcd16 (0..9999)"), "{}", plan.invalid["c"]);
+    assert!(plan.invalid["e"].contains("ISO 8601"), "{}", plan.invalid["e"]);
+    assert!(plan.invalid["f"].contains("tag is date"), "{}", plan.invalid["f"]);
+    assert!(plan.invalid["g"].contains("params.memory"), "{}", plan.invalid["g"]);
+}
+
+/// Array tags (D-471): the shape is the tag's `array` field; the elements differ so a client can tell them apart.
+#[tokio::test]
+async fn an_array_tag_is_a_list_of_its_shape() {
+    let (mut drv, _now) = driver(json!({}));
+    drv.connect().await.unwrap();
+    let shaped = |name: &str, address: &str, dims: &[u32]| Tag {
+        array: Some(dims.to_vec()),
+        ..Tag::new(name, address, DType::Int16)
+    };
+    let t = vec![
+        shaped("ramp", "RAMP(1000, 0, 100, 1)", &[4]),
+        shaped("grid", "CONST(7)", &[2, 3]),
+        shaped("count", "COUNTER", &[3]),
+        shaped("square", "SQUARE(1000, 0, 1)", &[2]),
+        Tag::new("one", "RAMP(1000, 0, 100, 1)", DType::Int16),
+    ];
+    let ints = |v: &[i64]| Value::List(v.iter().map(|i| Value::Int(*i)).collect());
+    let out = read_all(&mut drv, &t).await.unwrap();
+    assert_eq!(out["one"].value, Some(Value::Int(10)), "ten seconds after the epoch");
+    assert_eq!(out["ramp"].value, Some(ints(&[10, 11, 12, 13])), "element i is i steps ahead");
+    assert_eq!(out["grid"].value, Some(Value::List(vec![ints(&[7, 7, 7]), ints(&[7, 7, 7])])), "rows of columns");
+    assert_eq!(out["count"].value, Some(ints(&[1, 2, 3])));
+    assert_eq!(out["square"].value, Some(ints(&[1, 0])), "half a period apart");
+    let out = read_all(&mut drv, &t).await.unwrap();
+    assert_eq!(out["count"].value, Some(ints(&[2, 3, 4])), "the count moves on by one a read");
+
+    let bad = [shaped("zero", "CONST(1)", &[0]), shaped("cube", "CONST(1)", &[2, 2, 2])];
+    let refs: Vec<&Tag> = bad.iter().collect();
+    let plan = drv.plan(&refs);
+    assert!(plan.invalid["zero"].contains("at least 1"), "{:?}", plan.invalid);
+    assert!(plan.invalid["cube"].contains("one dimension [n] or two [rows, cols]"), "{:?}", plan.invalid);
+}

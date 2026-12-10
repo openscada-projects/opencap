@@ -33,6 +33,8 @@ pub struct VarPlan {
     /// `(low, high)` of the engineering range of a scaled tag, sorted (`eng_lo` may be above `eng_hi`)
     pub eu_range: Option<(f64, f64)>,
     pub units: Option<String>,
+    /// `[n]` or `[rows, cols]` of an array tag (D-471): the variable's ValueRank and ArrayDimensions
+    pub dims: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -98,6 +100,7 @@ pub fn plan_device(dev: &Device) -> DevicePlan {
             analog: tag.scale.is_some(),
             eu_range: tag.scale.as_ref().map(|s| (s.eng_lo.min(s.eng_hi), s.eng_lo.max(s.eng_hi))),
             units: tag.scale.as_ref().and_then(|s| s.units.clone()).filter(|u| !u.is_empty()),
+            dims: opencap_core::config::arrays::tag_dims(&dev.driver, tag).ok().flatten(),
         });
     }
     // TAG-15: a tag group object has a folder also while no enabled tag is in it (an empty group is browsable). The
@@ -184,5 +187,16 @@ mod tests {
             &before.folders.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
         );
         assert!(after.skipped.is_empty());
+    }
+
+    #[test]
+    fn an_array_tag_carries_its_shape_from_the_field_or_the_address() {
+        let field = Tag { array: Some(vec![2, 3]), ..Tag::new("Grid", "40001", DType::Int16) };
+        let suffix = Tag::new("Row", "40010[4]", DType::Float32);
+        let single = Tag::new("One", "40020", DType::Int16);
+        let dev = Device::new("S/P", "S", "P", "modbus_tcp", "192.0.2.1", 502, vec![field, suffix, single]);
+        let plan = plan_device(&dev);
+        let dims = |n: &str| plan.vars.iter().find(|v| v.tag == n).unwrap().dims.clone();
+        assert_eq!((dims("Grid"), dims("Row"), dims("One")), (Some(vec![2, 3]), Some(vec![4]), None));
     }
 }

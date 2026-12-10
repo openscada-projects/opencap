@@ -10,8 +10,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use chrono::{NaiveDate, NaiveDateTime};
+
 use opencap_core::config::{DType, Tag};
 use opencap_core::driver::{Block, BlockRef, Plan};
+use opencap_core::dtypes::{bcd_decode, bcd_digits, date_value};
 use opencap_core::pyfmt::py_repr_str;
 use opencap_core::value::Value;
 
@@ -291,6 +294,10 @@ fn decode_item(item: &S7Item, buf: &[u8], p: &S7Params) -> Result<Value, String>
                 bcd_to_int(word).map(|v| Value::Int(i64::from(v)))
             };
         }
+        // dates are in the PLC's own format too: `byte_order_big` does not apply
+        Kind::Dt => return date_and_time(chunk).map(|t| date_value(p.zone.local_to_utc(t).0)),
+        Kind::Date => return s7_date(u16::from_be_bytes([chunk[0], chunk[1]])).map(|t| date_value(t.and_utc())),
+        Kind::Dtl => return dtl(chunk).map(|t| date_value(p.zone.local_to_utc(t).0)),
         _ => {}
     }
     let size = a.size as usize;
@@ -304,9 +311,55 @@ fn decode_item(item: &S7Item, buf: &[u8], p: &S7Params) -> Result<Value, String>
         if let Some(bit) = a.bit {
             return Ok(Value::Bool((u >> bit) & 1 == 1));
         }
-        values.push(number(u, size, a.dtype, p));
+        values.push(match bcd_digits(a.dtype) {
+            Some(digits) => Value::from_u64(bcd_decode(u, digits)?),
+            None => number(u, size, a.dtype, p),
+        });
     }
     Ok(shape(values, &a.dims))
+}
+
+fn bcd_byte(b: u8, what: &str) -> Result<u32, String> {
+    bcd_decode(u64::from(b), 2).map(|v| v as u32).map_err(|_| format!("DATE_AND_TIME {what} 0x{b:02X} is not BCD"))
+}
+
+/// DATE_AND_TIME: eight BCD bytes, year (90 to 99 is 1990 to 1999, 00 to 89 is 2000 to 2089), month, day, hour, minute,
+/// second, then three digits of milliseconds and one digit for the day of the week (not used). The PLC's local time.
+pub fn date_and_time(b: &[u8]) -> Result<NaiveDateTime, String> {
+    let year = bcd_byte(b[0], "year")?;
+    let year = if year >= 90 { 1900 + year } else { 2000 + year };
+    let (month, day) = (bcd_byte(b[1], "month")?, bcd_byte(b[2], "day")?);
+    let (hour, minute, second) = (bcd_byte(b[3], "hour")?, bcd_byte(b[4], "minute")?, bcd_byte(b[5], "second")?);
+    let ms = bcd_byte(b[6], "milliseconds")? * 10 + u32::from(b[7] >> 4);
+    if b[7] >> 4 > 9 {
+        return Err(format!("DATE_AND_TIME milliseconds 0x{:02X} is not BCD", b[7]));
+    }
+    NaiveDate::from_ymd_opt(year as i32, month, day)
+        .and_then(|d| d.and_hms_milli_opt(hour, minute, second, ms))
+        .ok_or_else(|| format!("DATE_AND_TIME {year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{ms:03} is not a date and time"))
+}
+
+/// DATE: days since 1990-01-01, as midnight of that day (a calendar date has no zone: it is not shifted).
+pub fn s7_date(days: u16) -> Result<NaiveDateTime, String> {
+    NaiveDate::from_ymd_opt(1990, 1, 1)
+        .and_then(|d| d.checked_add_days(chrono::Days::new(u64::from(days))))
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .ok_or_else(|| format!("DATE {days} is not a date"))
+}
+
+/// DTL: year (16 bits), month, day, weekday, hour, minute, second, nanoseconds (32 bits). The PLC's local time.
+pub fn dtl(b: &[u8]) -> Result<NaiveDateTime, String> {
+    let year = u16::from_be_bytes([b[0], b[1]]);
+    let nanos = u32::from_be_bytes([b[8], b[9], b[10], b[11]]);
+    NaiveDate::from_ymd_opt(i32::from(year), u32::from(b[2]), u32::from(b[3]))
+        .filter(|_| nanos < 1_000_000_000)
+        .and_then(|d| d.and_hms_nano_opt(u32::from(b[5]), u32::from(b[6]), u32::from(b[7]), nanos))
+        .ok_or_else(|| {
+            format!(
+                "DTL {year}-{:02}-{:02} {:02}:{:02}:{:02} (+{nanos} ns) is not a date and time",
+                b[2], b[3], b[5], b[6], b[7]
+            )
+        })
 }
 
 fn latin1(b: &[u8]) -> String {
@@ -317,7 +370,7 @@ fn number(u: u64, size: usize, dtype: DType, p: &S7Params) -> Value {
     match dtype {
         DType::Float32 => Value::Float(float32(u as u32, p)),
         DType::Float64 => Value::Float(float64(u, p)),
-        DType::Int16 | DType::Int32 | DType::Int64 => {
+        DType::Int8 | DType::Int16 | DType::Int32 | DType::Int64 => {
             let bits = size * 8;
             if bits == 64 {
                 Value::Int(u as i64)
@@ -432,6 +485,81 @@ mod tests {
         assert_eq!(out["s"], Ok(Value::Str("abc".into())));
         let short = decode_block(b, &buf[..3], &p);
         assert!(short["r"].as_ref().unwrap_err().0.contains("short reply: need bytes up to 3 of the block, got 3"));
+    }
+
+    fn one(address: &str, dtype: DType, bytes: &[u8], p: &S7Params) -> Result<Value, String> {
+        let plan = plan(p, &[Tag::new("x", address, dtype)]);
+        assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+        decode_block(block(&plan, 0), bytes, p)["x"].clone().map_err(|e| e.0)
+    }
+
+    #[test]
+    fn bytes_read_as_int8_and_uint8() {
+        let p = S7Params::default();
+        assert_eq!(one("DB1,B0", DType::Uint8, &[0xFF], &p), Ok(Value::Int(255)));
+        assert_eq!(one("DB1,B0", DType::Int8, &[0xFF], &p), Ok(Value::Int(-1)));
+        assert_eq!(one("DB1,C0", DType::Int8, &[0x80], &p), Ok(Value::Int(-128)));
+        assert_eq!(one("MB0", DType::Int8, &[0x7F], &p), Ok(Value::Int(127)));
+        assert_eq!(
+            one("DB1,B0[3]", DType::Int8, &[1, 0xFE, 3], &p),
+            Ok(Value::List(vec![Value::Int(1), Value::Int(-2), Value::Int(3)]))
+        );
+    }
+
+    #[test]
+    fn words_read_as_bcd_and_a_bad_digit_is_an_error() {
+        let p = S7Params::default();
+        assert_eq!(one("MW0", DType::Bcd16, &[0x12, 0x34], &p), Ok(Value::Int(1234)));
+        assert_eq!(one("DB1,W0", DType::Bcd16, &[0x99, 0x99], &p), Ok(Value::Int(9999)));
+        assert_eq!(one("DB1,D0", DType::Bcd32, &[0x12, 0x34, 0x56, 0x78], &p), Ok(Value::Int(12_345_678)));
+        assert_eq!(one("DB1,D0", DType::Bcd32, &[0, 0, 0, 0], &p), Ok(Value::Int(0)));
+        let little = S7Params { byte_order_big: false, ..S7Params::default() };
+        assert_eq!(one("MW0", DType::Bcd16, &[0x34, 0x12], &little), Ok(Value::Int(1234)));
+        let e = one("MW0", DType::Bcd16, &[0x1A, 0x34], &p).unwrap_err();
+        assert!(e.contains("0x1A34 is not BCD") && e.starts_with("MW0 (bcd16):"), "{e}");
+        assert!(one("DB1,D0", DType::Bcd32, &[0x12, 0x34, 0x5F, 0x78], &p).unwrap_err().contains("is not BCD"));
+    }
+
+    #[test]
+    fn the_three_date_types() {
+        let p = S7Params::default();
+        let text = |v: Result<Value, String>| match v {
+            Ok(Value::Str(s)) => s,
+            other => panic!("{other:?}"),
+        };
+        // DATE_AND_TIME 2026-11-16 10:15:30.123, a Monday (2)
+        let dt = [0x26, 0x11, 0x16, 0x10, 0x15, 0x30, 0x12, 0x32];
+        assert_eq!(text(one("DB1,DT0", DType::Date, &dt, &p)), "2026-11-16T10:15:30.123Z");
+        // the year byte: 90 to 99 are the 1990s
+        let old = [0x99, 0x12, 0x31, 0x23, 0x59, 0x59, 0x99, 0x95];
+        assert_eq!(text(one("DB1,DT0", DType::Date, &old, &p)), "1999-12-31T23:59:59.999Z");
+        let epoch = [0x90, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02];
+        assert_eq!(text(one("DB1,DT0", DType::Date, &epoch, &p)), "1990-01-01T00:00:00.000Z");
+        let last = [0x89, 0x12, 0x31, 0x23, 0x59, 0x59, 0x99, 0x95];
+        assert_eq!(text(one("DB1,DT0", DType::Date, &last, &p)), "2089-12-31T23:59:59.999Z");
+        // the PLC's clock is local: device_timezone makes it UTC
+        let mut params = serde_json::Map::new();
+        params.insert("device_timezone".into(), serde_json::json!("+05:30"));
+        let ist = S7Params::from_map(&params).unwrap();
+        assert_eq!(text(one("DB1,DT0", DType::Date, &dt, &ist)), "2026-11-16T04:45:30.123Z");
+        // not BCD, and BCD that is no date
+        let e = one("DB1,DT0", DType::Date, &[0x26, 0x1A, 0x16, 0x10, 0x15, 0x30, 0x12, 0x32], &p).unwrap_err();
+        assert!(e.contains("DATE_AND_TIME month 0x1A is not BCD"), "{e}");
+        let e = one("DB1,DT0", DType::Date, &[0x26, 0x13, 0x16, 0x10, 0x15, 0x30, 0x12, 0x32], &p).unwrap_err();
+        assert!(e.contains("is not a date and time"), "{e}");
+        assert!(one("DB1,DT0", DType::Date, &[0x26, 0x11, 0x16, 0x10, 0x15, 0x30, 0x12, 0xA2], &p).is_err());
+        // DATE: days since 1990-01-01
+        assert_eq!(text(one("DB1,DATE0", DType::Date, &[0, 0], &p)), "1990-01-01T00:00:00.000Z");
+        assert_eq!(text(one("DB1,DATE0", DType::Date, &13_468u16.to_be_bytes(), &p)), "2026-11-16T00:00:00.000Z");
+        assert_eq!(text(one("DB1,DATE0", DType::Date, &[0xFF, 0xFF], &p)), "2169-06-06T00:00:00.000Z");
+        assert_eq!(text(one("DB1,DATE0", DType::Date, &13_468u16.to_be_bytes(), &ist)), "2026-11-16T00:00:00.000Z");
+        // DTL 2026-11-16 10:15:30.5
+        let mut dtl = vec![0x07, 0xEA, 11, 16, 2, 10, 15, 30];
+        dtl.extend(500_000_000u32.to_be_bytes());
+        assert_eq!(text(one("DB1,DTL0", DType::Date, &dtl, &p)), "2026-11-16T10:15:30.500Z");
+        assert_eq!(text(one("DB1,DTL0", DType::Date, &dtl, &ist)), "2026-11-16T04:45:30.500Z");
+        dtl[2] = 13;
+        assert!(one("DB1,DTL0", DType::Date, &dtl, &p).unwrap_err().contains("is not a date and time"));
     }
 
     #[test]

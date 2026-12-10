@@ -184,6 +184,8 @@ async fn time_tags_become_source_ts_in_the_devices_zone() {
         tag("b", "1.2", DType::Float32),
         tag("c", "1.3", DType::Bool),
         tag("t", "1.1.TIME", DType::String),
+        tag("td", "1.1.TIME", DType::Date),
+        tag("a8", "1.1", DType::Uint8),
     ];
     let mut berlin =
         Iec104Driver::new(&device(sim.port(), json!({"time_zone": "Europe/Berlin"}), tags.clone())).unwrap();
@@ -191,6 +193,8 @@ async fn time_tags_become_source_ts_in_the_devices_zone() {
     let v = read(&mut berlin, &tags).await.unwrap();
     assert_eq!(v["a"].source_ts.unwrap().to_rfc3339(), "2026-06-15T10:30:01.500+00:00");
     assert_eq!(v["t"].value, Some(Value::Str("2026-06-15T10:30:01.500Z".into())));
+    assert_eq!(v["td"].value, Some(Value::Str("2026-06-15T10:30:01.500Z".into())), "a date tag (D-470)");
+    assert_eq!(v["a8"].value, Some(Value::Int(1)));
     let now = chrono::Utc::now();
     let age = |t: &TagValue| (now - t.source_ts.unwrap()).num_seconds().abs();
     assert!(age(&v["b"]) < 30, "an invalid time tag is replaced by the arrival time");

@@ -1,0 +1,33 @@
+{
+  "document": "devices",
+  "expected_error": "reads single values only",
+  "semantic": true,
+  "data": {
+    "version": 1,
+    "channels": [
+      {
+        "name": "SITE_A",
+        "devices": [
+          {
+            "id": "SITE_A/PLC1",
+            "channel": "SITE_A",
+            "name": "PLC1",
+            "driver": "snmp",
+            "host": "192.0.2.10",
+            "port": 161,
+            "tags": [
+              {
+                "name": "T1",
+                "address": "1.3.6.1.2.1.1.3.0",
+                "dtype": "uint32",
+                "array": [
+                  4
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

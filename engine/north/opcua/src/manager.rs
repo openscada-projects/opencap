@@ -7,15 +7,34 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use opcua::server::address_space::AddressSpace;
+use opcua::server::address_space::{AddressSpace, NodeType};
 use opcua::server::diagnostics::NamespaceMetadata;
 use opcua::server::node_manager::memory::{InMemoryNodeManager, InMemoryNodeManagerBuilder, InMemoryNodeManagerImpl};
-use opcua::server::node_manager::{MonitoredItemRef, NodeManagerBuilder, RequestContext, ServerContext, WriteNode};
-use opcua::server::{CreateMonitoredItem, MonitoredItemHandle};
+use opcua::server::node_manager::{
+    MonitoredItemRef, NodeManagerBuilder, ParsedReadValueId, RequestContext, ServerContext, WriteNode,
+};
+use opcua::server::{CreateMonitoredItem, MonitoredItemHandle, SubscriptionCache};
 use opcua::sync::RwLock;
-use opcua::types::StatusCode;
+use opcua::types::{AttributeId, DataValue, NodeId, NumericRange, StatusCode, TimestampsToReturn};
 
 use crate::status::OpcUaStatus;
+
+/// Puts `values` in the address space and tells the monitored items. The stack's own `set_values` samples a value for
+/// each item with the item's IndexRange, and the item then applies the range again, so a slice of an array was sliced
+/// twice (`1:2` reported the third element alone). Here an item is given the whole value and slices it once (D-471).
+pub fn set_values(nm: &TagNodeManager, subscriptions: &SubscriptionCache, values: Vec<(NodeId, DataValue)>) {
+    let mut space = nm.address_space().write();
+    let mut changed = Vec::with_capacity(values.len());
+    for (id, value) in values {
+        if let Some(NodeType::Variable(v)) = space.find_mut(&id) {
+            v.set_data_value(value);
+            changed.push(id);
+        }
+    }
+    subscriptions.maybe_notify(changed.iter().map(|id| (id, AttributeId::Value)), |id, attribute, _range, encoding| {
+        space.find(id)?.as_node().get_attribute(TimestampsToReturn::Both, attribute, &NumericRange::None, encoding)
+    });
+}
 
 /// The node manager type `handle.node_managers().get_of_type::<TagNodeManager>()` finds.
 pub type TagNodeManager = InMemoryNodeManager<TagNodes>;
@@ -83,9 +102,14 @@ impl InMemoryNodeManagerImpl for TagNodes {
         address_space: &RwLock<AddressSpace>,
         items: &mut [&mut &mut CreateMonitoredItem],
     ) {
-        let to_read: Vec<_> = items.iter().map(|r| r.item_to_monitor()).collect();
-        let values =
-            self.read_values(context, address_space, &to_read, 0.0, opcua::types::TimestampsToReturn::Both).await;
+        // the whole value: the stack applies the item's IndexRange to the initial value itself, so a value read with
+        // the range would be sliced twice (D-471; 1:2 of an array gave its third element alone)
+        let whole: Vec<ParsedReadValueId> = items
+            .iter()
+            .map(|r| ParsedReadValueId { index_range: NumericRange::None, ..r.item_to_monitor().clone() })
+            .collect();
+        let to_read: Vec<&ParsedReadValueId> = whole.iter().collect();
+        let values = self.read_values(context, address_space, &to_read, 0.0, TimestampsToReturn::Both).await;
         for (value, item) in values.into_iter().zip(items.iter_mut()) {
             if value.status() == StatusCode::BadAttributeIdInvalid {
                 item.set_status(StatusCode::BadAttributeIdInvalid);

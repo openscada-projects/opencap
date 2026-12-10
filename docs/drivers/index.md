@@ -26,7 +26,7 @@ syntax. `opencap-engine drivers` prints the drivers your build includes.
 | `snmp` | SNMP v1, v2c and v3: GET, GETNEXT, walk (read-only) | switches, UPSs, power meters, PDUs, anything with an SNMP agent | [SNMP](snmp/index.md) |
 | `iec104` | IEC 60870-5-104 controlling station over TCP: interrogation, spontaneous values, quality and time tags (read-only) | RTUs, substation gateways, protection relays | [IEC 60870-5-104](iec104/index.md) |
 | `ads` | Beckhoff ADS over TCP: reads by symbol name or index group (read-only) | TwinCAT 2 and 3 PLCs, CX controllers | [Beckhoff ADS](ads/index.md) |
-| `opcua_client` | OPC UA, polled reads | any OPC UA server | [OPC UA client](opcua-client/index.md) |
+| `opcua_client` | OPC UA, polled reads or subscriptions | any OPC UA server | [OPC UA client](opcua-client/index.md) |
 | `simulator` | none (computed values) | demos and testing | [Simulator](simulator/index.md) |
 
 Serial devices (`modbus_rtu`, `ab_df1`) also need the settings on the [Serial lines](serial/index.md) page.
@@ -46,7 +46,56 @@ Every device has these fields regardless of driver (see [Configuration](../confi
 ## Data types and quality
 
 `dtype` is one of `bool`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`, `float32`,
-`float64` and `string`, subject to what the driver supports. A value carries a quality:
+`float64`, `string`, `int8`, `uint8`, `bcd16`, `bcd32` and `date`, subject to what the driver supports.
+
+The last five are the KEPServerEX types Char, Byte, BCD, LBCD and Date (D-470). A driver reads each of them where its
+protocol has a natural form and refuses it otherwise when the tags are planned, with the reason (`check` shows it):
+
+| driver | `int8`, `uint8` | `bcd16`, `bcd32` | `date` |
+|---|---|---|---|
+| Modbus TCP, Modbus RTU | no (a register is 16 bits) | yes | no |
+| Siemens S7 | yes (`B`, `C`) | yes (`W`, `D`) | yes (`DT`, `DTL`, `DATE`) |
+| Allen-Bradley Logix | yes (SINT, USINT) | yes (INT, DINT) | yes (LINT, microseconds since 1970) |
+| Allen-Bradley PCCC, DF1 | no | yes | no |
+| MELSEC MC | no | yes | no |
+| Omron FINS | no | yes | no |
+| Beckhoff ADS | yes | no | yes (`DT`, `DATE`, `LDT`, `LDATE` symbols) |
+| OPC UA client | yes | no | yes (DateTime) |
+| BACnet/IP, SNMP | yes (range checked) | no | no |
+| DNP3, IEC 104 | yes (range checked) | no | yes (a point's `.TIME`) |
+| Simulator | yes | yes | yes |
+
+A `bcd16` tag is 0 to 9999 and a `bcd32` tag 0 to 99999999; the value is the decoded number, and a word that holds a
+digit above 9 is `bad_decode`. A `date` value is an instant in UTC, carried as ISO 8601 text with milliseconds
+(`2026-11-16T10:15:00.000Z`): that is what the API, MQTT payloads and derived tags see; the OPC UA server serves a
+DateTime, Sparkplug a DateTime metric and the data logger fills a timestamp column. A tag of one of these five types
+cannot be written, and `bcd16`, `bcd32` and `date` cannot be the type of a derived tag.
+
+### Array tags
+
+A tag can be an array of its `dtype` (D-471, D-472): `"array": [n]` for a list of n elements, `"array": [rows, cols]` for
+two dimensions. The value is a JSON list (a list of rows for two dimensions) with one quality and one timestamp for
+the whole tag; scaling applies to each element.
+
+| driver | arrays | how |
+|---|---|---|
+| Modbus TCP, Modbus RTU, Siemens S7, MELSEC MC, Omron FINS | yes | the `array` field, or the same shape at the end of the address (`400001[4]`, `DB1,INT0[2][3]`), as before; a tag that says both must say the same |
+| Simulator | yes | the `array` field (the elements differ, see the simulator page) |
+| Allen-Bradley Logix | yes | the `array` field: that many elements of the tag in one read, from the element in the address when it has one (`Recipe[4]` with `"array": [4]` is elements 4 to 7). Not arrays of BOOL, strings or structures |
+| Beckhoff ADS | yes | the `array` field on a symbol address: the whole array variable in one read. The shape is the variable's own (`ARRAY [1..3] OF INT` is `[3]`) |
+| OPC UA client | yes | the `array` field: the node's value is an array of that shape, read or subscribed; at most 1000 elements |
+| every other driver | no | the project does not load when a tag of the device has `array`; the error names the tag |
+
+`GET /api/v1/drivers` says the same per driver (`arrays`), and the tag dialog of the UI offers the Array field only
+where it is true. `opencap-engine check` counts a device's array tags and the values they hold.
+
+What takes an array tag: the API, the MQTT payloads and the UI show the list; the OPC UA server serves an array
+variable (`ValueRank`, `ArrayDimensions`, one element or a slice by `IndexRange`); Sparkplug publishes the array
+datatype of the element type (two dimensions row by row, since a Sparkplug array has one); the data logger writes the
+JSON list into a text column. What needs a single value refuses an array tag when the project loads: an alarm (reported
+as a problem of that alarm), an input of a derived tag, and a write grant.
+
+A value carries a quality:
 `good`, `bad_comm` (the device did not answer), `bad_config` (the address cannot be read; `check`
 reports it before anything goes on the wire), `bad_decode` (the reply did not fit the data type)
 and `stale` (no good read for three scan periods).
@@ -56,3 +105,7 @@ and `stale` (no good read for three scan periods).
 Modbus TCP, Modbus RTU and the Allen-Bradley drivers are the best exercised. S7, MELSEC, FINS, BACnet/IP
 and OPC UA have been tested against simulators and still need a check against real equipment: compare
 one `read` with a value you know from the PLC before relying on the numbers.
+
+[`opencap-engine field-check`](../commissioning/field-check.md) does that comparison as a fixed sequence of steps and
+writes a report; [Field validation](field-validation.md) lists which driver has been checked against which real device
+(none yet).
