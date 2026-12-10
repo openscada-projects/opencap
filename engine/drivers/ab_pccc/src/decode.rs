@@ -48,6 +48,27 @@ fn decode_item(block: &PcccBlock, item: &PcccItem, raw: &Option<Value>) -> Resul
     coerce_value(&Value::Int(word), item.dtype)
 }
 
+/// An array tag: every element decoded as a single value of the tag's dtype; an element that does not decode, or a
+/// reply that holds fewer elements than the shape, fails the whole tag (an array has one quality). Two dimensions
+/// are the consecutive elements row by row.
+fn decode_array(block: &PcccBlock, item: &PcccItem, dims: &[u32], seq: &[Option<Value>]) -> Result<Value, String> {
+    let total = dims.iter().map(|d| *d as usize).product::<usize>();
+    let Some(raw) = seq.get(item.offset..item.offset + total) else {
+        return Err(format!(
+            "the shape {dims:?} is {total} elements and the reply has {}",
+            seq.len().saturating_sub(item.offset)
+        ));
+    };
+    let mut values = Vec::with_capacity(total);
+    for (i, r) in raw.iter().enumerate() {
+        values.push(decode_item(block, item, r).map_err(|e| format!("element {i}: {e}"))?);
+    }
+    Ok(match dims {
+        [_, cols] => Value::List(values.chunks(*cols as usize).map(|row| Value::List(row.to_vec())).collect()),
+        _ => Value::List(values),
+    })
+}
+
 /// `values` is what the read returned as a sequence (a scalar is a one-element slice, a
 /// missing element is `None`); `None` = no value at all. Every tag gets its value or a
 /// [`DecodeError`]; one bad tag never hides the others.
@@ -63,6 +84,14 @@ pub fn decode_block(
         return out;
     };
     for item in &block.items {
+        if let Some(dims) = &item.array {
+            out.insert(
+                item.tag.clone(),
+                decode_array(block, item, dims, seq)
+                    .map_err(|e| DecodeError(format!("{}: {}: {e}", block.address, item.tag))),
+            );
+            continue;
+        }
         let Some(raw) = seq.get(item.offset) else {
             out.insert(
                 item.tag.clone(),

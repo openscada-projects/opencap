@@ -16,6 +16,7 @@ pub mod import_merge;
 pub mod import_project;
 pub mod import_stage;
 pub mod init;
+pub mod kep_arrays;
 pub mod kep_csv;
 pub mod kep_import;
 pub mod loader;

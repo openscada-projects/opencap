@@ -335,6 +335,66 @@ async fn polling_mode_is_unchanged_for_tags_without_cov() {
     rig.stop().await;
 }
 
+/// An array tag (D-506) is polled: COV notifies the present value and the status flags only, so nothing a
+/// notification carries can be an array. Next to a COV tag it is planned as a polled block and the worker's push
+/// status does not count it; a change of the array reaches the store with the scan.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_array_tag_stays_polled_next_to_a_cov_tag() {
+    let sim = BacnetSim::start(BacnetOptions::default()).await.unwrap();
+    sim.analog(names::ANALOG_INPUT, 1, "ZoneTemp", 21.5, DEGREES);
+    let tags = vec![
+        Tag::new("t", "AI:1 COV", DType::Float32),
+        Tag { array: Some(vec![2]), ..Tag::new("states", "MV:4.StateText", DType::String) },
+    ];
+    let device = Device::new("S/D", "S", "D", "bacnet_ip", "127.0.0.1", i64::from(sim.port()), tags.clone());
+    let plan = BacnetDriver::new(&device).unwrap().plan_tags(&tags);
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    let mut kinds: Vec<(Vec<String>, bool)> = plan.blocks.iter().map(|b| (b.tags().to_vec(), b.subscribed())).collect();
+    kinds.sort();
+    assert_eq!(kinds, vec![(vec!["states".to_string()], false), (vec!["t".to_string()], true)]);
+    // an array tag on the property a notification does carry is refused, not subscribed
+    let refused = [Tag { array: Some(vec![2]), ..Tag::new("pv", "AI:1 COV", DType::Float32) }];
+    let plan = BacnetDriver::new(&device).unwrap().plan_tags(&refused);
+    assert!(plan.blocks.is_empty() && plan.invalid["pv"].contains("polled"), "{:?}", plan.invalid);
+
+    // under the worker: a 200 ms scan; the COV tag is live at once, the array follows the scan
+    let rig = {
+        let sim = BacnetSim::start(BacnetOptions::default()).await.unwrap();
+        sim_objects(&sim);
+        sim.multistate(names::MULTI_STATE_VALUE, 4, "Season", 1, &["Spring", "Summer"]);
+        let tags = tags_with_array();
+        let mut device = Device::new("S/D", "S", "D", "bacnet_ip", "127.0.0.1", i64::from(sim.port()), tags);
+        (device.scan_ms, device.min_scan_ms, device.timeout_ms, device.retries) = (200, 100, 400, 0);
+        device.demote_after = 1000;
+        let factory: DriverFactory = Arc::new(|d| Ok(Box::new(BacnetDriver::new(d)?) as Box<dyn Driver>));
+        let plans = [(device.id.clone(), Arc::new(plan_device(&device, &factory)))].into_iter().collect();
+        let channel = Channel { name: "S".into(), enabled: true, devices: vec![device] };
+        let store = Arc::new(TagStore::new());
+        let worker = ChannelWorker::new(&channel, &plans, store.clone(), factory, opts());
+        worker.start();
+        Rig { sim, store, worker }
+    };
+    live(&rig).await;
+    let text = |l: &[&str]| Value::List(l.iter().map(|s| Value::Str((*s).into())).collect());
+    wait_for("the array", 10.0, || rig.get("states").value == Some(text(&["Spring", "Summer"]))).await;
+    let push = rig.worker.device_status("S/D").unwrap().push.unwrap();
+    assert_eq!((push.subscribed_tags, push.refused.len()), (1, 0), "only the COV tag is subscribed: {push:?}");
+    rig.sim.set(
+        ObjectId::new(names::MULTI_STATE_VALUE, 4),
+        opencap_bacnet::names::property::STATE_TEXT,
+        opencap_testkit::bacnet::Prop::Array(vec![BacValue::Text("Mild".into()), BacValue::Text("Hot".into())]),
+    );
+    wait_for("the changed array, with a scan", 10.0, || rig.get("states").value == Some(text(&["Mild", "Hot"]))).await;
+    rig.stop().await;
+}
+
+fn tags_with_array() -> Vec<Tag> {
+    vec![
+        Tag::new("t", "AI:1 COV", DType::Float32),
+        Tag { array: Some(vec![2]), ..Tag::new("states", "MV:4.StateText", DType::String) },
+    ]
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_plan_marks_cov_blocks_as_subscribed_and_others_as_polled() {
     let sim = BacnetSim::start(BacnetOptions::default()).await.unwrap();

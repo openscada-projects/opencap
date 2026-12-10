@@ -229,3 +229,11 @@ string, v3 user and passwords are **not** carried into the project: the report t
 No SET, no SNMPv3 traps or informs, no MIB parsing (the name table is small and fixed), no SNMP over TCP or TLS,
 no IPv6 scoped addresses. Not verified: AES-192 and AES-256 key extension and SHA-2 authentication against
 an independent agent (the tests use net-snmp's `snmpd`, which in common builds lacks them).
+
+## Array tags: none (D-507)
+
+An SNMP value is one OID. A table is columns of different types, a row of which is several OIDs, not an array
+of one type; a column is a set of OIDs that differ in their last number. Make one tag per OID (a cell is the column OID
+plus the row index); the planner puts them in the same GET (`max_per_request`), so it costs no extra request. An OCTET
+STRING is already a string.
+A tag with `array` on this driver is refused when the project loads, with this advice in the message.

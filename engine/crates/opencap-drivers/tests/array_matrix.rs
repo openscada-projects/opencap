@@ -26,7 +26,8 @@ fn address(driver: &str) -> &'static str {
         "melsec_mc" | "omron_fins" => "D100",
         "opcua_client" => "ns=2;s=Line1.Values",
         "simulator" => "CONST(1)",
-        "dnp3" | "bacnet_ip" => "AI:1",
+        "bacnet_ip" => "AO:1.PriorityArray",
+        "dnp3" => "AI:1",
         "snmp" => "1.3.6.1.2.1.1.3.0",
         "ads" => "MAIN.aValues",
         "iec104" => "1.1001",
@@ -51,7 +52,12 @@ fn the_planners_the_catalogue_and_the_core_agree_on_who_reads_arrays() {
         if !listed {
             // the project does not load, so the planner never sees the tag
             let why = loaded.unwrap_err();
-            assert!(why.contains("tag 'T': array [3]") && why.contains("reads single values only"), "{driver}: {why}");
+            assert!(
+                why.contains("tag 'T': array [3]")
+                    && why.contains("reads single values only")
+                    && why.contains("one tag per"),
+                "{driver}: {why}"
+            );
             continue;
         }
         reading += 1;

@@ -51,7 +51,7 @@ use opencap_core::value::{now_utc, Quality, TagValue};
 
 pub use address::{parse_bacnet_address, AddressError, BacnetAddress, Reason};
 pub use params::{BacnetParams, ReadMethod};
-pub use plan::{plan_requests, split, Item, ObjectRead, Request};
+pub use plan::{plan_requests, split, Item, ObjectRead, Request, TagRead};
 
 use conn::{Found, Link, Peer, Reach, Reply, TxError};
 use decode::Flags;
@@ -137,8 +137,26 @@ fn plan_tags<'a>(p: &BacnetParams, tags: impl IntoIterator<Item = &'a Tag>, shar
         if !tag.enabled {
             continue;
         }
+        let elements = match opencap_core::config::arrays::tag_dims("bacnet_ip", tag) {
+            Ok(None) => None,
+            Ok(Some(dims)) if dims.len() == 1 => Some(dims[0]),
+            Ok(Some(dims)) => {
+                invalid
+                    .insert(tag.name.clone(), format!("array {dims:?}: a BACnet array is one-dimensional, give [n]"));
+                continue;
+            }
+            Err(e) => {
+                invalid.insert(tag.name.clone(), e);
+                continue;
+            }
+        };
         match parse_bacnet_address(&tag.address, Some(tag.dtype.as_str())) {
-            Ok(a) => parsed.push((tag.name.clone(), a, tag.dtype.as_str().to_string())),
+            Ok(a) => match elements.map(|_| address::check_array_address(&a, tag.dtype.as_str())) {
+                Some(Err(why)) => {
+                    invalid.insert(tag.name.clone(), why);
+                }
+                _ => parsed.push((tag.name.clone(), a, tag.dtype.as_str().to_string(), elements)),
+            },
             Err(e) => {
                 invalid.insert(tag.name.clone(), e.message);
             }
@@ -308,10 +326,10 @@ fn tag_values(
             Some(Outcome::Error { class, code }) => decode::error_quality(*class, *code),
             Some(Outcome::TooBig(_)) | None => Quality::BadDecode,
         };
-        for (name, dtype) in &item.tags {
+        for TagRead { name, dtype, elements } in &item.tags {
             let value = match outcome {
                 Some(Outcome::Values(v)) if quality == Quality::Good => {
-                    match decode::convert(v, dtype, id, item.property.index) {
+                    match decode::convert(v, dtype, id, item.property.index, *elements) {
                         Ok(v) => TagValue::good(v, at),
                         Err(reason) => {
                             debug!(device, tag = %name, object = %object.object.label(), reason, "bacnet_ip decode error");

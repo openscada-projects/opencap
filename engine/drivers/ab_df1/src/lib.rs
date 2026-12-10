@@ -196,25 +196,38 @@ impl Driver for AbDf1Driver {
         let Some(block) = block.as_any().downcast_ref::<PcccBlock>() else {
             return Err(DriverError::Other("ab_df1 cannot read a non-PCCC block".into()));
         };
-        let function = typed_read_function(block, self.params.read_fnc)
-            .map_err(|e| DriverError::BlockConfig(format!("{} {}: {e}", self.where_(), block.describe())))?;
-        let (reply, ts) = self.transact(CMD_EXTENDED, function, &block.address).await?;
-        if reply.sts != 0 {
-            let ext = reply.ext_sts();
-            let text = pccc_status_text(reply.sts, ext);
-            let msg = format!("{} {}: {text}", self.where_(), block.describe());
-            if is_config_status(reply.sts, ext) {
-                if self.rejected.insert(block.address.clone()) {
-                    warn!(device = %self.device.id, block = %block.address, reason = %text, quality = "bad_config", "ab_df1.block_rejected");
+        // a block of single values is one request; an array (D-505) is cut into requests of at most `request_size`
+        // bytes, `max_elements` elements (two for strings), and the replies are put together in order
+        let mut data: Vec<u8> = Vec::with_capacity(block.nbytes());
+        let mut ts = now_utc();
+        for (start, count) in block.parts(&self.plan_params) {
+            let part = block.part(start, count);
+            let function = typed_read_function(&part, self.params.read_fnc)
+                .map_err(|e| DriverError::BlockConfig(format!("{} {}: {e}", self.where_(), block.describe())))?;
+            let (reply, at) = self.transact(CMD_EXTENDED, function, &part.address).await?;
+            ts = at;
+            if reply.sts != 0 {
+                let ext = reply.ext_sts();
+                let text = pccc_status_text(reply.sts, ext);
+                let msg = format!("{} {}: {text}", self.where_(), part.describe());
+                if is_config_status(reply.sts, ext) {
+                    if self.rejected.insert(block.address.clone()) {
+                        warn!(device = %self.device.id, block = %block.address, reason = %text, quality = "bad_config", "ab_df1.block_rejected");
+                    }
+                    return Err(DriverError::BlockConfig(msg));
                 }
-                return Err(DriverError::BlockConfig(msg));
+                return Err(DriverError::Comm(msg));
             }
-            return Err(DriverError::Comm(msg));
+            let got = reply.reply_data();
+            if got.len() != part.nbytes() {
+                debug!(device = %self.device.id, block = %part.address, got = got.len(), expected = part.nbytes(), "df1 reply size");
+                data.extend_from_slice(got);
+                // the parts after a short one would sit at the wrong offsets: what is missing is reported by the decoder
+                break;
+            }
+            data.extend_from_slice(got);
         }
-        let data = reply.reply_data();
-        if data.len() != block.nbytes() {
-            debug!(device = %self.device.id, block = %block.address, got = data.len(), expected = block.nbytes(), "df1 reply size");
-        }
+        let data = data.as_slice();
         let raw = pccc_values(block, data);
         let seq = as_sequence(&raw);
         let decoded = decode_block(block, seq.as_deref());

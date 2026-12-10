@@ -16,7 +16,7 @@ use super::models::Tag;
 pub const SUFFIX_DRIVERS: [&str; 5] = ["modbus_tcp", "modbus_rtu", "s7", "melsec_mc", "omron_fins"];
 
 /// The drivers that read an array from the tag's `array` field alone: their addresses have no array suffix.
-pub const FIELD_DRIVERS: [&str; 4] = ["simulator", "ab_logix", "ads", "opcua_client"];
+pub const FIELD_DRIVERS: [&str; 7] = ["simulator", "ab_logix", "ads", "opcua_client", "ab_pccc", "ab_df1", "bacnet_ip"];
 
 /// The most elements an `array` field may declare. An address suffix is not capped here: the driver's own limits
 /// apply to it, as they always have.
@@ -48,6 +48,26 @@ fn dims_text(dims: &[u32]) -> String {
     dims.iter().map(|d| format!("[{d}]")).collect()
 }
 
+/// Why a driver that reads single values only has no array tag, and what to do instead (D-507). It follows
+/// "reads single values only: " in the refusal, so it has no capital letter and no full stop.
+pub fn single_value_advice(driver: &str) -> &'static str {
+    match driver {
+        "dnp3" => {
+            "a DNP3 point is read by its own index and the protocol has no array of points; make one tag per point \
+             (AI:0, AI:1, ...), or put the tags in a tag group"
+        }
+        "iec104" => {
+            "an IEC 60870-5-104 point is one information object with its own address; make one tag per \
+             information object address"
+        }
+        "snmp" => {
+            "an SNMP value is one OID, and a table is columns of different types; make one tag per OID (a table \
+             cell is the column OID plus the row index)"
+        }
+        _ => "make one tag per value",
+    }
+}
+
 /// The shape of a tag of a device of `driver`: `None` for a single value, one or two dimensions for an array. `Err`
 /// is a configuration error a person can act on; the text has no tag name (the caller knows where it is).
 pub fn tag_dims(driver: &str, tag: &Tag) -> Result<Option<Vec<u32>>, String> {
@@ -55,7 +75,8 @@ pub fn tag_dims(driver: &str, tag: &Tag) -> Result<Option<Vec<u32>>, String> {
     let Some(field) = &tag.array else { return Ok(suffix) };
     if !driver_reads_arrays(driver) {
         return Err(format!(
-            "array {field:?}: the {driver} driver reads single values only (arrays: {}, {})",
+            "array {field:?}: the {driver} driver reads single values only: {} (drivers that read arrays: {}, {})",
+            single_value_advice(driver),
             SUFFIX_DRIVERS.join(", "),
             FIELD_DRIVERS.join(", ")
         ));

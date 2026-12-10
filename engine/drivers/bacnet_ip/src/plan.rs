@@ -13,12 +13,19 @@ use opencap_bacnet::ObjectId;
 use crate::address::BacnetAddress;
 use crate::params::BacnetParams;
 
+/// One tag served by a property: its name, dtype and, for an array tag (D-506), how many elements it declares.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagRead {
+    pub name: String,
+    pub dtype: String,
+    pub elements: Option<u32>,
+}
+
 /// One property of one object, served to every tag that names it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub property: PropertyRef,
-    /// (tag name, dtype)
-    pub tags: Vec<(String, String)>,
+    pub tags: Vec<TagRead>,
 }
 
 /// What is read of one object.
@@ -37,7 +44,7 @@ impl ObjectRead {
     }
 
     pub fn tags(&self) -> impl Iterator<Item = &String> {
-        self.items.iter().flat_map(|i| i.tags.iter().map(|t| &t.0))
+        self.items.iter().flat_map(|i| i.tags.iter().map(|t| &t.name))
     }
 }
 
@@ -162,7 +169,7 @@ pub fn split(specs: &[ReadSpec], apdu: u16, max_properties: usize) -> Vec<Vec<Re
     out
 }
 
-type Items = BTreeMap<PropertyRef, Vec<(String, String)>>;
+type Items = BTreeMap<PropertyRef, Vec<TagRead>>;
 
 fn object_read(object: ObjectId, items: Items, p: &BacnetParams) -> ObjectRead {
     let items: Vec<Item> = items.into_iter().map(|(property, tags)| Item { property, tags }).collect();
@@ -180,13 +187,18 @@ fn object_read(object: ObjectId, items: Items, p: &BacnetParams) -> ObjectRead {
 }
 
 /// The requests for parsed tags `(name, address, dtype)`.
-pub fn plan_requests(tags: &[(String, BacnetAddress, String)], p: &BacnetParams) -> Vec<Request> {
+/// `(name, address, dtype, declared elements)` of each tag.
+pub fn plan_requests(tags: &[(String, BacnetAddress, String, Option<u32>)], p: &BacnetParams) -> Vec<Request> {
     let mut polled: BTreeMap<ObjectId, Items> = BTreeMap::new();
     let mut cov: BTreeMap<ObjectId, Items> = BTreeMap::new();
-    for (name, a, dtype) in tags {
+    for (name, a, dtype, elements) in tags {
         let map = if a.cov { &mut cov } else { &mut polled };
         let property = PropertyRef { property: a.property, index: a.index };
-        map.entry(a.object).or_default().entry(property).or_default().push((name.clone(), dtype.clone()));
+        map.entry(a.object).or_default().entry(property).or_default().push(TagRead {
+            name: name.clone(),
+            dtype: dtype.clone(),
+            elements: *elements,
+        });
     }
     let reads: BTreeMap<ObjectId, ObjectRead> =
         polled.into_iter().map(|(object, items)| (object, object_read(object, items, p))).collect();
