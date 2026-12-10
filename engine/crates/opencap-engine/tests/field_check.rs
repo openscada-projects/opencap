@@ -485,6 +485,7 @@ fn a_report_is_redacted_unless_no_redact_is_given() {
     // --redact-names: the channel, the device and the tags get an alias
     let run = field_check(&dir, &["--redact-names"], &env);
     assert_eq!(run.code, 1);
+    // (a name of the expected-values file that the device does not have has no alias: see the simulator run below)
     for text in [&run.out, &run.markdown, &run.report.to_string()] {
         for word in ["Plant A", "PLC1", "Boiler_Pressure"].iter().chain(&private) {
             assert!(!text.contains(word), "{word:?} in:\n{text}");
@@ -495,6 +496,22 @@ fn a_report_is_redacted_unless_no_redact_is_given() {
     assert_eq!(run.report["device"]["id"], json!("channel-1/device-1"));
     assert_eq!(run.report["tags"][0]["name"], json!("tag-0001"));
     assert_eq!(run.report["redaction"]["names"], json!(true));
+
+    // names that are read: a simulator device, with a row of the file for a tag the device does not have
+    let sim = project("redact-names", simulator(json!({"memory": {"K0": 12.5, "K1": 7}})));
+    let expected = expect_file(&sim, "LEVEL,12.5\nBoilerHouse_Secret,1\n");
+    let run = field_check(&sim, &["--redact-names", "--cycles", "2", "--expect", &expected], &[]);
+    assert_eq!(run.code, 1, "{}", run.out);
+    for text in [&run.out, &run.markdown, &run.report.to_string()] {
+        for word in ["Plant A", "PLC1", "LEVEL", "COUNT", "MODE", "BoilerHouse_Secret"] {
+            assert!(!text.contains(word), "{word:?} in:\n{text}");
+        }
+    }
+    assert_eq!(run.report["expected"][0]["tag"], json!("tag-0001"));
+    assert_eq!(run.report["expected"][1]["tag"], json!("(line 2 of the expected-values file)"));
+    assert_eq!(run.report["expected"][1]["result"], json!("unknown_tag"));
+    let names: Vec<&str> = run.report["tags"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["tag-0001", "tag-0002", "tag-0003", "tag-0004"]);
 
     // --no-redact: the report is the plain truth, and says so
     let run = field_check(&dir, &["--no-redact"], &env);

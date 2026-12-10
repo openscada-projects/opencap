@@ -215,6 +215,8 @@ them); the replacement of the variable's value is a second line of defence for a
   Addresses are never changed, with or without `--redact-names`.
 - With `--redact-names`, names shorter than three characters or made of digits only are replaced where the report prints
   a name, but are not searched for inside a driver's message.
+- When the configuration does not load, the loader's error is printed with addresses replaced and names as they are:
+  no name is known at that point.
 - The names of the report files are printed on the console as you gave them.
 
 `--no-redact` turns all of this off, for a report that stays inside your organisation. The report's first lines then say

@@ -771,17 +771,22 @@ pub async fn run(opts: &Options, factory: &DriverFactory, say: &mut dyn FnMut(St
     } else {
         for (row, exp) in expectations.iter().enumerate() {
             let tolerance = exp.tolerance.as_ref().map(|t| t.text());
+            // a name the device does not have has no alias: under --redact-names the row is named by its line
+            let known = device.tags.iter().any(|t| t.name == exp.tag);
+            let shown = if r.names_redacted() && !known {
+                format!("(line {} of the expected-values file)", exp.line)
+            } else {
+                r.name(&exp.tag)
+            };
             let base = |t: Option<&Track>| {
-                json!({"tag": r.name(&exp.tag), "address": t.map(|t| t.address.clone()), "dtype": t.map(|t| t.dtype),
+                json!({"tag": shown, "address": t.map(|t| t.address.clone()), "dtype": t.map(|t| t.dtype),
                        "expected": exp.expected, "tolerance": tolerance, "read": null, "compared": 0, "matched": 0,
                        "hints": []})
             };
             let track = tracks.iter().find(|t| t.expected.as_ref().is_some_and(|c| c.row == row));
             let mut out = base(track);
             let (result, reason): (&str, Option<String>) = match track {
-                None if device.tags.iter().any(|t| t.name == exp.tag) => {
-                    ("not_read", Some("the tag is disabled".into()))
-                }
+                None if known => ("not_read", Some("the tag is disabled".into())),
                 None => ("unknown_tag", Some("the device has no tag of this name".into())),
                 Some(t) => {
                     let c = t.expected.as_ref().expect("a track found by its row");
