@@ -515,6 +515,167 @@ async fn opendnp3_unsolicited_reports_when_asked_for() {
     read_only(&mut peer, &wire, true);
 }
 
+/// A subscribing driver on its own (no worker): connect, subscribe, and the queue the worker would give it.
+async fn subscribed(
+    port: u16,
+    params: Json,
+    list: &[(&str, DType)],
+) -> (DnpDriver, Arc<opencap_core::push::PushQueue>) {
+    let mut params = params;
+    params.as_object_mut().unwrap().insert("update_mode".into(), json!("subscribe"));
+    let mut d = driver(port, params);
+    d.connect().await.unwrap();
+    let block = plan(&d, &tags(list));
+    assert!(block.subscribed());
+    let request = opencap_core::driver::SubscribeRequest {
+        groups: vec![opencap_core::driver::SubscribeGroup { rate_ms: 60_000, blocks: vec![block] }],
+    };
+    let queue = opencap_core::push::PushQueue::new(1024);
+    let outcome = d.subscribe(&request, queue.open()).await.unwrap();
+    assert!(outcome.refused.is_empty(), "{outcome:?}");
+    (d, queue)
+}
+
+/// Call `service` as the worker would until `done` accepts what the queue delivered.
+async fn serve_until(
+    d: &mut DnpDriver,
+    queue: &opencap_core::push::PushQueue,
+    what: &str,
+    mut done: impl FnMut(&[opencap_core::push::PushUpdate]) -> bool,
+) -> Vec<opencap_core::push::PushUpdate> {
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            got.extend(queue.take());
+            if done(&got) {
+                return;
+            }
+            let next = d.service().await.unwrap().expect("a subscription keeps asking to be served");
+            tokio::time::sleep(next.clamp(Duration::from_millis(10), Duration::from_millis(100))).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}: {got:?}"));
+    got
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENCAP_DNP3_PEER"]
+async fn opendnp3_events_between_scans_are_delivered_in_order_with_their_times() {
+    let mut peer = Peer::start(50, 2048);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    let (mut d, queue) =
+        subscribed(port, json!({"event_poll_ms": 100}), &[("AI:1", DType::Float64), ("BI:0", DType::Bool)]).await;
+    // the integrity poll of the connect gave both tags a value
+    let initial = queue.take();
+    assert_eq!(initial.len(), 2, "{initial:?}");
+    assert!(initial.iter().all(|u| u.value.quality == Quality::Good));
+    // three changes of one point and one of another, each with its own outstation time
+    let t1 = T0 + 70_000;
+    for (n, v) in [1.5, 2.5, 3.5].into_iter().enumerate() {
+        peer.apply(&format!("ai 1 {v} 1 {}", t1 + n as i64));
+    }
+    peer.apply(&format!("bi 0 0 1 {}", t1 + 10));
+    let got = serve_until(&mut d, &queue, "four updates", |g| g.len() >= 4).await;
+    let of = |tag: &str| -> Vec<(Option<Value>, Option<DateTime<Utc>>)> {
+        got.iter().filter(|u| u.tag == tag).map(|u| (u.value.value.clone(), u.value.source_ts)).collect()
+    };
+    assert_eq!(
+        of("AI:1"),
+        vec![
+            (Some(Value::Float(1.5)), Some(t(t1))),
+            (Some(Value::Float(2.5)), Some(t(t1 + 1))),
+            (Some(Value::Float(3.5)), Some(t(t1 + 2))),
+        ],
+        "every event of the point, in order, with the outstation's time (g32v7)"
+    );
+    assert_eq!(of("BI:0"), vec![(Some(Value::Bool(false)), Some(t(t1 + 10)))]);
+    // confirmed: nothing comes twice
+    for _ in 0..5 {
+        d.service().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    assert!(queue.take().is_empty(), "the events were confirmed, so the next event polls bring nothing");
+    read_only(&mut peer, &wire, false);
+    d.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENCAP_DNP3_PEER"]
+async fn opendnp3_unsolicited_events_reach_the_sink_without_a_request_of_ours() {
+    let mut peer = Peer::start(50, 2048);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    // no event polls: only the outstation's unsolicited responses bring events
+    let (d, queue) = subscribed(port, json!({"event_poll_ms": 0, "unsolicited": true}), &[("BI:0", DType::Bool)]).await;
+    let reads = |wire: &Mutex<Wire>| wire.lock().unwrap().master.iter().filter(|f| **f == 0x01).count();
+    let before = reads(&wire);
+    assert_eq!(queue.take().len(), 1, "the initial value");
+    let t1 = T0 + 80_000;
+    for n in 0..3 {
+        peer.apply(&format!("bi 0 {} 1 {}", n % 2, t1 + n));
+    }
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while got.len() < 3 {
+            got.extend(queue.take());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("three events by unsolicited response");
+    assert_eq!(
+        got.iter().map(|u| (u.value.value.clone(), u.value.source_ts)).collect::<Vec<_>>(),
+        vec![
+            (Some(Value::Bool(false)), Some(t(t1))),
+            (Some(Value::Bool(true)), Some(t(t1 + 1))),
+            (Some(Value::Bool(false)), Some(t(t1 + 2))),
+        ]
+    );
+    assert_eq!(reads(&wire), before, "no READ went out for them");
+    // confirmed in time, so opendnp3 does not send them again
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(queue.take().is_empty(), "no retransmission");
+    assert!(d.station().lock().unwrap().counters.unsolicited_responses >= 1);
+    read_only(&mut peer, &wire, true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the opendnp3 peer (tests/opendnp3_peer/build.sh) in OPENCAP_DNP3_PEER"]
+async fn opendnp3_event_buffer_overflow_leads_to_an_integrity_poll() {
+    let mut peer = Peer::start(5, 2048);
+    load(&mut peer);
+    let (port, wire) = relay(peer.port).await;
+    let (mut d, queue) =
+        subscribed(port, json!({"event_poll_ms": 100}), &[("AI:0", DType::Int32), ("AI:1", DType::Float64)]).await;
+    // loading the peer overflowed its buffers too: let an event poll or two see (and clear) that first
+    for _ in 0..4 {
+        d.service().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    queue.take();
+    let polls = |d: &DnpDriver| d.station().lock().unwrap().counters.integrity_polls;
+    let (before, overflows) = (polls(&d), d.station().lock().unwrap().counters.event_buffer_overflows);
+    // an event of ai 1, then so many of ai 0 that it is pushed out of the five-event buffer
+    peer.apply(&format!("ai 1 77.5 1 {}", T0 + 90_000));
+    for i in 0..20 {
+        peer.apply(&format!("ai 0 {i} 1 {}", T0 + 90_001 + i));
+    }
+    let got = serve_until(&mut d, &queue, "the integrity poll", |g| {
+        g.iter().any(|u| u.tag == "AI:1" && u.value.value == Some(Value::Float(77.5)))
+    })
+    .await;
+    assert_eq!(d.station().lock().unwrap().counters.event_buffer_overflows, overflows + 1);
+    assert_eq!(polls(&d), before + 1, "one integrity poll for the overflow");
+    assert!(!d.station().lock().unwrap().need_integrity);
+    let last = got.iter().rev().find(|u| u.tag == "AI:0").unwrap();
+    assert_eq!(last.value.value, Some(Value::Int(19)), "the newest value of the point");
+    let id = d.identity().await;
+    assert_eq!(id["integrity_pending"], json!(false));
+    read_only(&mut peer, &wire, false);
+}
+
 /// The startup race is handled: a peer that dies before `ready` (as one does when its port was taken) is started
 /// again, and the second one is used. Runs without the real peer, with a shell script in its place.
 #[cfg(unix)]

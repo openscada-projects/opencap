@@ -109,6 +109,8 @@ Addresses `<type>:<index>[.<attribute>]` (`AI:12`, `BI:3`, `CNT:0`, `AI:4.FLAGS`
 | `integrity_interval_s` | int | 3600 | seconds between integrity polls; 0: only at connect, restart and overflow |
 | `class1_events`, `class2_events`, `class3_events` | bool | true | classes of the event poll; all false: every scan reads class 0 |
 | `unsolicited` | bool | false | send ENABLE_UNSOLICITED for the selected classes |
+| `update_mode` | `poll` \| `subscribe` | `poll` | `subscribe`: every event reaches its tags as reported, with its own time (push path, D-495) |
+| `event_poll_ms` | int 0 or 50-3600000 | 1000 | `subscribe`: ms between event polls; 0 needs `unsolicited` |
 | `analog_variation` | int 0-6 | 0 | also read g30 in this variation (5 float, 6 double); 0: the outstation's default |
 | `device_time` | `auto` \| `always` \| `never` | `auto` | time stamp of events: the outstation's or the arrival time |
 

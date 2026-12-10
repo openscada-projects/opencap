@@ -60,7 +60,7 @@ async function scenario(pseudo) {
   await next();
   check((await page.inputValue("input[name=wiz-port]")) === "20000", "choosing dnp3 filled its usual port");
   await page.waitForSelector("[name=wiz-drv-outstation_address]");
-  for (const key of ["master_address", "outstation_address", "integrity_interval_s", "class1_events", "unsolicited", "analog_variation", "device_time"]) {
+  for (const key of ["master_address", "outstation_address", "integrity_interval_s", "class1_events", "unsolicited", "analog_variation", "device_time", "update_mode", "event_poll_ms"]) {
     check((await page.locator(`[name=wiz-drv-${key}]`).count()) === 1, "the driver setting " + key + " is a form field");
   }
   await page.fill("input[name=wiz-host]", "127.0.0.1");

@@ -1360,6 +1360,11 @@
             ],
             "type": "string"
           },
+          "event_poll_ms": {
+            "default": 1000,
+            "description": "update_mode subscribe: milliseconds between event polls (class 1/2/3 reads) between scans; 0: none, unsolicited reports only (needs unsolicited)",
+            "type": "integer"
+          },
           "integrity_interval_s": {
             "default": 3600,
             "description": "seconds between integrity polls; 0: only at connect, restart and overflow",
@@ -1384,6 +1389,15 @@
             "default": false,
             "description": "ask the outstation for unsolicited reports (ENABLE_UNSOLICITED)",
             "type": "boolean"
+          },
+          "update_mode": {
+            "default": "poll",
+            "description": "poll: events are read at each scan; subscribe: every event reaches the tags as it is reported (event polls of their own and unsolicited responses), each with its own time",
+            "enum": [
+              "poll",
+              "subscribe"
+            ],
+            "type": "string"
           }
         },
         "title": "dnp3 params",

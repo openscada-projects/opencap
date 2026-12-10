@@ -127,6 +127,17 @@ pub struct Behaviour {
     pub confirmed_link: bool,
     /// Time relative events (g2v3, g4v3) against an unsynchronised common time (g51v2).
     pub unsynchronised_cto: bool,
+    /// Send an unsolicited response by itself, as a real outstation does: when an event of a class the master
+    /// enabled (ENABLE_UNSOLICITED) is queued, and again for the rest once the last one was confirmed. Without
+    /// it only [`Dnp3Outstation::send_unsolicited`] sends one.
+    pub auto_unsolicited: bool,
+    /// Send the start-up message, an unsolicited response without objects that asks for a CONFIRM, when a
+    /// connection is made (and after [`Dnp3Outstation::restart_in_place`]).
+    pub startup_null_unsolicited: bool,
+    /// Send an unsolicited response again, with the same sequence number, when no CONFIRM came within this time.
+    pub unsolicited_retry: Option<Duration>,
+    /// Ignore this many CONFIRMs of unsolicited responses (as if they were lost on the way).
+    pub drop_unsolicited_confirms: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -142,6 +153,22 @@ pub struct Seen {
     pub link_status_replies: u64,
     /// Unsolicited responses the master confirmed.
     pub unsolicited_confirms: u64,
+    /// Unsolicited responses sent (retransmissions not counted), and retransmissions.
+    pub unsolicited_sent: u64,
+    pub unsolicited_retries: u64,
+    /// CONFIRMs that did not match what the outstation was waiting for: an unsolicited one (UNS bit) whose sequence
+    /// number is not that of the response awaiting it, or a solicited one that does not match its response.
+    pub confirm_mismatches: u64,
+    /// Requests (not CONFIRMs) that arrived while an earlier one was not yet answered or a response still waited
+    /// for its CONFIRM: a master that keeps one request on the wire at a time never causes one.
+    pub overlapping_requests: u64,
+    /// Requests (not CONFIRMs) received, answered or not yet.
+    pub requests_received: u64,
+    /// Requests whose application sequence number is not the previous request's plus one (CONFIRMs and
+    /// unsolicited confirms do not count).
+    pub request_sequence_breaks: u64,
+    /// The classes (1..3) of every ENABLE_UNSOLICITED, in order.
+    pub enabled: Vec<Vec<u8>>,
 }
 
 struct State {
@@ -155,12 +182,21 @@ struct State {
     restarted: bool,
     behaviour: Behaviour,
     seen: Seen,
+    /// Classes 1..3 the master enabled for unsolicited responses on the connection that is up.
+    unsolicited_enabled: [bool; 3],
+    /// Events in an unsolicited response that waits for its CONFIRM: no solicited response carries them meanwhile.
+    in_flight: Vec<u64>,
     /// To the connection that is up.
     outbox: Option<mpsc::UnboundedSender<Push>>,
 }
 
 enum Push {
+    /// An unsolicited response with every queued event, whether its class was enabled or not.
     Unsolicited,
+    /// Events were queued: send the enabled ones if the behaviour says so.
+    Events,
+    /// The outstation restarted without dropping the connection.
+    Restarted,
     LinkStatusRequest,
     Close,
 }
@@ -197,6 +233,8 @@ impl Dnp3Outstation {
             restarted: true,
             behaviour: Behaviour { fragment: 2048, ..Behaviour::default() },
             seen: Seen::default(),
+            unsolicited_enabled: [false; 3],
+            in_flight: Vec::new(),
             outbox: None,
         }));
         let shared = state.clone();
@@ -267,6 +305,29 @@ impl Dnp3Outstation {
             st.events.pop_front();
             st.overflow = true;
         }
+        let auto = st.behaviour.auto_unsolicited;
+        drop(st);
+        if auto {
+            self.push(Push::Events);
+        }
+    }
+
+    /// Classes 1..3 the master has enabled for unsolicited responses on the connection that is up.
+    pub fn unsolicited_enabled(&self) -> [bool; 3] {
+        lock(&self.state).unsolicited_enabled
+    }
+
+    /// A restart that keeps the connection: queued events are gone, IIN1.7 is on, unsolicited reporting is off
+    /// again (the master has to enable it), and with `startup_null_unsolicited` the start-up message is sent.
+    pub fn restart_in_place(&self) {
+        {
+            let mut st = lock(&self.state);
+            st.restarted = true;
+            st.overflow = false;
+            st.events.clear();
+            st.unsolicited_enabled = [false; 3];
+        }
+        self.push(Push::Restarted);
     }
 
     /// Send the queued events now as an unsolicited response.
@@ -373,9 +434,91 @@ struct Connection {
     awaiting: Option<(u8, Vec<u64>)>,
     unsolicited_seq: u8,
     unsolicited_awaiting: Option<(u8, Vec<u64>)>,
+    /// The unsolicited response awaiting its CONFIRM, to send again, and when.
+    unsolicited_resend: Option<(Vec<u8>, tokio::time::Instant)>,
+    /// Requests received and not yet answered, with the time each is answered at (`Behaviour::delay`).
+    pending: VecDeque<(tokio::time::Instant, Vec<u8>)>,
+    last_request_seq: Option<u8>,
 }
 
 impl Connection {
+    fn admit(&mut self, apdu: Vec<u8>) {
+        let delay = {
+            let mut st = lock(&self.state);
+            st.seen.requests_received += 1;
+            if !self.pending.is_empty() || self.awaiting.is_some() {
+                st.seen.overlapping_requests += 1;
+            }
+            let seq = apdu[0] & 0x0F;
+            if self.last_request_seq.is_some_and(|last| seq != (last + 1) & 0x0F) {
+                st.seen.request_sequence_breaks += 1;
+            }
+            st.behaviour.delay
+        };
+        self.last_request_seq = Some(apdu[0] & 0x0F);
+        self.pending.push_back((tokio::time::Instant::now() + delay, apdu));
+    }
+
+    /// Events an unsolicited response carries now: those of the enabled classes, or every one.
+    fn unsolicited_events(&self, enabled_only: bool) -> Vec<Event> {
+        let st = lock(&self.state);
+        let sent: Vec<u64> = self.unsolicited_awaiting.iter().flat_map(|(_, ids)| ids.clone()).collect();
+        st.events
+            .iter()
+            .filter(|e| !sent.contains(&e.id))
+            .filter(|e| !enabled_only || st.unsolicited_enabled[usize::from(e.class.clamp(1, 3)) - 1])
+            .take(40)
+            .cloned()
+            .collect()
+    }
+
+    /// The start-up message: no objects, IIN1.7, asks for a CONFIRM.
+    async fn startup(&mut self) -> std::io::Result<()> {
+        self.send_unsolicited(Vec::new()).await
+    }
+
+    /// Send an unsolicited response with these events (none: the null response).
+    async fn send_unsolicited(&mut self, events: Vec<Event>) -> std::io::Result<()> {
+        let (blocks, ids, retry) = {
+            let st = lock(&self.state);
+            (
+                event_blocks(&events, &st.behaviour),
+                events.iter().map(|e| e.id).collect::<Vec<u64>>(),
+                st.behaviour.unsolicited_retry,
+            )
+        };
+        let seq = self.unsolicited_seq & 0x0F;
+        self.unsolicited_seq = self.unsolicited_seq.wrapping_add(1);
+        let iin = iin_bytes(&lock(&self.state), &ids, 0);
+        let mut fragment = vec![0xF0 | seq, 0x82, iin[0], iin[1]];
+        blocks.into_iter().for_each(|b| fragment.extend(b.bytes));
+        lock(&self.state).in_flight.clone_from(&ids);
+        self.unsolicited_awaiting = Some((seq, ids));
+        self.unsolicited_resend = retry.map(|r| (fragment.clone(), tokio::time::Instant::now() + r));
+        lock(&self.state).seen.unsolicited_sent += 1;
+        self.send_fragment(&fragment).await
+    }
+
+    /// Send what the enabled classes have queued, if nothing waits for a CONFIRM.
+    async fn auto_unsolicited(&mut self) -> std::io::Result<()> {
+        if self.unsolicited_awaiting.is_some() || !lock(&self.state).behaviour.auto_unsolicited {
+            return Ok(());
+        }
+        let events = self.unsolicited_events(true);
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.send_unsolicited(events).await
+    }
+
+    async fn resend_unsolicited(&mut self) -> std::io::Result<()> {
+        let Some((fragment, _)) = self.unsolicited_resend.take() else { return Ok(()) };
+        let retry = lock(&self.state).behaviour.unsolicited_retry;
+        lock(&self.state).seen.unsolicited_retries += 1;
+        self.unsolicited_resend = retry.map(|r| (fragment.clone(), tokio::time::Instant::now() + r));
+        self.send_fragment(&fragment).await
+    }
+
     async fn put(&mut self, mut bytes: Vec<u8>) -> std::io::Result<()> {
         let b = lock(&self.state).behaviour.clone();
         if b.corrupt_crc {
@@ -449,19 +592,10 @@ impl Connection {
         }
     }
 
+    /// An unsolicited response with every queued event, enabled class or not (a test sending one by hand).
     async fn unsolicited(&mut self) -> std::io::Result<()> {
-        let (blocks, ids) = {
-            let st = lock(&self.state);
-            let events: Vec<Event> = st.events.iter().cloned().collect();
-            (event_blocks(&events, &st.behaviour), events.iter().map(|e| e.id).collect::<Vec<u64>>())
-        };
-        let seq = self.unsolicited_seq & 0x0F;
-        self.unsolicited_seq = self.unsolicited_seq.wrapping_add(1);
-        let iin = iin_bytes(&lock(&self.state), &ids, 0);
-        let mut fragment = vec![0xF0 | seq, 0x82, iin[0], iin[1]];
-        blocks.into_iter().for_each(|b| fragment.extend(b.bytes));
-        self.unsolicited_awaiting = Some((seq, ids));
-        self.send_fragment(&fragment).await
+        let events = self.unsolicited_events(false);
+        self.send_unsolicited(events).await
     }
 
     /// One application request. `false`: close the connection.
@@ -481,15 +615,28 @@ impl Connection {
         };
         if function == 0x00 {
             if control & 0x10 != 0 {
-                if self.unsolicited_awaiting.as_ref().is_some_and(|(s, _)| *s == seq) {
+                if lock(&self.state).behaviour.drop_unsolicited_confirms > 0 {
+                    // a CONFIRM lost on the way: the master sent it, the outstation never saw it
+                    lock(&self.state).behaviour.drop_unsolicited_confirms -= 1;
+                } else if self.unsolicited_awaiting.as_ref().is_some_and(|(s, _)| *s == seq) {
                     let (_, ids) = self.unsolicited_awaiting.take().expect("checked");
-                    lock(&self.state).seen.unsolicited_confirms += 1;
+                    self.unsolicited_resend = None;
+                    {
+                        let mut st = lock(&self.state);
+                        st.seen.unsolicited_confirms += 1;
+                        st.in_flight.clear();
+                    }
                     self.drop_events(&ids);
+                    self.auto_unsolicited().await?; // what was queued meanwhile
+                } else {
+                    lock(&self.state).seen.confirm_mismatches += 1;
                 }
             } else if self.awaiting.as_ref().is_some_and(|(s, _)| *s == seq) {
                 let (_, ids) = self.awaiting.take().expect("checked");
                 self.drop_events(&ids);
                 self.send_next().await?;
+            } else {
+                lock(&self.state).seen.confirm_mismatches += 1;
             }
             return Ok(true);
         }
@@ -500,7 +647,6 @@ impl Connection {
         if behaviour.mute {
             return Ok(true);
         }
-        tokio::time::sleep(behaviour.delay).await;
         self.queue.clear();
         self.awaiting = None;
         match function {
@@ -511,9 +657,27 @@ impl Connection {
                 self.send_next().await?;
             }
             0x14 | 0x15 => {
+                let classes: Vec<u8> = read_items(&apdu[2..])
+                    .iter()
+                    .filter(|(g, v, _)| *g == 60 && (2..=4).contains(v))
+                    .map(|(_, v, _)| v - 1)
+                    .collect();
+                {
+                    let mut st = lock(&self.state);
+                    if function == 0x14 {
+                        st.seen.enabled.push(classes.clone());
+                    }
+                    if !behaviour.refuse_unsolicited {
+                        for c in &classes {
+                            st.unsolicited_enabled[usize::from(*c) - 1] = function == 0x14;
+                        }
+                    }
+                }
                 let second = if behaviour.refuse_unsolicited { 0x01 } else { 0 };
                 let iin = iin_bytes(&lock(&self.state), &[], second);
                 self.send_fragment(&[0xC0 | seq, 0x81, iin[0], iin[1]]).await?;
+                // events that were waiting for the class to be enabled
+                self.auto_unsolicited().await?;
             }
             _ => {
                 // writes, controls, freezes, restarts: no such function here
@@ -529,7 +693,13 @@ async fn serve(stream: TcpStream, state: Arc<Mutex<State>>) {
     let _ = stream.set_nodelay(true);
     let (mut read, write) = stream.into_split();
     let (tx, mut pushes) = mpsc::unbounded_channel();
-    lock(&state).outbox = Some(tx);
+    {
+        let mut st = lock(&state);
+        st.outbox = Some(tx);
+        st.unsolicited_enabled = [false; 3]; // a new connection starts with unsolicited reporting off
+        st.in_flight.clear();
+    }
+    let startup = lock(&state).behaviour.startup_null_unsolicited;
     let mut c = Connection {
         write,
         state,
@@ -541,14 +711,30 @@ async fn serve(stream: TcpStream, state: Arc<Mutex<State>>) {
         awaiting: None,
         unsolicited_seq: 0,
         unsolicited_awaiting: None,
+        unsolicited_resend: None,
+        pending: VecDeque::new(),
+        last_request_seq: None,
     };
+    if startup && c.startup().await.is_err() {
+        return;
+    }
     let mut wire = Vec::new();
     let mut buf = [0u8; 1024];
     loop {
+        let answer_at = c.pending.front().map(|(at, _)| *at);
+        let resend_at = c.unsolicited_resend.as_ref().map(|(_, at)| *at);
         tokio::select! {
             push = pushes.recv() => {
                 let sent = match push {
                     Some(Push::Unsolicited) => c.unsolicited().await,
+                    Some(Push::Events) => c.auto_unsolicited().await,
+                    Some(Push::Restarted) => {
+                        c.unsolicited_awaiting = None;
+                        c.unsolicited_resend = None;
+                        lock(&c.state).in_flight.clear();
+                        c.unsolicited_seq = 0;
+                        if lock(&c.state).behaviour.startup_null_unsolicited { c.startup().await } else { Ok(()) }
+                    }
                     Some(Push::LinkStatusRequest) => {
                         let (master, address) = c.addresses();
                         c.put(link_frame(0x49, master, address, &[])).await
@@ -556,6 +742,19 @@ async fn serve(stream: TcpStream, state: Arc<Mutex<State>>) {
                     Some(Push::Close) | None => return,
                 };
                 if sent.is_err() {
+                    return;
+                }
+            }
+            () = tokio::time::sleep_until(answer_at.unwrap_or_else(tokio::time::Instant::now)), if answer_at.is_some() => {
+                if let Some((_, apdu)) = c.pending.pop_front() {
+                    match c.application(&apdu).await {
+                        Ok(true) => {}
+                        _ => return,
+                    }
+                }
+            }
+            () = tokio::time::sleep_until(resend_at.unwrap_or_else(tokio::time::Instant::now)), if resend_at.is_some() => {
+                if c.resend_unsolicited().await.is_err() {
                     return;
                 }
             }
@@ -586,9 +785,17 @@ async fn serve(stream: TcpStream, state: Arc<Mutex<State>>) {
                     c.request.extend_from_slice(&data[1..]);
                     if header & 0x80 != 0 {
                         let apdu = std::mem::take(&mut c.request);
-                        match c.application(&apdu).await {
-                            Ok(true) => {}
-                            _ => return,
+                        if apdu.len() < 2 {
+                            continue;
+                        }
+                        if apdu[1] == 0x00 {
+                            // a CONFIRM is answered at once; every other request after the delay, in order
+                            match c.application(&apdu).await {
+                                Ok(true) => {}
+                                _ => return,
+                            }
+                        } else {
+                            c.admit(apdu);
                         }
                     }
                 }
@@ -628,7 +835,7 @@ fn read_items(mut data: &[u8]) -> Vec<Item> {
 
 fn iin_bytes(st: &State, sending: &[u64], second: u8) -> [u8; 2] {
     let mut first = 0u8;
-    for e in st.events.iter().filter(|e| !sending.contains(&e.id)) {
+    for e in st.events.iter().filter(|e| !sending.contains(&e.id) && !st.in_flight.contains(&e.id)) {
         first |= 1 << e.class;
     }
     if st.behaviour.need_time {
@@ -800,7 +1007,8 @@ fn fragments(st: &State, items: &[Item], seq: u8) -> VecDeque<Fragment> {
             (60, 1) => Type::ALL.into_iter().for_each(|k| blocks.extend(static_blocks(st, k, None, None))),
             (60, 2..=4) => {
                 let class = variation - 1;
-                let events: Vec<Event> = st.events.iter().filter(|e| e.class == class).cloned().collect();
+                let events: Vec<Event> =
+                    st.events.iter().filter(|e| e.class == class && !st.in_flight.contains(&e.id)).cloned().collect();
                 blocks.extend(event_blocks(&events, &st.behaviour));
             }
             (g, v) => match Type::ALL.into_iter().find(|k| k.static_group() == g) {
