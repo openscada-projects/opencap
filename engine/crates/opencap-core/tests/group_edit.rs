@@ -2,7 +2,7 @@
 //! the rest of the project does when a group is renamed, moved or deleted.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use opencap_core::config::audit::{Actor, AuditLog};
 use opencap_core::config::group_edit::{get_group, list_groups};
@@ -50,15 +50,15 @@ fn actor() -> Actor {
     Actor { who: "ops".into(), role: "admin".into(), via: "api".into() }
 }
 
-fn file(d: &PathBuf) -> Value {
+fn file(d: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(d.join("project.json")).unwrap()).unwrap()
 }
 
-fn device(d: &PathBuf) -> Value {
+fn device(d: &Path) -> Value {
     file(d)["channels"][0]["devices"][0].clone()
 }
 
-fn tag_names(d: &PathBuf) -> Vec<String> {
+fn tag_names(d: &Path) -> Vec<String> {
     device(d)["tags"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
 }
 
@@ -199,8 +199,7 @@ fn a_rename_renames_every_tag_below_in_one_audited_change() {
     let entry: Value = audit_text
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
-        .filter(|e| e["action"] == "group.rename")
-        .last()
+        .rfind(|e| e["action"] == "group.rename")
         .unwrap();
     assert_eq!(audit_text.lines().filter(|l| l.contains("group.rename")).count(), 1);
     assert_eq!(entry["target"], json!("Plant A/PLC1#Pump"));
@@ -519,6 +518,63 @@ fn a_project_without_group_objects_is_written_as_before() {
         .collect();
     assert_eq!(names, ["LEVEL", "Pump.Speed", "Pump.Run", "Pump.Motor.Temp", "Valve.Open"]);
     assert_eq!(o.revision, config_revision(&d));
+    fs::remove_dir_all(&d).unwrap();
+}
+
+/// A rename or move changes the name of a tag and nothing else of it: the `array` shape and the data types of D-470 and
+/// D-471 are in the file afterwards as they were, and the project still loads with them.
+#[test]
+fn a_rename_carries_the_array_shape_and_every_dtype_of_a_tag_through() {
+    let tags = json!([
+        {"name": "Curve.Points", "address": "40010", "dtype": "int16", "array": [4]},
+        {"name": "Curve.Grid", "address": "40020", "dtype": "float32", "array": [2, 3]},
+        {"name": "Curve.Sub.Row", "address": "40030[2]", "dtype": "uint16"},
+        {"name": "Curve.Code", "address": "40040", "dtype": "bcd16"},
+        {"name": "Curve.Long", "address": "40041", "dtype": "bcd32"},
+        {"name": "Curve.Byte", "address": "Flags", "dtype": "uint8"},
+        {"name": "Curve.Char", "address": "Trim", "dtype": "int8"},
+        {"name": "Curve.When", "address": "Stamp", "dtype": "date", "array": [2]},
+        {"name": "Other", "address": "40050", "dtype": "int16"}
+    ]);
+    let channels = json!([{"name": "Plant A", "devices": [
+        {"id": ID, "channel": "Plant A", "name": "PLC1", "driver": "ab_logix", "host": "192.0.2.1", "port": 44818, "tags": tags}]}]);
+    let (d, w, audit) = setup_with("arrays", json!({"channels": channels}));
+    // what the file holds of each tag before, keyed by the name it will have
+    let rest = |t: &Value| {
+        let mut t = t.clone();
+        t.as_object_mut().unwrap().remove("name");
+        t.as_object_mut().unwrap().remove("enabled"); // written out by the first API write, `true` either way
+        t
+    };
+    let before: Vec<(String, Value)> = device(&d)["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap().replacen("Curve", "Line 1.Profile", 1), rest(t)))
+        .collect();
+    let rev = config_revision(&d);
+    let o = w.update_group(&audit, &actor(), ID, "Curve", &json!({"path": "Line 1.Profile"}), Some(&rev)).unwrap();
+    assert_eq!(o.body()["data"]["tags_renamed"], 8);
+    let after: Vec<(String, Value)> = device(&d)["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap().to_string(), rest(t)))
+        .collect();
+    assert_eq!(after, before);
+    assert_eq!(after[1].0, "Line 1.Profile.Grid");
+    assert_eq!(after[1].1["array"], json!([2, 3]));
+    assert_eq!(after[7].1, json!({"address": "Stamp", "dtype": "date", "array": [2]}));
+    // and the model reads them back as arrays and as the new types
+    let loaded = load_config(&d).unwrap();
+    let dev = loaded.devices().find(|x| x.id == ID).unwrap();
+    let tag = |n: &str| dev.tags.iter().find(|t| t.name == n).unwrap_or_else(|| panic!("no tag {n}"));
+    assert_eq!(tag("Line 1.Profile.Points").array, Some(vec![4]));
+    assert_eq!(tag("Line 1.Profile.Grid").array, Some(vec![2, 3]));
+    assert_eq!(tag("Line 1.Profile.When").dtype.as_str(), "date");
+    assert_eq!(tag("Line 1.Profile.Code").dtype.as_str(), "bcd16");
+    assert_eq!(tag("Line 1.Profile.Byte").dtype.as_str(), "uint8");
+    assert_eq!(tag("Line 1.Profile.Char").dtype.as_str(), "int8");
     fs::remove_dir_all(&d).unwrap();
 }
 

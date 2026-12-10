@@ -4473,3 +4473,169 @@ monitored item and requires the same value, quality and source time from both, b
 `tests/ui/tag_types_arrays.js` (the Array field on a Logix device, the saved tag, the API's refusal of a BOOL array). The Python
 conformance vectors of the Logix planner and decoder pass unchanged: a read of one element is what it was, and a list given to a tag
 whose name was asked for one element is still the decode error of `ab_logix/decode/coerce/int-from-list`.
+
+## D-480: a tag group is the dotted prefix of its tags' names, plus an optional group object (`groups: [{path, description}]`)
+
+**Decision.** The dotted tag name stays the path: `Pump.Motor.Speed` is the tag `Speed` in the group `Pump.Motor`. A device of a
+project v2 may also list group objects, `groups: [{"path": "Pump", "description": "Feed pump P-101"}, {"path": "Spare"}]`
+(`TagGroup`, unknown fields refused). A group object carries only what a name cannot: that the group exists while it has no tags,
+and its description. A group **exists** when a tag name has it as a prefix, when it is listed, or when a listed group lies below
+it. `groups` is left out of the file while it is empty. The same key is in `schema/project.schema.json` and
+`schema/devices.schema.json` (`$defs.TagGroup`).
+
+**Why.** NodeIds (`ns=2;s=Channel.Device.Group.Tag`), MQTT tag names, alarms, derived tags, log groups and stream selections all
+address a tag by its dotted name. A `group` field on the tag, or tags nested inside group objects, would give every one of them a
+second way to say the same thing and would need a migration of every project. A project with only dotted names must load, run,
+publish and serve the same NodeIds as before, and with this model it is not touched at all: no group object, no `groups` key, the
+file is written as it was. What KEPServerEX has and a name cannot hold is small: an empty group and a description.
+
+**Not done.** A group has no `enabled` switch and no scan rate: both would change which tags are polled and how often by
+something that is not on the tag, and nothing asked for it; they stay open. No order of groups other than the file order. The
+group routes edit a project v2 only (`devices.json` of a v1 project accepts the key because it shares the device model).
+
+**Check.** `config::groups` unit tests; `opencap-core/tests/group_edit.rs` (`groups_are_listed_from_names_and_objects_and_an_empty_one_survives`,
+`a_project_without_group_objects_is_written_as_before`); conformance fixtures `valid/project_tag_groups.json`,
+`valid/devices_tag_groups.json`; `schema_drift`.
+
+## D-481: what is checked of a group object at load, and why a tag that is a group by name only stays a warning
+
+**Decision.** `Device::validate` (so the loader, `opencap-engine check` and every config write) refuses, for a group object: an
+empty path or an empty level; two objects with the same path; a path whose first level is `_System` or `_Statistics`; a path that
+is the name of a tag of the device or lies below one. A level that starts with `_`, has leading or trailing whitespace or contains
+`"` is a naming-rule problem like a tag name's (an error in a project v2). A tag that is a group only because another tag's name
+lies below it (`Pump` next to `Pump.Speed`, no group object involved) is a load **warning** (`is both a tag and a tag group`),
+added in `finalize_project`.
+
+**Why.** A name that is a tag and a group is one NodeId asked to be a variable and a folder. With a group object in the file
+somebody wrote that down, so it is an error that names the path. The name-only case was accepted by every release so far, and no
+existing project may stop loading, so it is reported as a configuration problem without refusing the file.
+
+**Not done.** The name-only clash is not an error, also not behind a switch. No limit on depth or on the number of groups.
+
+**Check.** Conformance fixtures `invalid/project_group_{is_also_a_tag,below_a_tag,empty_segment,duplicate_path,reserved_system,unknown_field}.json`;
+`group_edit.rs` `a_hand_written_group_object_is_checked_at_load`; `config::groups` unit tests.
+
+## D-482: group routes, and what a rename, move or delete does to everything that names a tag
+
+**Decision.** `GET`, `POST /api/v1/devices/{id}/groups` and `GET`, `PATCH`, `DELETE /api/v1/devices/{id}/groups/{path}`, in the
+style of the other config writes: admin token, `If-Match` (428/412), the whole directory validated with the new file in place, an
+atomic write that keeps `project.json.bak`, one audit entry (the change is put back when the entry cannot be written), applied by
+`POST /api/v1/reload`. Audit actions `group.create`, `group.update`, `group.rename`, `group.delete`, target `<device id>#<path>`.
+`POST` takes `{path}` or `{name, parent}` with an optional `description`. `PATCH` takes `description` (`null` or `""` clears it;
+describing a group that came from names makes it an object), `name`, `parent` (`""` is the device level) or `path`. There is no
+`PUT`. The route is recognised before the device's own suffixes, so a group named `values` is a group and a device named
+`groups` is still a device.
+
+A rename or move renames every tag below the group in the same write and changes nothing else of a tag (its address, data type,
+`array` shape, scaling and description stay). Then, for everything that names a tag:
+
+- alarm `tag`, derived tag input, the column of a wide log group, and a `select` entry of a stream or log group that names the
+  tag or the group literally (`Ch/Dev/Pump.Speed`, `group:Ch/Dev/Pump`): **rewritten**, and listed in the answer
+  (`data.references_updated`);
+- a `select` that reaches the tags through a wildcard: not rewritten. The selection of each stream and log group is compared
+  before and after over the tags of the group: tags **lost**, or tags picked up that an `exclude` kept out, **refuse** the change;
+  tags picked up by an `include` are allowed with a warning that counts them;
+- a tag of the group with a write grant: **refused**. So is a grant on another tag of the device whose interlock reads a tag of
+  the group;
+- the text of a stream's template or script that mentions the old name: a warning, nothing rewritten.
+
+A delete of a group with tags or groups in it is 409 without `?recursive=true`. With it, anything that names the group or one of
+its tags (alarm, derived input, log group column, literal `select` entry, interlock) refuses the delete with the list; a wildcard
+that merely reached the tags does not. Write grants of the deleted tags go with them and are counted in the answer. A refusal is
+409 with `detail` as a list of `{loc, msg, type}` and nothing written.
+
+**Why.** The rule is that a reference either follows or the change is refused with the list, never left dangling silently. The
+UI does not offer to rename a single tag, and a tag `PATCH` that changes the name does not look at references, so the import's
+rule was the model: `import_merge` keeps a tag that an alarm, derived tag, stream or log group still names. A group rename is the
+one operation whose whole point is to rename many tags, so refusing whenever anything names them would make it useless on a real
+project. Exact names can be rewritten without guessing, so they are. A wildcard cannot: rewriting `Pum*` is a guess, so the
+outcome is compared instead, and a stream that would silently stop publishing a tag, or start publishing one it excluded,
+refuses. Write grants: no route of the API adds, changes or drops a grant (RFC 0002 §14.2); a grant on a renamed tag would be a
+grant dropped from one name and added to another, and an interlock that followed would be a changed grant. Deleting a tag has
+always taken its grant with it, and so does deleting a group.
+
+**Not done.** No `?apply=true` on these routes (the Rust device and tag writes have none either). No `force` to rename past a
+refusal. Script and template text is not rewritten, and script files on disk are not scanned. A selection is compared over the
+tags of the group only, with the patterns as written. A single tag's rename and delete are as they were: they still do not look
+at what names the tag.
+
+**Check.** `opencap-core/tests/group_edit.rs` (rename in one audited change, references following, the selection refusals, the
+grant and interlock refusals, delete rules, `a_rename_carries_the_array_shape_and_every_dtype_of_a_tag_through`);
+`opencap-api/tests/tag_groups.rs` (roles, `If-Match`, audit, route disambiguation, 409 bodies);
+`opencap-engine/tests/group_edit_e2e.rs` (a running engine: rename while polled, reload, values under the new names and none
+under the old, an empty group across reload and restart, the audit chain); `openapi_drift`.
+
+## D-483: the KEPServerEX importer and the three-way merge keep group objects
+
+**Decision.** The importer makes a group object for every `tag_groups` node of a device, in the order of the export, with its
+description when it has one, and also when it has no tags. A group whose path cannot be a group object (an empty name, a first
+level `_System` or `_Statistics`, a level starting with `_` or breaking the naming rules, a path that is an imported tag or lies
+below one) is not made one and the report says so (`... is not kept as a group object: <why>; its description is not imported`);
+its tags are imported as before. The merge (`import_merge`) treats `groups` like `tags`, keyed by `path`: an operator's edit
+wins, both sides changed is a conflict at `<device>/groups/<path>` (`field`, `removed_by_import`, `removed_by_you`), a group the
+operator added stays. A merged group object whose path is a tag of the merged device gives way to the tag and is reported as a
+conflict with the reason. `import_stage` keys lists by `path` too, so a staged import shows group changes by path.
+
+**Why.** An import that dropped empty groups and descriptions would undo at the next re-import what the operator sees in
+KEPServerEX. The merge rule is the one every other object of a device has (ADR-0013), so there is nothing new to learn.
+
+**Not done.** A group's other KEPServerEX properties are not read (it has none that opencap uses). The golden
+`tests/conformance/kep_import/project_sample.expected.json` gained the `groups` of one device; nothing else in it moved.
+
+**Check.** `tests/kep_import.rs` `tag_groups_are_kept_as_group_objects_with_descriptions_and_when_empty`; the import golden;
+`tests/import_merge_groups.rs` (merge by path, conflicts, removals, the clash with a tag, a project without group objects).
+
+## D-484: a device write carries `groups`; the tag CSV does not
+
+**Decision.** `groups` is a field of the device, so `POST`, `PUT` and `PATCH` of a device accept it and validate it. A `PUT` body
+without `groups` drops the device's group objects, as a body without a tag drops the tag (`PUT` replaces). A tag whose name is a
+group object, or lies below another tag, is refused by the same validation. The KEPServerEX tag CSV (`tags export`, `tags import`
+and the CSV items of the UI) has one row per tag and none per group: the group path is in `Tag Name`. Group objects are not in
+the file, and an import of tags does not touch them.
+
+**Why.** A special rule for `groups` on a device `PUT` would be one more thing to remember. The CSV is KEPServerEX's format, which
+has no group rows either.
+
+**Not done.** No CSV column or second file for group descriptions.
+
+**Check.** `opencap-api/tests/tag_groups.rs` (device `PUT` and `PATCH` with and without `groups`, a tag onto a group object);
+`group_edit.rs` `the_tag_csv_keeps_group_paths_in_the_names_and_leaves_group_objects_alone`.
+
+## D-485: OPC UA server: a group object's folder has its description, an empty group is a folder, tag NodeIds do not move
+
+**Decision.** `address::plan_device` adds, after the folders the tag names give, a folder for every group object and for the
+levels above it, unless a variable already has that NodeId. `FolderPlan.description` is the object's description, and the server
+builds such a folder with it as the node's Description attribute. Variables are planned exactly as before.
+
+**Why.** A client that browses should see what the configuration window shows. The NodeIds of tags are a contract with every
+SCADA that stores them, so folders are only added, never renamed, and a variable is never replaced by a folder.
+
+**Not done.** A renamed group gives its tags new NodeIds (the name is the id); nothing forwards the old ids, and the docs say so.
+No per-group access rules.
+
+**Check.** `north/opcua/src/address.rs` `group_objects_describe_their_folders_and_add_the_empty_ones`;
+`north/opcua/tests/tag_groups.rs`, against a live server with a client: browsing shows the empty groups, the Description
+attribute, tag NodeIds as without group objects; and after a rename through the config writer an array tag of the group is an
+array variable (ValueRank, ArrayDimensions, value) under the new path, with nothing left under the old one.
+
+## D-486: web UI: groups in the tree from objects and names, and a group's own menu
+
+**Decision.** The project tree builds a device's groups from its group objects and its dotted tag names together; an empty group
+shows with `0`, the description is the tooltip. A group row's context menu has New Tag (the tag dialog with `Group.` filled in),
+New Tag Group…, Rename or move…, Properties (path, counts, description) and Delete; a device's menu and the Edit menu have New
+Tag Group…. One small dialog (`#ws-gdlg`) serves the group actions in the pattern of the channel dialog. Delete of a group with
+tags keeps the button off until "Also delete the tags and groups in it" is ticked, then sends `?recursive=true`. A refusal shows
+the engine's message and its list. A rename that rewrote references or came with warnings shows them before the dialog closes.
+All strings are in `i18n/en.json` under `grp.`.
+
+**Why.** The group routes return what followed and what stood in the way; a status-bar line that vanishes after four seconds is
+not enough for "this stream now also selects 12 tags of the group".
+
+**Not done.** A group is not a selectable node with a table of its own (a click still opens and closes it). No drag and drop to
+move a group. No group actions from the keyboard (F2, Del), because a group row cannot be selected. The filter box does not match
+group names and lists tags flat, so an empty group is not shown while it has text. The UI script runs in English only; the
+string-table test covers the strings.
+
+**Check.** `tests/ui/tag_groups.js` (in `run_all.sh`): the tree, create, a tag in a group, a nested group, a refused name,
+rename with the list of what followed, description, a refused delete with its list, recursive delete, empty delete, values under
+the new names after a reload; `opencap-api/tests/ui_strings.rs`.

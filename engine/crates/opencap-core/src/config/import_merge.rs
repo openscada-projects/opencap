@@ -746,14 +746,9 @@ pub fn merge_import_with(base: Option<Side>, ours: Side, theirs: Side, opts: &Me
                     devs.push((*od).clone());
                 }
                 (Some(td), bd) => {
-                    let mut merged = merge_value(
-                        bd.map(|b| fields_of(b)).as_ref(),
-                        Some(&fields_of(od)),
-                        Some(&fields_of(td)),
-                        id,
-                        cx,
-                    )
-                    .unwrap_or_else(|| fields_of(od));
+                    let mut merged =
+                        merge_value(bd.map(fields_of).as_ref(), Some(&fields_of(od)), Some(&fields_of(td)), id, cx)
+                            .unwrap_or_else(|| fields_of(od));
                     let tags = merge_tags(
                         id,
                         bd.map(|b| b["tags"].as_array().map_or(&[][..], Vec::as_slice)),
