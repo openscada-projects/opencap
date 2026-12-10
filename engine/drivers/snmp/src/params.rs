@@ -86,7 +86,22 @@ pub struct SnmpParams {
     pub max_walk: usize,
     /// Where a browse starts.
     pub browse_root: Vec<u32>,
+    /// Receive notifications (v1 and v2c traps, informs) from this device on the push path (D-500). Off by default;
+    /// no socket is opened for a device that does not ask.
+    pub traps: bool,
+    /// The UDP port of the listener (shared by every device that names the same address and port); 0 = a port of the
+    /// operating system's choosing, one listener for this device alone (tests).
+    pub trap_port: u16,
+    /// The address the listener binds; `None` = the local address the operating system uses to reach the device.
+    pub trap_bind: Option<std::net::IpAddr>,
+    /// The environment variable that holds the community notifications from this device carry; `None` = the
+    /// device's `community_env`, else `public`.
+    pub trap_community_env: Option<String>,
 }
+
+/// The default port of the notification listener: 162 is the registered one but needs a privilege on Unix, and the
+/// engine does not run as root (D-500).
+pub const DEFAULT_TRAP_PORT: u16 = 1162;
 
 fn get<'a>(p: &'a Map<String, Json>, key: &str) -> Option<&'a Json> {
     p.get(key).filter(|v| !v.is_null())
@@ -254,7 +269,23 @@ impl SnmpParams {
             use_bulk: boolean(p, "use_bulk", true)?,
             max_walk: int(p, "max_walk", 100, 1_000_000)?.unwrap_or(20_000) as usize,
             browse_root,
+            traps: boolean(p, "traps", false)?,
+            trap_port: int(p, "trap_port", 0, 65_535)?.map_or(DEFAULT_TRAP_PORT, |n| n as u16),
+            trap_bind: match text(p, "trap_bind")? {
+                None => None,
+                Some(s) if s.eq_ignore_ascii_case("auto") => None,
+                Some(s) => Some(s.parse::<std::net::IpAddr>().map_err(|_| {
+                    bad("trap_bind", &Json::from(s), "expected an IP address (0.0.0.0 for every interface) or auto")
+                })?),
+            },
+            trap_community_env: env_name(p, "trap_community_env")?,
         };
+        if out.traps && out.version == Version::V3 {
+            return Err(format!(
+                "{}: snmp param traps is not available with version 3 yet (receiving SNMPv3 notifications needs the USM of the receiving side, which this driver does not have): use version 1 or 2c for the notifications, or poll",
+                device.id
+            ));
+        }
         if out.version == Version::V3 {
             if out.username_env.is_none() {
                 return Err(format!("{}: snmp version 3 needs params.username_env (the name of the environment variable that holds the user name)", device.id));
@@ -320,6 +351,38 @@ mod tests {
             }
             assert_eq!(params(j).unwrap().version, want, "{v}");
         }
+    }
+
+    #[test]
+    fn notification_params_default_to_off_and_to_a_port_that_needs_no_privilege() {
+        let p = params(json!({})).unwrap();
+        assert_eq!((p.traps, p.trap_port, p.trap_bind, p.trap_community_env), (false, 1162, None, None));
+        let p =
+            params(json!({"traps": true, "trap_port": 162, "trap_bind": "192.0.2.5", "trap_community_env": "TRAP_C"}))
+                .unwrap();
+        assert_eq!((p.traps, p.trap_port), (true, 162));
+        assert_eq!(p.trap_bind, Some("192.0.2.5".parse().unwrap()));
+        assert_eq!(p.trap_community_env.as_deref(), Some("TRAP_C"));
+        assert_eq!(params(json!({"trap_bind": "auto"})).unwrap().trap_bind, None);
+        assert_eq!(params(json!({"trap_port": 0})).unwrap().trap_port, 0);
+        for bad in [
+            json!({"trap_port": 70000}),
+            json!({"trap_port": -1}),
+            json!({"trap_bind": "everything"}),
+            json!({"traps": "yes"}),
+        ] {
+            assert!(params(bad.clone()).is_err(), "{bad}");
+        }
+        let e = params(json!({"trap_community_env": "not a name"})).unwrap_err();
+        assert!(e.contains("NAME of an environment variable"), "{e}");
+    }
+
+    #[test]
+    fn notifications_with_version_3_are_refused_with_the_reason() {
+        let e = params(json!({"version": 3, "traps": true, "username_env": "U", "security_level": "noAuthNoPriv"}))
+            .unwrap_err();
+        assert!(e.contains("traps is not available with version 3"), "{e}");
+        assert!(params(json!({"version": 3, "username_env": "U", "security_level": "noAuthNoPriv"})).is_ok());
     }
 
     #[test]

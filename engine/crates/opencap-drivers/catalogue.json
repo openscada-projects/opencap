@@ -1554,7 +1554,9 @@
         "ifInOctets.2",
         "ifHCInOctets.1",
         "next:ifDescr",
-        "1.3.6.1.4.1.2021.10.1.3.1"
+        "1.3.6.1.4.1.2021.10.1.3.1",
+        "trap.last_oid",
+        "trap.count"
       ],
       "arrays": false,
       "dtypes": [
@@ -1675,6 +1677,32 @@
               "authPriv"
             ],
             "type": "string"
+          },
+          "trap_bind": {
+            "description": "address the listener binds (null or auto: the local address used to reach the agent; 0.0.0.0: every interface)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trap_community_env": {
+            "description": "the name of the environment variable that holds the community the agent's notifications carry (null: community_env, else public)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trap_port": {
+            "default": 1162,
+            "description": "UDP port of the notification listener (1162 needs no privilege; 162 does, see the driver page); 0 = the system chooses, one listener for this device",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "traps": {
+            "default": false,
+            "description": "receive SNMPv1 traps, v2c traps and informs from this agent on the push path (the tags stay polled; a notification brings a value sooner). Version 1 and 2c only. Opens a UDP listener, shared by the devices that name the same address and port",
+            "type": "boolean"
           },
           "use_bulk": {
             "default": true,

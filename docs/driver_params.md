@@ -162,7 +162,12 @@ Secrets are never in the project: `*_env` params name environment variables, and
 | `bulk_repetitions` | int 1-100 | 10 | max-repetitions of a GETBULK |
 | `max_walk` | int 100-1000000 | 20000 | objects read at most per browse listing |
 | `browse_root` | OID | `1.3.6.1.2.1` | where Browse tags starts |
+| `traps` | bool | false | receive v1/v2c traps and informs from the agent on the push path; the tags stay polled (D-500). Not with version 3 |
+| `trap_port` | int 0-65535 | 1162 | UDP port of the listener (162 needs a privilege, see the driver page); 0 = the system chooses |
+| `trap_bind` | IP \| `auto` | `auto` | address the listener binds: `auto` is the local address used to reach the agent |
+| `trap_community_env` | text | none | environment variable holding the community of the agent's notifications (else `community_env`, else `public`) |
 
+Two special addresses read the notification listener (only with `traps`): `trap.last_oid` (`string`) and `trap.count` (integer).
 dtypes: the integer and float types, `bool` (1 true, 0 and 2 false), `string`. KEPServerEX import: host and
 port; the community and v3 credentials are not imported (set the `*_env` params).
 

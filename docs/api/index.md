@@ -31,6 +31,7 @@ Device ids contain `/` and spaces: `curl -H "Authorization: Bearer $T" 'http://1
 | `device_state` | gauge | `device` (0 ok, 1 offline, 2 demoted) |
 | `push_updates_total` | counter | `device`: values a driver delivered between scans (a subscription, D-460); only for devices that subscribe |
 | `push_overflow_total` | counter | `device`: pushed values dropped because the engine's queue was full (the newest value of each tag is kept) |
+| `driver_events_total` | counter | `driver`, `event`: things a driver counts on its own; the SNMP trap listener (D-500) counts `trap_accepted`, `inform_acknowledged`, `inform_repeated`, `varbind_unmatched` and each reason a datagram was dropped (`unknown_source`, `bad_community`, `malformed`, `oversize`, `rate_limited`, ...). Series appear with the first event |
 | `push_subscribed_tags` | gauge | `device`: tags delivered by a live subscription now, not polled |
 | `mqtt_published_total` | counter | messages acknowledged by the broker |
 | `saf_queue_messages` | gauge | messages waiting in the outbox |

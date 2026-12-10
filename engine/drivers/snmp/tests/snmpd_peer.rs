@@ -410,3 +410,116 @@ async fn browse_of_snmpd_names_the_system_group_and_the_pass_objects() {
     assert_eq!(scalar.dtype.as_deref(), Some("string"));
     assert_eq!(scalar.name, "enterprises_54321_4");
 }
+
+/// Notifications from net-snmp's own `snmptrap` and `snmpinform` (D-500): a v1 trap, a v2c trap and a v2c inform reach the
+/// driver's tags, and `snmpinform`, which waits for the acknowledgement and fails without it, is the independent check that
+/// the Response is one a real manager would accept. The poll side is `snmpd`; localhost only.
+#[tokio::test(flavor = "multi_thread")]
+async fn net_snmp_traps_and_informs_reach_the_tags() {
+    use opencap_core::driver::{SubscribeGroup, SubscribeRequest};
+    use opencap_core::push::PushQueue;
+    let (Some(trap_tool), Some(inform_tool)) = (find("snmptrap"), find("snmpinform")) else {
+        assert!(
+            std::env::var_os("OPENCAP_REQUIRE_SNMPD").is_none(),
+            "OPENCAP_REQUIRE_SNMPD is set and snmptrap/snmpinform are not installed (apt package snmp)"
+        );
+        eprintln!("skipped: net-snmp's snmptrap and snmpinform are not installed");
+        return;
+    };
+    let Some(peer) = Peer::start() else { return };
+    let tags = vec![
+        Tag::new("Int", "1.3.6.1.4.1.54321.1.0", DType::Int32),
+        Tag::new("Text", "1.3.6.1.4.1.54321.9.0", DType::String),
+        Tag::new("Last", "trap.last_oid", DType::String),
+        Tag::new("Count", "trap.count", DType::Uint32),
+    ];
+    let mut params = v2c();
+    let p = params.as_object_mut().unwrap();
+    p.insert("traps".into(), json!(true));
+    p.insert("trap_port".into(), json!(0));
+    p.insert("trap_bind".into(), json!("127.0.0.1"));
+    p.insert("trap_community_env".into(), json!("PEER_TRAP_COMMUNITY"));
+    let mut dev = device(peer.port, params);
+    dev.tags = tags;
+    let env_fn: EnvFn = {
+        let base = env();
+        Arc::new(move |n| if n == "PEER_TRAP_COMMUNITY" { Some("peer-trap".into()) } else { base(n) })
+    };
+    let mut d = SnmpDriver::with_env(&dev, env_fn).unwrap();
+    let started = Instant::now();
+    while d.connect().await.is_err() {
+        assert!(started.elapsed() < Duration::from_secs(15), "no connection to snmpd\n{}", peer.log());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let refs: Vec<&Tag> = dev.tags.iter().collect();
+    let plan = d.plan(&refs);
+    let blocks = plan.blocks.iter().filter(|b| b.subscribed()).cloned().collect();
+    let queue = PushQueue::new(1024);
+    let request = SubscribeRequest { groups: vec![SubscribeGroup { rate_ms: 60_000, blocks }] };
+    let out = d.subscribe(&request, queue.open()).await.unwrap();
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    let target = format!("127.0.0.1:{}", d.trap_addr().expect("a listener").port());
+    let run = |tool: &PathBuf, args: &[&str]| {
+        let out = Command::new(tool).args(["-c", "peer-trap"]).args(args).output().expect("net-snmp tool");
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let updates = |n: usize| {
+        let queue = queue.clone();
+        async move {
+            let mut got: Vec<(String, TagValue)> = Vec::new();
+            let t0 = Instant::now();
+            while got.len() < n {
+                got.extend(queue.take().into_iter().map(|u| (u.tag, u.value)));
+                assert!(t0.elapsed() < Duration::from_secs(10), "waited for {n} updates, have {got:?}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            got.into_iter().collect::<HashMap<_, _>>()
+        }
+    };
+    updates(1).await; // the count at 0
+                      // v1: enterprise-specific trap 17 with an INTEGER and a string
+    let (ok, err) = run(
+        &trap_tool,
+        &[
+            "-v1",
+            &target,
+            "1.3.6.1.4.1.54321",
+            "192.0.2.7",
+            "6",
+            "17",
+            "360000",
+            "1.3.6.1.4.1.54321.1.0",
+            "i",
+            "42",
+            "1.3.6.1.4.1.54321.9.0",
+            "s",
+            "Peer text",
+        ],
+    );
+    assert!(ok, "snmptrap -v1: {err}");
+    let got = updates(4).await;
+    assert_eq!(got["Int"].value, Some(Value::Int(42)));
+    assert_eq!(got["Text"].value, Some(Value::Str("Peer text".into())));
+    assert_eq!(got["Last"].value, Some(Value::Str("1.3.6.1.4.1.54321.0.17".into())));
+    // v2c trap
+    let (ok, err) =
+        run(&trap_tool, &["-v2c", &target, "5000", "1.3.6.1.4.1.54321.0.1", "1.3.6.1.4.1.54321.1.0", "i", "-7"]);
+    assert!(ok, "snmptrap -v2c: {err}");
+    let got = updates(3).await;
+    assert_eq!((got["Int"].value.clone(), got["Count"].value.clone()), (Some(Value::Int(-7)), Some(Value::Int(2))));
+    // v2c inform: the tool exits 0 only when the manager's Response came back
+    let (ok, err) =
+        run(&inform_tool, &["-v2c", &target, "5000", "1.3.6.1.4.1.54321.0.2", "1.3.6.1.4.1.54321.1.0", "i", "43"]);
+    assert!(ok, "snmpinform got no acknowledgement: {err}");
+    let got = updates(3).await;
+    assert_eq!(got["Int"].value, Some(Value::Int(43)));
+    assert_eq!(got["Count"].value, Some(Value::Int(3)), "applied once");
+    // the wrong community gets no acknowledgement: the tool times out (one try, one second)
+    let wrong = Command::new(&inform_tool)
+        .args(["-v2c", "-c", "guess", "-r", "0", "-t", "1", &target, "5000", "1.3.6.1.4.1.54321.0.2"])
+        .output()
+        .expect("snmpinform");
+    assert!(!wrong.status.success(), "an inform with the wrong community must not be acknowledged");
+    assert!(queue.take().is_empty());
+    d.close().await;
+}

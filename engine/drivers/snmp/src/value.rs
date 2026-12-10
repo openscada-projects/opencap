@@ -10,7 +10,8 @@
 //! - `noSuchObject`, `noSuchInstance` and `endOfMibView` are `bad_config` (the agent does not have the object);
 //! - an Opaque that holds a float or a double (net-snmp's `9f78` and `9f79` forms) is that number.
 
-use opencap_core::value::{Quality, Value};
+use chrono::{DateTime, Utc};
+use opencap_core::value::{Quality, TagValue, Value};
 
 use crate::names;
 
@@ -159,6 +160,18 @@ pub fn no_snmp_form(dtype: &str) -> Option<&'static str> {
             "an SNMP DateAndTime is an octet string whose form depends on the agent: read it with dtype string (TimeTicks reads as uint32)",
         ),
         _ => None,
+    }
+}
+
+/// The tag value a GET reply and a notification both give for `raw` read as `dtype`, stamped `ts`: good, or the quality
+/// [`decode`] gives it (D-362, D-500).
+pub fn to_tag_value(raw: &Raw, dtype: &str, ts: DateTime<Utc>) -> TagValue {
+    match decode(raw, dtype) {
+        Ok(v) => TagValue::good(v, ts),
+        Err(r) => {
+            tracing::debug!(reason = %r.reason, quality = r.quality.as_str(), "snmp decode");
+            TagValue::bad(r.quality, Some(ts))
+        }
     }
 }
 

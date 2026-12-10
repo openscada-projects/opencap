@@ -21,28 +21,36 @@ pub mod conn;
 pub mod names;
 pub mod params;
 pub mod plan;
+pub mod trap;
 pub mod value;
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{Map, Value as Json};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use opencap_core::config::{Device, Tag};
-use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{
+    Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult, SubscribeRequest, Subscribed,
+};
+use opencap_core::push::PushSink;
 use opencap_core::value::{now_utc, Quality, TagValue};
 
 pub use address::{parse_snmp_address, AddressError, Reason, SnmpAddress};
 pub use params::{SnmpParams, Version};
 pub use plan::{plan_requests, OidRead, Request};
-pub use value::{decode, Raw};
+pub use value::{decode, to_tag_value, Raw};
 
 use conn::{Conn, ConnError, Credentials, Op, Reply};
+
+/// How long to wait before the notification listener is opened again after it could not be (port in use, no privilege).
+const LISTENER_RETRY: Duration = Duration::from_secs(30);
 
 /// SNMP's default agent port.
 pub const DEFAULT_PORT: u16 = 161;
@@ -52,6 +60,8 @@ pub const DEFAULT_PORT: u16 = 161;
 pub struct Shared {
     /// The most OIDs the agent has taken in one GET; 0 until it said `tooBig`.
     limit: AtomicUsize,
+    /// What the device's notifications left behind (D-500); empty for a device that receives none.
+    notices: Arc<trap::DeviceState>,
 }
 
 static SHARED: LazyLock<Mutex<HashMap<String, Arc<Shared>>>> = LazyLock::new(Default::default);
@@ -98,11 +108,53 @@ impl Block for SnmpBlock {
     }
 }
 
+/// The tags that read the notification listener itself (`trap.count`, `trap.last_oid`): delivered by the push path, never
+/// read from the agent (D-500).
+#[derive(Debug)]
+pub struct NoticeBlock {
+    tags: Vec<String>,
+    kinds: Vec<(String, String, trap::Special)>,
+}
+
+impl Block for NoticeBlock {
+    fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    fn describe(&self) -> String {
+        "notification listener".to_string()
+    }
+
+    fn wire_requests(&self) -> usize {
+        0
+    }
+
+    fn subscribed(&self) -> bool {
+        true
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 pub fn plan_tags<'a>(p: &SnmpParams, tags: impl IntoIterator<Item = &'a Tag>, shared: &Arc<Shared>) -> Plan {
     let mut parsed = Vec::new();
     let mut invalid = BTreeMap::new();
+    let mut notices: Vec<(String, String, trap::Special)> = Vec::new();
     for tag in tags {
         if !tag.enabled {
+            continue;
+        }
+        if let Some(special) = trap::special_address(&tag.address) {
+            if p.traps {
+                notices.push((tag.name.clone(), tag.dtype.as_str().to_string(), special));
+            } else {
+                invalid.insert(
+                    tag.name.clone(),
+                    format!("{}: reads the notification listener: set the device parameter traps to true", tag.address),
+                );
+            }
             continue;
         }
         if let Some(why) = value::no_snmp_form(tag.dtype.as_str()) {
@@ -116,7 +168,7 @@ pub fn plan_tags<'a>(p: &SnmpParams, tags: impl IntoIterator<Item = &'a Tag>, sh
             }
         }
     }
-    let blocks = plan_requests(&parsed, p.max_per_request)
+    let mut blocks: Vec<BlockRef> = plan_requests(&parsed, p.max_per_request)
         .into_iter()
         .map(|request| {
             let tags = request.tag_names();
@@ -124,6 +176,10 @@ pub fn plan_tags<'a>(p: &SnmpParams, tags: impl IntoIterator<Item = &'a Tag>, sh
                 as BlockRef
         })
         .collect();
+    if !notices.is_empty() {
+        let tags = notices.iter().map(|n| n.0.clone()).collect();
+        blocks.push(Arc::new(NoticeBlock { tags, kinds: notices }));
+    }
     Plan { blocks, invalid }
 }
 
@@ -145,6 +201,10 @@ pub struct SnmpDriver {
     env: EnvFn,
     pub(crate) conn: Option<Conn>,
     shared: Arc<Shared>,
+    /// The device's place on the notification listener, while it has one (D-500).
+    lease: Option<trap::Lease>,
+    /// The sink of the current subscription, kept to try the listener again.
+    sink: Option<PushSink>,
 }
 
 /// The error status of an SNMPv1/v2 PDU, as the quality of the one object it names.
@@ -173,6 +233,8 @@ impl SnmpDriver {
             env,
             conn: None,
             shared: shared_for(&device.id),
+            lease: None,
+            sink: None,
         })
     }
 
@@ -322,6 +384,92 @@ impl SnmpDriver {
         Ok(out)
     }
 
+    /// The community notifications from this device carry (D-500): `trap_community_env`, else the device's
+    /// `community_env`, else `public`.
+    fn notice_community(&self) -> Result<Vec<u8>, String> {
+        let p = &self.params;
+        match p.trap_community_env.as_ref().or(p.community_env.as_ref()) {
+            None => Ok(b"public".to_vec()),
+            Some(name) => match (self.env)(name) {
+                Some(v) if !v.is_empty() => Ok(v.into_bytes()),
+                Some(_) => Err(format!("the environment variable {name} (community of notifications) is empty")),
+                None => Err(format!("the environment variable {name} (community of notifications) is not set")),
+            },
+        }
+    }
+
+    /// Take the device's place on the notification listener (opening it if it is the first device), and deliver what the
+    /// special tags hold now.
+    async fn open_listener(&mut self, sink: PushSink) -> Result<(), String> {
+        let port = u16::try_from(self.device.port).unwrap_or(DEFAULT_PORT);
+        let ips: Vec<IpAddr> = tokio::net::lookup_host((self.device.host.as_str(), port))
+            .await
+            .map_err(|e| format!("cannot find the address of {}: {e}", self.device.host))?
+            .map(|a| a.ip())
+            .collect();
+        let Some(first) = ips.first().copied() else {
+            return Err(format!("{} has no address", self.device.host));
+        };
+        let community = self.notice_community()?;
+        let bind = self.params.trap_bind.unwrap_or_else(|| trap::auto_bind(first));
+        let routes = trap::Routes::from_tags(&self.device.tags);
+        let state = self.shared.notices.clone();
+        let spec = trap::Spec {
+            device_id: self.device.id.clone(),
+            ips,
+            community,
+            routes: routes.clone(),
+            sink: sink.clone(),
+            state: state.clone(),
+        };
+        let lease = trap::register(bind, self.params.trap_port, spec).await?;
+        info!(device = %self.device.id, listen = %lease.local_addr(), "snmp.notifications");
+        self.lease = Some(lease);
+        // what the special tags hold now: the count (0 until a notification came) and the last trap OID, if there was one
+        let now = now_utc();
+        for (name, dtype) in &routes.count {
+            sink.push(name.clone(), to_tag_value(&Raw::Counter64(state.count()), dtype, now));
+        }
+        if let Some(oid) = state.last_oid() {
+            for (name, dtype) in &routes.last_oid {
+                sink.push(name.clone(), to_tag_value(&Raw::Oid(oid.clone()), dtype, now));
+            }
+        }
+        Ok(())
+    }
+
+    /// The special tags as the listener's state has them: what a poll of them answers (they are normally delivered by the
+    /// push path; this is the fallback when they are polled, and it never touches the wire).
+    fn read_notices(&self, block: &NoticeBlock) -> HashMap<String, TagValue> {
+        let ts = now_utc();
+        let state = &self.shared.notices;
+        block
+            .kinds
+            .iter()
+            .map(|(name, dtype, kind)| {
+                let v = match (kind, self.lease.is_some()) {
+                    (_, false) => TagValue::bad(Quality::BadComm, Some(ts)),
+                    (trap::Special::Count, true) => to_tag_value(&Raw::Counter64(state.count()), dtype, ts),
+                    (trap::Special::LastOid, true) => match state.last_oid() {
+                        Some(oid) => to_tag_value(&Raw::Oid(oid), dtype, ts),
+                        None => TagValue::bad(Quality::BadComm, Some(ts)),
+                    },
+                };
+                (name.clone(), v)
+            })
+            .collect()
+    }
+
+    /// Where the notification listener is bound while this device is on it (tests, diagnostics).
+    pub fn trap_addr(&self) -> Option<std::net::SocketAddr> {
+        self.lease.as_ref().map(|l| l.local_addr())
+    }
+
+    /// What the listener this device is on has counted (all devices of the listener together).
+    pub fn trap_stats(&self) -> Option<Arc<trap::Stats>> {
+        self.lease.as_ref().map(|l| l.stats())
+    }
+
     /// The batch of objects after `from`: GETBULK, or GETNEXT for SNMPv1 and `use_bulk: false`. Empty at the end of the
     /// agent's tree. `repetitions` shrinks for good when the agent answers `tooBig`.
     pub(crate) async fn next_batch(&mut self, from: &[u32], what: &str) -> Result<Vec<(Vec<u32>, Raw)>, DriverError> {
@@ -448,12 +596,58 @@ impl Driver for SnmpDriver {
         if self.conn.take().is_some() {
             debug!(device = %self.device.id, "snmp close");
         }
+        self.sink = None;
+        if let Some(lease) = self.lease.take() {
+            lease.release().await;
+        }
+    }
+
+    /// True for a device that receives notifications: its tags stay polled, and a notification brings a value sooner
+    /// (D-500).
+    fn pushes(&self) -> bool {
+        self.params.traps
+    }
+
+    async fn subscribe(&mut self, request: &SubscribeRequest, sink: PushSink) -> Result<Subscribed, DriverError> {
+        self.sink = Some(sink.clone());
+        match self.open_listener(sink).await {
+            Ok(()) => Ok(Subscribed::default()),
+            Err(why) => {
+                // the polls go on; only what needs the listener is refused, and the bind is tried again
+                warn!(device = %self.device.id, reason = %why, "snmp.trap_listener_failed; the device is polled only, trying again in {} s", LISTENER_RETRY.as_secs());
+                Ok(Subscribed {
+                    refused: request.tags().map(|t| (t.clone(), why.clone())).collect(),
+                    keepalive: None,
+                    service_in: Some(LISTENER_RETRY),
+                })
+            }
+        }
+    }
+
+    /// Try the listener again after it could not be opened. Takes no wire time: nothing is sent to the agent.
+    async fn service(&mut self) -> Result<Option<Duration>, DriverError> {
+        if self.lease.is_some() {
+            return Ok(None);
+        }
+        let Some(sink) = self.sink.clone() else { return Ok(None) };
+        match self.open_listener(sink).await {
+            Ok(()) => Ok(None),
+            Err(why) => {
+                debug!(device = %self.device.id, reason = %why, "snmp.trap_listener_failed again");
+                Ok(Some(LISTENER_RETRY))
+            }
+        }
     }
 
     async fn read(&mut self, block: &dyn Block) -> ReadResult {
+        if let Some(notices) = block.as_any().downcast_ref::<NoticeBlock>() {
+            return Ok(self.read_notices(notices));
+        }
         let Some(block) = block.as_any().downcast_ref::<SnmpBlock>() else {
             return Err(DriverError::Other("snmp cannot read a non-SNMP block".into()));
         };
+        // from here until the answers are in, a notification may overtake the poll (D-500)
+        let started = Instant::now();
         let what = block.describe();
         if self.conn.is_none() {
             return Err(DriverError::ConnectionLost(format!("{}: not connected", self.where_())));
@@ -467,13 +661,7 @@ impl Driver for SnmpDriver {
                         debug!(tag = %name, reason = %why, quality = q.as_str(), "snmp read");
                         TagValue::bad(*q, Some(ts))
                     }
-                    Cell::Value(raw) => match decode(raw, dtype) {
-                        Ok(v) => TagValue::good(v, ts),
-                        Err(r) => {
-                            debug!(tag = %name, reason = %r.reason, quality = r.quality.as_str(), "snmp decode");
-                            TagValue::bad(r.quality, Some(ts))
-                        }
-                    },
+                    Cell::Value(raw) => to_tag_value(raw, dtype, ts),
                 };
                 out.insert(name.clone(), v);
             }
@@ -498,6 +686,16 @@ impl Driver for SnmpDriver {
                     (status, _) => failed_for(status),
                 };
                 put(read, &cell, &mut out);
+            }
+        }
+        if self.params.traps {
+            // A notification that arrived while this poll was on the wire may be newer or older than what the agent
+            // answered: the poll cannot tell, so the value the notification gave stands and the next poll corrects it.
+            // The store then never goes from the notification's value back to an older one (D-500).
+            for name in &block.tags {
+                if let Some(pushed) = self.shared.notices.pushed_since(name, started) {
+                    out.insert(name.clone(), pushed);
+                }
             }
         }
         Ok(out)

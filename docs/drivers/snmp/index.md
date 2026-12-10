@@ -21,7 +21,9 @@ from what the agent has. SNMP versions 1, 2c and 3 are supported.
     value you know before relying on the numbers.
 
 opencap never writes an SNMP object: it sends GET, GETNEXT and GETBULK and nothing else. `SET` is not
-available (a test fails if the driver's source names it), and traps and informs are not received.
+available (a test fails if the driver's source names it). Traps and informs can be received, if you ask for it
+(see [Traps and informs](#traps-and-informs)); the one thing opencap sends for them is the acknowledgement of an
+inform, which the protocol requires.
 
 ## A device
 
@@ -71,6 +73,7 @@ UCD-SNMP objects); there are no MIB files to load. Any other object is written a
 when you want **Browse tags** to mark the addresses a device already has: it compares the address text.
 
 `set:`, `write:`, `trap:` and `inform:` prefixes are refused when the address is checked, with the reason.
+Two addresses belong to the notification listener and are not OIDs: `trap.last_oid` and `trap.count` (see below).
 
 ## Data types
 
@@ -112,6 +115,10 @@ whose form depends on the agent, which reads as `string`.
 | `bulk_repetitions` | int 1-100 | 10 | max-repetitions of a GETBULK |
 | `max_walk` | int 100-1000000 | 20000 | objects read at most per browse listing |
 | `browse_root` | OID | `1.3.6.1.2.1` (mib-2) | where **Browse tags** starts |
+| `traps` | bool | false | receive traps and informs from this agent (v1 and v2c only) |
+| `trap_port` | int 0-65535 | 1162 | UDP port of the listener; 0 = a port the system chooses (tests) |
+| `trap_bind` | IP address or `auto` | `auto` | address the listener binds |
+| `trap_community_env` | text | none (`community_env`, else `public`) | variable that holds the community the agent's notifications carry |
 
 `timeout_ms` and `retries` of the device apply to every request. After a timeout the driver opens a new
 socket (a late answer to the old request is not mistaken for the next one).
@@ -126,6 +133,76 @@ socket (a late answer to the old request is not mistaken for the next one).
   reads `sysUpTime.0`, so a wrong community or a wrong v3 user shows at once.
 - `opencap-engine identity` (and **Test connection**) reads the system group: `model` (sysDescr),
   `object_id` (sysObjectID), `uptime_s`, `contact`, `name`, `location` and `snmp_version`.
+
+## Traps and informs
+
+With `"traps": true` opencap also **listens** for the notifications an agent sends on its own: SNMPv1 traps, SNMPv2c
+traps and informs. The tags stay polled as before; a notification only brings a value **earlier** than the next scan.
+Without `traps` nothing changes and no socket is opened.
+
+```json
+"params": {"version": "2c", "community_env": "SW1_COMMUNITY", "traps": true, "trap_community_env": "SW1_TRAP_COMMUNITY"}
+```
+
+**What goes where.** A variable binding of a notification whose OID is the OID of one of the device's tags goes to that
+tag at once, decoded exactly as a GET reply would be (the same type conversion and the same quality, so a value that does
+not fit the tag's type is `bad_decode`). Its time stamp is the time opencap **received** the notification: a trap carries
+`sysUpTime`, the agent's own clock in ticks since it started, which says nothing about the time of day, and no other time.
+A binding that no tag reads is counted and dropped. A v1 trap is first translated to the v2 form (RFC 3584): its
+`snmpTrapOID.0` is `snmpTraps.N` for the six generic traps and `enterprise.0.specific` for an enterprise-specific one, so a
+tag with address `1.3.6.1.6.3.1.1.4.1.0` (type `string`) shows what the last notification was.
+
+**Two special tags** need no OID: address `trap.last_oid` (type `string`, `snmpTrapOID.0` of the last notification from the
+device) and `trap.count` (an integer type, the notifications received from this device since opencap started listening for it;
+it restarts at 0 when opencap does). They are read-only like every tag, are delivered by the listener and never read from the
+agent, and are refused with a message when `traps` is off.
+
+**Informs** are acknowledged with a Response PDU, as RFC 3416 requires, once the notification has passed every check below.
+That is a protocol reply and not a request: it has the sender's own request id and bindings, is no longer than the inform, and
+goes to the address the inform came from. An inform sent again because the first acknowledgement was lost is acknowledged
+again and applied once (same request id and content within 60 s). A trap is never answered.
+
+**The listener.** One UDP socket per address and port, shared by every device that names the same ones, opened by the first
+device that asks and closed when the last one stops. It is not opened while the device is not connected: a device that
+cannot be polled does not receive notifications either. Notifications are routed by the **source address** of the datagram
+(the `host` of the device, resolved when it connects), then by the community. If two devices have the same address, each one
+whose community matches gets the notification.
+
+- **Port.** The default is **1162**, not the registered 162, because 162 is a privileged port on Unix and the engine does not
+  run as root. To use 162, either give the engine the capability (`setcap cap_net_bind_service=+ep` on the binary, or
+  `AmbientCapabilities=CAP_NET_BIND_SERVICE` in its systemd unit) and set `trap_port` to 162, or leave 1162 and redirect
+  162 to it (`nft add rule inet nat prerouting udp dport 162 redirect to :1162`), or in a container publish `162:1162/udp`.
+  Then point the agent's trap sink at the opencap host and that port: for net-snmp `trap2sink HOST:1162 COMMUNITY` (or
+  `informsink`) in `snmpd.conf`, on a switch the "SNMP trap host" with the UDP port, always with the community named by
+  `trap_community_env`.
+- **Address.** `trap_bind` is by default the local address the operating system uses to reach the agent (not every
+  interface). If the agent sends to another address of the host, set `trap_bind` to it, or to `0.0.0.0` for every
+  interface. The address is in the log (`snmp.notifications`).
+- **Firewall.** Allow UDP to the port from the agents' addresses only; opencap checks the source address too, but a
+  source address can be forged, and the community is sent in clear text.
+- **Community.** The notification's community must equal `trap_community_env`'s variable, else `community_env`'s, else
+  `public`. A different community, or none that matches the source address, is dropped.
+- **Checks, in order.** Longer than 8,192 bytes; from an address no device of the listener has (dropped before anything is
+  parsed); more than 2,000 datagrams a second (burst 500); not a well formed SNMPv1 or v2c trap or inform (strict BER, at
+  most 128 bindings, an inform's error fields 0); SNMPv3 (not supported); a community that does not match. Every drop is
+  counted, once a minute at most in the log (`snmp.notification_dropped`), and on `/metrics` as
+  `driver_events_total{driver="snmp",event=...}` with the events `trap_accepted`, `inform_acknowledged`, `inform_repeated`,
+  `varbind_unmatched`, `unknown_source`, `bad_community`, `malformed`, `version3_not_supported`, `unsupported_version`,
+  `not_a_notification`, `too_many_varbinds`, `oversize`, `rate_limited`, `sink_closed`. Nothing is sent for a datagram that
+  fails a check.
+- **If the port cannot be opened** (in use, no privilege) the polls go on, the special tags are refused, a warning says why
+  and the listener is tried again every 30 s.
+
+**Liveness is the poll's.** A notification is not a keep-alive: no notification does not mean the agent is down, so the
+subscription has no keep-alive and a silent agent is found by the scan, as before. A polled tag keeps the stale rule of the
+scan. If a notification arrives while a poll of the same object is on the wire, the notification's value stands for that
+tag (the poll cannot tell which came first), and the next scan corrects it; otherwise a poll that starts after the
+notification is the newer value and replaces it.
+
+**Not supported:** SNMPv3 notifications (`traps` with `version` 3 is refused when the project is loaded, with the reason:
+receiving them needs the receiving side of the user-based security model, with the engine ids of informs, which this driver
+does not have), SNMP over TCP or TLS, forwarding or storing the notifications themselves, and a tag per notification type.
+Checked against opencap's simulator and against net-snmp's own `snmptrap` and `snmpinform`; not against a field device.
 
 ## Browsing and generating tags
 
@@ -149,6 +226,6 @@ string, v3 user and passwords are **not** carried into the project: the report t
 
 ## Limits
 
-No SET, no traps or informs, no MIB parsing (the name table is small and fixed), no SNMP over TCP or TLS,
+No SET, no SNMPv3 traps or informs, no MIB parsing (the name table is small and fixed), no SNMP over TCP or TLS,
 no IPv6 scoped addresses. Not verified: AES-192 and AES-256 key extension and SHA-2 authentication against
 an independent agent (the tests use net-snmp's `snmpd`, which in common builds lacks them).

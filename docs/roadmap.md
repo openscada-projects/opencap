@@ -29,7 +29,7 @@ All drivers are read-only: no driver has a write service. Every one is part of t
 | [`omron_fins`](drivers/omron-fins/index.md) | FINS over UDP or TCP | CS1, CJ1, CJ2 | | ✅ simulator only, field-untested |
 | [`dnp3`](drivers/dnp3/index.md) | DNP3 master over TCP | RTUs, IEDs, relays, meters | ✅ | ✅ simulator and opendnp3; serial and UDP open |
 | [`bacnet_ip`](drivers/bacnet-ip/index.md) | BACnet/IP (reads, COV) | building controllers, gateways | ✅ | ✅ simulator and a second BACnet stack |
-| [`snmp`](drivers/snmp/index.md) | SNMP v1, v2c, v3 | switches, UPSs, meters, any SNMP agent | ✅ | ✅ simulator and net-snmp `snmpd`; MIB files and traps open |
+| [`snmp`](drivers/snmp/index.md) | SNMP v1, v2c, v3 | switches, UPSs, meters, any SNMP agent | ✅ | ✅ simulator and net-snmp `snmpd`, `snmptrap`, `snmpinform`; v1/v2c traps and informs received (D-500); MIB files and v3 notifications open |
 | [`iec104`](drivers/iec104/index.md) | IEC 60870-5-104 controlling station | RTUs, substation gateways, protection relays | ✅ | ✅ simulator and lib60870-C; no redundancy groups or TLS |
 | [`ads`](drivers/ads/index.md) | Beckhoff ADS / TwinCAT | TwinCAT 2 and 3 PLCs, CX controllers | ✅ | ✅ simulator, pyads test server and ads-rs; notifications on change (`update_mode: subscribe`, D-497); not field-tested |
 | [`opcua_client`](drivers/opcua-client/index.md) | OPC UA, polled reads or subscriptions | any OPC UA server | ✅ | ✅ simulator only (reads and subscriptions against our own OPC UA server); secure policies untested |

@@ -25,6 +25,9 @@ pub struct Metrics {
     pub push_overflow: IntCounterVec,
     /// Tags delivered by a live subscription right now (0 while the link is down or the device is polled).
     pub push_subscribed_tags: IntGaugeVec,
+    /// Things a driver counts that are not a poll: `driver_events_total{driver, event}` (the SNMP trap listener: packets
+    /// accepted, dropped by reason, informs acknowledged; D-500). Series appear when the first event is counted.
+    pub driver_events: IntCounterVec,
     pub mqtt_published: IntCounter,
     pub saf_queue: IntGauge,
     pub saf_dropped: IntCounter,
@@ -134,6 +137,14 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         &["device"],
     )
     .expect("metric");
+    let driver_events = IntCounterVec::new(
+        Opts::new(
+            "driver_events_total",
+            "Events a driver counts on its own (unsolicited data accepted or dropped, by reason)",
+        ),
+        &["driver", "event"],
+    )
+    .expect("metric");
     let mqtt_published =
         IntCounter::new("mqtt_published_total", "Messages acknowledged by the broker").expect("metric");
     let saf_queue = IntGauge::new("saf_queue_messages", "Messages waiting in store-and-forward").expect("metric");
@@ -241,6 +252,7 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     registry.register(Box::new(push_updates.clone())).expect("register");
     registry.register(Box::new(push_overflow.clone())).expect("register");
     registry.register(Box::new(push_subscribed_tags.clone())).expect("register");
+    registry.register(Box::new(driver_events.clone())).expect("register");
     registry.register(Box::new(mqtt_published.clone())).expect("register");
     registry.register(Box::new(saf_queue.clone())).expect("register");
     registry.register(Box::new(saf_dropped.clone())).expect("register");
@@ -254,6 +266,7 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         push_updates,
         push_overflow,
         push_subscribed_tags,
+        driver_events,
         mqtt_published,
         saf_queue,
         saf_dropped,
