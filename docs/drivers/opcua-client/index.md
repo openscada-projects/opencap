@@ -111,6 +111,8 @@ What to expect:
   never dropped), `push_subscribed_tags{device}` the tags being delivered by subscription now.
 
 Limits: one or more subscriptions on one session per device; no deadband or other filter (a change of value or status is
-reported); `update_mode` is not set by the KEPServerEX import, so an imported device is polled until it is set. The
-OPC UA server built into opencap (async-opcua 0.19) holds back a change that arrives inside a monitored item's sampling
-interval until the node changes again; when the server is another opencap, use `sampling_interval_ms: 0`.
+reported); `update_mode` is not set by the KEPServerEX import, so an imported device is polled until it is set. A change
+that comes inside a monitored item's sampling interval is reported at the next sample, and the tag's source time is
+then that sample's, not the change's (the OPC UA server built into opencap does this since D-490; an earlier version
+held such a change back until the node changed again). For every change with its own time, ask for
+`sampling_interval_ms: 0`.

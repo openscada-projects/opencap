@@ -158,7 +158,7 @@ async fn poll(d: &mut OpcUaClientDriver, dev: &Device) -> HashMap<String, TagVal
 #[tokio::test(flavor = "multi_thread")]
 async fn a_monitored_item_delivers_an_array_or_a_date_exactly_as_a_read_does() {
     let s = Server::start().await;
-    let t0 = now_utc() - chrono::Duration::hours(1);
+    let t0 = now_utc();
     let stamp = "2026-11-16T10:15:00.250Z";
     s.set("Levels", ints(&[310, -295, 280]), t0);
     s.set("Grid", Value::List(vec![floats(&[1.5, 2.5, 3.5]), floats(&[-1.0, 0.0, 8.25])]), t0);
@@ -227,7 +227,10 @@ async fn a_monitored_item_delivers_an_array_or_a_date_exactly_as_a_read_does() {
     for tag in &sub_dev.tags {
         assert_eq!(seen(&pushed[&tag.name]), seen(&read[&tag.name]), "{}: notified and read, after a change", tag.name);
     }
-    assert_eq!(pushed["Levels"].source_ts.map(|t| t.timestamp_millis()), Some(t1.timestamp_millis()));
+    // a change that comes inside the sampling interval (100 ms) of the value before it is reported as the sample at the
+    // end of that interval, so its time is the change's own or up to one interval later (D-490)
+    let at = pushed["Levels"].source_ts.unwrap().timestamp_millis() - t1.timestamp_millis();
+    assert!((0..=100).contains(&at), "the change at {t1} was reported {at} ms later");
     assert_eq!(queue.lost(), None);
 
     subscribed.close().await;

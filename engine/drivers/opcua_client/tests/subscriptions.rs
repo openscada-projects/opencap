@@ -58,17 +58,19 @@ fn fast(cfg: &mut OpcUaServerCfg) {
     cfg.min_sampling_interval_ms = 0;
 }
 
-async fn start(listener: tokio::net::TcpListener, names: &[String], edit: &dyn Fn(&mut OpcUaServerCfg)) -> Server {
+/// `t0` is when the values last changed.
+async fn start(
+    listener: tokio::net::TcpListener,
+    names: &[String],
+    edit: &dyn Fn(&mut OpcUaServerCfg),
+    t0: DateTime<Utc>,
+) -> Server {
     let port = listener.local_addr().unwrap().port();
     let tags: Vec<Tag> =
         names.iter().enumerate().map(|(i, n)| Tag::new(n, &format!("{}", 40001 + i), DType::Int32)).collect();
     let dev = Device::new("SITE/PLC", "SITE", "PLC", "modbus_tcp", "192.0.2.1", 502, tags);
     let store = Arc::new(TagStore::with_options(64, None));
     let writer = store.register(&dev);
-    // The values last changed an hour ago, so a change the test makes now is a new sample whatever the
-    // sampling interval. (A second change inside the sampling interval is held back by the server stack until
-    // the node changes again; the tests that make several changes ask for sampling interval 0.)
-    let t0 = now_utc() - chrono::Duration::hours(1);
     let initial: Vec<(String, TagValue)> = names
         .iter()
         .enumerate()
@@ -94,9 +96,14 @@ async fn start(listener: tokio::net::TcpListener, names: &[String], edit: &dyn F
 }
 
 async fn serve(names: &[&str], edit: &dyn Fn(&mut OpcUaServerCfg)) -> Server {
+    serve_since(names, edit, now_utc()).await
+}
+
+/// A server whose values last changed at `t0`.
+async fn serve_since(names: &[&str], edit: &dyn Fn(&mut OpcUaServerCfg), t0: DateTime<Utc>) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-    start(listener, &names, edit).await
+    start(listener, &names, edit, t0).await
 }
 
 /// A server on `port` again, after the test stopped the one that had it. Only the bind is retried.
@@ -105,7 +112,7 @@ async fn serve_again(port: u16, names: &[&str]) -> Server {
     let mut last = None;
     for _ in 0..50 {
         match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-            Ok(listener) => return start(listener, &names, &|_| {}).await,
+            Ok(listener) => return start(listener, &names, &|_| {}, now_utc()).await,
             Err(e) => last = Some(e),
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -204,12 +211,13 @@ fn changes_of(rx: &mut ChangeReceiver, tag: &str, into: &mut Vec<TagValue>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_arrives_well_inside_one_scan_period_with_the_servers_timestamp() {
     let s = serve(&["Pv", "Count"], &|_| {}).await;
-    // a 60 s scan: nothing below can come from a scan
+    // a 60 s scan: nothing below can come from a scan. Sampled every 100 ms, as an engine asks of a server in
+    // the field (D-490 made a change inside that interval reach the client)
     let c = Client::start(device(
         s.port,
         &["Pv", "Count"],
         60_000,
-        json!({"publishing_interval_ms": 50, "sampling_interval_ms": 0}),
+        json!({"publishing_interval_ms": 50, "sampling_interval_ms": 100}),
     ));
     c.subscribed().await;
     // the server reports each item's current value when the item is created
@@ -223,22 +231,53 @@ async fn a_change_arrives_well_inside_one_scan_period_with_the_servers_timestamp
     wait_for("the change", 20.0, || c.int("Pv") == Some(42)).await;
     let took = mono() - t0;
     assert!(took < 15.0, "{took:.1} s is not well inside the 60 s scan period");
+    // the server's time for the change: its own, or, when it came inside the 100 ms sampling interval of the
+    // value before, the end of that interval
     let pv = c.get("Pv");
-    assert!(
-        (pv.source_ts.unwrap() - changed).num_milliseconds().abs() < 1,
-        "source_ts {:?} is not the time the server gave the change ({changed})",
-        pv.source_ts
-    );
+    let late = (pv.source_ts.unwrap() - changed).num_milliseconds();
+    assert!((0..=100).contains(&late), "source_ts {:?} is {late} ms after the change ({changed})", pv.source_ts);
     assert!(c.push().updates >= 3, "two initial values and the change came by push");
     c.worker.stop().await;
     s.stop().await;
 }
 
+/// The defect of D-462: a second change inside the sampling interval of the first was not reported until the
+/// node changed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_inside_the_sampling_interval_of_the_last_one_still_arrives() {
+    let s = serve(&["Pv"], &|_| {}).await;
+    let c = Client::start(device(
+        s.port,
+        &["Pv"],
+        60_000,
+        json!({"publishing_interval_ms": 50, "sampling_interval_ms": 400}),
+    ));
+    c.subscribed().await;
+    wait_for("the initial value", 20.0, || c.int("Pv") == Some(0)).await;
+    let mut rx = c.store.subscribe("test");
+    let t0 = mono();
+    s.set("Pv", 1, now_utc());
+    wait_for("the first change", 20.0, || c.int("Pv") == Some(1)).await;
+    // inside the 400 ms of the value just reported, and then no change at all
+    s.set("Pv", 2, now_utc());
+    wait_for("the second change", 20.0, || c.int("Pv") == Some(2)).await;
+    let took = mono() - t0;
+    assert!(took < 5.0, "{took:.1} s for two changes at 400 ms sampling");
+    let mut seen = Vec::new();
+    changes_of(&mut rx, "Pv", &mut seen);
+    let values: Vec<Option<Value>> = seen.iter().map(|tv| tv.value.clone()).collect();
+    assert_eq!(values, vec![Some(Value::Int(1)), Some(Value::Int(2))], "each change once, in order");
+    c.worker.stop().await;
+    s.stop().await;
+}
+
 /// No subscription params at all: sampled at the scan rate, published at the scan rate but at least every
-/// 5 s. A value that changes after a quiet hour is a new sample at once and arrives with the next publish.
+/// 5 s. The tag scans every 60 s, so the item is sampled every 60 s: a value that changes after a quiet hour (the
+/// values below last changed an hour ago) is a new sample at once and arrives with the next publish. One that
+/// changed inside the 60 s would wait for the next sample, which is what the client asked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_defaults_a_change_of_a_slow_tag_arrives_within_the_publishing_interval() {
-    let s = serve(&["Pv"], &|_| {}).await;
+    let s = serve_since(&["Pv"], &|_| {}, now_utc() - chrono::Duration::hours(1)).await;
     let c = Client::start(device(s.port, &["Pv"], 60_000, json!({})));
     c.subscribed().await;
     wait_for("the initial value", 20.0, || c.int("Pv") == Some(0)).await;

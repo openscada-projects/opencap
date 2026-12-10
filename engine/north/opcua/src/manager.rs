@@ -271,7 +271,10 @@ impl InMemoryNodeManagerImpl for TagNodes {
                 }
                 held.insert(
                     item.handle(),
-                    Item { node: item.item_to_monitor().node_id.clone(), interval: interval_of(item.sampling_interval()) },
+                    Item {
+                        node: item.item_to_monitor().node_id.clone(),
+                        interval: interval_of(item.sampling_interval()),
+                    },
                 );
                 self.status.set_items(held.len());
             }

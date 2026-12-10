@@ -38,3 +38,4 @@ async-opcua 0.19 (MPL-2.0, already a dependency); no other stack was considered 
 5. A certificate placed by hand in `trusted/` under any name was not trusted: the stack looks for `CN=<name> [<thumbprint>].der`. They are now renamed, and the file name the page writes is the one the stack reads.
 6. The stack's defaults decode at most 1000 array elements and 5 chunks of 64 KiB, so a CreateMonitoredItems or Read of about 600 nodes was refused with "Array length exceeds decoding limit". Raised (D-397).
 7. Refused logins were invisible: now counted (`opcua_auth_failures_total`) and logged without the password.
+8. A monitored item with a sampling interval above 0 did not report a change that came inside the interval of the last reported one until the node changed again (D-462); the node manager now gives such an item the value a second time when the interval has run out (D-490).

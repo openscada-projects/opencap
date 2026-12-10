@@ -38,7 +38,8 @@ done is in [gaps.md](gaps.md). Secure by default:
   (1 to 100), `max_notifications_per_publish`, `max_queued_notifications`, `max_session_timeout_s` and
   `max_references_per_browse`. A client over a limit gets `BadTooManySessions`, `BadTooManySubscriptions` or, per item,
   `BadTooManyMonitoredItems`; a request for a faster interval, a longer queue or a longer session timeout is revised to the
-  limit, as the specification allows. They are shown, with the live counts, on the status page and in
+  limit, as the specification allows. A change that comes inside an item's sampling interval is reported at the next
+  sample, newest value first (D-490). They are shown, with the live counts, on the status page and in
   `GET /api/v1/opcua-server/status`, and as `opcua_sessions`, `opcua_subscriptions`, `opcua_monitored_items`,
   `opcua_refused_total{reason}` and `opcua_auth_failures_total` on `/metrics`. An admin changes them on the page or with
   `PUT /api/v1/opcua-server/limits` (`If-Match`); they apply at the next reload. Security settings are not changed through the
