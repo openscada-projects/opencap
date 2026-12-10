@@ -362,6 +362,8 @@ pub fn finalize_project(
             "{PROJECT_FILE}: {shown}. In a project v2 the naming rules are errors and names starting with '_' are reserved for system tags"
         )));
     }
+    // TAG-15 (D-481): a name that is both a tag and a group through other tags' names loaded before; it is reported
+    warnings.extend(super::groups::clash_warnings(&project.channels));
     // RFC 0002: grants are validated with the project; a build without the `writes` feature reports each one
     warnings.extend(
         super::grants::grant_warnings(&project.channels, &node.writes, cfg!(feature = "writes"))

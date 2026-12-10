@@ -234,6 +234,59 @@ fn tags_are_mapped_with_their_problems() {
 }
 
 #[test]
+fn tag_groups_are_kept_as_group_objects_with_descriptions_and_when_empty() {
+    let group = |name: &str, desc: &str, tags: Value, groups: Value| json!({"common.ALLTYPES_NAME": name, "common.ALLTYPES_DESCRIPTION": desc, "tags": tags, "tag_groups": groups});
+    let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1",
+        "tags": [tag("LEVEL", "400001", 4), tag("Clash", "400002", 4)],
+        "tag_groups": [
+            group("Pump", "Feed pump", json!([tag("Speed", "400010", 8)]), json!([
+                group("Motor", "", json!([tag("Temp", "400011", 8)]), json!([])),
+                group("Spare", "nothing here yet", json!([]), json!([]))])),
+            group("Empty", "", json!([]), json!([])),
+            // a group whose only tag is skipped (no address) is still a group
+            group("Later", "to be wired", json!([tag("X", "", 4)]), json!([])),
+            // what the project file would refuse is left out, and said
+            group("Clash", "is a tag as well", json!([tag("Y", "400020", 4)]), json!([])),
+            group("_Hidden", "", json!([]), json!([])),
+            group("_System", "", json!([]), json!([])),
+            group("Pump", "the same group twice", json!([]), json!([]))]});
+    let mut r = import_text("groups", &project("Modbus TCP/IP Ethernet", json!({}), dev));
+    let d = &r.devices_file.channels[0].devices[0];
+    assert_eq!(
+        serde_json::to_value(&d.groups).unwrap(),
+        json!([{"path": "Pump", "description": "Feed pump"}, {"path": "Pump.Motor"},
+               {"path": "Pump.Spare", "description": "nothing here yet"}, {"path": "Empty"},
+               {"path": "Later", "description": "to be wired"}])
+    );
+    let names: Vec<&str> = d.tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["LEVEL", "Clash", "Pump.Speed", "Pump.Motor.Temp", "Clash.Y"],
+        "the tags are imported as before"
+    );
+    let text = r.problems.join("\n");
+    for needle in [
+        "tag group 'Clash' is not kept as a group object: 'Clash' is also the name of a tag",
+        "tag group '_Hidden' is not kept as a group object: it has a segment starting with '_'",
+        "tag group '_System' is not kept as a group object: it starts with the reserved word '_System'",
+    ] {
+        assert!(text.contains(needle), "{needle}\n{text}");
+    }
+    // the project that is written loads, with the empty groups in it
+    let out = tmp("groups-out");
+    opencap_core::config::kep_import::write_outputs_v2(&mut r, &out.join("config"), &out.join("reports")).unwrap();
+    let loaded = opencap_core::config::load_config(&out.join("config")).expect("the import loads as a project");
+    let dev = loaded.devices().next().unwrap();
+    assert_eq!(dev.groups.len(), 5);
+    assert!(
+        loaded.warnings.iter().any(|w| w.contains("'Clash'") && w.contains("both a tag and a tag group")),
+        "{:?}",
+        loaded.warnings
+    );
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
 fn the_csv_orders_suspect_groups_of_included_devices_first_and_quotes_cells() {
     let dev = json!({"common.ALLTYPES_NAME": "D", "servermain.DEVICE_ID_STRING": "192.0.2.1", "tags": [
         tag("A_1", "400001", 4), tag("A_2, \"x\"", "400001", 4), tag("P_Y", "400002", 8), tag("P_B", "400002", 8)]});

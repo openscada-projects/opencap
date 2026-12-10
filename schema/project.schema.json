@@ -625,6 +625,15 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "groups": {
+          "default": [],
+          "description": "Tag groups as objects: what a dotted tag name cannot carry (a group with no tag in it, a description). A group that has tags needs no object.",
+          "items": {
+            "$ref": "#/$defs/TagGroup"
+          },
+          "title": "Groups",
+          "type": "array"
+        },
         "host": {
           "title": "Host",
           "type": "string"
@@ -1562,6 +1571,33 @@
         "dtype"
       ],
       "title": "Tag",
+      "type": "object"
+    },
+    "TagGroup": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "path": {
+          "description": "The dotted path of the group, the prefix of the names of its tags: `Pump` or `Pump.Motor`.",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "TagGroup",
       "type": "object"
     },
     "TagWrite": {

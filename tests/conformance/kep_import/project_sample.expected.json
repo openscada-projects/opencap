@@ -654,6 +654,23 @@
         "enabled": true
        }
       ],
+      "groups": [
+       {
+        "path": "LTI002"
+       },
+       {
+        "path": "LTI002.1"
+       },
+       {
+        "path": "Tags"
+       },
+       {
+        "path": "Tags.Dev 1"
+       },
+       {
+        "path": "Tags.Dev 1.Values"
+       }
+      ],
       "source": {
        "kep_driver": "OPC UA Client",
        "kep_model": 0,

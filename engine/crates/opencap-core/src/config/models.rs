@@ -49,6 +49,15 @@ pub fn underscore_names(channels: &[Channel]) -> Vec<String> {
                     ));
                 }
             }
+            for group in &dev.groups {
+                if group.path.split('.').any(|seg| seg.starts_with('_')) {
+                    out.push(format!(
+                        "{}: tag group {} has a segment starting with '_'",
+                        dev.id,
+                        py_repr_str(&group.path)
+                    ));
+                }
+            }
         }
     }
     out
@@ -59,7 +68,7 @@ pub const API_DEVICE_NAMES: [&str; 8] =
     ["tags", "values", "plan", "identity", "status", "read-once", "browse", "tags:generate"];
 
 /// Rule violations of one name (PRJ-13). Python `_name_faults`.
-fn name_faults(name: &str, what: &str, dotted: bool) -> Vec<String> {
+pub(super) fn name_faults(name: &str, what: &str, dotted: bool) -> Vec<String> {
     if name.is_empty() {
         return vec![format!("{what} name is empty")];
     }
@@ -102,6 +111,16 @@ pub fn name_rule_problems(channels: &[Channel]) -> Vec<String> {
                         name_faults(seg, "tag segment", false)
                             .into_iter()
                             .map(|t| format!("{}: {t} (in tag {})", dev.id, py_repr_str(&tag.name))),
+                    );
+                }
+            }
+            for group in &dev.groups {
+                // an empty path or segment is the model's error (`Device::validate`); the other rules are the tags'
+                for seg in group.path.split('.').filter(|seg| !seg.is_empty()) {
+                    out.extend(
+                        name_faults(seg, "tag group segment", false)
+                            .into_iter()
+                            .map(|t| format!("{}: {t} (in tag group {})", dev.id, py_repr_str(&group.path))),
                     );
                 }
             }
@@ -277,6 +296,18 @@ impl Tag {
     }
 }
 
+/// A tag group of a device as an object of its own (TAG-15, D-480). The dotted tag name stays the path
+/// (`Pump.Motor.Speed` lives in `Pump` and `Pump.Motor`); a group object carries what a name cannot: that the group
+/// exists while it has no tag, and its description. A device without group objects is written as before.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagGroup {
+    /// The group's dotted path inside the device (`Pump.Motor`): the prefix of the names of its tags.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PublishMode {
@@ -433,6 +464,9 @@ pub struct Device {
     #[serde(default)]
     pub publish: PublishCfg,
     pub tags: Vec<Tag>,
+    /// Tag group objects (TAG-15, D-480): left out of the serialized file while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<TagGroup>,
     #[serde(default)]
     pub source: Map<String, Json>,
     /// The device's write switch and pinned identity (project v2 only, RFC 0002 §4).
@@ -460,6 +494,7 @@ impl Device {
             enabled: true,
             publish: PublishCfg::default(),
             tags,
+            groups: Vec::new(),
             source: Map::new(),
             writes: None,
         }
@@ -510,7 +545,7 @@ impl Device {
                 ));
             }
         }
-        Ok(())
+        super::groups::validate_groups(self)
     }
 
     /// `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)` (Python `or`: 0 means unset).

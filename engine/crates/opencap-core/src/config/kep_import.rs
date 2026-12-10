@@ -31,6 +31,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value as Json};
 use unicode_normalization::UnicodeNormalization;
 
+use super::models::TagGroup;
 use super::models::{
     reserved_word, Channel, DType, Device, DeviceDefaults, DevicesFile, ExcludedDevice, Scale, ScaleType, Tag,
     RESERVED_CHANNEL_NAMES, RESERVED_DEVICE_NAMES, RESERVED_TAG_GROUPS,
@@ -1602,6 +1603,56 @@ fn map_tags(dev: &Obj, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<Stri
     tags
 }
 
+/// `(path, raw group)` of the device's tag groups, a group before the groups in it (the export's order).
+fn iter_groups<'a>(container: &'a Obj, prefix: &str, out: &mut Vec<(String, &'a Obj)>) {
+    for group in container.get("tag_groups").and_then(Json::as_array).into_iter().flatten() {
+        if let Some(g) = group.as_object() {
+            let path = format!("{prefix}{}", str_or_empty(g.get(K_NAME)));
+            out.push((path.clone(), g));
+            iter_groups(g, &format!("{path}."), out);
+        }
+    }
+}
+
+/// The tag groups of the export as group objects (TAG-15, D-483): every group, also an empty one, with its
+/// description. A group the project file would refuse is left out and said so; its tags are not affected.
+fn map_groups(dev: &Obj, dev_id: &str, tags: &[Tag], problems: &mut Vec<String>) -> Vec<TagGroup> {
+    let mut raw = Vec::new();
+    iter_groups(dev, "", &mut raw);
+    let names: HashSet<&str> = tags.iter().map(|t| t.name.as_str()).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (path, g) in raw {
+        let first = path.split('.').next().unwrap_or("");
+        let fault = if super::groups::path_fault(&path).is_some() {
+            Some("a group in its path has no name".to_string())
+        } else if let Some(word) = reserved_word(first, &RESERVED_TAG_GROUPS) {
+            Some(format!("it starts with the reserved word {} (system-tag folder)", py_repr_str(word)))
+        } else if path.split('.').any(|seg| seg.starts_with('_')) {
+            Some("it has a segment starting with '_', and such names are reserved for system tags".to_string())
+        } else if path.split('.').any(|seg| !super::models::name_faults(seg, "tag group segment", false).is_empty()) {
+            Some("a name in its path has surrounding whitespace or a character a name cannot have".to_string())
+        } else {
+            std::iter::once(path.as_str())
+                .chain(super::groups::ancestors(&path))
+                .find(|p| names.contains(p))
+                .map(|p| format!("{} is also the name of a tag", py_repr_str(p)))
+        };
+        if let Some(why) = fault {
+            problems.push(format!(
+                "{dev_id}: tag group {} is not kept as a group object: {why}; its description is not imported",
+                py_repr_str(&path)
+            ));
+            continue;
+        }
+        if !seen.insert(path.clone()) {
+            continue; // the same group twice: the first one's description stands
+        }
+        out.push(TagGroup { path, description: g.get(K_DESC).filter(|v| truthy(v)).map(pystr) });
+    }
+    out
+}
+
 // --- import ---------------------------------------------------------------------------------
 
 fn load_project(path: &Path) -> Result<Obj, String> {
@@ -1671,6 +1722,7 @@ fn build_device(
     ]);
     source.extend(mapped.source);
     let tags = map_tags(dev, &dev_id, per_tag_scan, problems);
+    let groups = map_groups(dev, &dev_id, &tags, problems);
     Ok(Device {
         id: dev_id,
         channel: channel_name.to_string(),
@@ -1696,6 +1748,7 @@ fn build_device(
         enabled: true,
         publish: Default::default(),
         tags,
+        groups,
         source,
         writes: None,
     })

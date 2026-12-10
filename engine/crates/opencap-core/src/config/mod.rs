@@ -8,6 +8,8 @@ pub mod derived_edit;
 pub mod device_limits;
 pub mod generate;
 pub mod grants;
+pub mod group_edit;
+pub mod groups;
 pub mod import_merge;
 pub mod import_project;
 pub mod import_stage;

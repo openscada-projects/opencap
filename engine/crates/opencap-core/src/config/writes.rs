@@ -216,7 +216,7 @@ fn grants_of(doc: &Json) -> (std::collections::BTreeMap<String, Json>, std::coll
 
 /// RFC 0002 §14.2: no route of the API adds, changes or drops a write grant (`writes` of a device, `write` of a tag):
 /// they are set in `project.json` on the node. Deleting a device, tag or channel takes its grants with it.
-fn check_grants_unchanged(old: &Json, new: &Json) -> Result<(), WriteFailure> {
+pub(super) fn check_grants_unchanged(old: &Json, new: &Json) -> Result<(), WriteFailure> {
     let ((old_g, _), (new_g, new_names)) = (grants_of(old), grants_of(new));
     for (key, grant) in &new_g {
         if old_g.get(key) != Some(grant) {
