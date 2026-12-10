@@ -381,6 +381,18 @@ async fn wait_for(what: &str, timeout_s: f64, mut pred: impl FnMut() -> bool) {
     }
 }
 
+/// The device status once it says `ok`. The worker writes the status after it has written the tags, so a test that
+/// waited for a tag and then reads the status at once can still see the status of the step before.
+async fn status_when(
+    w: &ChannelWorker,
+    id: &str,
+    what: &str,
+    ok: impl Fn(&opencap_core::worker::DeviceStatus) -> bool,
+) -> opencap_core::worker::DeviceStatus {
+    wait_for(what, 5.0, || w.device_status(id).is_some_and(|s| ok(&s))).await;
+    w.device_status(id).unwrap()
+}
+
 fn good_at(v: i64, ts: DateTime<Utc>) -> TagValue {
     TagValue::good(Value::Int(v), ts)
 }
@@ -448,7 +460,8 @@ async fn every_pushed_value_reaches_the_bus_in_order_with_its_own_timestamp_and_
     assert_eq!(rig.get("S/Ord", "B").value, Some(Value::Int(5)), "B has no scaling");
     assert_eq!(METRICS.push_updates.with_label_values(&["S/Ord"]).get() - before, 4);
     assert!(rig.script("S/Ord").reads.is_empty(), "a subscribed block is not polled");
-    let status = w.device_status("S/Ord").unwrap();
+    let status =
+        status_when(&w, "S/Ord", "the status after the pushes", |s| s.scanned_tags == 2 && s.state == State::Ok).await;
     let push = status.push.unwrap();
     assert_eq!((push.subscribed_tags, push.refused.len(), push.overflow), (2, 0, 0));
     assert_eq!(status.scanned_tags, 2, "delivered by subscription counts as acquired");
@@ -529,9 +542,12 @@ async fn a_dead_subscription_that_cannot_be_made_again_goes_stale_then_bad_comm(
     }
     wait_for("bad_comm", 5.0, || rig.get("S/D", "A").quality == Quality::BadComm).await;
     assert_eq!(rig.get("S/D", "A").value, Some(Value::Int(3)), "the last value is kept");
-    let status = w.device_status("S/D").unwrap();
-    assert!(!status.push.unwrap().live);
-    assert!(status.last_error.unwrap().contains("connect failed"));
+    // the status is written after the tags are marked: wait for it rather than read it at once
+    wait_for("the status to say why", 5.0, || {
+        let status = w.device_status("S/D").unwrap();
+        !status.push.is_some_and(|p| p.live) && status.last_error.is_some_and(|e| e.contains("connect failed"))
+    })
+    .await;
     w.stop().await;
 }
 
@@ -553,7 +569,10 @@ async fn a_lost_link_makes_subscribed_tags_bad_comm_and_a_returning_one_subscrib
     wait_for("bad_comm", 5.0, || rig.get("S/D", "A").quality == Quality::BadComm).await;
     assert_eq!(rig.get("S/D", "B").quality, Quality::BadComm);
     assert_eq!(rig.get("S/D", "A").value, Some(Value::Int(1)), "the last value is kept");
-    let status = w.device_status("S/D").unwrap();
+    let status = status_when(&w, "S/D", "the status of the lost link", |s| {
+        s.state != State::Ok && s.push.as_ref().is_some_and(|p| !p.live && p.subscribed_tags == 0)
+    })
+    .await;
     assert_ne!(status.state, State::Ok);
     assert!(!status.push.as_ref().unwrap().live && status.push.unwrap().subscribed_tags == 0);
     // what the abandoned session still sends is not taken: the tags stay bad_comm
@@ -703,7 +722,7 @@ async fn tags_the_device_refuses_are_polled_and_reported() {
     let w = started(&rig, "S/D", opts()).await;
     wait_for("B polled", 5.0, || rig.get("S/D", "B").quality == Quality::Good).await;
     wait_for("A pushed", 5.0, || rig.get("S/D", "A").value == Some(Value::Int(11))).await;
-    let status = w.device_status("S/D").unwrap();
+    let status = status_when(&w, "S/D", "the status after the first scan", |s| s.scanned_tags == 3).await;
     let push = status.push.unwrap();
     assert_eq!(push.subscribed_tags, 2);
     assert_eq!(push.refused, BTreeMap::from([("B".to_string(), "BadMonitoredItemFilterUnsupported".to_string())]));
@@ -727,7 +746,11 @@ async fn a_driver_that_marks_blocks_subscribed_but_has_no_subscribe_is_polled() 
     rig.script("S/D").default_subscribe = true;
     let w = started(&rig, "S/D", opts()).await;
     wait_for("A polled", 5.0, || rig.get("S/D", "A").quality == Quality::Good).await;
-    let push = w.device_status("S/D").unwrap().push.unwrap();
+    let status = status_when(&w, "S/D", "the refusal in the status", |s| {
+        s.push.as_ref().is_some_and(|p| p.refused.contains_key("A"))
+    })
+    .await;
+    let push = status.push.unwrap();
     assert_eq!(push.subscribed_tags, 0);
     assert_eq!(push.refused["A"], "the driver has no subscriptions");
     w.stop().await;
@@ -740,7 +763,10 @@ async fn a_failed_subscribe_is_a_failed_connect_and_is_tried_again() {
     let w = rig.worker("S", opts());
     w.start();
     wait_for("two attempts", 5.0, || rig.script("S/D").subscribes.len() >= 2).await;
-    let status = w.device_status("S/D").unwrap();
+    let status = status_when(&w, "S/D", "the failed subscribe in the status", |s| {
+        s.last_error.as_deref().is_some_and(|e| e.contains("subscribe failed"))
+    })
+    .await;
     assert!(status.last_error.as_deref().unwrap().contains("subscribe failed"), "{:?}", status.last_error);
     assert!(!status.connected);
     assert_eq!(rig.get("S/D", "A").quality, Quality::BadComm);
