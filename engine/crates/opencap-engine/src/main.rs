@@ -4,6 +4,7 @@
 //! opencap-engine check [--config DIR] [--site NAME] [-v]   # block plan + estimated cycle time
 //! opencap-engine read "Site 008/Device1" [--tag FLOW_1]    # one read, print values, no MQTT
 //! opencap-engine identity "Site 008/Device1"               # vendor/model if the device reports it
+//! opencap-engine field-check "Site 008/Device1"            # first check against a real device, with a report
 //! opencap-engine run [--config DIR] [--site NAME ...]      # poll, publish, serve the API
 //! opencap-engine drivers                                   # drivers this build implements (JSON)
 //! opencap-engine service install|uninstall|run [--config]  # Windows: a native service (#57)
@@ -15,6 +16,7 @@
 //! Reads the same config directory as the Python `opencap` CLI.
 
 mod check;
+mod fieldcheck;
 mod healthcheck;
 mod logging;
 mod runtime;
@@ -132,6 +134,38 @@ enum Cmd {
         device_id: String,
         #[arg(short, long, default_value = "config")]
         config: PathBuf,
+    },
+    /// The first check of a driver against a real device (docs/commissioning/field-check.md): config and read plan,
+    /// connect, identity, read cycles with timing and quality, expected values, reconnect, browse. Read-only. Prints
+    /// a verdict per step; exit 0 when no step failed, 1 when one did, 2 when the check could not run.
+    FieldCheck {
+        /// '<channel>/<device>', e.g. 'Plant A/PLC1'
+        device_id: String,
+        #[arg(short, long, default_value = "config")]
+        config: PathBuf,
+        /// Values you know the device holds: a CSV file of `tag,expected[,tolerance]` rows
+        #[arg(long, value_name = "FILE")]
+        expect: Option<PathBuf>,
+        /// Read cycles to run and time (1 to 100000)
+        #[arg(long, default_value_t = 10)]
+        cycles: u32,
+        /// Milliseconds from the start of one cycle to the start of the next; default the device's fastest scan rate,
+        /// at most 1000
+        #[arg(long, value_name = "MS")]
+        interval_ms: Option<u64>,
+        /// Write the report as Markdown, to paste into a field report issue
+        #[arg(long, value_name = "OUT.md")]
+        report: Option<PathBuf>,
+        /// Write the report as JSON
+        #[arg(long, value_name = "OUT.json")]
+        json: Option<PathBuf>,
+        /// Leave host names, addresses, serial numbers and credential-like params in the output. Not for a report
+        /// that is posted in public.
+        #[arg(long)]
+        no_redact: bool,
+        /// Also replace the channel, device and tag names (`channel-1/device-1`, `tag-0001`)
+        #[arg(long, conflicts_with = "no_redact")]
+        redact_names: bool,
     },
     /// Run the poller: poll PLCs, publish to MQTT, serve the admin API.
     Run {
@@ -354,6 +388,37 @@ async fn cmd_identity(config_dir: &Path, device_id: &str) -> Result<i32> {
     let identity = result?;
     println!("{}", serde_json::to_string_pretty(&identity)?);
     Ok(0)
+}
+
+/// `field-check`: 0 when no step failed, 1 when one did, 2 when the check could not run or its report could not be
+/// written.
+async fn cmd_field_check(opts: fieldcheck::Options, report: Option<&Path>, json: Option<&Path>) -> Result<i32> {
+    // No logging is set up: the steps are the output, and a log line of a driver or of a library would put an
+    // address or a path on the console that the report has redacted.
+    let factory = opencap_drivers::default_factory();
+    let outcome = match fieldcheck::run(&opts, &factory, &mut |line| println!("{line}")).await {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("field-check: {e:#}");
+            return Ok(2);
+        }
+    };
+    let mut code = i32::from(outcome.failed);
+    let files = [
+        (json, "JSON report", serde_json::to_string_pretty(&outcome.report)? + "\n"),
+        (report, "Markdown report", fieldcheck::render_markdown(&outcome.report)),
+    ];
+    for (path, what, text) in files {
+        let Some(path) = path else { continue };
+        match std::fs::write(path, text) {
+            Ok(()) => println!("{what}: {}", path.display()),
+            Err(e) => {
+                eprintln!("field-check: cannot write {}: {e}", path.display());
+                code = 2;
+            }
+        }
+    }
+    Ok(code)
 }
 
 fn cmd_tags(cmd: TagsCmd) -> Result<i32> {
@@ -758,6 +823,28 @@ fn main() {
                 cmd_browse(&config, &device_id, parent, depth, out.as_deref()).await
             }
             Cmd::Identity { device_id, config } => cmd_identity(&config, &device_id).await,
+            Cmd::FieldCheck {
+                device_id,
+                config,
+                expect,
+                cycles,
+                interval_ms,
+                report,
+                json,
+                no_redact,
+                redact_names,
+            } => {
+                let opts = fieldcheck::Options {
+                    config_dir: config,
+                    device_id,
+                    expect,
+                    cycles,
+                    interval_ms,
+                    redact: !no_redact,
+                    redact_names,
+                };
+                cmd_field_check(opts, report.as_deref(), json.as_deref()).await
+            }
             Cmd::Healthcheck => healthcheck::run(),
             Cmd::Run { config, site } => {
                 #[cfg(unix)]
