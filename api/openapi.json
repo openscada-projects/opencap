@@ -453,6 +453,15 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "groups": {
+            "default": [],
+            "description": "tag groups as objects (an empty group, a description); a group that has tags needs none",
+            "items": {
+              "$ref": "#/components/schemas/TagGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
           "host": {
             "title": "Host",
             "type": "string"
@@ -578,6 +587,15 @@
             "default": true,
             "title": "Enabled",
             "type": "boolean"
+          },
+          "groups": {
+            "default": [],
+            "description": "tag groups as objects (an empty group, a description); a group that has tags needs none",
+            "items": {
+              "$ref": "#/components/schemas/TagGroup"
+            },
+            "title": "Groups",
+            "type": "array"
           },
           "host": {
             "title": "Host",
@@ -735,6 +753,15 @@
                 "type": "null"
               }
             ]
+          },
+          "groups": {
+            "default": [],
+            "description": "tag groups as objects (an empty group, a description); a group that has tags needs none",
+            "items": {
+              "$ref": "#/components/schemas/TagGroup"
+            },
+            "title": "Groups",
+            "type": "array"
           },
           "host": {
             "anyOf": [
@@ -942,6 +969,15 @@
             "default": true,
             "title": "Enabled",
             "type": "boolean"
+          },
+          "groups": {
+            "default": [],
+            "description": "tag groups as objects (an empty group, a description); a group that has tags needs none",
+            "items": {
+              "$ref": "#/components/schemas/TagGroup"
+            },
+            "title": "Groups",
+            "type": "array"
           },
           "host": {
             "title": "Host",
@@ -3132,6 +3168,232 @@
           "north_interfaces"
         ],
         "title": "Support",
+        "type": "object"
+      },
+      "TagGroup": {
+        "additionalProperties": false,
+        "description": "A tag group as an object of the project file (TAG-15): what a dotted tag name cannot carry. A group that has tags needs no object.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "path": {
+            "description": "the dotted path of the group, the prefix of the names of its tags",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "TagGroup",
+        "type": "object"
+      },
+      "TagGroupCreate": {
+        "additionalProperties": false,
+        "description": "A new tag group: `path`, or `name` with an optional `parent`.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "name": {
+            "description": "the last segment of the path (no `.`)",
+            "title": "Name",
+            "type": "string"
+          },
+          "parent": {
+            "description": "the path of the group it is in; absent or `\"\"`: the device level",
+            "title": "Parent",
+            "type": "string"
+          },
+          "path": {
+            "description": "the whole dotted path; not together with `name` or `parent`",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "title": "TagGroupCreate",
+        "type": "object"
+      },
+      "TagGroupInfo": {
+        "additionalProperties": true,
+        "description": "A tag group of a device as the API lists it.",
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "explicit": {
+            "description": "true: the project file has a group object of this path; false: the group exists because a tag name or a group object lies below it",
+            "title": "Explicit",
+            "type": "boolean"
+          },
+          "groups": {
+            "description": "the groups directly in it",
+            "title": "Groups",
+            "type": "integer"
+          },
+          "name": {
+            "description": "the last segment of the path",
+            "title": "Name",
+            "type": "string"
+          },
+          "parent": {
+            "description": "the path of the group it is in; `\"\"` at the device level",
+            "title": "Parent",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "tags": {
+            "description": "the tags directly in it",
+            "title": "Tags",
+            "type": "integer"
+          },
+          "total_tags": {
+            "description": "the tags in it and in the groups below it",
+            "title": "Total Tags",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "parent",
+          "explicit",
+          "tags",
+          "total_tags",
+          "groups"
+        ],
+        "title": "TagGroupInfo",
+        "type": "object"
+      },
+      "TagGroupList": {
+        "additionalProperties": true,
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/TagGroupInfo"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "required": [
+          "revision",
+          "groups"
+        ],
+        "title": "TagGroupList",
+        "type": "object"
+      },
+      "TagGroupPatch": {
+        "additionalProperties": false,
+        "description": "What to change of a tag group; only the keys given. `name` and `parent`, or `path`, rename or move it.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "name": {
+            "description": "the new last segment of the path (no `.`)",
+            "title": "Name",
+            "type": "string"
+          },
+          "parent": {
+            "description": "the path of the group to move it into; `\"\"` is the device level",
+            "title": "Parent",
+            "type": "string"
+          },
+          "path": {
+            "description": "the whole new dotted path; not together with `name` or `parent`",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "title": "TagGroupPatch",
+        "type": "object"
+      },
+      "TagGroupResource": {
+        "additionalProperties": true,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/TagGroupInfo"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "group"
+        ],
+        "title": "TagGroupResource",
         "type": "object"
       },
       "TagList": {
@@ -9907,6 +10169,695 @@
           }
         },
         "summary": "Put Device"
+      }
+    },
+    "/api/v1/devices/{device_id}/groups": {
+      "get": {
+        "description": "The device's tag groups (TAG-15): every group a dotted tag name implies and every group object, a group before the groups in it. `q`, `sort`, `order`, `limit` and `offset` as on the other lists (API-17, API-18);\nsortable: path, name, tags, total_tags, groups.",
+        "operationId": "list_tag_groups_api_v1_devices__device_id__groups_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "case-insensitive substring of name and description",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "case-insensitive substring of name and description",
+              "title": "Q"
+            }
+          },
+          {
+            "description": "field to sort by; the fields are listed per route, anything else is a 422",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "field to sort by; the fields are listed per route, anything else is a 422",
+              "title": "Sort"
+            }
+          },
+          {
+            "description": "sort direction",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "asc",
+              "description": "sort direction",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "page size; absent: the whole collection",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 10000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "page size; absent: the whole collection",
+              "title": "Limit"
+            }
+          },
+          {
+            "description": "items to skip, after filtering and sorting",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "items to skip, after filtering and sorting",
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagGroupList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (viewer: GET only)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device or tag group"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "List Tag Groups"
+      },
+      "post": {
+        "description": "A new tag group: a group object, empty until tags are named into it. Give `path`, or `name` with an optional `parent`. The change is written to the project file; a reload applies it.",
+        "operationId": "create_tag_group_api_v1_devices__device_id__groups_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagGroupCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (viewer: GET only)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device or tag group"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the device already has a tag group or a tag of that path"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match does not match: the config changed since your read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "the change is invalid; `detail` lists each problem with its `loc`; nothing was written"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match missing"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Create Tag Group"
+      }
+    },
+    "/api/v1/devices/{device_id}/groups/{group}": {
+      "delete": {
+        "description": "Delete a tag group. A group with tags or groups in it is refused (409) unless `recursive=true`, which deletes them with it; the write grants of the deleted tags go with the tags. Anything of the project that names the group or one of its tags (an alarm, a derived tag's input, a column or a `select` entry of a stream or log group, an interlock of a write grant) refuses the delete: 409, `detail` lists each.",
+        "operationId": "delete_tag_group_api_v1_devices__device_id__groups__group__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the dotted path of the group, e.g. `Pump.Motor`",
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "title": "Group",
+              "type": "string"
+            }
+          },
+          {
+            "description": "also delete the tags and groups in the group",
+            "in": "query",
+            "name": "recursive",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "also delete the tags and groups in the group",
+              "title": "Recursive",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (viewer: GET only)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device or tag group"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "the group is not empty and `recursive` is not set, or something of the project names it or its tags (`detail` lists each with its `loc`); nothing was written"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match does not match: the config changed since your read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "the change is invalid; `detail` lists each problem with its `loc`; nothing was written"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match missing"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Delete Tag Group"
+      },
+      "get": {
+        "operationId": "get_tag_group_api_v1_devices__device_id__groups__group__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the dotted path of the group, e.g. `Pump.Motor`",
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "title": "Group",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagGroupResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (viewer: GET only)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device or tag group"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Get Tag Group"
+      },
+      "patch": {
+        "description": "Change a tag group: `description` (null clears it), `name` (rename), `parent` (move; `\"\"` is the device level) or `path` (both at once). A new path renames every tag of the group and of the groups in it, in one audited change: the tags keep everything but their name. The rest of the project follows in the same write: an alarm's tag, a derived tag's input, a column of a wide log group and a `select` entry that names the group or a tag in it get the new name (`data.references_updated`). The change is refused (409, `detail` lists each) when a stream or log group would stop selecting a tag of the group or stop excluding one, because its pattern does not follow the new name, and when a tag of the group has a write grant or is read by an interlock of one: no route of the API changes a write grant.",
+        "operationId": "patch_tag_group_api_v1_devices__device_id__groups__group__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the dotted path of the group, e.g. `Pump.Motor`",
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "title": "Group",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagGroupPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "missing or wrong token (`WWW-Authenticate: Bearer`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the token's role may not do this (viewer: GET only)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "unknown device or tag group"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "the new path is a tag group or a tag of the device, or something of the project stands in the way of the rename (`detail` lists each with its `loc`); nothing was written"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match does not match: the config changed since your read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "the change is invalid; `detail` lists each problem with its `loc`; nothing was written"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "If-Match missing"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the API runs without a config directory"
+          }
+        },
+        "summary": "Patch Tag Group"
       }
     },
     "/api/v1/devices/{device_id}/identity": {

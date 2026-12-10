@@ -181,12 +181,24 @@ fn add_device(
         &NodeId::new(ns, channel.to_string()),
     );
     for f in &plan.folders {
-        sp.add_folder(
-            &NodeId::new(ns, f.path.clone()),
-            QualifiedName::new(ns, f.name.as_str()),
-            f.name.as_str(),
-            &NodeId::new(ns, f.parent.clone()),
-        );
+        let (id, parent) = (NodeId::new(ns, f.path.clone()), NodeId::new(ns, f.parent.clone()));
+        match &f.description {
+            // TAG-15: the folder of a described tag group carries the description (what `add_folder` builds, plus it)
+            Some(d) => {
+                opcua::server::address_space::ObjectBuilder::new(
+                    &id,
+                    QualifiedName::new(ns, f.name.as_str()),
+                    f.name.as_str(),
+                )
+                .is_folder()
+                .description(d.as_str())
+                .organized_by(parent)
+                .insert(&mut *sp);
+            }
+            None => {
+                sp.add_folder(&id, QualifiedName::new(ns, f.name.as_str()), f.name.as_str(), &parent);
+            }
+        }
     }
     for v in &plan.vars {
         let id = NodeId::new(ns, v.path.clone());

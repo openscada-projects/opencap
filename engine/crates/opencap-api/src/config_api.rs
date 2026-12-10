@@ -378,8 +378,12 @@ pub async fn device_write(
     method: axum::http::Method,
     headers: axum::http::HeaderMap,
     Path(path): Path<String>,
+    Query(query): Params,
     body: axum::body::Bytes,
 ) -> Response {
+    if let Some((id, group)) = group_route(&path) {
+        return group_write(w, audit, principal, caller, method, headers, &query, id, group, body).await;
+    }
     if let Some(id) = path.strip_suffix("/tags") {
         // many tags in one write: DELETE with a list of names, PATCH with a list of merge patches
         let id = id.to_string();
@@ -1308,6 +1312,110 @@ pub async fn tags_create(
     };
     run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
         w.create_tags(a, who, &id, &body, im)
+    })
+    .await
+}
+
+// --------------------------------------------------------------------------------------------- tag groups (TAG-15)
+
+/// `Channel/Device/groups[/{group path}]` of a `/devices/{*path}` route: the device id and the group path (`None` is
+/// the collection). Channel and device names have no `/`, so the third segment decides, and this is looked at
+/// **before** the device's own suffixes: a group named `values` or `tags` is a group, and a device named `groups`
+/// stays a device.
+pub fn group_route(path: &str) -> Option<(String, Option<String>)> {
+    let mut parts = path.splitn(3, '/');
+    let (channel, device, rest) = (parts.next()?, parts.next()?, parts.next()?);
+    let id = format!("{channel}/{device}");
+    if rest == "groups" {
+        return Some((id, None));
+    }
+    rest.strip_prefix("groups/").filter(|g| !g.is_empty()).map(|g| (id, Some(g.to_string())))
+}
+
+/// `GET /api/v1/devices/{id}/groups` (the list, with `q`, `sort`, `order`, `limit`, `offset`) and
+/// `GET /api/v1/devices/{id}/groups/{path}`.
+pub fn groups_read(r: &Reader, id: &str, group: Option<&str>, p: &HashMap<String, String>) -> Response {
+    use opencap_core::config::group_edit::{get_group, list_groups, GROUP_SORT};
+    let rd = match reader(r) {
+        Ok(rd) => rd,
+        Err(e) => return e,
+    };
+    if let Some(group) = group {
+        return get_group(rd, id, group).map_or_else(read_error, with_rev);
+    }
+    let q = match collection_query(p) {
+        Ok(q) => q,
+        Err(e) => return e,
+    };
+    match list_groups(rd, id) {
+        Ok(d) => paged("groups", d["groups"].as_array().cloned().unwrap_or_default(), &d["revision"], &q, &GROUP_SORT),
+        Err(e) => read_error(e),
+    }
+}
+
+/// `POST /api/v1/devices/{id}/groups`: a new, empty tag group (201).
+pub async fn groups_create(
+    w: Writes,
+    audit: Arc<AuditLog>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    headers: axum::http::HeaderMap,
+    id: String,
+    body: axum::body::Bytes,
+) -> Response {
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::CREATED, move |w, a, who, im| {
+        w.create_group(a, who, &id, &body, im)
+    })
+    .await
+}
+
+/// `PATCH` (the description, the name, the parent) and `DELETE` (`?recursive=true` for a group that is not empty) of
+/// `/api/v1/devices/{id}/groups/{path}`. A group has no `PUT`: its path is its identity and the description its only
+/// field, so there is nothing a replace would do that the patch does not.
+async fn group_write(
+    w: Writes,
+    audit: Arc<AuditLog>,
+    principal: Option<Extension<crate::Principal>>,
+    caller: Option<Extension<crate::Caller>>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    query: &HashMap<String, String>,
+    id: String,
+    group: Option<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let allow = |methods: &'static str| {
+        let mut resp = detail(StatusCode::METHOD_NOT_ALLOWED, format!("a tag group takes {methods}"));
+        resp.headers_mut().insert(header::ALLOW, HeaderValue::from_static(methods));
+        resp
+    };
+    let Some(group) = group else {
+        return allow("GET, POST");
+    };
+    if method == axum::http::Method::DELETE {
+        let recursive = match query.get("recursive").map(String::as_str) {
+            None | Some("false" | "0") => false,
+            Some("true" | "1") => true,
+            Some(_) => return bad_param("recursive", "Input should be true or false".into(), "bool_parsing"),
+        };
+        return run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+            w.delete_group(a, who, &id, &group, recursive, im)
+        })
+        .await;
+    }
+    if method != axum::http::Method::PATCH {
+        return allow("GET, PATCH, DELETE");
+    }
+    let body = match json_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    run_write(&w, audit, principal, caller, &headers, StatusCode::OK, move |w, a, who, im| {
+        w.update_group(a, who, &id, &group, &body, im)
     })
     .await
 }

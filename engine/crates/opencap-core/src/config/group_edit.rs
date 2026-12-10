@@ -420,21 +420,27 @@ fn follow_rename(doc: &mut Json, id: &str, old: &str, new: &str, tags: &[String]
                     list.iter().map(|e| entry_renamed(e, id, old, new).unwrap_or_else(|| e.clone())).collect()
                 };
                 let (inc2, exc2) = (rewrite(&inc), rewrite(&exc));
-                // the selection must be the same tags under their new names; a wildcard that does not follow is not guessed at
-                let (mut lost, mut gained): (Vec<&String>, Vec<&String>) = (Vec::new(), Vec::new());
+                // What the selection may not do by itself: drop a tag it sends now, or start sending one an `exclude`
+                // kept out. A wildcard that does not follow the new name is not guessed at: the rename is refused.
+                // A tag that an `include` pattern newly reaches (the group moved into what the pattern selects) is
+                // what a pattern is for, as when a tag is created there: the answer says so.
+                let (mut lost, mut unexcluded, mut gained): (Vec<&String>, Vec<&String>, Vec<&String>) =
+                    Default::default();
                 for t in tags {
-                    match (selects(&inc, &exc, id, t), selects(&inc2, &exc2, id, &renamed(t))) {
+                    let now = renamed(t);
+                    match (selects(&inc, &exc, id, t), selects(&inc2, &exc2, id, &now)) {
                         (true, false) => lost.push(t),
+                        (false, true) if exc.iter().any(|e| entry_selects(e, id, t)) => unexcluded.push(t),
                         (false, true) => gained.push(t),
                         _ => {}
                     }
                 }
-                if !lost.is_empty() || !gained.is_empty() {
-                    let part = |n: &[&String], verb: &str| {
+                if !lost.is_empty() || !unexcluded.is_empty() {
+                    let part = |n: &[&String], what: &str| {
                         if n.is_empty() {
                             String::new()
                         } else {
-                            format!(" would {verb} selecting {} tag(s) of the group (for example {:?})", n.len(), n[0])
+                            format!(" would {what} {} tag(s) of the group (for example {:?})", n.len(), n[0])
                         }
                     };
                     blocked.push(reference(
@@ -443,13 +449,20 @@ fn follow_rename(doc: &mut Json, id: &str, old: &str, new: &str, tags: &[String]
                         "select",
                         format!(
                             "{label} {sid}{}{}{}: its select reaches them through a pattern that does not follow the new name; change the select first",
-                            part(&lost, "stop"),
-                            if !lost.is_empty() && !gained.is_empty() { " and" } else { "" },
-                            part(&gained, "start"),
+                            part(&lost, "stop selecting"),
+                            if !lost.is_empty() && !unexcluded.is_empty() { " and" } else { "" },
+                            part(&unexcluded, "no longer exclude"),
                         ),
                         "selection",
                     ));
                     continue;
+                }
+                if !gained.is_empty() {
+                    warnings.push(format!(
+                        "{label} {sid} now also selects {} tag(s) of the group (for example {:?}): a pattern of its select reaches the new name",
+                        gained.len(),
+                        renamed(gained[0])
+                    ));
                 }
                 for (field, before, after) in [("include", &inc, &inc2), ("exclude", &exc, &exc2)] {
                     if before == after {

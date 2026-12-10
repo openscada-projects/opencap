@@ -323,15 +323,30 @@ fn a_rename_a_selection_would_not_follow_is_refused_with_the_list() {
         ]
     );
     assert!(e.errors[0]["msg"].as_str().unwrap().contains("would stop selecting 3 tag(s)"), "{}", e.errors[0]["msg"]);
-    assert!(e.errors[1]["msg"].as_str().unwrap().contains("would start selecting 1 tag(s)"), "{}", e.errors[1]["msg"]);
+    // an exclude that would stop covering a tag is refused too: the tag would start to be sent
+    assert!(
+        e.errors[1]["msg"].as_str().unwrap().contains("would no longer exclude 1 tag(s)"),
+        "{}",
+        e.errors[1]["msg"]
+    );
     assert_eq!(e.errors[0]["type"], json!("selection"));
     assert_eq!(fs::read(d.join("project.json")).unwrap(), before, "nothing was written");
     assert!(
         !d.join("audit.jsonl").exists() || !fs::read_to_string(d.join("audit.jsonl")).unwrap().contains("group.rename")
     );
-    // a rename the patterns do follow goes through: `Pum*` matches `Pumps` as well
+    // a rename the patterns do follow goes through: `Pum*.*` and `Pump.*` match the new name as they did the old
     let o = w.update_group(&audit, &actor(), ID, "Pump.Motor", &json!({"name": "Drive"}), Some(&rev)).unwrap();
     assert_eq!(o.data["tags_renamed"], json!(1));
+    assert!(o.warnings.iter().all(|w| !w.contains("now also selects")), "{:?}", o.warnings);
+    // a move into what an include pattern selects is what the pattern is for: it goes through, and the answer says
+    // which stream now sends the tags
+    let o = w.update_group(&audit, &actor(), ID, "Valve", &json!({"parent": "Pump"}), Some(&o.revision)).unwrap();
+    let said: Vec<&String> = o.warnings.iter().filter(|w| w.contains("now also selects")).collect();
+    assert_eq!(said.len(), 2, "{:?}", o.warnings);
+    assert!(
+        said[0].contains("stream by-pattern now also selects 1 tag(s) of the group (for example \"Pump.Valve.Open\")")
+    );
+    assert!(said[1].starts_with("log group all-pumps now also selects 1 tag(s)"));
     fs::remove_dir_all(&d).unwrap();
 }
 
