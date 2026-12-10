@@ -71,6 +71,27 @@ digit above 9 is `bad_decode`. A `date` value is an instant in UTC, carried as I
 DateTime, Sparkplug a DateTime metric and the data logger fills a timestamp column. A tag of one of these five types
 cannot be written, and `bcd16`, `bcd32` and `date` cannot be the type of a derived tag.
 
+### Array tags
+
+A tag can be an array of its `dtype` (D-471): `"array": [n]` for a list of n elements, `"array": [rows, cols]` for
+two dimensions. The value is a JSON list (a list of rows for two dimensions) with one quality and one timestamp for
+the whole tag; scaling applies to each element.
+
+| driver | arrays | how |
+|---|---|---|
+| Modbus TCP, Modbus RTU, Siemens S7, MELSEC MC, Omron FINS | yes | the `array` field, or the same shape at the end of the address (`400001[4]`, `DB1,INT0[2][3]`), as before; a tag that says both must say the same |
+| Simulator | yes | the `array` field (the elements differ, see the simulator page) |
+| every other driver | no | the project does not load when a tag of the device has `array`; the error names the tag |
+
+`GET /api/v1/drivers` says the same per driver (`arrays`), and the tag dialog of the UI offers the Array field only
+where it is true. `opencap-engine check` counts a device's array tags and the values they hold.
+
+What takes an array tag: the API, the MQTT payloads and the UI show the list; the OPC UA server serves an array
+variable (`ValueRank`, `ArrayDimensions`, one element or a slice by `IndexRange`); Sparkplug publishes the array
+datatype of the element type (two dimensions row by row, since a Sparkplug array has one); the data logger writes the
+JSON list into a text column. What needs a single value refuses an array tag when the project loads: an alarm (reported
+as a problem of that alarm), an input of a derived tag, and a write grant.
+
 A value carries a quality:
 `good`, `bad_comm` (the device did not answer), `bad_config` (the address cannot be read; `check`
 reports it before anything goes on the wire), `bad_decode` (the reply did not fit the data type)

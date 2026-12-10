@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use opcua::client::{ClientBuilder, IdentityToken, Session};
+use opcua::client::{ClientBuilder, DataChangeCallback, IdentityToken, Session};
 use opcua::types::{
-    AttributeId, DataTypeId, DataValue, MessageSecurityMode, NodeId, NumericRange, ReadValueId, StatusCode,
-    TimestampsToReturn, Variant,
+    AttributeId, DataTypeId, DataValue, MessageSecurityMode, MonitoredItemCreateRequest, MonitoringMode,
+    MonitoringParameters, NodeId, NumericRange, ReadValueId, StatusCode, TimestampsToReturn, Variant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -210,6 +210,54 @@ async fn one_element_or_a_slice_is_read_with_an_index_range() {
     // past the end there is no data, and a single value has no elements
     assert_eq!(attr(&s, "Row", AttributeId::Value, "9").await.status(), StatusCode::BadIndexRangeNoData);
     assert!(attr(&s, "One", AttributeId::Value, "0").await.status().is_bad());
+    r.shutdown.cancel();
+    let _ = r.task.await;
+}
+
+async fn next_change(rx: &mut tokio::sync::mpsc::UnboundedReceiver<DataValue>) -> DataValue {
+    tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("a notification").expect("the subscription")
+}
+
+/// A monitored item with an IndexRange reports the slice, first and on every change of the array.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_with_an_index_range_reports_the_slice() {
+    let r = rig().await;
+    let (s, _h) = connect(r.port).await;
+    until(&s, "Row", |v| v.status().is_good()).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DataValue>();
+    let callback = DataChangeCallback::new(move |dv, _item| {
+        let _ = tx.send(dv);
+    });
+    let sub = s.create_subscription(Duration::from_millis(50), 60, 10, 0, 0, true, callback).await.unwrap();
+    let item = MonitoredItemCreateRequest {
+        item_to_monitor: ReadValueId {
+            node_id: nid("Row"),
+            attribute_id: AttributeId::Value as u32,
+            index_range: "1:2".parse::<NumericRange>().unwrap(),
+            ..Default::default()
+        },
+        monitoring_mode: MonitoringMode::Reporting,
+        requested_parameters: MonitoringParameters {
+            client_handle: 1,
+            sampling_interval: 0.0,
+            queue_size: 10,
+            discard_oldest: true,
+            ..Default::default()
+        },
+    };
+    let res = s.create_monitored_items(sub, TimestampsToReturn::Both, vec![item]).await.unwrap();
+    assert!(res[0].result.status_code.is_good(), "{:?}", res[0].result.status_code);
+    assert_eq!(
+        array(&next_change(&mut rx).await).0,
+        vec![Variant::from(-20i16), Variant::from(30i16)],
+        "the slice first"
+    );
+    // a change inside the slice is reported as the new slice
+    r.writer.update([("Row", &TagValue::new(Some(ints(&[10, -20, 31, 40])), Quality::Good, Some(now_utc())))]);
+    let mut seen = Vec::new();
+    while seen != vec![Variant::from(-20i16), Variant::from(31i16)] {
+        seen = array(&next_change(&mut rx).await).0;
+    }
     r.shutdown.cancel();
     let _ = r.task.await;
 }

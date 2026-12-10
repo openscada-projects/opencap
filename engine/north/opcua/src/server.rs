@@ -307,8 +307,11 @@ impl OpcUaNorth {
             }
         });
         // the array variables and their shape (D-471)
-        let shapes: HashMap<NodeId, Vec<u32>> =
-            map.values().flat_map(|vars| vars.values()).filter_map(|v| Some((v.node.clone(), v.dims.clone()?))).collect();
+        let shapes: HashMap<NodeId, Vec<u32>> = map
+            .values()
+            .flat_map(|vars| vars.values())
+            .filter_map(|v| Some((v.node.clone(), v.dims.clone()?)))
+            .collect();
         let update = Duration::from_millis(u64::try_from(self.cfg.update_ms).unwrap_or(250).max(10));
         let subs = handle.subscriptions().clone();
         let mut pending: HashMap<NodeId, (DataTypeId, TagValue)> = HashMap::new();
@@ -316,12 +319,14 @@ impl OpcUaNorth {
             if pending.is_empty() {
                 return;
             }
-            let batch: Vec<(NodeId, opcua::types::DataValue)> =
-                pending.drain().map(|(id, (t, tv))| {
+            let batch: Vec<(NodeId, opcua::types::DataValue)> = pending
+                .drain()
+                .map(|(id, (t, tv))| {
                     let dv = shaped_value(t, shapes.get(&id).map(Vec::as_slice), &tv);
                     (id, dv)
-                }).collect();
-            let _ = nm.set_values(&subs, batch.iter().map(|(id, dv)| (id, None, dv.clone())));
+                })
+                .collect();
+            crate::manager::set_values(&nm, &subs, batch);
         };
         let load = |pending: &mut HashMap<NodeId, (DataTypeId, TagValue)>,
                     device: &str,

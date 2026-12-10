@@ -10,6 +10,7 @@
         "400001[8]",
         "400010.10H"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -135,6 +136,7 @@
         "Motor1.Status.Running",
         "Flags.5"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -226,6 +228,7 @@
         "ST10:0",
         "I:0/3"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -307,6 +310,7 @@
         "T1",
         "C2"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -397,6 +401,7 @@
         "DSH100.020",
         "ZR500"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -517,6 +522,7 @@
         "ns=4;g=09087e75-8e5e-499b-954f-f2a9603db28a",
         "nsu=urn:example:plant;s=Tank1.Level"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -702,6 +708,7 @@
         "400001[8]",
         "400010.10H"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -890,6 +897,7 @@
         "T4:0.ACC",
         "ST10:0"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1061,6 +1069,7 @@
         "TIME",
         "COUNTER"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1139,6 +1148,7 @@
         "D200.10H",
         "D300[4]"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1289,6 +1299,7 @@
         "BI:3.TIME",
         "30.0.12.Value"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1394,6 +1405,7 @@
         "AnalogValue.100.PresentValue",
         "2.100.85"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1530,6 +1542,7 @@
         "next:ifDescr",
         "1.3.6.1.4.1.2021.10.1.3.1"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1693,6 +1706,7 @@
         "M:100.2",
         "%MW50"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1793,6 +1807,7 @@
         "47.1001.NT",
         "47.1001.TIME"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",

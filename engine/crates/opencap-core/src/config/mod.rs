@@ -2,11 +2,11 @@
 
 pub mod alarm_edit;
 pub mod alarms;
+pub mod arrays;
 pub mod audit;
 pub mod derived;
 pub mod derived_edit;
 pub mod device_limits;
-pub mod arrays;
 pub mod dtype_support;
 pub mod generate;
 pub mod grants;

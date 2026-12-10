@@ -1,0 +1,42 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "name": "plant-a",
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/Sim",
+            "channel": "Plant A",
+            "name": "Sim",
+            "driver": "simulator",
+            "host": "sim",
+            "port": 0,
+            "tags": [
+              {
+                "name": "WAVE",
+                "address": "RAMP(1000, 0, 100, 1)",
+                "dtype": "int16",
+                "array": [
+                  5
+                ]
+              },
+              {
+                "name": "GRID",
+                "address": "CONST(7)",
+                "dtype": "uint16",
+                "array": [
+                  2,
+                  2
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

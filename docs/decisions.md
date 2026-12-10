@@ -4194,3 +4194,63 @@ OPC UA client refuses BCD with a four-line check in `plan_tags`, the one edit to
 (`the_types_of_d470_follow_the_target_driver`), `tests/kep_import.rs` and the golden `kep_import/project_sample.expected.json`. Vectors:
 `modbus/decode/bcd.json`; the S7 and PCCC `plan/rejected.json` messages. Drift: `schema_drift.rs` and `openapi_drift.rs` now compare
 every dtype list in the contract files with `DType::ALL`.
+
+## D-471: an array is part of the tag (`array: [n]` or `[rows, cols]`), and the OPC UA server serves it as one
+
+**Decision.** A tag has an optional field `array`: `[n]` for n elements of its `dtype`, `[rows, cols]` for two dimensions. It is an
+explicit field of the tag, not something derived from a driver's plan, because the things that must know the shape run without a
+driver: loading and `check`, the API's validation, the UI's dialog, and the north side (the OPC UA server builds its address space
+from the project, before any device answers). The address suffix the word-based drivers have always had (`400001[4]`,
+`DB1,INT0[2][3]` in Modbus TCP and RTU, S7, MELSEC MC and Omron FINS) keeps working and means exactly the same, so a project written
+before the field existed is an array project without an edit. One function, `config::arrays::tag_dims(driver, tag)`, answers "is this
+tag an array, and of what shape" from either source; a tag that gives both must give the same shape, and one that differs does not
+load. For those five drivers `Driver::plan` appends the field's shape to the address before the driver's own planner sees it, so the
+field and the suffix are the same request on the wire and no address parser changed. The value of an array tag is what it was:
+`Value::List`, a list of rows for two dimensions, with one quality and one timestamp for the tag.
+
+Which drivers read arrays is said in three places that a test holds together (`opencap-drivers/tests/array_matrix.rs`): the planners,
+`arrays` in the driver catalogue (`GET /api/v1/drivers`, what the UI's tag dialog reads) and `driver_reads_arrays` in the core. A tag
+with `array` on any other driver is a load error that names the tag and lists the drivers that read arrays; an explicit shape has at
+most 10 000 elements.
+
+What each consumer does with an array tag:
+
+| consumer | an array tag |
+|---|---|
+| API, MQTT JSON payloads, UI | the JSON list, as before; the tag table shows the shape with the data type (`int16[4]`) |
+| `check` and `GET /project/validate` | a line per device (`arrays: 2 tags holding 10 values`), `array_tags` in the device's plan JSON |
+| OPC UA server | an array variable: `ValueRank` 1 or 2, `ArrayDimensions`, the element type as `DataType`; a scaled array is `Double`; a value that is not the declared shape is `BadDataEncodingInvalid` with the declared shape, never a shorter array |
+| Sparkplug B | born with the array datatype of the element type; two dimensions row by row (a Sparkplug array has one) |
+| data logger, wide layout | one `text` column holding the JSON list (a column per element would change the table when the length does); narrow rows already carried the JSON |
+| scaling | element by element, as before |
+| alarms | refused: the alarm is reported as a problem at load ("... is an array [4]: this needs a tag with a single value") and does not run |
+| derived tags | an array tag as an input is a load error with the same sentence |
+| write grants | refused at load: an array tag is read-only, whether the shape is in the field or in the address |
+| simulator | reads arrays from the field; the elements differ by a documented rule, so tests and demos have an array source without a device |
+
+*Element addressing over OPC UA.* A client of KEPServerEX's OPC UA server reads part of an array tag with the `IndexRange` of the Read
+or of the monitored item; KEPServerEX has no element NodeIds of its own. The stack (async-opcua 0.19) applies an `IndexRange` on Read
+correctly, so that came for free. On monitored items it did not: the stack samples a value with the item's range and the item then
+applies the range again, so `1:2` reported the third element alone, and a later index a `BadIndexRangeNoData`. Found by the test for
+it. The server now gives a monitored item the whole value, at creation and on every change (`north/opcua/src/manager.rs`,
+`set_values`), and the item slices it once.
+
+**Why.** The gaps list said the server could not serve arrays because the tag model had none; the model had them, but only inside five
+address parsers, so the server sent `BadDataEncodingInvalid` for every Modbus or S7 array tag. Making the shape a property of the tag
+closes that for the existing projects and gives the drivers without an address suffix (Logix, ADS, OPC UA) a place to say it.
+
+**Not done.** An `IndexRange` with a range per dimension (`0,1:2`) on a two-dimensional array: the stack applies it to the elements in
+row order instead of per dimension, and that is left as it is (gaps.md). Structures. The KEPServerEX importers still refuse the array
+data types (`Word Array` and the type codes from 20): a tag's shape is in its KEPServerEX address, whose array syntax differs per
+driver, and that mapping was not built. An array tag as a derived tag's input or output. BACnet list values are not array tags. The
+acceptance of IFIX-06 as one end-to-end run that compares the OPC UA array with the MQTT payload's list (each is tested on its own).
+
+**Check.** `config/arrays.rs` (unit tests), `config/models.rs` (`an_array_tag_is_part_of_the_tag_model_and_checked_at_load`),
+`config/alarms.rs`, `config/derived.rs` (`an_array_tag_is_not_an_input`), `config/grants.rs` (`an_array_tag_takes_no_write_grant`);
+`opencap-drivers/tests/array_matrix.rs`; `drivers/simulator/tests/driver.rs` (`an_array_tag_is_a_list_of_its_shape`);
+`north/opcua/src/values.rs`, `address.rs` and `north/opcua/tests/arrays.rs` (ValueRank, ArrayDimensions, DataType, typed values, the
+wrong shape, `IndexRange` on a read and on a monitored item); `north/sparkplug/src/node.rs` and `datatype.rs`;
+`north/datalogger/src/group.rs` (`an_array_tag_is_one_text_column_holding_the_json_list`); `opencap-engine/src/check.rs`
+(`array_tags_are_counted_and_a_bad_shape_fails_the_check`); the fixtures `tests/conformance/config/valid/*_array_tags.json` and
+`invalid/devices_array_*.json` with `schema_drift.rs`; `openapi_drift.rs` (`a_tag_of_the_contract_has_the_keys_of_the_model`);
+`tests/ui/tag_types_arrays.js` (the dialog, the table, the API's refusal, against a real engine).

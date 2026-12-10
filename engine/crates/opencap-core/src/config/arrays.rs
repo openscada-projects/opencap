@@ -104,6 +104,12 @@ pub fn element_count(dims: &[u32]) -> u64 {
     dims.iter().fold(1u64, |a, d| a.saturating_mul(u64::from(*d)))
 }
 
+/// The enabled array tags of a device and the values they hold together: what `check` and the plan report say.
+pub fn device_arrays(driver: &str, tags: &[Tag]) -> (usize, u64) {
+    let shapes = tags.iter().filter(|t| t.enabled).filter_map(|t| tag_dims(driver, t).ok().flatten());
+    shapes.fold((0, 0), |(n, values), dims| (n + 1, values + element_count(&dims)))
+}
+
 /// What a consumer that takes one value per tag (an alarm, a derived tag's input) says about an array tag.
 pub fn single_value_refusal(path: &str, dims: &[u32]) -> String {
     format!("{path} is an array {}: this needs a tag with a single value", dims_text(dims))
@@ -165,5 +171,14 @@ mod tests {
         assert_eq!(planned_address("modbus_tcp", &tag("400001", None)), "400001");
         assert_eq!(planned_tag("modbus_tcp", &tag("400001", Some(&[4]))).address, "400001[4]");
         assert_eq!(element_count(&[2, 3]), 6);
+    }
+
+    #[test]
+    fn a_device_counts_its_enabled_array_tags_and_their_values() {
+        let mut off = tag("400030[9]", None);
+        off.enabled = false;
+        let tags = [tag("400001[4]", None), tag("400010", Some(&[2, 3])), tag("400020", None), off];
+        assert_eq!(device_arrays("modbus_tcp", &tags), (2, 10));
+        assert_eq!(device_arrays("snmp", &tags), (0, 0), "a bracket in another driver's address is not a shape");
     }
 }

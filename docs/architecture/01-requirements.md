@@ -49,7 +49,8 @@ protocol offers it; **browse** (automatic tag generation) where the protocol off
 - Data types: bool, int8…int64, uint8…uint64, float32, float64, string, BCD/LBCD, date,
   char/byte (aliases), one- and two-dimensional arrays. Today: bool, int8…uint64,
   float32/64, string, BCD/LBCD (`bcd16`, `bcd32`) and date (done, D-470; each driver reads the
-  types its protocol has), 1-D arrays (done).
+  types its protocol has), one- and two-dimensional arrays as part of the tag (`array`, D-471; done for the
+  drivers listed in `docs/drivers/index.md`).
 - Scaling: linear and square root, raw/engineering ranges, clamping, negate, units (done).
 - Client access: read-only (the only value accepted until ADR-0008 is superseded).
 - Description, engineering units, EU range for OPC UA `EURange`.

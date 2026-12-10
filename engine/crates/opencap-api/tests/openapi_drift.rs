@@ -153,3 +153,30 @@ fn every_dtype_enum_in_the_contract_is_the_engines_list() {
         assert_eq!(names, want, "{at}");
     }
 }
+
+/// A tag in the contract has the keys a tag of the model has (D-471 added `array`): what the engine writes for a
+/// tag with everything set is accepted by `ConfigTag`, `ConfigTagPut` and `ConfigTagPatch`, and the catalogue entry
+/// documents `arrays` (`opencap-drivers/tests/array_matrix.rs` checks that every entry carries it).
+#[test]
+fn a_tag_of_the_contract_has_the_keys_of_the_model() {
+    use opencap_core::config::{DType, Scale, Tag};
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("api/openapi.json")).unwrap()).unwrap();
+    let tag = Tag {
+        array: Some(vec![2, 3]),
+        scale: Some(Scale::default()),
+        scan_ms: Some(500),
+        description: Some("d".into()),
+        ..Tag::new("T", "400001", DType::Int16)
+    };
+    let written = serde_json::to_value(&tag).unwrap();
+    assert_eq!(written["array"], serde_json::json!([2, 3]));
+    for schema in ["ConfigTag", "ConfigTagPut", "ConfigTagPatch"] {
+        let props = &doc["components"]["schemas"][schema]["properties"];
+        for key in written.as_object().unwrap().keys() {
+            assert!(!props[key].is_null(), "{schema} has no {key:?}: the model writes it");
+        }
+    }
+    let entry = &doc["components"]["schemas"]["DriverEntry"]["properties"];
+    assert_eq!(entry["arrays"]["type"], "boolean");
+}

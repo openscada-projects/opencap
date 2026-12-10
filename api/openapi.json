@@ -1165,6 +1165,25 @@
             "title": "Address",
             "type": "string"
           },
+          "array": {
+            "anyOf": [
+              {
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Array shape (D-471): [n] or [rows, cols] elements of dtype. Absent or null: a single value, or the shape the address ends in for the drivers that take one there (400001[4]). GET /api/v1/drivers says which drivers read arrays (`arrays`); another driver refuses the field.",
+            "title": "Array"
+          },
           "description": {
             "anyOf": [
               {
@@ -1248,6 +1267,32 @@
               {
                 "title": "Address",
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "array": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "maxItems": 2,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Array shape (D-471): [n] or [rows, cols] elements of dtype. Absent or null: a single value, or the shape the address ends in for the drivers that take one there (400001[4]). GET /api/v1/drivers says which drivers read arrays (`arrays`); another driver refuses the field.",
+                "title": "Array"
               },
               {
                 "type": "null"
@@ -1371,6 +1416,25 @@
           "address": {
             "title": "Address",
             "type": "string"
+          },
+          "array": {
+            "anyOf": [
+              {
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Array shape (D-471): [n] or [rows, cols] elements of dtype. Absent or null: a single value, or the shape the address ends in for the drivers that take one there (400001[4]). GET /api/v1/drivers says which drivers read arrays (`arrays`); another driver refuses the field.",
+            "title": "Array"
           },
           "description": {
             "anyOf": [
@@ -2078,6 +2142,11 @@
             },
             "title": "Address Examples",
             "type": "array"
+          },
+          "arrays": {
+            "description": "Whether the driver reads array tags (a tag's `array` field, D-471)",
+            "title": "Arrays",
+            "type": "boolean"
           },
           "dtypes": {
             "items": {

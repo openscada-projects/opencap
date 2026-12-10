@@ -311,6 +311,10 @@ fn tag_problem(dev: &Device, tag: &Tag, w: &TagWrite) -> Result<(), String> {
     if let Some(why) = dtype_write_refusal(tag.dtype) {
         return at(why);
     }
+    // D-471: an array tag is read-only, whether the shape is in the `array` field or in the address
+    if let Ok(Some(dims)) = super::arrays::tag_dims(&dev.driver, tag) {
+        return at(format!("an array tag {dims:?} is read-only: a write grant needs a tag with a single value"));
+    }
     if w.roles.is_empty() {
         return at("roles must list at least one role".into());
     }
@@ -606,6 +610,14 @@ mod tests {
             let e = check(good(), d).unwrap_err();
             assert!(e.contains(&format!("a {d} tag is read-only")), "{e}");
         }
+    }
+
+    #[test]
+    fn an_array_tag_takes_no_write_grant() {
+        let mut ch = project(good(), "int16", "modbus_tcp");
+        ch[0].devices[0].tags[0].array = Some(vec![4]);
+        let e = validate_grants(&ch).unwrap_err();
+        assert!(e.contains("an array tag [4] is read-only"), "{e}");
     }
 
     #[test]

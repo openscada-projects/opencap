@@ -138,6 +138,27 @@ fn encode_array(dt: DataType, v: &Value) -> Result<Vec<u8>, CodecError> {
     let Value::List(items) = v else {
         return Err(CodecError::new(format!("{} needs a list, got {}", dt.as_str_name(), v.py_repr())));
     };
+    // a Sparkplug array has one dimension: a two-dimensional tag (a list of rows) is sent row by row (D-471)
+    let rows: Vec<Value>;
+    let items = if items.iter().any(|i| matches!(i, Value::List(_))) {
+        let mut flat = Vec::new();
+        for row in items {
+            match row {
+                Value::List(r) => flat.extend(r.iter().cloned()),
+                other => {
+                    return Err(CodecError::new(format!(
+                        "{} needs rows of values, got {}",
+                        dt.as_str_name(),
+                        other.py_repr()
+                    )))
+                }
+            }
+        }
+        rows = flat;
+        &rows
+    } else {
+        items
+    };
     let el = element_of(dt).expect("array datatype");
     let mut out = Vec::new();
     if dt == D::BooleanArray {
@@ -349,6 +370,15 @@ mod tests {
         }
         let f = Value::List(vec![Value::Float(1.5), Value::Float(-0.25)]);
         assert_eq!(rt(D::FloatArray, f.clone()), f);
+    }
+
+    #[test]
+    fn a_two_dimensional_array_is_sent_row_by_row() {
+        let row = |v: &[i64]| Value::List(v.iter().map(|i| Value::Int(*i)).collect());
+        let grid = Value::List(vec![row(&[1, 2, 3]), row(&[4, 5, 6])]);
+        assert_eq!(rt(D::Int16Array, grid), row(&[1, 2, 3, 4, 5, 6]));
+        // a mix of rows and values is not a shape
+        assert!(encode(D::Int16Array, &Value::List(vec![row(&[1]), Value::Int(2)])).is_err());
     }
 
     #[test]

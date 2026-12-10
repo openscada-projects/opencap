@@ -116,7 +116,10 @@ asks for them, so that blocks read only once at start (outputs, alarm values) ge
 - **Decision:** Adapt: 1-D array tags are served as OPC UA array variables (`ValueRank` 1,
   `ArrayDimensions`), and single elements are read with `IndexRange`. Where a SCADA cannot use
   arrays, define element tags instead.
-- **Status:** Planned (#28)
+- **Status:** Done (D-471). One- and two-dimensional array tags are array variables; `Read` and monitored items take an
+  `IndexRange` on a one-dimensional array (`north/opcua/tests/arrays.rs`). Open: a range per dimension on a two-dimensional
+  array, and the acceptance below as one end-to-end test (the simulator's arrays, the server's arrays and the MQTT
+  payload's list are each tested, not compared in one run).
 - **Requirements:**
   - Array tags appear with the right `DataType`, `ValueRank` and `ArrayDimensions`.
   - `Read` and subscriptions honour `IndexRange` for single elements and ranges.
@@ -227,7 +230,7 @@ asks for them, so that blocks read only once at start (outputs, alarm values) ge
 | IFIX-03 | KEPServerEX-compatible item paths | Adapt | Planned (#28) | #28, #29 | M3 |
 | IFIX-04 | PDB address migration helper | Defer | Not started | after #17 | — |
 | IFIX-05 | Bit addressing through bool tags | Adapt | Done | — | M1 |
-| IFIX-06 | Array addressing over OPC UA | Adapt | Planned (#28) | #28, #29 | M3 |
+| IFIX-06 | Array addressing over OPC UA | Adapt | Done (D-471) | #28, #29 | M3 |
 | IFIX-07 | Read-side signal conditioning presets | Adapt | Not started | #3 | — |
 | IFIX-08 | BCD signal conditioning | Adapt | Done (D-470) | #115 | — |
 | IFIX-09 | Out-of-range alarm variants | Defer | Not started | #24 | M5 |

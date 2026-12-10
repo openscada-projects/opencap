@@ -448,10 +448,7 @@ pub fn check_derived(list: &[DerivedSpec], channels: &[Channel]) -> Result<Vec<S
                 return Err(format!("{at}.inputs.{name}: {path:?} is not a tag of the project or a derived tag"));
             }
             if let Some(dims) = arrays.get(path.as_str()) {
-                return Err(format!(
-                    "{at}.inputs.{name}: {}",
-                    super::arrays::single_value_refusal(path, dims)
-                ));
+                return Err(format!("{at}.inputs.{name}: {}", super::arrays::single_value_refusal(path, dims)));
             }
             if path == &s.path {
                 return Err(format!("derived tags form a cycle: {} -> {}", s.id, s.id));
@@ -694,6 +691,19 @@ mod tests {
         assert!(check_derived(&[ok], &ch).is_err(), "underscore");
         let ok = expr("a", "Plant A/Calc/T", &[("x", "Plant A/PLC1/FLOW_1")], "x");
         assert!(check_derived(&[ok], &ch).is_ok());
+    }
+
+    #[test]
+    fn an_array_tag_is_not_an_input() {
+        // D-471: by the address suffix or by the tag's own field
+        let mut ch = plant();
+        ch[0].devices[0].tags.push(Tag::new("ROW", "400010[4]", DType::Int16));
+        ch[0].devices[0].tags.push(Tag { array: Some(vec![2, 3]), ..Tag::new("GRID", "400020", DType::Int16) });
+        let e = check_derived(&[expr("a", "D/C/T", &[("x", "Plant A/PLC1/ROW")], "x")], &ch).unwrap_err();
+        assert!(e.contains("inputs.x: Plant A/PLC1/ROW is an array [4]: this needs a tag with a single value"), "{e}");
+        let e = check_derived(&[expr("a", "D/C/T", &[("x", "Plant A/PLC1/GRID")], "x")], &ch).unwrap_err();
+        assert!(e.contains("is an array [2][3]"), "{e}");
+        assert!(check_derived(&[expr("a", "D/C/T", &[("x", "Plant A/PLC1/FLOW_1")], "x")], &ch).is_ok());
     }
 
     #[test]

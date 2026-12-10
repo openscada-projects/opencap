@@ -159,7 +159,10 @@ impl Group {
         for ch in channels.iter().filter(|c| c.enabled) {
             for d in ch.devices.iter().filter(|d| d.enabled) {
                 for t in d.tags.iter().filter(|t| t.enabled) {
-                    let column = column_type(t.dtype, t.scale.is_some());
+                    // an array tag is one text column holding the JSON list (D-471): a column per element would
+                    // change the table when the array's length does
+                    let array = opencap_core::config::arrays::tag_dims(&d.driver, t).ok().flatten().is_some();
+                    let column = if array { ColType::Text } else { column_type(t.dtype, t.scale.is_some()) };
                     types.insert(format!("{}/{}", d.id, t.name), (d.id.clone(), t.name.clone(), column));
                 }
             }
@@ -484,6 +487,30 @@ mod tests {
         v.good("LEVEL", Value::Float(f64::NAN));
         assert_eq!(g.changed("P/D", &v, 2, at()).unwrap().rows[0][2], None, "not a number is empty");
         assert!(g.changed("P/D", &v, 3, at()).is_none());
+    }
+
+    #[test]
+    fn an_array_tag_is_one_text_column_holding_the_json_list() {
+        let tags = vec![
+            Tag::new("ROW", "40001[3]", DType::Int16),
+            Tag { array: Some(vec![2, 2]), ..Tag::new("GRID", "40010", DType::Float32) },
+        ];
+        let d = Device::new("P/D", "P", "D", "modbus_tcp", "192.0.2.1", 502, tags);
+        let channels = vec![Channel { name: "P".into(), enabled: true, devices: vec![d] }];
+        let mut g = Group::new(
+            spec(json!({"layout": "wide", "trigger": {"kind": "on_change"},
+                        "select": {"include": ["P/D/ROW", "P/D/GRID"]}})),
+            &channels,
+        )
+        .unwrap();
+        let kinds: Vec<ColType> = g.items().iter().map(|i| i.column).collect();
+        assert_eq!(kinds, [ColType::Text, ColType::Text]);
+        let ints = |v: &[i64]| Value::List(v.iter().map(|i| Value::Int(*i)).collect());
+        let v = Values::default();
+        v.good("ROW", ints(&[1, -2, 3]));
+        v.good("GRID", Value::List(vec![ints(&[1, 2]), ints(&[3, 4])]));
+        let r = g.changed("P/D", &v, 0, at()).unwrap();
+        assert_eq!(r.rows, [row(&[Some(T), Some("[1,-2,3]"), Some("[[1,2],[3,4]]")])]);
     }
 
     #[test]

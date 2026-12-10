@@ -608,12 +608,50 @@ fn static_value(addr: &SimAddress, dtype: DType) -> Value {
 
 /// The value of `addr` at `now`. `reads` is the 1-based read count (COUNTER only).
 pub fn compute(addr: &SimAddress, dtype: DType, now: DateTime<Utc>, epoch_ms: i64, reads: u64) -> Value {
+    compute_at(addr, dtype, now, epoch_ms, reads, 0)
+}
+
+/// [`compute`] with the waveform's clock `shift_ms` ahead.
+fn compute_at(addr: &SimAddress, dtype: DType, now: DateTime<Utc>, epoch_ms: i64, reads: u64, shift_ms: i128) -> Value {
     match addr.func {
         Func::Const | Func::K => static_value(addr, dtype),
         Func::Time => Value::Str(iso_utc(now)),
         Func::Counter if int_range(dtype).is_some() => int_value(wrap(reads, dtype)),
         Func::Counter => coerce(Num::Int(i128::from(reads)), dtype),
-        _ => waveform(addr, dtype, i128::from(now.timestamp_millis()) - i128::from(epoch_ms)),
+        _ => waveform(addr, dtype, i128::from(now.timestamp_millis()) - i128::from(epoch_ms) + shift_ms),
+    }
+}
+
+/// The value of an array tag of shape `dims` (D-471): a list of elements, or a list of rows. Element `i` (counted
+/// row by row from 0) of `n` is the single value's rule moved on, so the elements differ and a test can tell them
+/// apart: RAMP and RANDOM are `i` periods ahead (the next steps, the next draws), SINE and SQUARE `i/n` of a period
+/// ahead, COUNTER is the count plus `i`; CONST, K and TIME are the same in every element.
+pub fn compute_array(
+    addr: &SimAddress,
+    dtype: DType,
+    dims: &[u32],
+    now: DateTime<Utc>,
+    epoch_ms: i64,
+    reads: u64,
+) -> Value {
+    let n = opencap_core::config::arrays::element_count(dims);
+    let period = match addr.args.first() {
+        Some(Num::Int(p)) => *p,
+        _ => 0,
+    };
+    let mut flat = (0..n).map(|i| match addr.func {
+        Func::Ramp | Func::Random => compute_at(addr, dtype, now, epoch_ms, reads, period * i128::from(i)),
+        Func::Sine | Func::Square => {
+            compute_at(addr, dtype, now, epoch_ms, reads, period * i128::from(i) / i128::from(n.max(1)))
+        }
+        Func::Counter => compute_at(addr, dtype, now, epoch_ms, reads.wrapping_add(i), 0),
+        _ => compute_at(addr, dtype, now, epoch_ms, reads, 0),
+    });
+    match dims {
+        [rows, cols] => {
+            Value::List((0..*rows).map(|_| Value::List(flat.by_ref().take(*cols as usize).collect())).collect())
+        }
+        _ => Value::List(flat.collect()),
     }
 }
 
@@ -624,6 +662,8 @@ pub fn compute(addr: &SimAddress, dtype: DType, now: DateTime<Utc>, epoch_ms: i6
 pub struct SimBlock {
     tags: Vec<String>,
     items: HashMap<String, (SimAddress, DType)>,
+    /// the shape of the array tags (D-471)
+    shapes: HashMap<String, Vec<u32>>,
 }
 
 impl Block for SimBlock {
@@ -647,11 +687,22 @@ impl Block for SimBlock {
 /// Pure: parse every enabled tag; all valid ones go into one block.
 pub fn plan_tags(tags: &[&Tag], params: &SimParams) -> Plan {
     let mut items = HashMap::new();
+    let mut shapes = HashMap::new();
     let mut invalid = BTreeMap::new();
     for tag in tags.iter().filter(|t| t.enabled) {
+        let dims = match opencap_core::config::arrays::tag_dims("simulator", tag) {
+            Ok(dims) => dims,
+            Err(e) => {
+                invalid.insert(tag.name.clone(), e);
+                continue;
+            }
+        };
         match parse_address(&tag.address, tag.dtype, params) {
             Ok(a) => {
                 items.insert(tag.name.clone(), (a, tag.dtype));
+                if let Some(dims) = dims {
+                    shapes.insert(tag.name.clone(), dims);
+                }
             }
             Err(e) => {
                 invalid.insert(tag.name.clone(), e);
@@ -661,7 +712,7 @@ pub fn plan_tags(tags: &[&Tag], params: &SimParams) -> Plan {
     let mut names: Vec<String> = items.keys().cloned().collect();
     names.sort();
     let blocks: Vec<BlockRef> =
-        if names.is_empty() { Vec::new() } else { vec![Arc::new(SimBlock { tags: names, items })] };
+        if names.is_empty() { Vec::new() } else { vec![Arc::new(SimBlock { tags: names, items, shapes })] };
     Plan { blocks, invalid }
 }
 
@@ -793,7 +844,11 @@ impl Driver for SimulatorDriver {
                 out.insert(name.clone(), TagValue::good(v.clone(), now));
                 continue;
             }
-            out.insert(name.clone(), TagValue::good(compute(addr, *dtype, now, self.params.epoch_ms, served), now));
+            let value = match block.shapes.get(name) {
+                Some(dims) => compute_array(addr, *dtype, dims, now, self.params.epoch_ms, served),
+                None => compute(addr, *dtype, now, self.params.epoch_ms, served),
+            };
+            out.insert(name.clone(), TagValue::good(value, now));
         }
         Ok(out)
     }

@@ -1507,6 +1507,30 @@ mod tests {
     }
 
     #[test]
+    fn an_array_tag_is_part_of_the_tag_model_and_checked_at_load() {
+        // D-471: the field round-trips and is left out of a single value's JSON
+        let t: Tag = serde_json::from_value(serde_json::json!(
+            {"name": "GRID", "address": "400001", "dtype": "int16", "array": [2, 3]}
+        ))
+        .unwrap();
+        assert_eq!(t.array, Some(vec![2, 3]));
+        assert_eq!(serde_json::to_value(&t).unwrap()["array"], serde_json::json!([2, 3]));
+        assert!(serde_json::to_value(Tag::new("ONE", "400001", DType::Int16)).unwrap().get("array").is_none());
+        let dev = |driver: &str, tag: Tag| Device::new("S/P", "S", "P", driver, "192.0.2.1", 502, vec![tag]);
+        let shaped =
+            |address: &str, dims: &[u32]| Tag { array: Some(dims.to_vec()), ..Tag::new("T", address, DType::Int16) };
+        assert!(dev("modbus_tcp", shaped("400001", &[4])).validate().is_ok());
+        assert!(dev("modbus_tcp", shaped("400001[4]", &[4])).validate().is_ok());
+        assert!(dev("simulator", shaped("CONST(1)", &[2, 2])).validate().is_ok());
+        let e = dev("modbus_tcp", shaped("400001[4]", &[5])).validate().unwrap_err();
+        assert!(e.contains("S/P: tag 'T': array [5] and the address \"400001[4]\" disagree"), "{e}");
+        let e = dev("snmp", shaped("1.3.6.1.2.1.1.3.0", &[4])).validate().unwrap_err();
+        assert!(e.contains("S/P: tag 'T': array [4]: the snmp driver reads single values only"), "{e}");
+        let e = dev("modbus_tcp", shaped("400001", &[0])).validate().unwrap_err();
+        assert!(e.contains("a dimension is at least 1"), "{e}");
+    }
+
+    #[test]
     fn topic_prefix_validation_matches_python() {
         let cfg = |p: &str| MqttCfg { topic_prefix: p.into(), ..Default::default() };
         for ok in ["acme", "acme/plant-1", "Plant_7", "a/b/c", "site.east"] {

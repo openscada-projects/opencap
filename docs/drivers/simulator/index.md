@@ -51,3 +51,8 @@ Rejected addresses (unknown function, wrong argument count, `low > high`, a valu
 The simulator has every data type (D-470). `int8`, `uint8`, `bcd16` and `bcd32` are integers within the type's range
 (a `bcd16` tag is 0 to 9999: there is no wire to encode it on). A `date` tag takes `TIME` (the clock), `CONST("...")`
 with an ISO 8601 date and time, or a `K` register whose `params.memory` value is one; the waveforms are refused.
+
+**Array tags (D-471).** A tag with `"array": [n]` or `"array": [rows, cols]` is a list of that shape. Element `i`
+(counted row by row from 0) of `n` follows the tag's address moved on, so the elements differ: `RAMP` and `RANDOM`
+are `i` periods ahead (the next steps of the ramp, the next draws), `SINE` and `SQUARE` are `i/n` of a period ahead,
+`COUNTER` is the count plus `i`; `CONST`, `K<n>` and `TIME` are the same in every element. At most 10 000 elements.
