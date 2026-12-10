@@ -16,7 +16,7 @@ use super::models::Tag;
 pub const SUFFIX_DRIVERS: [&str; 5] = ["modbus_tcp", "modbus_rtu", "s7", "melsec_mc", "omron_fins"];
 
 /// The drivers that read an array from the tag's `array` field alone: their addresses have no array suffix.
-pub const FIELD_DRIVERS: [&str; 1] = ["simulator"];
+pub const FIELD_DRIVERS: [&str; 4] = ["simulator", "ab_logix", "ads", "opcua_client"];
 
 /// The most elements an `array` field may declare. An address suffix is not capped here: the driver's own limits
 /// apply to it, as they always have.

@@ -21,7 +21,8 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
   names are unique per device; groups are kept as dot-joined names (`Group.Sub.TAG`), flattened by the
   importer (`_iter_tags` in `src/opencap/config/kep_import.py`, README "How KEPServerEX settings map").
 - **Types:** `bool`, `int16`…`uint64`, `float32`, `float64`, `string`, 1-D arrays through the address
-  syntax (since D-471 also a tag's `array` field, one or two dimensions); Char → `int16`, Byte → `uint16` (warning); BCD, LBCD and Date imported disabled; Default takes
+  syntax (since D-471 also a tag's `array` field, one or two dimensions; Logix, ADS and the OPC UA client read
+  arrays from it since D-472); Char → `int16`, Byte → `uint16` (warning); BCD, LBCD and Date imported disabled; Default takes
   the device default (D-010, FR-2).
 - **Scaling:** Kepware formulas in `Scale.apply`, element-wise on arrays, scaling error → `bad_decode`
   (D-015); the scaled data type is dropped at import (D-010). Both engines (#64).

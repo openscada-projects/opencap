@@ -198,6 +198,29 @@ pub fn date_of(bytes: &[u8], zone: &opencap_core::device_time::DeviceZone) -> Re
     Ok(opencap_core::dtypes::date_value(zone.local_to_utc(local).0))
 }
 
+/// The elements of an array variable of ADS data type `base`, each as the tag's `dtype`, in the shape the tag says:
+/// a list, or a list of rows for two dimensions (the device stores the last index fastest). One element that does
+/// not read fails the array.
+pub fn array_of(bytes: &[u8], base: u32, dtype: &str, dims: &[u32]) -> Result<Value, Rejected> {
+    let n: usize = dims.iter().map(|d| *d as usize).product();
+    if n == 0 || bytes.is_empty() || bytes.len() % n != 0 {
+        return Err(rejected(format!("{} bytes do not hold {n} elements", bytes.len())));
+    }
+    let flat = bytes
+        .chunks_exact(bytes.len() / n)
+        .enumerate()
+        .map(|(i, chunk)| {
+            raw_of_base(base, chunk)
+                .and_then(|raw| decode(&raw, dtype, None))
+                .map_err(|r| Rejected { quality: r.quality, reason: format!("element {i}: {}", r.reason) })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match dims {
+        [_, cols] => Value::List(flat.chunks((*cols).max(1) as usize).map(|row| Value::List(row.to_vec())).collect()),
+        _ => Value::List(flat),
+    })
+}
+
 /// `raw` as a value of `dtype`. `bit` picks one bit of an integer first.
 pub fn decode(raw: &Raw, dtype: &str, bit: Option<u8>) -> Result<Value, Rejected> {
     let raw = match (bit, raw) {
@@ -255,6 +278,31 @@ pub fn decode(raw: &Raw, dtype: &str, bit: Option<u8>) -> Result<Value, Rejected
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_array_is_its_elements_in_the_shape_of_the_tag() {
+        let ints = |v: &[i64]| Value::List(v.iter().map(|i| Value::Int(*i)).collect());
+        let words: Vec<u8> = [310i16, -295, 280, 7, 8, 9].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(array_of(&words, adst::INT16, "int16", &[6]), Ok(ints(&[310, -295, 280, 7, 8, 9])));
+        assert_eq!(
+            array_of(&words, adst::INT16, "int32", &[2, 3]),
+            Ok(Value::List(vec![ints(&[310, -295, 280]), ints(&[7, 8, 9])])),
+            "two rows of three, the last index fastest"
+        );
+        assert_eq!(
+            array_of(&[1, 0, 1], adst::BIT, "bool", &[3]),
+            Ok(Value::List(vec![Value::Bool(true), Value::Bool(false), Value::Bool(true)]))
+        );
+        assert_eq!(
+            array_of(b"ab\0\0cd\0\0", adst::STRING, "string", &[2]),
+            Ok(Value::List(vec![Value::Str("ab".into()), Value::Str("cd".into())]))
+        );
+        // one element that does not fit the dtype fails the array, and says which
+        let why = array_of(&words, adst::INT16, "uint16", &[6]).unwrap_err();
+        assert!(why.reason.starts_with("element 1: "), "{}", why.reason);
+        assert!(array_of(&words, adst::INT16, "int16", &[5]).unwrap_err().reason.contains("do not hold 5 elements"));
+        assert!(array_of(&[], adst::INT16, "int16", &[2]).is_err());
+    }
 
     #[test]
     fn plc_types_decode() {

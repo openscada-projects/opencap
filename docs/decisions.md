@@ -4254,3 +4254,67 @@ wrong shape, `IndexRange` on a read and on a monitored item); `north/sparkplug/s
 (`array_tags_are_counted_and_a_bad_shape_fails_the_check`); the fixtures `tests/conformance/config/valid/*_array_tags.json` and
 `invalid/devices_array_*.json` with `schema_drift.rs`; `openapi_drift.rs` (`a_tag_of_the_contract_has_the_keys_of_the_model`);
 `tests/ui/tag_types_arrays.js` (the dialog, the table, the API's refusal, against a real engine).
+
+## D-472: Allen-Bradley Logix, Beckhoff ADS and the OPC UA client read array tags
+
+**Decision.** Three more drivers read a tag that has `array` (D-471). None of them has an array suffix in its address (a bracket in a
+Logix or ADS address is an element, in an OPC UA NodeId it is part of the id), so the shape comes from the field alone, and each driver
+reads the array the way its protocol does it in one request:
+
+| driver | an array tag reads | the shape |
+|---|---|---|
+| Allen-Bradley Logix (`ab_logix`) | one Read Tag of the tag's name with the element count of the shape (CIP has had that count in every Read Tag; the driver always sent 1). The address is where the read starts: `Recipe` with `array: [8]` is elements 0 to 7, `Recipe[4]` with `array: [4]` elements 4 to 7. A value longer than the connection is read in parts with Read Tag Fragmented, as a long string already was. | the tag's own: any count the controller's array holds from the start element. Two dimensions are `rows * cols` elements in the controller's order, the last index fastest. |
+| Beckhoff ADS (`ads`) | one Read of the whole array variable, found by its symbol name; the symbol and data type tables say where it is, how many elements it has and what type they are. It is merged with its neighbours in memory like any other variable. | the variable's own shape, exactly: the element count of each dimension (`ARRAY [1..3] OF INT` is `[3]`, `ARRAY [0..1,1..3] OF REAL` is `[2, 3]`). Anything else is `bad_config` for that tag, and the reason names the variable's shape. |
+| OPC UA client (`opcua_client`) | the node, as before: the value is an array Variant, or a ByteString for bytes. The polled Read and a monitored item's notification (`update_mode: subscribe`, D-461) go through the same decoder. | the node's own shape, exactly: the length, or the node's ArrayDimensions for two dimensions. Anything else is `bad_decode`. |
+
+Every element is decoded with the rules of a single value of the tag's dtype (the 8-bit, BCD and date types of D-470 included, where the
+driver has them), and one element that does not decode fails the tag: an array has one quality.
+
+What is refused, when the tags are planned unless it says otherwise:
+
+- Logix: an array on a bit address; an array of `string`; an array of `bool` (a BOOL array is 32-bit words in the controller: read it
+  as a `uint32` array, or address one bit). When the controller answers: an array of structures, and a count past the end of the
+  controller's array (`bad_config`, the controller's own status). A name that the uploaded tag list shows is not an array is not asked
+  for more than one element at all (`bad_config`, logged once).
+- ADS: an array at an index group, an offset or an absolute address (only the symbol table knows an array's elements), on a bit, or of
+  `date`. When the table is read: a variable that is not an array, another shape, elements that are structures, an array larger than
+  `params.max_read_bytes`.
+- OPC UA: an array of more than 1000 elements (the stack, async-opcua 0.19, refuses to decode a longer array and drops the whole
+  response that carries it, so the tag is refused before it can cost its neighbours their values); `bcd16` and `bcd32` stay refused
+  as for a single value.
+
+Tags of one Logix name share one read, as before, now of the most elements any of them asks for: a single-value tag on the same name
+takes the first element, an array tag its first n. If that count is more than the controller's array holds, every tag on the name is
+`bad_config`, the shorter ones included.
+
+The three sources of "who reads arrays" moved together (`FIELD_DRIVERS` in `config/arrays.rs`, `arrays` in the driver catalogue, the
+planners; `array_matrix.rs` holds them to each other), so `check`, the API, the tag dialog of the UI and the OPC UA server serve these
+tags with no further change.
+
+**Why.** These are the protocols in which an array is one natural request and the decode code was already there: CIP Read Tag has an
+element count, an ADS array variable is one run of bytes whose element type the data type table gives, and an OPC UA server sends the
+array as one value. PCCC, DF1, DNP3, IEC 104, SNMP and BACnet have no such thing as a typed array of one tag, or need a planner of
+their own for it, and stay single-value drivers.
+
+**Not done.** Nothing here has run against a real controller, PLC or third-party server: Logix arrays are proven against the testkit's
+ControlLogix simulator (extended to answer an element count, to answer a long value in parts and Read Tag Fragmented), ADS arrays
+against the testkit's ADS device, OPC UA arrays against opencap's own OPC UA server. In particular the element order of a
+two-dimensional Logix array read from its first element is taken from the CIP specification and libplctag's behaviour, not from a
+controller. Logix: arrays of structures, of strings and of BOOL; a Micro800 has not been looked at separately (it shares the code).
+ADS: a part of an array (a tag shorter than the variable), arrays of dates, arrays by index group. OPC UA client: the browse still lists
+an array variable as not selectable, because a browse result has no shape to hand to the tag: an array tag is added by hand. PCCC and
+DF1 (`N7:0` with a length), DNP3, IEC 104, SNMP and BACnet arrays. The KEPServerEX importers still refuse the array data types
+(D-471). `engine/drivers/opcua_client/src/lib.rs` and `subscribe.rs` changed by the few lines that carry a tag's shape to the decoder
+(the tags of an item are `(name, Reading)` instead of `(name, DType)`); the Read, the subscription and the push path are as D-460 to
+D-463 left them.
+
+**Check.** `drivers/ab_logix/tests/arrays.rs` (one read per name with the element count, a start element, two dimensions, BCD and date
+elements, a count past the end, a name that is not an array, a long array in parts with an element index above 255, the planner's
+refusals; reads only on the wire), `drivers/ab_logix/src/decode.rs` and `conn.rs` (unit tests); `drivers/ads/tests/sim.rs`
+(`an_array_tag_reads_the_whole_array_variable`), `drivers/ads/src/value.rs` (`an_array_is_its_elements_in_the_shape_of_the_tag`);
+`drivers/opcua_client/src/values.rs` (`an_array_tag_reads_an_array_of_its_shape`) and `drivers/opcua_client/tests/arrays.rs`, which
+reads arrays of one and two dimensions, a date and an array of dates from the OPC UA server both by a polled Read and through a
+monitored item and requires the same value, quality and source time from both, before and after a change; `array_matrix.rs`;
+`tests/ui/tag_types_arrays.js` (the Array field on a Logix device, the saved tag, the API's refusal of a BOOL array). The Python
+conformance vectors of the Logix planner and decoder pass unchanged: a read of one element is what it was, and a list given to a tag
+whose name was asked for one element is still the decode error of `ab_logix/decode/coerce/int-from-list`.

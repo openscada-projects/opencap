@@ -23,7 +23,7 @@ pub mod upload;
 #[cfg(feature = "writes")]
 pub mod write;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -101,6 +101,8 @@ pub struct AbLogixDriver {
     batching_off: Option<String>,
     last_batching: Option<(bool, String)>,
     warned_kind: bool,
+    /// Names an array tag reads that are not arrays in the controller, each logged once.
+    not_arrays: HashSet<String>,
 }
 
 impl AbLogixDriver {
@@ -115,6 +117,7 @@ impl AbLogixDriver {
             batching_off: None,
             last_batching: None,
             warned_kind: false,
+            not_arrays: HashSet::new(),
         })
     }
 
@@ -314,6 +317,22 @@ impl AbLogixDriver {
                 "ab_logix.tags_recased: address spelling differs from the controller's; read with the controller's"
             );
         }
+        // an array tag needs an array in the controller: asking a single value for more elements is a configuration
+        // error the tag list already shows, so it is not sent
+        for read in block.reads.iter().filter(|r| r.elements > 1) {
+            if found.get(&read.name).is_some_and(|r| r.node.dims == 0) {
+                let spelled = found.remove(&read.name).map(|r| r.name).unwrap_or_default();
+                let why = format!(
+                    "{} is not an array in the controller: {} elements cannot be read from it",
+                    py_repr_str(&spelled),
+                    read.elements
+                );
+                if self.not_arrays.insert(read.name.clone()) {
+                    warn!(device = %self.device.id, name = %read.name, reason = %why, quality = "bad_config", "ab_logix.not_an_array");
+                }
+                missing.insert(read.name.clone(), why);
+            }
+        }
         (found, missing)
     }
 }
@@ -393,13 +412,17 @@ impl Driver for AbLogixDriver {
         // distinct controller names, in block order
         let mut wire: Vec<Resolved> = Vec::new();
         let mut wire_index: HashMap<String, usize> = HashMap::new();
-        for n in block.names() {
-            if let Some(r) = found.get(n) {
-                let i = *wire_index.entry(r.name.clone()).or_insert_with(|| {
-                    wire.push(r.clone());
-                    wire.len() - 1
-                });
-                let _ = i;
+        for read in &block.reads {
+            if let Some(r) = found.get(&read.name) {
+                // two spellings of one controller name are one read, of the most elements either asks for
+                let elements = u16::try_from(read.elements.max(1)).unwrap_or(u16::MAX);
+                match wire_index.get(&r.name) {
+                    Some(&i) => wire[i].elements = wire[i].elements.max(elements),
+                    None => {
+                        wire_index.insert(r.name.clone(), wire.len());
+                        wire.push(Resolved { elements, ..r.clone() });
+                    }
+                }
             }
         }
         let mut results: HashMap<String, NameResult> = HashMap::new();

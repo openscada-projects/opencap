@@ -252,6 +252,15 @@ pub struct Resolved {
     pub data_size: usize,
     /// The value is a Logix STRING structure.
     pub is_string: bool,
+    /// Elements to ask for: 1, or the count of an array tag (the reader sets it; D-472).
+    pub elements: u16,
+}
+
+impl Resolved {
+    /// Reply data bytes to expect for all the elements asked for.
+    pub fn reply_size(&self) -> usize {
+        self.data_size.saturating_mul(usize::from(self.elements.max(1)))
+    }
 }
 
 fn split_index(part: &str) -> (&str, &str) {
@@ -328,7 +337,7 @@ pub fn resolve_read_name(name: &str, list: &TagList) -> Result<Resolved, String>
         node = found.node;
     }
     let (data_size, is_string) = leaf_size(node, list);
-    Ok(Resolved { name: parts_out.join("."), node, data_size, is_string })
+    Ok(Resolved { name: parts_out.join("."), node, data_size, is_string, elements: 1 })
 }
 
 const PROBE_CODES: [u8; 11] = [0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB];

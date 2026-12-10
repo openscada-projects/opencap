@@ -1,10 +1,16 @@
 //! Planning (Python `AbLogixDriver.plan`, `LogixBlock`): distinct names grouped into reads of
 //! at most `max_batch` names, and an estimate of the CIP round trips each read costs.
+//!
+//! An array tag (D-472) is one read of its name with the element count of its shape: `Recipe` with `array: [8]` reads
+//! eight elements from the first, `Recipe[4]` with `array: [4]` the four from element 4 (the index in a Logix address
+//! is where the read starts, never a count). Two dimensions are read as `rows * cols` elements in the controller's
+//! own order, the last index fastest.
 
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use opencap_core::config::arrays::{element_count, tag_dims};
 use opencap_core::config::{DType, Tag};
 use opencap_core::driver::{Block, BlockRef, Plan};
 
@@ -34,8 +40,10 @@ fn dtype_size(dtype: DType) -> usize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogixRead {
     pub name: String,
-    /// Estimated reply data bytes.
+    /// Estimated reply data bytes (of all its elements).
     pub data_size: usize,
+    /// Elements read: 1, or the most an array tag of this name asks for.
+    pub elements: usize,
     /// Request EPATH bytes.
     pub path_size: usize,
 }
@@ -59,6 +67,8 @@ pub struct LogixItem {
     pub index: usize,
     pub dtype: DType,
     pub bit: Option<u32>,
+    /// The shape of an array tag; `None` for a single value.
+    pub dims: Option<Vec<u32>>,
 }
 
 /// One `read(*names)`: the names go out as Multiple Service Packets or single reads.
@@ -140,8 +150,39 @@ impl Block for LogixBlock {
     }
 }
 
+/// The shape of an array tag (the planner has refused a bad one before this is asked).
+fn dims_of(tag: &Tag) -> Option<Vec<u32>> {
+    tag_dims("ab_logix", tag).ok().flatten()
+}
+
+/// Elements one read of a name asks for: the most any of its tags wants.
+fn elements(entries: &[(&Tag, LogixAddress)]) -> usize {
+    let most = entries.iter().filter_map(|(t, _)| dims_of(t)).map(|d| element_count(&d)).max().unwrap_or(1);
+    usize::try_from(most).unwrap_or(usize::MAX).max(1)
+}
+
 fn data_size(entries: &[(&Tag, LogixAddress)]) -> usize {
-    entries.iter().map(|(t, a)| if a.bit.is_some() { BIT_HOST_SIZE } else { dtype_size(t.dtype) }).max().unwrap_or(0)
+    let one = entries
+        .iter()
+        .map(|(t, a)| if a.bit.is_some() { BIT_HOST_SIZE } else { dtype_size(t.dtype) })
+        .max()
+        .unwrap_or(0);
+    one.saturating_mul(elements(entries))
+}
+
+/// Why an array tag cannot be read at this address with this dtype, when it cannot.
+fn array_refusal(tag: &Tag, address: &LogixAddress, dims: &[u32]) -> Option<String> {
+    if address.bit.is_some() {
+        return Some(format!("array {dims:?}: a bit address ({}) is a single value", tag.address));
+    }
+    match tag.dtype {
+        DType::Bool => Some(format!(
+            "array {dims:?}: a BOOL array is 32-bit words in the controller; read it as a uint32 array, or address \
+             one bit of it"
+        )),
+        DType::String => Some(format!("array {dims:?}: an array of strings is not read; address one element")),
+        _ => None,
+    }
 }
 
 /// Group the enabled tags by read name and cut them into blocks.
@@ -152,7 +193,18 @@ pub fn plan_tags<'a>(params: &AbParams, tags: impl IntoIterator<Item = &'a Tag>)
         if !tag.enabled {
             continue;
         }
+        let dims = match tag_dims("ab_logix", tag) {
+            Ok(d) => d,
+            Err(e) => {
+                invalid.insert(tag.name.clone(), e);
+                continue;
+            }
+        };
         match parse_logix_address(&tag.address, params.micro800) {
+            Ok(a) if dims.as_deref().and_then(|d| array_refusal(tag, &a, d)).is_some() => {
+                let why = dims.as_deref().and_then(|d| array_refusal(tag, &a, d)).unwrap_or_default();
+                invalid.insert(tag.name.clone(), why);
+            }
             Ok(a)
                 if a.bit.is_some()
                     && matches!(tag.dtype, DType::String | DType::Bcd16 | DType::Bcd32 | DType::Date) =>
@@ -174,7 +226,12 @@ pub fn plan_tags<'a>(params: &AbParams, tags: impl IntoIterator<Item = &'a Tag>)
     for chunk in names.chunks(params.max_batch) {
         let reads: Vec<LogixRead> = chunk
             .iter()
-            .map(|n| LogixRead { name: (*n).clone(), data_size: data_size(&by_name[*n]), path_size: epath_size(n) })
+            .map(|n| LogixRead {
+                name: (*n).clone(),
+                data_size: data_size(&by_name[*n]),
+                elements: elements(&by_name[*n]),
+                path_size: epath_size(n),
+            })
             .collect();
         let mut items: Vec<LogixItem> = chunk
             .iter()
@@ -185,6 +242,7 @@ pub fn plan_tags<'a>(params: &AbParams, tags: impl IntoIterator<Item = &'a Tag>)
                     index: i,
                     dtype: t.dtype,
                     bit: a.bit,
+                    dims: dims_of(t),
                 })
             })
             .collect();

@@ -6,9 +6,13 @@
 //! bits (a SINT reads as `uint8` and a USINT as `int8` by their bits), `bcd16` / `bcd32` read the 16 or 32 bits of an
 //! integer as packed BCD, and `date` reads a LINT as microseconds since 1970-01-01 UTC (the controller's wall clock
 //! and LDT format). Anything else is a decode error.
+//!
+//! An array tag (D-472) is decoded element by element with the same rules and shaped into a list, or a list of rows
+//! for two dimensions; one element that cannot be decoded fails the tag.
 
 use indexmap::IndexMap;
 
+use opencap_core::config::arrays::element_count;
 use opencap_core::config::DType;
 use opencap_core::dtypes::{bcd_decode, date_value, from_unix_millis};
 use opencap_core::pyfmt::py_float_repr;
@@ -122,6 +126,28 @@ pub fn coerce_value(raw: &Value, dtype: DType) -> Result<Value, String> {
     }
 }
 
+/// The value of an array tag from what its name read: the first `rows * cols` elements, each to the dtype.
+fn array_value(raw: &Value, dims: &[u32], dtype: DType) -> Result<Value, String> {
+    let n = usize::try_from(element_count(dims)).unwrap_or(usize::MAX);
+    let one = [raw.clone()];
+    let read: &[Value] = match raw {
+        Value::List(l) => l,
+        _ => &one,
+    };
+    if read.len() < n {
+        return Err(format!("{} element(s) in reply for an array of {n}", read.len()));
+    }
+    let flat = read[..n]
+        .iter()
+        .enumerate()
+        .map(|(i, e)| coerce_value(e, dtype).map_err(|why| format!("element {i}: {why}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match dims {
+        [_, cols] => Value::List(flat.chunks((*cols).max(1) as usize).map(|row| Value::List(row.to_vec())).collect()),
+        _ => Value::List(flat),
+    })
+}
+
 /// Decode what `plc.read(*names)` returned, aligned with `block.reads`: `values[i]` is the
 /// value of name `i`, `None` when the controller gave none (or `values` is `None`). Output is
 /// keyed by tag name in name order.
@@ -138,6 +164,17 @@ pub fn decode_block(
             continue;
         };
         let result = (|| {
+            if let Some(dims) = &item.dims {
+                return array_value(raw, dims, item.dtype);
+            }
+            // a name an array tag reads too is asked for several elements and comes back as a list: a single value is
+            // the first of them. A list for a name asked for one element is not a number (conformance: int-from-list)
+            let raw = match raw {
+                Value::List(l) if block.reads[item.index].elements > 1 => {
+                    l.first().ok_or_else(|| "an empty array in reply".to_string())?
+                }
+                other => other,
+            };
             let raw = match item.bit {
                 Some(bit) => match as_int(raw) {
                     // Python ints are unbounded: a bit above the value's width is its sign bit
@@ -156,6 +193,61 @@ pub fn decode_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (tag, dtype, bit, shape) of an item on the one name `Arr`.
+    type Item<'a> = (&'a str, DType, Option<u32>, Option<&'a [u32]>);
+
+    fn block(items: &[Item]) -> LogixBlock {
+        LogixBlock {
+            tags: items.iter().map(|i| i.0.to_string()).collect(),
+            reads: vec![crate::plan::LogixRead { name: "Arr".into(), data_size: 0, elements: 6, path_size: 0 }],
+            items: items
+                .iter()
+                .map(|(tag, dtype, bit, dims)| crate::plan::LogixItem {
+                    tag: (*tag).to_string(),
+                    index: 0,
+                    dtype: *dtype,
+                    bit: *bit,
+                    dims: dims.map(<[u32]>::to_vec),
+                })
+                .collect(),
+            micro800: false,
+            connection_size: 500,
+        }
+    }
+
+    #[test]
+    fn an_array_tag_is_a_list_of_its_shape_and_a_single_value_is_the_first_element() {
+        let ints = |v: &[i64]| Value::List(v.iter().map(|i| Value::Int(*i)).collect());
+        let b = block(&[
+            ("ALL", DType::Int16, None, Some(&[6])),
+            ("FIRST3", DType::Uint16, None, Some(&[3])),
+            ("GRID", DType::Int32, None, Some(&[2, 3])),
+            ("BCD", DType::Bcd16, None, Some(&[2])),
+            ("ONE", DType::Int16, None, None),
+            ("BIT", DType::Bool, Some(1), None),
+            ("TOO_MANY", DType::Int16, None, Some(&[7])),
+            ("NOT_BCD", DType::Bcd16, None, Some(&[4])),
+        ]);
+        let read = [Some(ints(&[0x11, 0x22, -1, 0xABC, 5, 6]))];
+        let out = decode_block(&b, Some(&read));
+        assert_eq!(out["ALL"], Ok(ints(&[0x11, 0x22, -1, 0xABC, 5, 6])));
+        assert_eq!(out["FIRST3"], Ok(ints(&[0x11, 0x22, 65535])));
+        assert_eq!(out["GRID"], Ok(Value::List(vec![ints(&[0x11, 0x22, -1]), ints(&[0xABC, 5, 6])])));
+        assert_eq!(out["BCD"], Ok(ints(&[11, 22])));
+        assert_eq!(out["ONE"], Ok(Value::Int(0x11)));
+        assert_eq!(out["BIT"], Ok(Value::Bool(false)), "bit 1 of the first element, 0x11");
+        assert!(out["TOO_MANY"].as_ref().unwrap_err().0.contains("6 element(s) in reply for an array of 7"));
+        assert!(out["NOT_BCD"].as_ref().unwrap_err().0.contains("element 2: "), "{:?}", out["NOT_BCD"]);
+        // a list for a name that was asked for one element is no number: only a shared read is taken apart
+        let mut alone = block(&[("ONE", DType::Int16, None, None)]);
+        alone.reads[0].elements = 1;
+        let why = decode_block(&alone, Some(&read))["ONE"].clone().unwrap_err();
+        assert!(why.0.contains("expected a number, got list"), "{why:?}");
+        // an array of one element is a list of one, whatever the controller sent
+        let single = block(&[("ONE_LONG", DType::Int16, None, Some(&[1]))]);
+        assert_eq!(decode_block(&single, Some(&[Some(Value::Int(7))]))["ONE_LONG"], Ok(ints(&[7])));
+    }
 
     #[test]
     fn integers_wrap_to_the_dtype() {

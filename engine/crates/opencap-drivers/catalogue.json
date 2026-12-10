@@ -136,7 +136,7 @@
         "Motor1.Status.Running",
         "Flags.5"
       ],
-      "arrays": false,
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -522,7 +522,7 @@
         "ns=4;g=09087e75-8e5e-499b-954f-f2a9603db28a",
         "nsu=urn:example:plant;s=Tank1.Level"
       ],
-      "arrays": false,
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1706,7 +1706,7 @@
         "M:100.2",
         "%MW50"
       ],
-      "arrays": false,
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",

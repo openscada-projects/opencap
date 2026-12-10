@@ -29,15 +29,14 @@ use opcua::types::{
 };
 use tracing::{debug, info};
 
-use opencap_core::config::DType;
 use opencap_core::driver::{DriverError, PushSink, PushUpdate, SubscribeRequest, Subscribed};
 
 use crate::params::{OpcUaParams, DEFAULT_PUBLISHING_MAX_MS};
-use crate::values::data_value_to_tag;
+use crate::values::{data_value_to_tag, Reading};
 use crate::OpcUaBlock;
 
 /// The tags of each monitored item; an item's client handle is its index here plus one.
-type Handles = Arc<Vec<Vec<(String, DType)>>>;
+type Handles = Arc<Vec<Vec<(String, Reading)>>>;
 
 /// Values in one publish response. The stack decodes an array of at most 1000 elements; a response with
 /// more is dropped by it without a word, so the server is asked to send the rest in the next response.
@@ -84,8 +83,9 @@ impl Notifier {
                         else {
                             continue;
                         };
-                        for (name, dtype) in tags {
-                            updates.push(PushUpdate { tag: name.clone(), value: data_value_to_tag(&item.value, *dtype) });
+                        for (name, reading) in tags {
+                            updates
+                                .push(PushUpdate { tag: name.clone(), value: data_value_to_tag(&item.value, reading) });
                         }
                     }
                 },
@@ -166,7 +166,7 @@ pub(crate) async fn establish(
     let publishing = publishing_ms(params, fastest);
     let keepalive = keepalive_count(params, publishing);
 
-    let mut handles: Vec<Vec<(String, DType)>> = Vec::new();
+    let mut handles: Vec<Vec<(String, Reading)>> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     for group in &request.groups {
         let sampling_ms = params.sampling_interval_ms.map_or(group.rate_ms as f64, |s| s as f64);
@@ -305,7 +305,7 @@ pub(crate) async fn establish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opencap_core::config::Device;
+    use opencap_core::config::{DType, Device};
     use serde_json::json;
 
     fn params(p: serde_json::Value) -> OpcUaParams {
@@ -379,8 +379,8 @@ mod tests {
 
     fn notifier(queue: &Arc<opencap_core::push::PushQueue>) -> Notifier {
         let handles = vec![
-            vec![("a".to_string(), DType::Int32), ("a_text".to_string(), DType::String)],
-            vec![("b".to_string(), DType::Int32)],
+            vec![("a".to_string(), DType::Int32.into()), ("a_text".to_string(), DType::String.into())],
+            vec![("b".to_string(), DType::Int32.into())],
         ];
         Notifier { handles: Arc::new(handles), sink: queue.open(), last_seq: None }
     }

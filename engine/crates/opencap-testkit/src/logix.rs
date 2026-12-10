@@ -46,6 +46,10 @@ impl Atomic {
     }
 }
 
+/// The most data bytes one read reply carries. A longer value is answered in parts with general status 0x06, as a
+/// controller does when a value does not fit its connection; the rest is asked for with Read Tag Fragmented.
+pub const REPLY_DATA_MAX: usize = 1000;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LogixBehaviour {
     #[default]
@@ -86,7 +90,8 @@ impl LogixSim {
     }
 
     /// `tags` are scalars; a name `Program:Main.Count` lives in the program scope `Program:Main`. `arrays` are
-    /// one-dimensional (`name`, type, elements); an element reads as `Name[i]`.
+    /// one-dimensional (`name`, type, elements); an element reads as `Name[i]`, and a read of `Name` or `Name[i]` with
+    /// an element count gives that many elements from there.
     pub async fn start_full(tags: &[(&str, Atomic)], arrays: &[(&str, Atomic, u32)]) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
@@ -167,6 +172,16 @@ impl LogixSim {
     }
     pub fn set_lint(&self, name: &str, v: i64) {
         self.set_bytes(name, v.to_le_bytes().to_vec());
+    }
+    /// The elements of an array, as their little-endian bytes one after another (the array keeps its size: missing
+    /// elements are zero, extra ones are dropped).
+    pub fn set_elements(&self, name: &str, bytes: &[u8]) {
+        self.with(|s| {
+            if let Some(t) = s.tags.get_mut(name) {
+                let size = t.bytes.len();
+                t.bytes = bytes.iter().copied().chain(std::iter::repeat(0)).take(size).collect();
+            }
+        });
     }
     pub fn set_bool(&self, name: &str, v: bool) {
         self.set_bytes(name, vec![if v { 0xFF } else { 0 }]);
@@ -326,7 +341,11 @@ fn symbolic(req: &[u8]) -> Option<(String, Option<usize>, &[u8])> {
     if names.is_empty() {
         return None;
     }
-    let element = (path.get(at) == Some(&0x28)).then(|| path.get(at + 1).map(|i| usize::from(*i))).flatten();
+    let element = match path.get(at..) {
+        Some([0x28, i, ..]) => Some(usize::from(*i)),
+        Some([0x29, _, lo, hi, ..]) => Some(usize::from(u16::from_le_bytes([*lo, *hi]))),
+        _ => None,
+    };
     Some((names.join("."), element, rest))
 }
 
@@ -389,7 +408,7 @@ fn cip_request(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
             }
             Some(out)
         }
-        0x4C => Some(read_tag(s, req)),
+        0x4C | 0x52 => Some(read_tag(s, req)),
         0x0A => {
             let path_len = usize::from(*req.get(1)?) * 2;
             let data = req.get(2 + path_len..)?;
@@ -422,16 +441,38 @@ fn cip_request(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Read Tag (0x4C) and Read Tag Fragmented (0x52): the element count of the request from the element in the path
+/// (the first without one), from the byte offset of a fragmented read, at most [`REPLY_DATA_MAX`] bytes a reply.
 fn read_tag(s: &State, req: &[u8]) -> Vec<u8> {
-    let Some((name, element, _)) = symbolic(req) else { return status_reply(0x4C, 0x04) };
-    let Some(t) = s.tags.get(&name) else { return status_reply(0x4C, 0x05) };
-    let mut r = status_reply(0x4C, 0);
-    r.extend([t.kind.code(), 0]);
-    match (t.elements, element) {
-        (0, _) => r.extend(&t.bytes),
-        (n, Some(i)) if (i as u32) < n => r.extend(&t.bytes[i * t.kind.size()..(i + 1) * t.kind.size()]),
-        (_, _) => return status_reply(0x4C, 0x05),
+    let service = match req.first() {
+        Some(0x52) => 0x52,
+        _ => 0x4C,
+    };
+    let Some((name, element, rest)) = symbolic(req) else { return status_reply(service, 0x04) };
+    let Some(t) = s.tags.get(&name) else { return status_reply(service, 0x05) };
+    let count = rest.get(..2).map_or(1, |b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+    let offset = match (service, rest.get(2..6)) {
+        (0x52, Some(b)) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize,
+        _ => 0,
+    };
+    let size = t.kind.size();
+    let (start, held) = match (t.elements, element) {
+        (0, _) => (0, 1),
+        (n, Some(i)) if (i as u32) < n => (i, n as usize),
+        (n, None) => (0, n as usize),
+        (_, _) => return status_reply(service, 0x05),
+    };
+    // more elements than there are from the start: general status 0xFF, extended 0x2105, as a controller says it
+    if count == 0 || start + count > held {
+        return vec![service | 0x80, 0, 0xFF, 1, 0x05, 0x21];
     }
+    let Some(data) = t.bytes[start * size..(start + count) * size].get(offset..) else {
+        return vec![service | 0x80, 0, 0xFF, 1, 0x05, 0x21];
+    };
+    let part = &data[..data.len().min(REPLY_DATA_MAX)];
+    let mut r = status_reply(service, if part.len() < data.len() { 0x06 } else { 0 });
+    r.extend([t.kind.code(), 0]);
+    r.extend(part);
     r
 }
 

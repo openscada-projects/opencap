@@ -38,7 +38,7 @@ mode `None`, `Sign` or `SignAndEncrypt`.
 folder at a time) and each variable's built-in DataType; the web UI (device > **Browse tags**),
 `opencap-engine browse "<channel>/<device>"` and `GET /api/v1/devices/{id}/browse` show it, and the chosen variables become
 tags whose address is the NodeId (D-240). Array variables and types other than booleans, integers, floats and strings are
-listed but not selectable.
+listed but not selectable (an array variable is added by hand as an array tag, below).
 
 **Timestamps and staleness.** A tag's `source_ts` is the server's SourceTimestamp (the ServerTimestamp when the server sends
 none), so it is the time the value last changed at its source and can be much older than the last scan. A tag goes `stale`
@@ -47,6 +47,13 @@ when it has had no good read within 3 x its scan rate, not because that time is 
 8-bit and date types (D-470): `int8` and `uint8` take any integer value that fits (SByte and Byte fit by nature); `date`
 takes a DateTime node, or a String node that holds an ISO 8601 date and time, and stores it in UTC. `bcd16` and `bcd32`
 are refused when the tags are planned: a server says the type of every value and none of them is BCD.
+
+**Array tags (D-472).** A tag with `"array": [n]` reads a node whose value is an array of n elements; `"array": [rows,
+cols]` one whose ArrayDimensions are those. Each element is read as the tag's `dtype` like a single value; a ByteString
+is the array of its bytes. The shape must be the node's own: another length, a single value on an array tag or an
+array on a single-value tag is `bad_decode`. A polled read and a subscription (`update_mode: subscribe`) deliver the
+same value. An array tag has at most 1000 elements: the OPC UA stack does not decode a longer array, so a longer one is
+refused when the tags are planned.
 
 ## Subscriptions
 

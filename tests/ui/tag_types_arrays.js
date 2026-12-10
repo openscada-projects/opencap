@@ -43,7 +43,12 @@ function project() {
     id: "Sim/Agent", channel: "Sim", name: "Agent", driver: "snmp", host: "192.0.2.8", port: 161, enabled: false,
     tags: [{ name: "Up", address: "1.3.6.1.2.1.1.3.0", dtype: "uint32" }],
   };
-  return { version: 2, revision: 1, name: "types-ui", title: "Types UI", channels: [{ name: "Sim", devices: [sim, agent] }] };
+  // a driver that takes the shape from the Array field alone (D-472); disabled, so nothing is polled
+  const logix = {
+    id: "Sim/Logix", channel: "Sim", name: "Logix", driver: "ab_logix", host: "192.0.2.9", port: 44818, enabled: false,
+    tags: [{ name: "Speed", address: "Pump1_Speed", dtype: "float32" }],
+  };
+  return { version: 2, revision: 1, name: "types-ui", title: "Types UI", channels: [{ name: "Sim", devices: [sim, agent, logix] }] };
 }
 
 async function api(base, method, urlPath, body, headers) {
@@ -129,6 +134,9 @@ async function run(base) {
   const sim = (await api(base, "GET", "/api/v1/drivers/simulator")).json;
   const snmp = (await api(base, "GET", "/api/v1/drivers/snmp")).json;
   check(sim.arrays === true && snmp.arrays === false, "the driver catalogue says the simulator reads arrays and snmp does not");
+  const fieldDrivers = [];
+  for (const d of ["ab_logix", "ads", "opcua_client"]) fieldDrivers.push((await api(base, "GET", "/api/v1/drivers/" + d)).json.arrays);
+  check(fieldDrivers.every((a) => a === true), "and that Logix, ADS and the OPC UA client read arrays (D-472): " + fieldDrivers.join(" "));
   check(["int8", "uint8", "bcd16", "bcd32", "date"].every((d) => sim.dtypes.includes(d)), "the simulator reads the five types of D-470");
 
   await page.goto(base + "/ui/");
@@ -211,6 +219,32 @@ async function run(base) {
   const rev = (await api(base, "GET", "/api/v1/project/status")).json.revision;
   const refused = await api(base, "POST", "/api/v1/devices/Sim%2FAgent/tags", { name: "Arr", address: "1.3.6.1.2.1.1.5.0", dtype: "uint32", array: [4] }, { "If-Match": `"${rev}"` });
   check(refused.status === 422 && /reads single values only/.test(JSON.stringify(refused.json)), "the API refuses an array on the snmp device with the reason: " + refused.status);
+
+  // ---------------------------------------------------------------- a driver that reads arrays from the field alone
+  await page.goto(base + "/ui/#/tree/dev/Sim/Logix");
+  await page.waitForSelector("#ws-tags tbody tr");
+  await openNewTag(page);
+  await page.waitForSelector("#ws-tdlg input[name=tag-array]", { state: "visible" });
+  check(true, "the tag dialog of a Logix device has the Array field");
+  await page.fill("#ws-tdlg input[name=tag-name]", "Recipe");
+  await page.fill("#ws-tdlg input[name=tag-address]", "Recipe[4]");
+  await page.selectOption("#ws-tdlg select[name=tag-dtype]", "int32");
+  await page.fill("#ws-tdlg input[name=tag-array]", "4");
+  await shot(page, "05-logix-array");
+  await submit(page);
+  await page.waitForSelector("#ws-tdlg", { state: "hidden" });
+  let recipe = null;
+  await until(async () => {
+    const r = await api(base, "GET", "/api/v1/devices/Sim%2FLogix/tags");
+    recipe = ((r.json && r.json.tags) || []).find((t) => t.name === "Recipe") || null;
+    return recipe !== null;
+  }, "the saved Logix tag");
+  check(recipe.address === "Recipe[4]" && JSON.stringify(recipe.array) === "[4]", "a Logix tag is saved with its start element in the address and its shape in the field: " + JSON.stringify(recipe));
+  check((await row(page, "Recipe")).dtype === "int32[4]", "and the table shows int32[4]");
+  // what the driver cannot read as an array is refused with its reason
+  const rev2 = (await api(base, "GET", "/api/v1/project/status")).json.revision;
+  const bools = await api(base, "POST", "/api/v1/devices/Sim%2FLogix/tags", { name: "Flags", address: "Flags", dtype: "bool", array: [32] }, { "If-Match": `"${rev2}"` });
+  check(bools.status === 422 && /uint32 array/.test(JSON.stringify(bools.json)), "the API refuses a BOOL array on Logix and says to read the words: " + bools.status);
 
   check(problems.length === 0, "no console error or CSP violation: " + problems.join("; "));
   await browser.close();

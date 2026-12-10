@@ -30,7 +30,8 @@ use async_trait::async_trait;
 use serde_json::{Map, Value as Json};
 use tracing::{debug, info};
 
-use opencap_core::config::{Device, Tag};
+use opencap_core::config::arrays::{element_count, tag_dims};
+use opencap_core::config::{DType, Device, Tag};
 use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
 use opencap_core::value::{now_utc, Quality, TagValue};
 
@@ -41,7 +42,7 @@ pub use plan::{plan_work, Work};
 use codec::{AmsAddr, Answer, Refusal, Request};
 use conn::{Conn, ConnError};
 use plan::{Span, SymbolTag};
-use symbols::{Kind, ResolveError, SymbolTable};
+use symbols::{Kind, Place, ResolveError, SymbolTable};
 
 /// The ADS router's TCP port.
 pub const DEFAULT_PORT: u16 = 48898;
@@ -70,22 +71,61 @@ impl Block for AdsBlock {
     }
 }
 
+/// Why an array tag (D-472) cannot be read at this address with this dtype, when it cannot. An array is a whole
+/// array variable, found by its symbol name: only the symbol table says how many elements it has and how wide.
+fn array_refusal(address: &AdsAddress, dtype: DType, dims: &[u32]) -> Option<String> {
+    if !matches!(address.target, address::Target::Symbol { .. }) {
+        return Some(format!(
+            "array {dims:?}: an array is read from an array variable by its symbol name, not from an index group \
+             or an absolute address"
+        ));
+    }
+    if address.bit.is_some() {
+        return Some(format!("array {dims:?}: a bit is a single value"));
+    }
+    (dtype == DType::Date).then(|| format!("array {dims:?}: an array of dates is not read; address one element"))
+}
+
 pub fn plan_tags<'a>(p: &AdsParams, tags: impl IntoIterator<Item = &'a Tag>) -> Plan {
     let mut parsed = Vec::new();
     let mut invalid = BTreeMap::new();
+    let mut shapes: HashMap<String, Vec<u32>> = HashMap::new();
     for tag in tags {
         if !tag.enabled {
             continue;
         }
+        let dims = match tag_dims("ads", tag) {
+            Ok(d) => d,
+            Err(e) => {
+                invalid.insert(tag.name.clone(), e);
+                continue;
+            }
+        };
         match parse_ads_address(&tag.address) {
-            Ok(a) => parsed.push((tag.name.clone(), a, tag.dtype.as_str().to_string())),
+            Ok(a) => {
+                if let Some(dims) = dims {
+                    if let Some(why) = array_refusal(&a, tag.dtype, &dims) {
+                        invalid.insert(tag.name.clone(), format!("{}: {why}", a.text()));
+                        continue;
+                    }
+                    shapes.insert(tag.name.clone(), dims);
+                }
+                parsed.push((tag.name.clone(), a, tag.dtype.as_str().to_string()));
+            }
             Err(e) => {
                 invalid.insert(tag.name.clone(), e.message);
             }
         }
     }
-    let (work, bad) = plan_work(&parsed, p);
+    let (mut work, bad) = plan_work(&parsed, p);
     invalid.extend(bad);
+    for w in &mut work {
+        if let Work::Symbols(symbols) = w {
+            for s in symbols {
+                s.dims = shapes.get(&s.tag).cloned();
+            }
+        }
+    }
     let blocks = work
         .into_iter()
         .map(|work| {
@@ -94,6 +134,49 @@ pub fn plan_tags<'a>(p: &AdsParams, tags: impl IntoIterator<Item = &'a Tag>) -> 
         })
         .collect();
     Plan { blocks, invalid }
+}
+
+/// The Read of a whole array variable for an array tag and the ADS data type of its elements, or why the variable
+/// is not what the tag says. The tag declares the variable's own shape: the element count of each dimension.
+fn array_want(table: &SymbolTable, s: &SymbolTag, place: &Place, max_read: usize) -> Result<(plan::Want, u32), String> {
+    let dims = s.dims.as_deref().unwrap_or(&[]);
+    if !matches!(table.kind(place), Kind::Array) {
+        return Err(format!("{} ({}) is not an array: the tag says array {dims:?}", s.text, place.type_name));
+    }
+    let own: Vec<u32> = place.dims.iter().map(|d| d.count).collect();
+    if own != dims {
+        return Err(format!(
+            "{} is {}, an array {own:?}: the tag says array {dims:?} (declare the variable's own shape, or address \
+             one element)",
+            s.text, place.type_name
+        ));
+    }
+    let first: Vec<i64> = place.dims.iter().map(|d| i64::from(d.lower)).collect();
+    let element = table.element(place, &first).map_err(|e| match e {
+        ResolveError::Invalid(m) | ResolveError::NotFound(m) => m,
+        ResolveError::NeedTypes => "the device has no data type table".to_string(),
+    })?;
+    let Kind::Value(base) = table.kind(&element) else {
+        return Err(format!(
+            "{}: its elements ({}) are not plain values: address a member of one element",
+            s.text, element.type_name
+        ));
+    };
+    if element.size == 0 || u64::from(element.size) * element_count(dims) != u64::from(place.size) {
+        return Err(format!("{}: {} bytes do not hold {} elements", s.text, place.size, element_count(dims)));
+    }
+    if place.size as usize > max_read {
+        return Err(format!("{}: {} bytes are more than params.max_read_bytes ({max_read})", s.text, place.size));
+    }
+    let slice = plan::Slice {
+        tag: s.tag.clone(),
+        dtype: s.dtype.clone(),
+        at: 0,
+        len: place.size as usize,
+        bit: None,
+        dims: Some(dims.to_vec()),
+    };
+    Ok((plan::Want { group: place.group, offset: place.offset, len: place.size, slice }, base))
 }
 
 /// How a failed Read of the PLC turns into a tag's quality: an address the device does not have is a configuration
@@ -312,6 +395,24 @@ impl AdsDriver {
         let end = s.at + s.len;
         let raw = match bytes.get(s.at..end) {
             None => Err(value::Rejected { quality: Quality::BadDecode, reason: "the device sent fewer bytes".into() }),
+            Some(b) if s.dims.is_some() => {
+                // an array variable found in the symbol table: its elements are of the table's data type
+                let dims = s.dims.as_deref().unwrap_or(&[]);
+                let read = match base {
+                    Some(base) => value::array_of(b, base, &s.dtype, dims),
+                    None => Err(value::Rejected {
+                        quality: Quality::BadConfig,
+                        reason: "an array is read by symbol name".into(),
+                    }),
+                };
+                match read {
+                    Ok(v) => {
+                        out.insert(s.tag.clone(), TagValue::good(v, ts));
+                    }
+                    Err(r) => self.failed(&s.tag, r.quality, &r.reason, out, ts),
+                }
+                return;
+            }
             Some(b) if s.dtype == "date" => {
                 // only DT, DATE, LDT and LDATE symbols get here (D-470)
                 match value::date_of(b, &self.params.zone) {
@@ -400,7 +501,8 @@ impl AdsDriver {
             }
             Err(e) => return Err(e),
         }
-        if self.table.as_ref().is_some_and(|t| syms.iter().any(|s| t.needs_types(&s.parts))) {
+        // an array's shape and element type are in the data type table
+        if self.table.as_ref().is_some_and(|t| syms.iter().any(|s| s.dims.is_some() || t.needs_types(&s.parts))) {
             match self.load_table(true).await {
                 Ok(()) => {}
                 Err(DriverError::BlockConfig(m)) => {
@@ -426,6 +528,13 @@ impl AdsDriver {
                     Err(ResolveError::NeedTypes) => {
                         self.failed(&s.tag, Quality::BadConfig, "the device has no data type table", out, ts)
                     }
+                    Ok(place) if s.dims.is_some() => match array_want(table, s, &place, self.params.max_read_bytes) {
+                        Ok((want, base)) => {
+                            bases.insert(s.tag.clone(), base);
+                            wants.push(want);
+                        }
+                        Err(why) => self.failed(&s.tag, Quality::BadConfig, &why, out, ts),
+                    },
                     Ok(place) if s.dtype == "date" => {
                         // a DT is a 4-byte count whatever base type the device reports for it
                         if value::date_units(&place.type_name).is_some()
@@ -442,6 +551,7 @@ impl AdsDriver {
                                     at: 0,
                                     len: place.size as usize,
                                     bit: None,
+                                    dims: None,
                                 },
                             });
                         } else {
@@ -470,6 +580,7 @@ impl AdsDriver {
                                     at: 0,
                                     len: place.size as usize,
                                     bit: s.bit,
+                                    dims: None,
                                 },
                             });
                         }
@@ -483,7 +594,12 @@ impl AdsDriver {
                         Kind::Array => self.failed(
                             &s.tag,
                             Quality::BadConfig,
-                            &format!("{} is an array ({}): address one element", s.text, place.type_name),
+                            &format!(
+                                "{} is an array ({}): address one element, or make the tag an array of {:?}",
+                                s.text,
+                                place.type_name,
+                                place.dims.iter().map(|d| d.count).collect::<Vec<_>>()
+                            ),
                             out,
                             ts,
                         ),
