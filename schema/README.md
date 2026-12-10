@@ -23,6 +23,10 @@ Both engines must enforce these; each has an invalid fixture marked `"semantic":
 
 - **Device ids are unique across all channels** (`DevicesFile`) — `invalid/devices_duplicate_device_id_across_channels.json`.
 - **Tag names are unique within a device** (`Device`) — `invalid/devices_duplicate_tag_names.json`.
+- **Tag group objects** (`Device.groups`, project v2): paths are unique within a device, have no empty level, do not start
+  with `_System` or `_Statistics`, and are neither the name of a tag of the device nor below one —
+  `invalid/project_group_duplicate_path.json`, `project_group_empty_segment.json`, `project_group_reserved_system.json`,
+  `project_group_is_also_a_tag.json`, `project_group_below_a_tag.json`.
 - **Effective scan rate**: `effective_rate_ms(tag) = max(tag.scan_ms or device.scan_ms, device.min_scan_ms)`; tags
   with `enabled: false` are not polled. Exercised by `devices_scaled_tags.json` and `devices_publish_modes.json`.
 - **`mqtt.topic_prefix`** is non-blank, has no `+`, `#` or NUL, does not start with `$`, and has no empty level —

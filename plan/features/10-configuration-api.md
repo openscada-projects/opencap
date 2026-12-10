@@ -404,7 +404,11 @@ poll mechanism (p. 219–220).
   and the OPC UA address space shows the groups as folders (03 §3.5). The API exposes groups derived from
   those names; renaming or deleting a group is one atomic change over all its tags. Whether groups become
   real objects is decided by plan 06 and project file v2 (#37).
-- **Status:** Not started
+- **Status:** Done (Rust engine, project v2; D-480, D-482). `GET`, `POST /api/v1/devices/{id}/groups` and `GET`, `PATCH`,
+  `DELETE /api/v1/devices/{id}/groups/{path}`; a group is derived from the names and, when it is empty or described, also
+  an object of the device. A rename is refused with the list (409) when something that names a tag of the group cannot
+  follow; a delete of a group with tags needs `?recursive=true`. Open: `?apply=true` on these routes, and group-level
+  settings (enabled, scan rate).
 - **Requirements:**
   - `GET /api/v1/devices/{id}/groups` (viewer) lists group paths with local and total tag counts.
   - `PATCH /api/v1/devices/{id}/groups/{path}` with `{"name": ...}` renames the prefix of every tag under it
@@ -577,7 +581,8 @@ poll mechanism (p. 219–220).
   both for the security RFC (#21).
 - Should the audit log stay readable by every viewer (today, D-043), or get its own permission once #21
   defines more roles?
-- Are tag groups real objects in project file v2 (#37), or stay a dot path in the tag name (API-24)?
+- Are tag groups real objects in project file v2 (#37), or stay a dot path in the tag name (API-24)? Both (D-480): the
+  dot path stays the name, and a device lists group objects for an empty group and a description.
 - When jobs arrive (API-28), should `read-once` become a job, or stay synchronous with a timeout?
 - `GET /api/v1/about` open without a token (API-09): acceptable, given `/health` already shows the version?
 
@@ -607,7 +612,7 @@ poll mechanism (p. 219–220).
 | API-21 | Creating objects: single, several, with children | Adapt | Done | #63 | M1 |
 | API-22 | Reading, editing and deleting; error format | Adapt | Done | #63 | M1 |
 | API-23 | Channel, device and tag CRUD | Adapt | Done | #63 | M1 |
-| API-24 | Tag groups | Adapt | Planned (#117) | #117 | M4 |
+| API-24 | Tag groups | Adapt | Done | #117 | M4 |
 | API-25 | Plug-in endpoints: north agents and plug-ins | Defer | Planned (#132) | #132 | M3 |
 | API-26 | Users and user groups | Defer | Planned (#21) | #21 | M5 |
 | API-27 | Group permissions per object type | Defer | Planned (#21) | #21 | M5 |

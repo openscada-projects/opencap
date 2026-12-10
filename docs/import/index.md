@@ -49,6 +49,11 @@ or drops a `write` or a `writes`, RFC 0002 section 14.2; the merge refuses to re
 A device or tag that the export dropped but that a derived tag, alarm, stream or log group still names is **kept**, with a
 conflict "removed by import" and the reason. Devices you added yourself are kept (they were never in the base).
 
+**Tag group objects** (`groups` of a device) are merged like the tags, by their `path`: a group or a description you edited
+stays, one the export changed and you did not is taken, both changed is a conflict at `<device>/groups/<path>` (yours
+wins by default). A group you added stays; one the export dropped goes unless you changed it. A group object whose path
+is a tag of the merged device gives way to the tag and is reported as a conflict.
+
 **Reported:** added, changed and removed devices and tags, what was kept because you changed it, the conflicts with both
 values and the result, devices the export dropped, the excluded list (entries for devices that are in the project are
 dropped from it), and **probable renames** (same driver, host, port and parameters and at least 80 percent of the tag
@@ -101,6 +106,7 @@ The review is the same report as the command's (counts, drivers, excluded device
 | Channel | channel (`project.json`); one request on the wire at a time per channel |
 | Device | device, id `<channel>/<device>` |
 | Tag group path | dot-joined tag name (`Group.Sub.TAG`) |
+| Tag group (its description, and a group with no tags) | a group object of the device, `groups: [{path, description}]` ([tag groups](../configuration/index.md#tag-groups)); a group whose name cannot be kept (an empty name, a level starting with `_`, a name that is also a tag) is listed in the report and is not made a group object (its tags are imported as before) |
 | Tag address / data type | `address` / `dtype` (native address syntax kept) |
 | Tag scan rate | `scan_ms` per tag; tags with the same rate are read together |
 | Scan mode "Request data no faster than" | device `min_scan_ms` |

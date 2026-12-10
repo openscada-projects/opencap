@@ -157,7 +157,8 @@ RT-12 (pending indicator).
 **Data shown.**
 - Channels: name, enabled, driver summary (#103), device count, tag count (#103).
 - Devices: name, driver, state dot (ok, offline, demoted, not polled), tag count.
-- Groups: the dotted prefix of tag names (`LTI002.Pv` → group `LTI002`), with tag count.
+- Groups: the dotted prefix of tag names (`LTI002.Pv` → group `LTI002`) and the device's group objects (an empty group
+  shows too; TAG-15, D-480), with tag count and the description as the tooltip.
 - Tags: name, dtype, enabled. Clicking a tag opens the tag table filtered to it.
 - Totals at the top: channels, devices, tags, devices excluded by the last import.
 
@@ -173,7 +174,8 @@ the selected row, not a right-click menu (keyboard and touch).
 - ✓ `POST/PATCH/DELETE` on channels and devices.
 - ✗ `GET /api/v1/browse?path=&depth=1&include_system=` (one level at a time, for 250k-tag projects;
   UI-08, #139). Until it exists, the tree loads the device's tags only when the device is opened.
-- ✗ Group routes `GET /devices/{id}/groups`, `PATCH/DELETE …/groups/{path}` (API-24, #117).
+- ✓ Group routes `GET/POST /devices/{id}/groups`, `GET/PATCH/DELETE …/groups/{path}` (API-24, D-482); the tree's group
+  menu uses them (New Tag, New Tag Group, Rename or move, Properties, Delete; D-486).
 - ✗ `tags` and `tags_enabled` on channels, `description` and `drivers` on channels (#103).
 
 **Roles.** viewer (browse); engineer (add, rename, delete).

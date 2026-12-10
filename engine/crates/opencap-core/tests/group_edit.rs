@@ -521,3 +521,36 @@ fn a_project_without_group_objects_is_written_as_before() {
     assert_eq!(o.revision, config_revision(&d));
     fs::remove_dir_all(&d).unwrap();
 }
+
+/// The KEPServerEX tag CSV has a row per tag and none per group: the group path is in the `Tag Name`, so an export and
+/// an import of a device with group objects keep the names, and the group objects stay where they are.
+#[test]
+fn the_tag_csv_keeps_group_paths_in_the_names_and_leaves_group_objects_alone() {
+    use opencap_core::config::kep_csv::{parse_kep_csv, render_kep_csv};
+    use opencap_core::config::{DType, Tag};
+    fn no_check(_: &str, _: &Tag) -> Option<String> {
+        None
+    }
+    let (d, w, audit) = setup("csv");
+    let rev = config_revision(&d);
+    w.create_group(&audit, &actor(), ID, &json!({"path": "Spare", "description": "kept"}), Some(&rev)).unwrap();
+    let loaded = load_config(&d).unwrap();
+    let dev = loaded.devices().find(|x| x.id == ID).unwrap().clone();
+    let text = render_kep_csv(&dev.tags);
+    assert!(text.contains("\r\nPump.Motor.Temp,"), "{text}");
+    assert!(!text.contains("Spare"), "a group has no row of its own: {text}");
+    let read = parse_kep_csv(&text, "simulator", None, &no_check);
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    let names = |tags: &[Tag]| tags.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&read.tags), names(&dev.tags));
+    // the tags of the file next to the device's group objects are a device the project accepts
+    let mut again = dev.clone();
+    again.tags = read.tags;
+    again.validate().unwrap();
+    assert_eq!(again.groups, dev.groups);
+    // a row named like a group object is reported when the device is checked, as any tag of that name is
+    again.tags.push(Tag::new("Spare", "9", DType::Int16));
+    let e = again.validate().unwrap_err();
+    assert!(e.contains("Spare"), "{e}");
+    fs::remove_dir_all(&d).unwrap();
+}

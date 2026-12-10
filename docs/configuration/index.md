@@ -112,6 +112,55 @@ A device without a `sub_device_id` loads with a warning.
 A serial device (`ab_df1`, `modbus_rtu`) needs the `transport`, `host` and `port` that reach its line (a serial
 gateway or a local port) in its `params`/device settings; one still at `transport: unmapped` is disabled with a warning.
 
+### Tag groups
+
+A tag's group is in its name: `Pump.Motor.Speed` is the tag `Speed` in the group `Pump.Motor`, and that dotted name is what
+the OPC UA NodeId (`ns=2;s=Channel.Device.Pump.Motor.Speed`), the MQTT payload and every reference use. A project that only
+has dotted names needs nothing more. A device can also list **group objects**, for what a name cannot say: that a group
+exists while it has no tags, and its description.
+
+```json
+"tags": [{"name": "Pump.Motor.Speed", "address": "400001", "dtype": "float32"}],
+"groups": [
+  {"path": "Pump", "description": "Feed pump P-101"},
+  {"path": "Spare"}
+]
+```
+
+A group exists when a tag name has it as a prefix, when it is listed in `groups`, or when a listed group lies below it.
+`groups` is left out of the file while it is empty, so a project without group objects is written as before. A group has
+only `path` and `description`: it has no enabled switch and no scan rate of its own.
+
+Checked when the project is loaded and by `opencap-engine check` (an error; the project does not load):
+
+- a `path` that is empty or has an empty level (`Pump..Motor`), or a level that breaks the naming rules of tags (it starts
+  with `_`, has leading or trailing spaces, or contains `"`);
+- two group objects with the same `path`;
+- a `path` that starts with `_System` or `_Statistics`;
+- a `path` that is also the name of a tag of the device, or lies below one (`Pump.Speed.Raw` next to the tag `Pump.Speed`).
+
+A tag that is a group only through another tag's name (`Pump` next to `Pump.Speed`, no group object) loaded before group
+objects existed and still loads, with a warning: one name cannot be a variable and a folder at the same time, so rename one.
+
+**Editing groups** (the [web UI](../web-ui.md#tag-groups) or the [API](../api/index.md)): create, describe, rename or move, delete.
+Renaming or moving a group renames every tag below it in one change with one audit entry. What names those tags
+follows in the same change, or the change is refused (409) with the list of what stands in the way and nothing is written:
+
+| Refers to a tag by name | Rename or move of the group | Delete of the group |
+|---|---|---|
+| alarm `tag`, derived tag input, column of a wide log group | rewritten | refused |
+| stream or log group `select` entry that names the tag or the group (`Channel/Device/Pump.Speed`, `group:Channel/Device/Pump`) | rewritten | refused |
+| `select` entry that reaches the tags through a wildcard | not rewritten. Refused when the stream or log group would lose tags of the group, or pick up ones it excluded; allowed with a warning when it would pick up more | not refused: the wildcard just matches fewer tags |
+| a [write grant](#write-grants-project-v2) on a tag of the group | refused: the API never adds, changes or drops a grant | the grant goes with its tag, as when a tag or device is deleted (the answer counts them) |
+| an interlock of another tag's write grant that reads a tag of the group | refused | refused |
+| text of a stream's template or script that mentions the tag | not rewritten; a warning names the stream | not checked |
+| device publish settings | name no tag; nothing to do | nothing to do |
+
+Deleting a group that has tags or groups in it needs `?recursive=true` (409 without it); the tags are deleted with it.
+`PUT /api/v1/devices/{id}` replaces the device, so a body without `groups` drops its group objects, as a body without a
+tag drops the tag. Clients that address tags by name (OPC UA NodeIds, MQTT tag names, a SCADA's item list) see the new
+names after the reload; nothing forwards the old ones.
+
 ### What a device write refuses
 
 The API (and so the web UI) does not store settings no device can run with: a port outside 0 to 65535, or port 0 for a

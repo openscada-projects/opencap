@@ -11,7 +11,7 @@
 ![Trusted clients](../../assets/features/opcua-trusted.png)
 
 
-opencap can serve its values to SCADA and other OPC UA clients. In `node.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
+opencap can serve its values to SCADA and other OPC UA clients. In `node.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders; a [group object](../../configuration/index.md#tag-groups) gives its folder a Description and makes a group with no tags a folder too), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
 client changes only its endpoint URL. Every write is answered `Bad_NotWritable`; method calls
 and node changes are refused. Scaled tags carry `EURange` and `EngineeringUnits` as properties (D-402), and a tag
 description is the node's `Description`. Arrays and structures are not served (the tag types have none); what is and is not

@@ -209,13 +209,25 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
   browsable at once.
 - **Decision:** Adapt — the planned explicit `group` field (03 §3.1, with a migration) or group routes
   on top of dot-joined names; renaming a group renames every tag under it in one audited change.
-- **Status:** Not started
+- **Status:** Done (Rust engine, project v2; D-480 to D-486). The dotted tag name stays the path, and a device lists
+  group objects (`groups: [{path, description}]`) for what a name cannot say: an empty group and a description.
+  Open: a group has no enabled switch and no scan rate of its own; `?apply=true` on the group routes (the change is
+  applied by `POST /api/v1/reload`, as for the other device and tag writes); a rename does not rewrite the text of a
+  stream's template or script (it warns).
 - **Requirements:**
   - `GET /api/v1/devices/{id}/groups` lists groups with tag counts; `PATCH …/groups/{path}`
     (`{"name": …}`) renames a group and moves its tag overrides; `DELETE …/groups/{path}` deletes the
     group's tags (409 unless `?recursive=true`).
   - The config editor shows tags as a tree.
-- **Acceptance:** API unit tests for rename and delete; UI smoke test of the tree.
+- **Built:** the routes above plus `POST …/groups`, `GET …/groups/{path}` and a move (`parent`, `path`); project v2 has
+  no tag overrides, so what follows a rename is what names a tag: alarms, derived tag inputs, log group columns and
+  selections (rewritten, or the rename is refused with the list). A tag with a write grant refuses the rename. Validation
+  at load and in `check`, the tree and its group menu in the web UI, the KEPServerEX importer and the three-way merge keep
+  group objects, and the OPC UA server gives a group folder its description.
+- **Acceptance:** API unit tests for rename and delete; UI smoke test of the tree. As built: `opencap-core`
+  `tests/group_edit.rs`, `tests/import_merge_groups.rs`, `tests/kep_import.rs`, the `project_group_*` conformance
+  fixtures, `opencap-api` `tests/tag_groups.rs`, `opencap-engine` `tests/group_edit_e2e.rs`, `opencap-north-opcua`
+  `tests/tag_groups.rs`, `tests/ui/tag_groups.js`.
 
 ### TAG-16 Alias map (manual p. 105–107)
 - **What:** Short alias names that stand for a `Channel.Device[.Group]` path, created automatically
@@ -236,7 +248,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 - Do any SCADA projects being migrated address tags through KEPServerEX aliases (TAG-16)? If yes,
   aliases move from Defer to M3 with the OPC UA server.
 - Explicit groups (TAG-15): add a `group` field with a config migration, or keep dot-joined names and
-  add group routes only?
+  add group routes only? Answered by D-480: dot-joined names stay, group objects are added next to them, no migration.
 - Default per-tag rate: KEPServerEX uses 100 ms, opencap falls back to the device `scan_ms`
   (1000 ms). Keep the opencap default?
 - Should dynamic tags (TAG-13) exist at all, given they let any client add PLC load?
@@ -258,6 +270,6 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
 | TAG-12 | Static (user-defined) tags | Adopt | Done | — | M1 |
 | TAG-13 | Dynamic tags | Defer | Planned (#118) | #118 | M5 |
 | TAG-14 | Tag groups in the browse tree | Adapt | Done | — (OPC UA: #74, #50) | M1 |
-| TAG-15 | Tag group objects in the API and UI | Adapt | Planned (#117) | #117 | — |
+| TAG-15 | Tag group objects in the API and UI | Adapt | Done | #117 | — |
 | TAG-16 | Alias map | Defer | Planned (#108) | #108 | — |
 | TAG-17 | Derived tags (KEPServerEX Advanced Tags) | Adapt | Done (D-260 to D-264); import step 5 partly | docs/spec/derived-tags.md | — |

@@ -148,7 +148,7 @@
               </a>
             </template>
             <template x-if="isGroup(r)">
-              <button type="button" class="tree-link tree-group" @click="toggleRow(r)">
+              <button type="button" class="tree-link tree-group" :title="r.title" @click="toggleRow(r)">
                 <span :class="iconCls(r)" aria-hidden="true"></span>
                 <span class="tree-label" x-text="r.label"></span>
                 <span class="tree-hint" x-text="r.hint"></span>
@@ -325,6 +325,50 @@
       <div class="ws-dlg-foot">
         <button type="button" @click="closeWr()" x-text="t('ws.cancel')"></button>
         <button type="button" class="primary" :disabled="wrDisabled()" @click="submitWr()" x-text="wrOk()"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ws-modal" x-show="gd.open" x-cloak>
+    <div id="ws-gdlg" class="ws-dlg ws-wdlg" role="dialog" aria-modal="true" :aria-label="gdTitle()" tabindex="-1" @keydown.escape="closeGd()">
+      <div class="ws-dlg-head"><h2 x-text="gdTitle()"></h2><button type="button" class="link close" @click="closeGd()" :aria-label="t('shell.close')">×</button></div>
+      <form class="ws-dlg-body" @submit.prevent="submitGd()">
+        <template x-if="gdIs('new') || gdIs('rename')">
+          <div class="stack">
+            <label><span x-text="t('common.name')"></span> <input type="text" name="group-name" autocomplete="off" x-model="gd.name"></label>
+            <label><span x-text="t('grp.parent')"></span> <input type="text" name="group-parent" autocomplete="off" x-model="gd.parent"></label>
+            <p class="muted small" x-text="t('grp.parent_note')"></p>
+            <label x-show="gdIs('new')"><span x-text="t('tree.description')"></span> <input type="text" name="group-description" autocomplete="off" x-model="gd.description"></label>
+            <p class="muted small" x-show="gdIs('new')" x-text="t('grp.new_note')"></p>
+            <p class="muted small" x-show="gdIs('rename')" x-text="gdRenameNote()"></p>
+          </div>
+        </template>
+        <template x-if="gdIs('props')">
+          <div class="stack">
+            <p><span class="muted" x-text="t('grp.path')"></span> <code x-text="gd.path"></code> <span class="muted small" x-text="gdCounts()"></span></p>
+            <label><span x-text="t('tree.description')"></span> <input type="text" name="group-description" autocomplete="off" x-model="gd.description" :disabled="!canEdit()"></label>
+            <p class="muted small" x-text="t('grp.props_note')"></p>
+          </div>
+        </template>
+        <template x-if="gdIs('delete')">
+          <div class="stack">
+            <p x-text="gdDeleteInfo()"></p>
+            <label class="check" x-show="gdNonEmpty()"><input type="checkbox" name="group-recursive" x-model="gd.recursive"> <span x-text="t('grp.delete_recursive')"></span></label>
+            <p class="muted small" x-text="t('grp.delete_note')"></p>
+          </div>
+        </template>
+        <template x-if="gdIs('done')">
+          <div class="stack">
+            <p x-text="gd.done"></p>
+            <ul id="ws-gd-notes" class="small"><template x-for="(m, i) in gd.notes" :key="i"><li x-text="m"></li></template></ul>
+          </div>
+        </template>
+        <p class="error" role="alert" x-show="gd.error" x-text="gd.error"></p>
+        <ul id="ws-gd-errors" class="error small" x-show="gd.errors.length"><template x-for="(m, i) in gd.errors" :key="i"><li x-text="m"></li></template></ul>
+      </form>
+      <div class="ws-dlg-foot">
+        <button type="button" name="group-cancel" @click="closeGd()" x-text="gdIs('done') ? t('help.close') : t('ws.cancel')"></button>
+        <button type="button" name="group-ok" class="primary" x-show="gdHasOk()" :disabled="gdDisabled()" @click="submitGd()" x-text="gdOk()"></button>
       </div>
     </div>
   </div>

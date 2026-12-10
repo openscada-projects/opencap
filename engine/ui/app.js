@@ -1023,6 +1023,7 @@
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
         events: [], eventsState: "loading", evMin: "info", hint: "",
         wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" },
+        gd: { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] },
         devDlg: { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" },
         wd: { open: false, step: "", device: "", tag: "", conf: null, grant: null, text: "", pick: "", pickAgain: "", again: "", req: null, token: "", busy: false, error: "", errors: {}, left: 0 },
         wp: { open: false, items: [], loading: false, error: "", sel: "", busy: false, kill: false, reason: "", note: "" },
@@ -1344,26 +1345,37 @@
                 href: self.tagHref(id, name), dim: !!(c && c.enabled === false), selected: s.kind === "tag" && s.id === id && s.tag === name }));
               shown += 1;
             }
-            if (searching || !names.some(function (n) { return n.indexOf(".") !== -1; })) {
+            // group objects of the device (TAG-15): a group shows without a tag below it, and carries its description
+            var objects = (self.cfg[id] && self.cfg[id].groups) || [];
+            if (searching || (!objects.length && !names.some(function (n) { return n.indexOf(".") !== -1; }))) {
               names.slice(0, TREE_TAG_ROWS).forEach(function (n) { tagRow(n, n, depth); });
               return names.length;
             }
             var root = { groups: [], idx: {}, tags: [] };
+            function groupNode(node, name) {
+              var g = node.idx[name];
+              if (!g) { g = { name: name, groups: [], idx: {}, tags: [], count: 0, desc: "" }; node.idx[name] = g; node.groups.push(g); }
+              return g;
+            }
             names.forEach(function (n) {
               var parts = n.split("."), node = root;
               for (var i = 0; i < parts.length - 1; i += 1) {
-                var g = node.idx[parts[i]];
-                if (!g) { g = { name: parts[i], groups: [], idx: {}, tags: [], count: 0 }; node.idx[parts[i]] = g; node.groups.push(g); }
+                var g = groupNode(node, parts[i]);
                 g.count += 1;
                 node = g;
               }
               node.tags.push({ name: n, label: parts[parts.length - 1] });
             });
+            objects.forEach(function (o) {
+              var node = root;
+              String(o.path || "").split(".").forEach(function (p) { node = groupNode(node, p); });
+              node.desc = o.description || "";
+            });
             (function emit(node, d, prefix) {
               node.groups.forEach(function (g) {
                 if (shown >= TREE_TAG_ROWS) return;
                 var key = "grp:" + id + "/" + prefix + g.name + ".", open = self.isOpen(key);
-                out.push(row(key, "group", d, g.name, { expandable: true, open: open, hint: String(g.count) }));
+                out.push(row(key, "group", d, g.name, { expandable: true, open: open, hint: String(g.count), dev: id, group: prefix + g.name, title: g.desc }));
                 if (open) emit(g, d + 1, prefix + g.name + ".");
               });
               node.tags.forEach(function (t) { if (shown < TREE_TAG_ROWS) tagRow(t.name, t.label, d); });
@@ -1520,7 +1532,7 @@
           var tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
           var typing = tag === "input" || tag === "select" || tag === "textarea";
           if (e.key === "F5") { e.preventDefault(); this.refreshAll(); this.say(tr("ws.refreshed")); return; }
-          if (typing || this.dlg.open || this.wr.open || this.devDlg.open || this.wz.open || this.br.open || this.gn.open || this.ah.open || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (typing || this.dlg.open || this.wr.open || this.gd.open || this.devDlg.open || this.wz.open || this.br.open || this.gn.open || this.ah.open || e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.key === "F2" && this.hasProps()) { e.preventDefault(); this.openProps("general"); }
           else if (e.key === "Delete" && this.hasProps()) { e.preventDefault(); if (this.canDeleteHere()) this.openDelete(); else this.say(this.writeBlocked("delete")); }
         },
@@ -1621,6 +1633,108 @@
           call("PATCH", "/api/v1/channels/" + enc(name), { body: { enabled: to }, rev: this.cfgRevision }).then(function () {
             changed(); self.refreshAll(); self.say(tr(to ? "ws.channel_enabled" : "ws.channel_disabled", { name: name }));
           }).catch(function (e) { self.say(self.failText(e)); if (e.status === 412) self.refreshAll(); });
+        },
+        // ---- tag groups (D-482 routes): New Tag Group, Rename or move, Properties (the description), Delete. A group is a prefix
+        // of dotted tag names; one with a description or with no tag in it is also an object in the device's "groups".
+        groupStat: function (dev, path) {
+          var c = this.cfg[dev] || {}, pre = path + ".", seen = {}, out = { tags: 0, groups: 0, description: "" };
+          function below(p) { while (p.length > path.length) { seen[p] = true; p = p.slice(0, p.lastIndexOf(".")); } }
+          (c.tags || []).forEach(function (t) { if (t.name.indexOf(pre) === 0) { out.tags += 1; below(t.name.slice(0, t.name.lastIndexOf("."))); } });
+          (c.groups || []).forEach(function (g) {
+            if (g.path === path) out.description = g.description || "";
+            else if (String(g.path).indexOf(pre) === 0) below(g.path);
+          });
+          out.groups = Object.keys(seen).length;
+          return out;
+        },
+        // the group the selected tag lives in ("" at the device level)
+        selGroupPath: function () { var t = this.sel.kind === "tag" ? this.sel.tag : "", i = t.lastIndexOf("."); return i > 0 ? t.slice(0, i) : ""; },
+        groupItems: function () {
+          var c = this.ctx, off = !this.canEdit() || !this.cfg[c.dev], why = this.canEdit() ? "" : this.editBlockedText();
+          function it(key, label, shown) { return { key: key, label: label, disabled: off && !shown, title: off && !shown ? why : "", dev: c.dev, group: c.group }; }
+          return [it("group_new_tag", tr("ws.new_tag")), it("group_new", tr("grp.new")), { key: "sep1", label: "", sep: true },
+                  it("group_rename", tr("grp.rename")), it("group_props", tr("ws.properties"), !!this.cfg[c.dev]), it("group_delete", tr("ws.delete")),
+                  { key: "sep2", label: "", sep: true }, { key: "refresh", label: tr("ws.refresh"), shortcut: "F5" }];
+        },
+        openGd: function (mode, dev, path, more) {
+          if (!dev || !this.cfg[dev]) return;
+          var st = path ? this.groupStat(dev, path) : { tags: 0, groups: 0, description: "" }, cut = path.lastIndexOf(".");
+          this.gd = Object.assign({ open: true, mode: mode, device: dev, path: path, parent: cut < 0 ? "" : path.slice(0, cut), name: cut < 0 ? path : path.slice(cut + 1),
+                                    description: st.description, recursive: false, tags: st.tags, groups: st.groups, busy: false, error: "", errors: [], done: "", notes: [] }, more || {});
+          setTimeout(function () { var d = document.getElementById("ws-gdlg"); if (d) d.focus(); }, 0);
+        },
+        openGroupNew: function (dev, parent) { if (this.canEdit()) this.openGd("new", dev, "", { parent: parent || "", name: "" }); },
+        openGroupRename: function (dev, path) { if (this.canEdit()) this.openGd("rename", dev, path); },
+        openGroupProps: function (dev, path) { this.openGd("props", dev, path); },
+        openGroupDelete: function (dev, path) { if (this.canEdit()) this.openGd("delete", dev, path); },
+        // New Tag from a group's menu: the tag dialog with the group's prefix in the name
+        openGroupTag: function (dev, path) {
+          if (!this.canEdit() || !dev) return;
+          this.tagDlg = { open: true, mode: "new", device: dev, name: "", orig: null, f: this.blankTag(path + "."), bulk: "", errors: {}, error: "", busy: false };
+          this.ensureDriverInfo(this.tgDriverName());
+          this.focusTg();
+        },
+        closeGd: function () { this.gd = { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] }; },
+        gdIs: function (mode) { return this.gd.mode === mode; },
+        gdTitle: function () { return this.gd.mode ? tr("grp.title_" + this.gd.mode, { name: this.gd.path }) : ""; },
+        gdOk: function () { var m = this.gd.mode; return tr(m === "new" ? "ws.create" : m === "delete" ? "ws.delete" : m === "rename" ? "grp.rename_ok" : "ws.save"); },
+        gdHasOk: function () { return this.gd.mode !== "done" && this.canEdit(); },
+        gdNonEmpty: function () { return this.gd.tags + this.gd.groups > 0; },
+        gdNewPath: function () { var g = this.gd, p = g.parent.trim(), n = g.name.trim(); return p ? p + "." + n : n; },
+        gdDisabled: function () {
+          var g = this.gd;
+          if (g.busy || !this.canEdit()) return true;
+          if (g.mode === "new") return !g.name.trim();
+          if (g.mode === "rename") return !g.name.trim() || this.gdNewPath() === g.path;
+          if (g.mode === "delete") return this.gdNonEmpty() && !g.recursive;
+          return false;
+        },
+        gdDeleteInfo: function () {
+          var g = this.gd;
+          return this.gdNonEmpty() ? tr("grp.delete_full", { name: g.path, device: g.device, tags: g.tags, groups: g.groups }) : tr("grp.delete_empty", { name: g.path, device: g.device });
+        },
+        gdCounts: function () { return tr("grp.counts", { tags: this.gd.tags, groups: this.gd.groups }); },
+        gdRenameNote: function () { return tr("grp.rename_note", { n: this.gd.tags }); },
+        // the tree opens down to a group that was just made or renamed
+        openGroupPath: function (dev, path) {
+          var o = Object.assign({}, this.opened), prefix = "";
+          o["dev:" + dev] = true;
+          String(path).split(".").forEach(function (p) { prefix += p + "."; o["grp:" + dev + "/" + prefix] = true; });
+          this.opened = o;
+        },
+        submitGd: function () {
+          var self = this, g = this.gd, base = "/api/v1/devices/" + encId(g.device) + "/groups", one = base + "/" + enc(g.path), rev = this.cfgRevision, req, body;
+          if (this.gdDisabled()) return;
+          g.busy = true; g.error = ""; g.errors = [];
+          if (g.mode === "new") {
+            body = { name: g.name.trim(), parent: g.parent.trim() };
+            if (g.description.trim()) body.description = g.description.trim();
+            req = call("POST", base, { body: body, rev: rev });
+          } else if (g.mode === "rename") req = call("PATCH", one, { body: { name: g.name.trim(), parent: g.parent.trim() }, rev: rev });
+          else if (g.mode === "props") req = call("PATCH", one, { body: { description: g.description.trim() }, rev: rev });
+          else req = call("DELETE", one + (g.recursive ? "?recursive=true" : ""), { rev: rev });
+          req.then(function (r) {
+            var mode = g.mode, data = (r && r.data) || {}, now = data.group ? data.group.path : g.path, text, notes = ((r && r.warnings) || []).slice();
+            if (mode === "new") text = tr("grp.created", { name: now });
+            else if (mode === "rename") text = tr("grp.renamed", { from: g.path, to: now, n: data.tags_renamed || 0 });
+            else if (mode === "props") text = tr("grp.saved", { name: now });
+            else text = tr("grp.deleted", { name: g.path, n: data.deleted ? data.deleted.tags : 0 });
+            (data.references_updated || []).forEach(function (u) { notes.push(tr("grp.ref_line", { kind: u.kind, id: u.id, field: u.field, from: u.from, to: u.to })); });
+            // a selected tag of the group has a new name or is gone: the selection goes back to the device
+            if ((mode === "rename" || mode === "delete") && self.sel.kind === "tag" && self.sel.id === g.device && self.sel.tag.indexOf(g.path + ".") === 0) location.hash = "#/tree/dev/" + encId(g.device);
+            if (mode === "new" || mode === "rename") self.openGroupPath(g.device, now);
+            changed(); self.cfg = {}; self.cfgTags = {}; self.refreshAll();
+            if (notes.length) { var cur = self.gd; cur.busy = false; cur.mode = "done"; cur.done = text; cur.notes = notes.map(function (n) { return self.clean(n); }); }
+            else { self.closeGd(); self.say(text); }
+          }).catch(function (e) {
+            var cur = self.gd;
+            cur.busy = false;
+            if (e.status !== 412 && e.status !== 428 && e.data && Array.isArray(e.data.detail)) {
+              cur.error = self.clean(e.data.message || "");
+              cur.errors = e.data.detail.map(function (x) { var loc = (x.loc || []).join("."); return self.clean(loc ? loc + ": " + (x.msg || "") : (x.msg || "")); });
+            } else cur.error = self.failText(e);
+            if (e.status === 412 || e.status === 428) self.refreshAll();
+          });
         },
         // ---- device changes (D-160 routes): New, Edit, Test connection. The dialog sends only what the form says.
         devFieldKeys: function () { return ["name", "driver", "host", "port", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "params", "enabled"]; },
@@ -2327,6 +2441,7 @@
             if (kind === "device" || kind === "tag" || kind === "group") {
               out.push({ key: "new_tag", label: tr("ws.new_tag"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tag") });
               out.push({ key: "new_tags", label: tr("ws.new_tags_bulk"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tags") });
+              out.push({ key: "new_group", label: tr("grp.new"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("new_tag") });
               out.push({ key: "import_tags", label: tr("ws.import_tags_csv"), disabled: !this.canEdit() || !this.selDeviceId(), title: this.writeBlocked("import_tags") });
               out.push({ key: "export_tags", label: tr("ws.export_tags_csv"), disabled: !this.selDeviceId() });
               out.push({ key: "browse_tags", label: tr("browse.menu_browse"), disabled: !this.canEdit() || !this.brCanBrowse(), title: this.brBlocked() || this.brGenBlocked() });
@@ -2339,6 +2454,7 @@
         },
         editItems: function (kind) {
           var wip = tr("ws.needs_config_api");
+          if (kind === "group" && this.ctx.dev) return this.groupItems();      // a group row has its own menu (TAG-15)
           var out = this.newItems(kind);
           var node = kind === "root" || kind === "channel" || kind === "device" || kind === "tag";
           if (out.length) out.push({ key: "sep1", label: "", sep: true });
@@ -2454,6 +2570,12 @@
           else if (kind === "disable_tags") this.setTagsEnabled(false);
           else if (kind === "new_tag") this.openNewTag(false);
           else if (kind === "new_tags") this.openNewTag(true);
+          else if (kind === "new_group") this.openGroupNew(this.selDeviceId(), this.selGroupPath());
+          else if (kind === "group_new") this.openGroupNew(it.dev, it.group);
+          else if (kind === "group_new_tag") this.openGroupTag(it.dev, it.group);
+          else if (kind === "group_rename") this.openGroupRename(it.dev, it.group);
+          else if (kind === "group_props") this.openGroupProps(it.dev, it.group);
+          else if (kind === "group_delete") this.openGroupDelete(it.dev, it.group);
           else if (kind === "import_tags") this.importTagsCsv();
           else if (kind === "export_tags") this.exportTagsCsv();
           else if (kind === "edit_tag") this.openEditTag();
@@ -2493,7 +2615,10 @@
             if (first) first.focus();
           }, 0);
         },
-        openTreeCtx: function (ev, r) { this.openCtx(ev, r.kind === "group" ? "group" : r.kind, r.href); },
+        openTreeCtx: function (ev, r) {
+          this.openCtx(ev, r.kind === "group" ? "group" : r.kind, r.href);
+          if (r.kind === "group") this.ctx = Object.assign({}, this.ctx, { dev: r.dev, group: r.group });
+        },
         ctxItems: function () { return this.ctx.open ? this.editItems(this.ctx.kind) : []; },
         closeCtx: function () { this.ctx = { open: false, kind: "", href: "" }; },
         onCtxKey: function (ev) {

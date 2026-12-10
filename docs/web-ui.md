@@ -31,7 +31,7 @@ is read-only. Bind the API to localhost or a VPN address only.
 *Double-click a tag, or press Enter or F2, for its properties.*
 
 
-- **Left, the project tree:** Connectivity (channels, devices, and tags grouped by their dotted names), `_System`
+- **Left, the project tree:** Connectivity (channels, devices, and tags in their [tag groups](#tag-groups)), `_System`
   ([system tags](system-tags.md)), Aliases, Advanced Tags and Event Log. Arrow keys move; Right and Left expand and
   collapse. The filter box searches channels, devices and tags.
 - **Right, a table for the selected node:** channels, devices, or the tags of a device (name, address, data type, scan rate,
@@ -64,6 +64,30 @@ With an admin token you can create, change and delete channels, devices and tags
 5. **Duplicate Device…** (Edit menu or right-click on a device) opens the New Device dialog filled in from the selected
    device, with all its tags, for the same channel or another one: change the name and host and press **Create**. The
    publishing settings are copied too, so give the copy its own SubDeviceId in the device editor (**Publishing**) before two devices publish under one id.
+
+### Tag groups
+
+The tree shows the tags of a device in groups: `Pump.Motor.Speed` is the tag `Speed` in the group `Motor` of the group `Pump`.
+A group comes from the dotted names of its tags or from a group object of the project (see
+[Tag groups](configuration/index.md#tag-groups)), so a group with no tags shows too, with `0` next to it. The number next to a
+group counts the tags in it and below it; its description is the tooltip. While the filter box has text the tags are listed
+flat, by their full names.
+
+Right-click a group (admin token):
+
+- **New Tag** opens the tag dialog with the group's name filled in (`Pump.Motor.`).
+- **New Tag Group…** makes a group in it; the same item on a device (or in the Edit menu) makes one directly under the device.
+  Give a name, the parent group (empty for the device level) and, if you want, a description.
+- **Rename or move…** changes the name or the parent. All tags of the group get their new names in one change. Alarms,
+  derived tags, log group columns and selections that name them follow; the dialog then lists what followed and any
+  warning. When something cannot follow (a tag with a write grant, a selection that would stop matching), nothing is
+  changed and the dialog lists what stands in the way.
+- **Properties** shows the group's path and counts and edits its description (read-only without an admin token).
+- **Delete** asks first. A group with tags or groups in it is deleted only after you tick **Also delete the tags and groups in
+  it**; a group that an alarm, a derived tag, a log group or a selection names is not deleted, and the dialog lists them.
+
+As with every edit here, the engine keeps polling the old names until **Reload**. An OPC UA client or a SCADA that addresses
+the tags by name must be given the new names: nothing forwards the old ones.
 
 **Wizards.** **New Channel…** and **New Device…** (the toolbar, the File and Edit menus, right-click) are wizards in the style of
 KEPServerEX: pages for the channel, the device's name, its driver, communications (address, port and the driver's settings), scan
