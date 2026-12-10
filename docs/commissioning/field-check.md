@@ -51,7 +51,7 @@ redaction: on: host names, addresses, serial numbers and credentials are replace
 pass     config     5 tags in 3 blocks, 3 wire requests per pass; check estimates 180 ms per pass at 60 ms per request (load 18%)
 pass     connect    connected in 4.1 ms
 skipped  identity   the driver reported no identity (the protocol has none, or the device did not answer the request)
-pass     read       100 cycles: 5 of 5 tags good in every cycle; cycle min 9.8 / avg 11.2 / p95 14.0 / max 21.5 ms (check estimated 180 ms; scan 1000 ms)
+pass     read       100 cycles: 5 of 5 tags good in every cycle; cycle min 9.8 / avg 11.2 / p95 14.1 / max 21.5 ms (check estimated 180 ms; scan 1000 ms)
                     - the first cycle took 15.3 ms and also opened the connection; the statistics are over the 99 cycles after it
                     - measured 3.7 ms per wire request (3 per pass); `check` assumes 60 ms (`check.est_rtt_ms` in node.yaml); load at the configured rates 1% (check estimated 18%)
 FAIL     expect     3 of 4 expected values match
@@ -193,8 +193,8 @@ in both files, is redacted unless you say otherwise.
 | in the identity: serial numbers, addresses, and the names a site gives a device (an S7 station name, a BACnet object name, an SNMP name, location and contact) | `[redacted]` |
 | the path of the config directory | `[config-dir]` |
 
-The engine never prints the value of a secret anyway (it reads secrets from environment variables and does not log
-them); the replacement of the variable's value is a second line of defence for a driver's or a device's error text.
+opencap takes secrets from environment variables, and the report is built to hold none of their values; replacing the
+variable's value wherever it appears is the guard against a driver's or a device's error text that repeats it.
 
 **Not replaced:**
 
@@ -244,7 +244,7 @@ what you found. Nothing here is a statement about how a device behaves: it is th
 |---|---|---|
 | `s7` | rack and slot; the link type (the values 1 = PG, 2 = OP, 3 = PC are an assumption; a CPU that refuses the connection type closes the connection during the handshake, and `link_type: 1` is the fallback to try); that the CPU allows PUT/GET access and what it answers when it does not; optimized-access data blocks; the PDU size the CPU negotiates against `max_pdu` (the identity step reports it); counters (BCD) and timers (S5TIME); what a CPU returns for a missing data block and for a read that is too large | [commissioning](index.md#commissioning-a-new-plc), D-048, D-049, D-050, D-051, D-058 |
 | `melsec_mc` | that `plc_type: Q` is right for the CPU (the importer's value for a Q model is a guess; the identity step reports the CPU model); 32-bit values and floats with `first_word_low`; TCP or UDP and the network and PC numbers in use; which end code a real CPU returns for a device that does not exist or is too short | D-010, D-054, D-056, D-058 |
-| `omron_fins` | the word order of 32-bit values (`first_word_low`); the reply port when the node addresses are static or from a table; whether a real CPU answers an error in one item of a multiple-area read as the simulator does | D-091 |
+| `omron_fins` | the word order of 32-bit values (`first_word_low`); the reply port in static/table mode; whether a real CPU answers an error in one item of a multi-read as the simulator does | D-091 |
 | `modbus_tcp` | the repository names no open protocol question. The two settings that differ from device to device are `zero_based` and the word order of 32-bit values; the hints of the expect step look for both | [troubleshooting](index.md#common-problems) |
 | `modbus_rtu` | a slave on a real RS-485 line: inter-frame timing and local echo; RFC 2217 against a real COM-port server | D-038, [roadmap](../roadmap.md) |
 | `ab_df1` | a MicroLogix or SLC on a real RS-232 port and through the site's serial gateways: the error check (BCC or CRC), station numbers, `request_size` (a PLC that refuses a large read makes the block `bad_config`), ACK timing over the link to the gateways | D-038 |
