@@ -37,7 +37,9 @@
                 "description": "Feed pump 1"
               },
               {
-                "path": "Pump.Spare"
+                "path": "Pump.Spare",
+                "enabled": false,
+                "scan_ms": 250
               },
               {
                 "path": "Valves.Inlet",

@@ -3262,7 +3262,7 @@
       },
       "TagGroup": {
         "additionalProperties": false,
-        "description": "A tag group as an object of the project file (TAG-15): what a dotted tag name cannot carry. A group that has tags needs no object.",
+        "description": "A tag group as an object of the project file (TAG-15): what a dotted tag name cannot carry. A group that has tags needs no object. `enabled` and `scan_ms` are what a group says about the tags below it.",
         "properties": {
           "description": {
             "anyOf": [
@@ -3276,10 +3276,29 @@
             "default": null,
             "title": "Description"
           },
+          "enabled": {
+            "default": true,
+            "description": "false: the tags in the group and in the groups below it are not read, as if each had `enabled: false` (a tag is read only while it, its device, its channel and every group above it are enabled)",
+            "title": "Enabled",
+            "type": "boolean"
+          },
           "path": {
             "description": "the dotted path of the group, the prefix of the names of its tags",
             "title": "Path",
             "type": "string"
+          },
+          "scan_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the scan rate in ms of the tags in the group that have none of their own; `null` or 0 sets none. A tag takes its own rate, else the nearest group above it that sets one, else the device's `scan_ms`",
+            "title": "Scan Ms"
           }
         },
         "required": [
@@ -3290,7 +3309,7 @@
       },
       "TagGroupCreate": {
         "additionalProperties": false,
-        "description": "A new tag group: `path`, or `name` with an optional `parent`.",
+        "description": "A new tag group: `path`, or `name` with an optional `parent`; optionally its `description`, `enabled` and `scan_ms`.",
         "properties": {
           "description": {
             "anyOf": [
@@ -3303,6 +3322,12 @@
             ],
             "default": null,
             "title": "Description"
+          },
+          "enabled": {
+            "default": true,
+            "description": "false: the tags in the group and in the groups below it are not read, as if each had `enabled: false` (a tag is read only while it, its device, its channel and every group above it are enabled)",
+            "title": "Enabled",
+            "type": "boolean"
           },
           "name": {
             "description": "the last segment of the path (no `.`)",
@@ -3318,6 +3343,19 @@
             "description": "the whole dotted path; not together with `name` or `parent`",
             "title": "Path",
             "type": "string"
+          },
+          "scan_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the scan rate in ms of the tags in the group that have none of their own; `null` or 0 sets none. A tag takes its own rate, else the nearest group above it that sets one, else the device's `scan_ms`",
+            "title": "Scan Ms"
           }
         },
         "title": "TagGroupCreate",
@@ -3330,6 +3368,21 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "effective_enabled": {
+            "description": "`enabled` of the group and of every group above it: false means its tags are not read",
+            "title": "Effective Enabled",
+            "type": "boolean"
+          },
+          "effective_scan_ms": {
+            "description": "the rate the tags of the group without one of their own get: the group's, else the nearest group above that sets one; absent: the device's `scan_ms`",
+            "title": "Effective Scan Ms",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "the group's own switch",
+            "title": "Enabled",
+            "type": "boolean"
           },
           "explicit": {
             "description": "true: the project file has a group object of this path; false: the group exists because a tag name or a group object lies below it",
@@ -3355,6 +3408,11 @@
             "title": "Path",
             "type": "string"
           },
+          "scan_ms": {
+            "description": "the group's own scan rate in ms, when it sets one",
+            "title": "Scan Ms",
+            "type": "integer"
+          },
           "tags": {
             "description": "the tags directly in it",
             "title": "Tags",
@@ -3373,7 +3431,9 @@
           "explicit",
           "tags",
           "total_tags",
-          "groups"
+          "groups",
+          "enabled",
+          "effective_enabled"
         ],
         "title": "TagGroupInfo",
         "type": "object"
@@ -3435,7 +3495,7 @@
       },
       "TagGroupPatch": {
         "additionalProperties": false,
-        "description": "What to change of a tag group; only the keys given. `name` and `parent`, or `path`, rename or move it.",
+        "description": "What to change of a tag group; only the keys given. `name` and `parent`, or `path`, rename or move it; `description`, `enabled` and `scan_ms` set what the group says.",
         "properties": {
           "description": {
             "anyOf": [
@@ -3448,6 +3508,12 @@
             ],
             "default": null,
             "title": "Description"
+          },
+          "enabled": {
+            "default": true,
+            "description": "false: the tags in the group and in the groups below it are not read, as if each had `enabled: false` (a tag is read only while it, its device, its channel and every group above it are enabled)",
+            "title": "Enabled",
+            "type": "boolean"
           },
           "name": {
             "description": "the new last segment of the path (no `.`)",
@@ -3463,6 +3529,19 @@
             "description": "the whole new dotted path; not together with `name` or `parent`",
             "title": "Path",
             "type": "string"
+          },
+          "scan_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the scan rate in ms of the tags in the group that have none of their own; `null` or 0 sets none. A tag takes its own rate, else the nearest group above it that sets one, else the device's `scan_ms`",
+            "title": "Scan Ms"
           }
         },
         "title": "TagGroupPatch",
@@ -3794,6 +3873,15 @@
           "pending_reload": {
             "title": "Pending Reload",
             "type": "boolean"
+          },
+          "references_updated": {
+            "description": "what the rename of a tag rewrote elsewhere in the project in the same write: each `{kind, id, field, from, to}` (an alarm's `tag`, a derived tag's input, a column or a literal `select` entry of a stream or log group); left out when nothing was rewritten",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "References Updated",
+            "type": "array"
           },
           "reload": {
             "anyOf": [
@@ -10801,7 +10889,7 @@
         "summary": "Get Tag Group"
       },
       "patch": {
-        "description": "Change a tag group: `description` (null clears it), `name` (rename), `parent` (move; `\"\"` is the device level) or `path` (both at once). A new path renames every tag of the group and of the groups in it, in one audited change: the tags keep everything but their name. The rest of the project follows in the same write: an alarm's tag, a derived tag's input, a column of a wide log group and a `select` entry that names the group or a tag in it get the new name (`data.references_updated`). The change is refused (409, `detail` lists each) when a stream or log group would stop selecting a tag of the group or stop excluding one, because its pattern does not follow the new name, and when a tag of the group has a write grant or is read by an interlock of one: no route of the API changes a write grant.",
+        "description": "Change a tag group: `description` (null clears it), `enabled` (false stops the tags in and below it from being read, exactly as if each had `enabled: false`), `scan_ms` (the rate of the tags in it that have none of their own; null or 0 clears it), `name` (rename), `parent` (move; `\"\"` is the device level) or `path` (both at once). A new path renames every tag of the group and of the groups in it, in one audited change: the tags keep everything but their name. The rest of the project follows in the same write: an alarm's tag, a derived tag's input, a column of a wide log group and a `select` entry that names the group or a tag in it get the new name (`data.references_updated`). The change is refused (409, `detail` lists each) when a stream or log group would stop selecting a tag of the group or stop excluding one, because its pattern does not follow the new name, and when a tag of the group has a write grant or is read by an interlock of one: no route of the API changes a write grant.",
         "operationId": "patch_tag_group_api_v1_devices__device_id__groups__group__patch",
         "parameters": [
           {
@@ -11806,7 +11894,8 @@
             }
           },
           "required": true
-        }
+        },
+        "description": "Refused (409) when something of the project names one of the tags, as a delete of one tag is; nothing is removed."
       },
       "patch": {
         "operationId": "update_tags_api_v1_devices__device_id__tags_patch",
@@ -12098,7 +12187,7 @@
                 }
               }
             },
-            "description": "conflicts with the config on disk (e.g. a name in use)"
+            "description": "conflicts with the config on disk (e.g. a name in use); or something of the project names the tag (`detail` lists each); nothing was written"
           },
           "412": {
             "content": {
@@ -12151,7 +12240,8 @@
             "description": "the API runs without a config directory"
           }
         },
-        "summary": "Delete Tag"
+        "summary": "Delete Tag",
+        "description": "Delete a tag. Refused (409, `detail` lists each with its `loc`) while an alarm, a derived tag's input, a column or a literal `select` entry of a stream or log group, or an interlock of another tag's write grant names the tag, as for a tag group: a reference is never left dangling and there is no `force`; change or delete what names the tag first. A `select` pattern that merely reaches the tag does not refuse. The tag's own write grant goes with it. A tag nothing refers to is deleted as before."
       },
       "get": {
         "operationId": "get_tag_api_v1_devices__device_id__tags__tag__get",
@@ -12358,7 +12448,7 @@
                 }
               }
             },
-            "description": "conflicts with the config on disk (e.g. a name in use)"
+            "description": "conflicts with the config on disk (e.g. a name in use); or, for a rename, something stands in the way (`detail` lists each with its `loc`: a write grant of the tag, an interlock that reads it); nothing was written"
           },
           "412": {
             "content": {
@@ -12411,7 +12501,8 @@
             "description": "the API runs without a config directory"
           }
         },
-        "summary": "Patch Tag"
+        "summary": "Patch Tag",
+        "description": "A change of `name` renames the tag and, in the same audited write, everything of the project that names it literally follows: an alarm's `tag`, a derived tag's input, a column of a wide log group and a `select` entry of a stream or log group that is the tag's path (answer: `references_updated`). A `select` pattern that reaches the tag is not rewritten; a warning says when the new name enters or leaves it. The rename is refused (409, `detail` lists each) when the tag has a write grant or an interlock of another grant reads it: no route of the API changes a write grant. A tag nothing refers to is renamed as before."
       },
       "put": {
         "operationId": "put_tag_api_v1_devices__device_id__tags__tag__put",
@@ -12532,7 +12623,7 @@
                 }
               }
             },
-            "description": "conflicts with the config on disk (e.g. a name in use)"
+            "description": "conflicts with the config on disk (e.g. a name in use); or, for a rename, something stands in the way (`detail` lists each with its `loc`: a write grant of the tag, an interlock that reads it); nothing was written"
           },
           "412": {
             "content": {
@@ -12585,7 +12676,8 @@
             "description": "the API runs without a config directory"
           }
         },
-        "summary": "Put Tag"
+        "summary": "Put Tag",
+        "description": "A change of `name` renames the tag and, in the same audited write, everything of the project that names it literally follows: an alarm's `tag`, a derived tag's input, a column of a wide log group and a `select` entry of a stream or log group that is the tag's path (answer: `references_updated`). A `select` pattern that reaches the tag is not rewritten; a warning says when the new name enters or leaves it. The rename is refused (409, `detail` lists each) when the tag has a write grant or an interlock of another grant reads it: no route of the API changes a write grant. A tag nothing refers to is renamed as before."
       }
     },
     "/api/v1/devices/{device_id}/values": {

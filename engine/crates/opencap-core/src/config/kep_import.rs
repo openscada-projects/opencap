@@ -1692,7 +1692,7 @@ fn map_groups(dev: &Obj, dev_id: &str, tags: &[Tag], problems: &mut Vec<String>)
         if !seen.insert(path.clone()) {
             continue; // the same group twice: the first one's description stands
         }
-        out.push(TagGroup { path, description: g.get(K_DESC).filter(|v| truthy(v)).map(pystr) });
+        out.push(TagGroup { description: g.get(K_DESC).filter(|v| truthy(v)).map(pystr), ..TagGroup::new(&path) });
     }
     out
 }

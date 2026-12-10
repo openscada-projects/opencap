@@ -14,7 +14,7 @@
 
 use indexmap::IndexMap;
 
-use super::models::{reserved_word, Channel, Device, TagGroup, RESERVED_GROUP, RESERVED_TAG_GROUPS};
+use super::models::{reserved_word, Channel, Device, Tag, TagGroup, RESERVED_GROUP, RESERVED_TAG_GROUPS};
 use crate::pyfmt::{py_repr_list, py_repr_str};
 
 /// The proper dotted prefixes of a name, shortest first: `A.B.T` -> `A`, `A.B`.
@@ -64,6 +64,14 @@ pub fn validate_groups(dev: &Device) -> Result<(), String> {
         if let Some(fault) = path_fault(&g.path) {
             return Err(format!("{}: {fault}", dev.id));
         }
+        // a rate may be 0 (the group sets none) but not negative, as for a tag (D-512)
+        if let Some(v) = g.scan_ms.filter(|v| *v < 0) {
+            return Err(format!(
+                "{}: tag group {}: a scan rate cannot be negative (got {v})",
+                dev.id,
+                py_repr_str(&g.path)
+            ));
+        }
         if !seen.insert(g.path.as_str()) {
             dupes.push(g.path.clone());
         }
@@ -98,7 +106,100 @@ pub fn validate_groups(dev: &Device) -> Result<(), String> {
             ));
         }
     }
+    // D-511: a tag that is not read cannot carry a write grant (the rule for a tag with `enabled: false`); say which
+    // group switched it off, since the tag itself says `enabled`
+    if dev.groups.iter().any(|g| !g.enabled) {
+        let by_path: ByPath = dev.groups.iter().map(|g| (g.path.as_str(), g)).collect();
+        for t in dev.tags.iter().filter(|t| t.write.is_some()) {
+            if let Some(off) = disabled_by(&by_path, &t.name) {
+                return Err(format!(
+                    "{}#{}: write: only an enabled tag can be written, and the tag group {} is disabled",
+                    dev.id,
+                    t.name,
+                    py_repr_str(off)
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+type ByPath<'a> = std::collections::HashMap<&'a str, &'a TagGroup>;
+
+/// The outermost disabled group above the tag (or group) `name`, `None` when every group above it is enabled.
+pub fn disabled_by<'a>(by_path: &ByPath<'a>, name: &str) -> Option<&'a str> {
+    ancestors(name).find_map(|a| by_path.get(a).filter(|g| !g.enabled).map(|g| g.path.as_str()))
+}
+
+/// The nearest group above `name` that sets a scan rate, with its path (0 and absent set none).
+pub fn rate_from<'a>(by_path: &ByPath<'a>, name: &str) -> Option<(i64, &'a str)> {
+    let up: Vec<&str> = ancestors(name).collect();
+    up.iter()
+        .rev()
+        .find_map(|a| by_path.get(a).and_then(|g| g.scan_ms.filter(|v| *v != 0).map(|v| (v, g.path.as_str()))))
+}
+
+/// Does any group object of the device carry a switch or a rate? (Otherwise [`fold_device`] has nothing to do.)
+fn has_effect(dev: &Device) -> bool {
+    dev.groups.iter().any(|g| !g.enabled || g.scan_ms.is_some_and(|v| v != 0))
+}
+
+/// The tags of the device as the engine reads them (D-511, D-512): a tag under a disabled group gets `enabled: false`,
+/// and a tag with no scan rate of its own (absent or 0) gets the rate of the nearest group above it that sets one.
+/// Everything that asks whether a tag is read, and how often, then asks the tag, exactly as for a tag that says it
+/// itself: the planner's scan classes, the subscriptions of the push path, the tag store, the northbound interfaces,
+/// the checks. The group objects stay on the device (the OPC UA folders). Files are never written from this view.
+pub fn fold_device(dev: &mut Device) {
+    if !has_effect(dev) {
+        return;
+    }
+    let groups = dev.groups.clone();
+    let by_path: ByPath = groups.iter().map(|g| (g.path.as_str(), g)).collect();
+    for t in &mut dev.tags {
+        if disabled_by(&by_path, &t.name).is_some() {
+            t.enabled = false;
+        }
+        if t.scan_ms.is_none_or(|v| v == 0) {
+            if let Some((ms, _)) = rate_from(&by_path, &t.name) {
+                t.scan_ms = Some(ms);
+            }
+        }
+    }
+}
+
+/// [`fold_device`] over a list of channels.
+pub fn fold_channels(channels: &[Channel]) -> Vec<Channel> {
+    channels
+        .iter()
+        .map(|c| {
+            let mut c = c.clone();
+            c.devices.iter_mut().for_each(fold_device);
+            c
+        })
+        .collect()
+}
+
+/// Where a tag's scan rate comes from (D-512): its own, the nearest group above it that sets one, or the device.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct RateSource {
+    pub scan_ms: i64,
+    /// `tag`, `group` or `device`.
+    pub source: &'static str,
+    /// The group that sets it (`source: group`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// The rate a tag is asked for before the device's `min_scan_ms` raises it, and where it comes from.
+pub fn rate_source(dev: &Device, tag: &Tag) -> RateSource {
+    if let Some(v) = tag.scan_ms.filter(|v| *v != 0) {
+        return RateSource { scan_ms: v, source: "tag", group: None };
+    }
+    let by_path: ByPath = dev.groups.iter().map(|g| (g.path.as_str(), g)).collect();
+    match rate_from(&by_path, &tag.name) {
+        Some((v, g)) => RateSource { scan_ms: v, source: "group", group: Some(g.to_string()) },
+        None => RateSource { scan_ms: dev.scan_ms, source: "device", group: None },
+    }
 }
 
 /// Tag names that are also a group because another tag lies below them (`Pump` next to `Pump.Speed`), in file order.
@@ -149,6 +250,17 @@ pub struct GroupInfo {
     pub total_tags: usize,
     /// Groups directly in the group.
     pub groups: usize,
+    /// The group's own switch (D-511): `false` stops the tags in and below it from being read.
+    pub enabled: bool,
+    /// The group's own scan rate, when it sets one (D-512).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_ms: Option<i64>,
+    /// `enabled` of the group and of every group above it: whether its tags are read, device and channel aside.
+    pub effective_enabled: bool,
+    /// The rate its tags without one of their own get: this group's, else the nearest group above that sets one.
+    /// Absent: the device's `scan_ms`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_scan_ms: Option<i64>,
 }
 
 /// Every group of the device, implied and explicit, in the order the file first names them (a group always after the
@@ -171,6 +283,10 @@ pub fn group_infos(dev: &Device) -> Vec<GroupInfo> {
                     tags: 0,
                     total_tags: 0,
                     groups: 0,
+                    enabled: true,
+                    scan_ms: None,
+                    effective_enabled: true,
+                    effective_scan_ms: None,
                 },
             );
         }
@@ -191,6 +307,13 @@ pub fn group_infos(dev: &Device) -> Vec<GroupInfo> {
         let info = slot(&mut out, &g.path);
         info.explicit = true;
         info.description = g.description.clone().filter(|d| !d.is_empty());
+        info.enabled = g.enabled;
+        info.scan_ms = g.scan_ms.filter(|v| *v != 0);
+    }
+    let by_path: ByPath = dev.groups.iter().map(|g| (g.path.as_str(), g)).collect();
+    for info in out.values_mut() {
+        info.effective_enabled = info.enabled && disabled_by(&by_path, &info.path).is_none();
+        info.effective_scan_ms = info.scan_ms.or_else(|| rate_from(&by_path, &info.path).map(|(v, _)| v));
     }
     out.into_values().collect()
 }
@@ -214,7 +337,7 @@ mod tests {
         let tags = tags.iter().map(|n| Tag::new(n, "400001", DType::Int16)).collect();
         let mut d = Device::new("Plant A/PLC1", "Plant A", "PLC1", "modbus_tcp", "192.0.2.1", 502, tags);
         d.groups =
-            groups.iter().map(|(p, d)| TagGroup { path: (*p).into(), description: d.map(str::to_string) }).collect();
+            groups.iter().map(|(p, d)| TagGroup { description: d.map(str::to_string), ..TagGroup::new(p) }).collect();
         d
     }
 
@@ -266,7 +389,7 @@ mod tests {
         assert!(bad(&[], &[("_System", None)]).contains("reserved group name '_System'"));
         assert!(bad(&[], &[("_statistics.X", None)]).contains("reserved group name '_Statistics'"));
         // an unknown key in a group object is refused like everywhere else in the project
-        let e = serde_json::from_value::<TagGroup>(serde_json::json!({"path": "A", "enabled": false})).unwrap_err();
+        let e = serde_json::from_value::<TagGroup>(serde_json::json!({"path": "A", "colour": "red"})).unwrap_err();
         assert!(e.to_string().contains("unknown field"), "{e}");
     }
 

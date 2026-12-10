@@ -21,20 +21,15 @@
 //! validated by loading the whole directory with it in place, an atomic write that keeps `project.json.bak`, an audit
 //! entry (an unaudited change is put back).
 
-use std::fs;
-
 use serde_json::{json, Map, Value as Json};
 
-use super::audit::{Actor, AuditLog, Change};
-use super::config_revision;
+use super::audit::{Actor, AuditLog};
 use super::groups::{self, ancestors, is_under};
 use super::loader::{from_json, PROJECT_FILE};
-use super::models::{name_faults, Device, DevicesFile};
-use super::reader::{without_nulls, ConfigReader, ReadError};
-use super::stream_edit::read_project;
-use super::streams::path_pattern_matches;
-use super::writer::{check_if_match, write_files};
-use super::writes::{check_grants_unchanged, devices_json_text, ConfigWriter, Outcome, WriteFailure};
+use super::models::{name_faults, Device};
+use super::reader::{ConfigReader, ReadError};
+use super::references::{delete_blockers, follow_rename, locate, names, shape_mentions, Applied, Subject};
+use super::writes::{ConfigWriter, Outcome, WriteFailure};
 
 /// The fields the group list can be sorted by (`?sort=`).
 pub const GROUP_SORT: [&str; 5] = ["path", "name", "tags", "total_tags", "groups"];
@@ -74,13 +69,13 @@ pub fn get_group(rd: &ConfigReader, id: &str, path: &str) -> Result<Json, ReadEr
 
 // ----------------------------------------------------------------------------------------------- request body
 
-const KEYS: [&str; 4] = ["path", "name", "parent", "description"];
+const KEYS: [&str; 6] = ["path", "name", "parent", "description", "enabled", "scan_ms"];
 
 fn body_object(body: &Json) -> Result<&Map<String, Json>, WriteFailure> {
     let obj = body.as_object().ok_or_else(|| WriteFailure::invalid("a tag group must be a JSON object", &[]))?;
     if let Some(k) = obj.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(WriteFailure::invalid(
-            format!("{k}: not a tag group field (path, name, parent, description)"),
+            format!("{k}: not a tag group field (path, name, parent, description, enabled, scan_ms)"),
             &[k.as_str()],
         ));
     }
@@ -154,21 +149,46 @@ fn description_of(obj: &Map<String, Json>) -> Result<Option<Option<String>>, Wri
     }
 }
 
+/// What a body says about the group itself: each is `None` when the body leaves it alone.
+#[derive(Default)]
+struct Props {
+    description: Option<Option<String>>,
+    /// The group's switch (D-511).
+    enabled: Option<bool>,
+    /// The group's scan rate (D-512): `Some(None)` clears it. 0 clears it too, as 0 means "none" for a tag.
+    scan_ms: Option<Option<i64>>,
+}
+
+fn props_of(obj: &Map<String, Json>) -> Result<Props, WriteFailure> {
+    let enabled = match obj.get("enabled") {
+        None => None,
+        Some(Json::Bool(b)) => Some(*b),
+        Some(_) => return Err(WriteFailure::invalid("enabled must be true or false", &["enabled"])),
+    };
+    // the bounds of a tag's rate: not negative, 0 is "none" (`device_limits::tag_scan_fault`)
+    let scan_ms = match obj.get("scan_ms") {
+        None => None,
+        Some(Json::Null) => Some(None),
+        Some(v) => match v.as_i64() {
+            Some(n) if n < 0 => {
+                return Err(WriteFailure::invalid(
+                    format!("a group's scan rate cannot be negative (got {n})"),
+                    &["scan_ms"],
+                ))
+            }
+            Some(n) => Some(Some(n).filter(|n| *n != 0)),
+            None => {
+                return Err(WriteFailure::invalid(
+                    "scan_ms must be a whole number of milliseconds or null",
+                    &["scan_ms"],
+                ))
+            }
+        },
+    };
+    Ok(Props { description: description_of(obj)?, enabled, scan_ms })
+}
+
 // ------------------------------------------------------------------------------------------- the device's JSON
-
-fn locate(doc: &Json, id: &str) -> Result<(usize, usize), WriteFailure> {
-    doc["channels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .find_map(|(ci, c)| c["devices"].as_array()?.iter().position(|d| d["id"] == json!(id)).map(|di| (ci, di)))
-        .ok_or_else(|| WriteFailure::new(404, format!("unknown device {id:?}")))
-}
-
-fn names(dev: &Json, list: &str, key: &str) -> Vec<String> {
-    dev[list].as_array().into_iter().flatten().filter_map(|t| t[key].as_str().map(str::to_string)).collect()
-}
 
 /// Does the device have a group at `path` (an object, or a tag or an object below it)?
 fn exists(dev: &Json, path: &str) -> bool {
@@ -191,425 +211,63 @@ fn info(dev: &Json, path: &str) -> Json {
         .unwrap_or(Json::Null)
 }
 
-/// What the audit entry keeps of a group: its path, its description and the names of the tags in and below it.
+/// What the audit entry keeps of a group: its path, what its object says and the names of the tags in and below it.
 fn state(dev: &Json, path: &str) -> Json {
     let mut v = json!({"path": path, "tags": names(dev, "tags", "name").into_iter().filter(|t| is_under(t, path)).collect::<Vec<_>>()});
     let object = dev["groups"].as_array().into_iter().flatten().find(|g| g["path"] == json!(path));
-    if let Some(d) = object.and_then(|g| g.get("description")).filter(|d| !d.is_null()) {
-        v["description"] = d.clone();
+    for key in ["description", "enabled", "scan_ms"] {
+        if let Some(d) = object.and_then(|g| g.get(key)).filter(|d| !d.is_null()) {
+            v[key] = d.clone();
+        }
     }
     v
 }
 
-fn set_description(dev: &mut Json, path: &str, description: &Option<String>) {
+/// Put what a body says into the group's object. A group that came from names becomes an object when it is given
+/// something to say (a description, a switch that is off, a rate); a value that is the default leaves the key out.
+fn set_props(dev: &mut Json, path: &str, props: &Props) {
+    let says_something = props.description.as_ref().is_some_and(Option::is_some)
+        || props.enabled == Some(false)
+        || props.scan_ms.as_ref().is_some_and(Option::is_some);
     if !dev["groups"].is_array() {
-        if description.is_none() {
+        if !says_something {
             return;
         }
         dev["groups"] = json!([]);
     }
     let list = dev["groups"].as_array_mut().expect("groups is an array");
-    let object = list.iter_mut().find(|g| g["path"] == json!(path)).and_then(Json::as_object_mut);
-    match (object, description) {
-        (Some(o), Some(d)) => {
-            o.insert("description".into(), json!(d));
+    if !list.iter().any(|g| g["path"] == json!(path)) {
+        if !says_something {
+            return;
         }
-        (Some(o), None) => {
-            o.remove("description");
+        list.push(json!({"path": path}));
+    }
+    let object = list.iter_mut().find(|g| g["path"] == json!(path)).and_then(Json::as_object_mut).expect("just found");
+    let mut put = |key: &str, value: Option<Json>| match value {
+        Some(v) => {
+            object.insert(key.into(), v);
         }
-        // a description makes the group an object; no description needs none
-        (None, Some(d)) => list.push(json!({"path": path, "description": d})),
-        (None, None) => {}
-    }
-}
-
-// --------------------------------------------------------------------------------------------------- references
-
-const SECTIONS: [(&str, &str); 4] =
-    [("alarms", "alarm"), ("derived", "derived tag"), ("streams", "stream"), ("log_groups", "log group")];
-
-fn spec_id(spec: &Json) -> String {
-    spec.get("id").and_then(Json::as_str).unwrap_or("?").to_string()
-}
-
-fn has_wildcard(s: &str) -> bool {
-    s.contains(['*', '?'])
-}
-
-/// Does one `select` entry select the tag `tag` of the device `id`? The rules of RFC 0006 section 3 for a configured
-/// tag: a path pattern, `group:` over the groups the tag is in, `device:` over the device; an `event:` selects no tag.
-fn entry_selects(entry: &str, id: &str, tag: &str) -> bool {
-    if entry.starts_with("event:") {
-        return false;
-    }
-    if let Some(p) = entry.strip_prefix("device:") {
-        return path_pattern_matches(p, id);
-    }
-    if let Some(p) = entry.strip_prefix("group:") {
-        return ancestors(tag).any(|g| path_pattern_matches(p, &format!("{id}/{g}")));
-    }
-    path_pattern_matches(entry, &format!("{id}/{tag}"))
-}
-
-fn selects(include: &[String], exclude: &[String], id: &str, tag: &str) -> bool {
-    include.iter().any(|e| entry_selects(e, id, tag)) && !exclude.iter().any(|e| entry_selects(e, id, tag))
-}
-
-/// `(is a group: entry, what follows "Channel/Device/")` of an entry that names this device literally.
-fn entry_rest<'a>(entry: &'a str, id: &str) -> Option<(bool, &'a str)> {
-    if entry.starts_with("event:") || entry.starts_with("device:") || has_wildcard(id) {
-        return None;
-    }
-    let (group, body) = match entry.strip_prefix("group:") {
-        Some(b) => (true, b),
-        None => (false, entry),
+        None => {
+            object.remove(key);
+        }
     };
-    body.strip_prefix(id)?.strip_prefix('/').map(|rest| (group, rest))
-}
-
-/// Does the entry name the group `group` of the device, or something in it, by its text (not through a wildcard)?
-fn entry_names(entry: &str, id: &str, group: &str) -> bool {
-    match entry_rest(entry, id) {
-        Some((true, rest)) => rest == group || is_under(rest, group),
-        Some((false, rest)) => is_under(rest, group),
-        None => false,
+    if let Some(d) = &props.description {
+        put("description", d.as_ref().map(|d| json!(d)));
     }
-}
-
-/// The entry after the group `old` became `new`, when its text names the group.
-fn entry_renamed(entry: &str, id: &str, old: &str, new: &str) -> Option<String> {
-    if has_wildcard(old) || !entry_names(entry, id, old) {
-        return None;
+    if let Some(e) = props.enabled {
+        put("enabled", (!e).then(|| json!(false)));
     }
-    let (_, rest) = entry_rest(entry, id)?;
-    let head = &entry[..entry.len() - rest.len()];
-    Some(format!("{head}{new}{}", &rest[old.len()..]))
-}
-
-fn strings(v: &Json) -> Vec<String> {
-    v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
-}
-
-fn reference(key: &str, id: &str, field: &str, msg: String, kind: &str) -> Json {
-    json!({"loc": [key, id, field], "msg": msg, "type": kind})
-}
-
-/// The texts of a stream's shape (a template, a jq program, a script source) are not parsed: a tag named in one is
-/// found by eye. A text that mentions the group's prefix is reported, never changed.
-fn shape_mentions(doc: &Json, group: &str, warnings: &mut Vec<String>) {
-    let needle = format!("{group}.");
-    for s in doc["streams"].as_array().into_iter().flatten() {
-        let shape = &s["shape"];
-        let hit = ["template", "program", "source"]
-            .iter()
-            .any(|k| shape.get(*k).and_then(Json::as_str).is_some_and(|t| t.contains(&needle)));
-        if hit {
-            warnings.push(format!(
-                "stream {}: the text of its shape mentions {needle:?}; it was not changed, check that it still names the tags it means",
-                spec_id(s)
-            ));
-        }
+    if let Some(r) = &props.scan_ms {
+        put("scan_ms", r.map(|r| json!(r)));
     }
-}
-
-/// The write grants of the device, on tags outside the group, whose interlocks read a tag of the group: a grant is
-/// out of the API's reach, so each stands in the way of a rename and of a delete.
-fn interlock_readers(doc: &Json, id: &str, group: &str, verb: &str) -> Vec<Json> {
-    let mut out = Vec::new();
-    let Ok((ci, di)) = locate(doc, id) else { return out };
-    for t in doc["channels"][ci]["devices"][di]["tags"].as_array().into_iter().flatten() {
-        let name = t["name"].as_str().unwrap_or_default();
-        if is_under(name, group) {
-            continue;
-        }
-        for text in t["write"]["interlocks"].as_array().into_iter().flatten().filter_map(Json::as_str) {
-            for term in super::grants::parse_interlock(text).unwrap_or_default() {
-                if is_under(term.tag, group) {
-                    out.push(reference(
-                        "tags",
-                        name,
-                        "write.interlocks",
-                        format!(
-                            "the write grant of tag {name:?} reads {:?} in an interlock, and no route of the API changes a write grant: {verb} it in project.json on the node",
-                            term.tag
-                        ),
-                        "write_grant",
-                    ));
-                }
-            }
-        }
-    }
-    out
-}
-
-struct Followed {
-    updated: Vec<Json>,
-    warnings: Vec<String>,
-}
-
-/// Make the rest of the project follow the rename of the group `old` of the device `id` to `new` (`tags`: the names
-/// of the tags below it, before). On success `doc` has the new names everywhere; otherwise the answer is the 409 with
-/// everything that stands in the way, and `doc` must be thrown away.
-fn follow_rename(doc: &mut Json, id: &str, old: &str, new: &str, tags: &[String]) -> Result<Followed, WriteFailure> {
-    let mut blocked: Vec<Json> = Vec::new();
-    let mut updated: Vec<Json> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
-    let renamed = |name: &str| format!("{new}{}", &name[old.len()..]);
-    // write grants: out of the API's reach (RFC 0002 section 14.2)
-    if let Ok((ci, di)) = locate(doc, id) {
-        for t in doc["channels"][ci]["devices"][di]["tags"].as_array().into_iter().flatten() {
-            let name = t["name"].as_str().unwrap_or_default();
-            if is_under(name, old) && t.get("write").is_some_and(|w| !w.is_null()) {
-                blocked.push(reference(
-                    "tags",
-                    name,
-                    "write",
-                    format!("tag {name:?} has a write grant, and no route of the API moves a write grant: rename it in project.json on the node"),
-                    "write_grant",
-                ));
-            }
-        }
-    }
-    blocked.extend(interlock_readers(doc, id, old, "rename"));
-    // exact paths `Channel/Device/Tag`
-    let moved = |path: &str| -> Option<String> {
-        let rest = path.strip_prefix(id)?.strip_prefix('/')?;
-        is_under(rest, old).then(|| format!("{id}/{}", renamed(rest)))
-    };
-    let mut note = |kind: &str, spec: &str, field: String, from: &str, to: &str| {
-        updated.push(json!({"kind": kind, "id": spec, "field": field, "from": from, "to": to}));
-    };
-    for (key, label) in SECTIONS {
-        let Some(list) = doc.get_mut(key).and_then(Json::as_array_mut) else { continue };
-        for spec in list {
-            let sid = spec_id(spec);
-            if key == "alarms" {
-                if let Some((from, to)) = spec["tag"].as_str().and_then(|t| moved(t).map(|n| (t.to_string(), n))) {
-                    note(label, &sid, "tag".into(), &from, &to);
-                    spec["tag"] = json!(to);
-                }
-            }
-            if let Some(inputs) = spec.get_mut("inputs").and_then(Json::as_object_mut) {
-                for (name, v) in inputs.iter_mut() {
-                    if let Some((from, to)) = v.as_str().and_then(|t| moved(t).map(|n| (t.to_string(), n))) {
-                        note(label, &sid, format!("inputs.{name}"), &from, &to);
-                        *v = json!(to);
-                    }
-                }
-            }
-            if let Some(columns) = spec.get_mut("columns").and_then(Json::as_object_mut) {
-                let keys: Vec<String> = columns.keys().cloned().collect();
-                let mut out = Map::new();
-                for k in keys {
-                    let v = columns.remove(&k).unwrap_or(Json::Null);
-                    match moved(&k) {
-                        Some(to) => {
-                            note(label, &sid, format!("columns.{k}"), &k, &to);
-                            out.insert(to, v);
-                        }
-                        None => {
-                            out.insert(k, v);
-                        }
-                    }
-                }
-                *columns = out;
-            }
-            if spec.get("select").is_some_and(Json::is_object) {
-                let (inc, exc) = (strings(&spec["select"]["include"]), strings(&spec["select"]["exclude"]));
-                let rewrite = |list: &[String]| -> Vec<String> {
-                    list.iter().map(|e| entry_renamed(e, id, old, new).unwrap_or_else(|| e.clone())).collect()
-                };
-                let (inc2, exc2) = (rewrite(&inc), rewrite(&exc));
-                // What the selection may not do by itself: drop a tag it sends now, or start sending one an `exclude`
-                // kept out. A wildcard that does not follow the new name is not guessed at: the rename is refused.
-                // A tag that an `include` pattern newly reaches (the group moved into what the pattern selects) is
-                // what a pattern is for, as when a tag is created there: the answer says so.
-                let (mut lost, mut unexcluded, mut gained): (Vec<&String>, Vec<&String>, Vec<&String>) =
-                    Default::default();
-                for t in tags {
-                    let now = renamed(t);
-                    match (selects(&inc, &exc, id, t), selects(&inc2, &exc2, id, &now)) {
-                        (true, false) => lost.push(t),
-                        (false, true) if exc.iter().any(|e| entry_selects(e, id, t)) => unexcluded.push(t),
-                        (false, true) => gained.push(t),
-                        _ => {}
-                    }
-                }
-                if !lost.is_empty() || !unexcluded.is_empty() {
-                    let part = |n: &[&String], what: &str| {
-                        if n.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" would {what} {} tag(s) of the group (for example {:?})", n.len(), n[0])
-                        }
-                    };
-                    blocked.push(reference(
-                        key,
-                        &sid,
-                        "select",
-                        format!(
-                            "{label} {sid}{}{}{}: its select reaches them through a pattern that does not follow the new name; change the select first",
-                            part(&lost, "stop selecting"),
-                            if !lost.is_empty() && !unexcluded.is_empty() { " and" } else { "" },
-                            part(&unexcluded, "no longer exclude"),
-                        ),
-                        "selection",
-                    ));
-                    continue;
-                }
-                if !gained.is_empty() {
-                    warnings.push(format!(
-                        "{label} {sid} now also selects {} tag(s) of the group (for example {:?}): a pattern of its select reaches the new name",
-                        gained.len(),
-                        renamed(gained[0])
-                    ));
-                }
-                for (field, before, after) in [("include", &inc, &inc2), ("exclude", &exc, &exc2)] {
-                    if before == after {
-                        continue;
-                    }
-                    for (i, (from, to)) in before.iter().zip(after).enumerate().filter(|(_, (a, b))| a != b) {
-                        note(label, &sid, format!("select.{field}[{i}]"), from, to);
-                    }
-                    spec["select"][field] = json!(after);
-                }
-            }
-        }
-    }
-    shape_mentions(doc, old, &mut warnings);
-    if !blocked.is_empty() {
-        return Err(WriteFailure {
-            status: 409,
-            message: format!(
-                "the tag group {old:?} of {id} cannot be renamed: {} thing(s) of the project stand in the way; nothing was changed",
-                blocked.len()
-            ),
-            errors: blocked,
-        });
-    }
-    Ok(Followed { updated, warnings })
-}
-
-/// What of the project names the group `group` of the device `id` or a tag in it: each is a reason not to delete it.
-fn named_by(doc: &Json, id: &str, group: &str) -> Vec<Json> {
-    let mut out = Vec::new();
-    let exact =
-        |path: &str| path.strip_prefix(id).and_then(|r| r.strip_prefix('/')).is_some_and(|r| is_under(r, group));
-    for (key, label) in SECTIONS {
-        for spec in doc[key].as_array().into_iter().flatten() {
-            let sid = spec_id(spec);
-            let mut hit = |field: String, value: &str| {
-                out.push(reference(key, &sid, &field, format!("{label} {sid} names {value:?} ({field})"), "reference"));
-            };
-            if key == "alarms" {
-                if let Some(t) = spec["tag"].as_str().filter(|t| exact(t)) {
-                    hit("tag".into(), t);
-                }
-            }
-            for (name, v) in spec.get("inputs").and_then(Json::as_object).into_iter().flatten() {
-                if let Some(t) = v.as_str().filter(|t| exact(t)) {
-                    hit(format!("inputs.{name}"), t);
-                }
-            }
-            for k in spec.get("columns").and_then(Json::as_object).into_iter().flat_map(|c| c.keys()) {
-                if exact(k) {
-                    hit(format!("columns.{k}"), k);
-                }
-            }
-            for field in ["include", "exclude"] {
-                for (i, e) in strings(&spec["select"][field]).iter().enumerate() {
-                    if entry_names(e, id, group) {
-                        hit(format!("select.{field}[{i}]"), e);
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 // ------------------------------------------------------------------------------------------------------- writes
 
-struct Applied {
-    before: Json,
-    after: Json,
-    data: Json,
-    warnings: Vec<String>,
-}
-
 impl ConfigWriter {
-    /// One change that may touch the devices and the lists that name their tags (`alarms`, `derived`, `streams`,
-    /// `log_groups`) together: `apply` edits the whole project document.
-    fn run_project(
-        &self,
-        audit: &AuditLog,
-        actor: &Actor,
-        action: &str,
-        target: &str,
-        if_match: Option<&str>,
-        apply: impl FnOnce(&mut Json) -> Result<Applied, WriteFailure>,
-    ) -> Result<Outcome, WriteFailure> {
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let current = config_revision(&self.dir);
-        check_if_match(if_match, &current)?;
-        self.require_project()?;
-        let old_doc = read_project(&self.dir)?;
-        if !old_doc.is_object() {
-            return Err(WriteFailure::new(409, format!("{PROJECT_FILE} is not an object; fix it by hand first")));
-        }
-        let mut doc = old_doc.clone();
-        let Applied { before, after, data, warnings: mut notes } = apply(&mut doc)?;
-        check_grants_unchanged(&old_doc, &doc)?;
-        // the channels go through the model, as every write of a device or tag does
-        let devices = json!({"version": 1, "channels": doc.get("channels").cloned().unwrap_or_else(|| json!([])),
-                             "excluded": doc.get("excluded").cloned().unwrap_or_else(|| json!([]))});
-        let model: DevicesFile = from_json(devices).map_err(|e| WriteFailure::invalid(e, &[PROJECT_FILE]))?;
-        let dumped = without_nulls(serde_json::to_value(&model).map_err(|e| WriteFailure::new(500, e.to_string()))?);
-        doc["channels"] = dumped["channels"].clone();
-        let new_text = devices_json_text(&doc);
-        let mut warnings = self.probe_project("channels", &new_text, "")?;
-        warnings.append(&mut notes);
-        let outcome = |revision: String, files: Vec<String>, changes: Vec<Json>| Outcome {
-            action: action.into(),
-            target: target.into(),
-            revision,
-            files,
-            changes,
-            warnings: warnings.clone(),
-            data: data.clone(),
-            comments_lost: Vec::new(),
-        };
-        let old_text = fs::read_to_string(self.dir.join(PROJECT_FILE)).ok();
-        if old_text.as_deref() == Some(new_text.as_str()) {
-            return Ok(outcome(current, Vec::new(), Vec::new()));
-        }
-        write_files(&self.dir, &[(PROJECT_FILE, &new_text)])?;
-        let revision = config_revision(&self.dir);
-        let changes = vec![json!({"path": "", "old": before, "new": after})];
-        let files = vec![PROJECT_FILE.to_string()];
-        let entry = Change {
-            action: action.into(),
-            target: target.into(),
-            revision: Some(revision.clone()),
-            files: Some(files.clone()),
-            changes: Some(changes.clone()),
-            detail: None,
-        };
-        if let Err(e) = audit.record(actor, &entry) {
-            // an unaudited change is not made: put the old file back
-            let restore = old_text.unwrap_or_else(|| devices_json_text(&old_doc));
-            let _ = write_files(&self.dir, &[(PROJECT_FILE, &restore)]);
-            return Err(WriteFailure::new(
-                503,
-                format!("the audit log cannot be written, so the change was not made: {e}"),
-            ));
-        }
-        Ok(outcome(revision, files, changes))
-    }
-
     /// `POST /devices/{id}/groups`: a group object, empty until tags are named into it. The body gives `path`
-    /// (`Pump.Motor`) or `name` with an optional `parent`, and an optional `description`. 409 when the device has a
-    /// group or a tag of that path.
+    /// (`Pump.Motor`) or `name` with an optional `parent`, and an optional `description`, `enabled` (D-511) and
+    /// `scan_ms` (D-512). 409 when the device has a group or a tag of that path.
     pub fn create_group(
         &self,
         audit: &AuditLog,
@@ -622,7 +280,7 @@ impl ConfigWriter {
         let path = body_path(obj, None)?
             .ok_or_else(|| WriteFailure::invalid("path is required (or name, with an optional parent)", &["path"]))?;
         check_path(&path, if obj.contains_key("path") { "path" } else { "name" })?;
-        let description = description_of(obj)?.flatten();
+        let props = props_of(obj)?;
         let target = format!("{id}#{path}");
         self.run_project(audit, actor, "group.create", &target, if_match, |doc| {
             let (ci, di) = locate(doc, id)?;
@@ -639,24 +297,25 @@ impl ConfigWriter {
                     format!("device {id:?} has a tag {tag:?}: a name cannot be both a tag and a tag group"),
                 ));
             }
-            let mut group = json!({"path": path});
-            if let Some(d) = &description {
-                group["description"] = json!(d);
-            }
+            // a group made on purpose is an object, whatever it says
             if !dev["groups"].is_array() {
                 dev["groups"] = json!([]);
             }
-            dev["groups"].as_array_mut().expect("groups is an array").push(group.clone());
+            dev["groups"].as_array_mut().expect("groups is an array").push(json!({"path": path}));
+            set_props(dev, &path, &props);
+            let group = dev["groups"].as_array().and_then(|l| l.last()).cloned().unwrap_or(Json::Null);
             Ok(Applied {
                 before: Json::Null,
                 after: group,
                 data: json!({"group": info(dev, &path)}),
                 warnings: Vec::new(),
+                references_updated: Vec::new(),
             })
         })
     }
 
-    /// `PATCH /devices/{id}/groups/{path}`: set the `description` (`null` clears it), rename the group (`name`), move
+    /// `PATCH /devices/{id}/groups/{path}`: set the `description` (`null` clears it), the switch `enabled` and the
+    /// rate `scan_ms` (`null` or 0 clears it), rename the group (`name`), move
     /// it (`parent`, `""` for the device level) or both (`path`). A new path renames every tag of the group and
     /// everything below it in this one change; see the module documentation for what follows and what refuses.
     pub fn update_group(
@@ -686,7 +345,7 @@ impl ConfigWriter {
                 ));
             }
         }
-        let description = description_of(obj)?;
+        let props = props_of(obj)?;
         let action = if new_path.is_some() { "group.rename" } else { "group.update" };
         let target = format!("{id}#{path}");
         self.run_project(audit, actor, action, &target, if_match, |doc| {
@@ -707,8 +366,7 @@ impl ConfigWriter {
                         format!("device {id:?} has a tag {tag:?}: a name cannot be both a tag and a tag group"),
                     ));
                 }
-                let tags: Vec<String> = names(&dev, "tags", "name").into_iter().filter(|t| is_under(t, path)).collect();
-                let followed = follow_rename(doc, id, path, new, &tags)?;
+                let followed = follow_rename(doc, id, &Subject::Group(path), new)?;
                 (updated, warnings) = (followed.updated, followed.warnings);
                 let d = &mut doc["channels"][ci]["devices"][di];
                 for (list, key) in [("tags", "name"), ("groups", "path")] {
@@ -724,12 +382,10 @@ impl ConfigWriter {
                 now = new.clone();
             }
             let d = &mut doc["channels"][ci]["devices"][di];
-            if let Some(text) = &description {
-                set_description(d, &now, text);
-            }
+            set_props(d, &now, &props);
             let after = state(d, &now);
             let data = json!({"group": info(d, &now), "tags_renamed": renamed, "references_updated": updated});
-            Ok(Applied { before, after, data, warnings })
+            Ok(Applied { before, after, data, warnings, references_updated: Vec::new() })
         })
     }
 
@@ -767,20 +423,12 @@ impl ConfigWriter {
                     ),
                 ));
             }
-            let mut blocked = interlock_readers(doc, id, path, "change");
-            blocked.extend(named_by(doc, id, path));
-            if !blocked.is_empty() {
-                return Err(WriteFailure {
-                    status: 409,
-                    message: format!(
-                        "the tag group {path:?} of {id} cannot be deleted: {} thing(s) of the project name it or its tags; nothing was changed",
-                        blocked.len()
-                    ),
-                    errors: blocked,
-                });
+            let subject = Subject::Group(path);
+            if let Some(refusal) = delete_blockers(doc, id, &subject) {
+                return Err(refusal);
             }
             let mut warnings = Vec::new();
-            shape_mentions(doc, path, &mut warnings);
+            shape_mentions(doc, &subject, &mut warnings);
             let grants = tags.iter().filter(|t| t.get("write").is_some_and(|w| !w.is_null())).count();
             if grants > 0 {
                 warnings.push(format!("{grants} write grant(s) went with the deleted tags"));
@@ -801,7 +449,7 @@ impl ConfigWriter {
             }
             let data = json!({"deleted": {"path": path, "tags": tags.len(), "groups": below, "write_grants": grants}});
             let before = json!({"path": path, "groups": objects, "tags": tags});
-            Ok(Applied { before, after: Json::Null, data, warnings })
+            Ok(Applied { before, after: Json::Null, data, warnings, references_updated: Vec::new() })
         })
     }
 }
@@ -809,8 +457,6 @@ impl ConfigWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ID: &str = "Plant A/PLC1";
 
     #[test]
     fn a_body_names_the_path_whole_or_as_name_and_parent() {
@@ -828,7 +474,7 @@ mod tests {
         {
             assert_eq!(path(bad.clone(), None).unwrap_err().status, 422, "{bad}");
         }
-        assert!(body_object(&json!({"path": "A", "enabled": true})).unwrap_err().message.contains("enabled"));
+        assert!(body_object(&json!({"path": "A", "colour": true})).unwrap_err().message.contains("colour"));
     }
 
     #[test]
@@ -847,46 +493,5 @@ mod tests {
             assert!(e.message.contains(why), "{bad:?}: {}", e.message);
             assert_eq!(e.errors[0]["loc"], json!(["path"]));
         }
-    }
-
-    #[test]
-    fn a_select_entry_is_matched_as_a_stream_resolves_it() {
-        let sel = |e: &str, tag: &str| entry_selects(e, ID, tag);
-        assert!(sel("Plant A/PLC1/Pump.Speed", "Pump.Speed") && !sel("Plant A/PLC1/Pump.Speed", "Pump.Run"));
-        assert!(sel("Plant A/PLC1/Pump.*", "Pump.Speed") && sel("**", "Pump.Speed") && sel("*/*/*", "Pump.Speed"));
-        assert!(sel("group:Plant A/PLC1/Pump", "Pump.Motor.Speed") && !sel("group:Plant A/PLC1/Pump", "Pumps.X"));
-        assert!(
-            sel("group:Plant A/PLC1/Pump.Motor", "Pump.Motor.Speed")
-                && !sel("group:Plant A/PLC1/Pump.Motor", "Pump.Run")
-        );
-        assert!(!sel("group:Plant A/PLC1/Pump", "Pump"), "a tag is not in the group of its own name");
-        assert!(sel("device:Plant A/*", "Anything") && !sel("device:Plant B/*", "Anything"));
-        assert!(!sel("event:device_status_changed", "Pump.Speed"));
-    }
-
-    #[test]
-    fn an_entry_that_names_the_group_follows_its_new_name() {
-        let r = |e: &str| entry_renamed(e, ID, "Pump", "P101");
-        assert_eq!(r("Plant A/PLC1/Pump.Speed").as_deref(), Some("Plant A/PLC1/P101.Speed"));
-        assert_eq!(r("Plant A/PLC1/Pump.Motor.*").as_deref(), Some("Plant A/PLC1/P101.Motor.*"));
-        assert_eq!(r("group:Plant A/PLC1/Pump").as_deref(), Some("group:Plant A/PLC1/P101"));
-        assert_eq!(r("group:Plant A/PLC1/Pump.Motor").as_deref(), Some("group:Plant A/PLC1/P101.Motor"));
-        // not this group, not this device, or only reached through a wildcard: left as it is
-        for other in [
-            "Plant A/PLC1/Pumps.Speed",
-            "Plant A/PLC1/Pump",
-            "Plant A/PLC2/Pump.Speed",
-            "Plant A/PLC1/Pum*",
-            "*/*/Pump.*",
-            "device:Plant A/PLC1",
-            "event:device_status_changed",
-            "group:Plant A/PLC1/Pum?",
-        ] {
-            assert_eq!(r(other), None, "{other}");
-        }
-        assert!(
-            entry_names("Plant A/PLC1/Pump.Motor.*", ID, "Pump.Motor")
-                && !entry_names("Plant A/PLC1/Pump.*", ID, "Pump.Motor")
-        );
     }
 }

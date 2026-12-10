@@ -20,7 +20,7 @@
             "groups": [
               {
                 "path": "Pump",
-                "scan_ms": 500
+                "colour": "red"
               }
             ]
           }

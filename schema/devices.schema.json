@@ -430,10 +430,29 @@
           "default": null,
           "title": "Description"
         },
+        "enabled": {
+          "default": true,
+          "description": "false: the tags in the group and in the groups below it are not read, as if each had `enabled: false`",
+          "title": "Enabled",
+          "type": "boolean"
+        },
         "path": {
           "description": "The dotted path of the group, the prefix of the names of its tags: `Pump` or `Pump.Motor`.",
           "title": "Path",
           "type": "string"
+        },
+        "scan_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the scan rate of the tags in the group that have none of their own (0 or absent: none); the nearest group above wins, then the device",
+          "title": "Scan Ms"
         }
       },
       "required": [

@@ -347,6 +347,9 @@ impl Tag {
 /// A tag group of a device as an object of its own (TAG-15, D-480). The dotted tag name stays the path
 /// (`Pump.Motor.Speed` lives in `Pump` and `Pump.Motor`); a group object carries what a name cannot: that the group
 /// exists while it has no tag, and its description. A device without group objects is written as before.
+///
+/// `enabled` and `scan_ms` (D-511, D-512) are what a group can say about the tags below it: a tag is polled only while
+/// every group above it is enabled, and a tag with no scan rate of its own takes the nearest group's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TagGroup {
@@ -354,6 +357,23 @@ pub struct TagGroup {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// `false`: the tags in the group (and in the groups below it) are not read, as if each had `enabled: false`.
+    #[serde(default = "d_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    /// Scan rate of the tags in the group that have none of their own (0 or absent: the group sets none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_ms: Option<i64>,
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+impl TagGroup {
+    /// A group object that says nothing but its path.
+    pub fn new(path: &str) -> Self {
+        Self { path: path.into(), description: None, enabled: true, scan_ms: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

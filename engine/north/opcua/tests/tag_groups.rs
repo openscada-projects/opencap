@@ -27,7 +27,7 @@ fn device() -> Device {
         Tag::new("Pump.Motor.Temp", "40003", DType::Uint16),
     ];
     let mut dev = Device::new("SITE/PLC", "SITE", "PLC", "modbus_tcp", "192.0.2.1", 502, tags);
-    let group = |path: &str, d: Option<&str>| TagGroup { path: path.into(), description: d.map(str::to_string) };
+    let group = |path: &str, d: Option<&str>| TagGroup { description: d.map(str::to_string), ..TagGroup::new(path) };
     dev.groups =
         vec![group("Pump", Some("Feed pump 1")), group("Spare", Some("nothing wired yet")), group("Later.On", None)];
     dev.validate().expect("a valid device");

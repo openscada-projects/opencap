@@ -126,7 +126,9 @@ fn groups_are_listed_from_names_and_objects_and_an_empty_one_survives() {
         json!({"path": "A..B"}),
         json!({"path": " A"}),
         json!({}),
-        json!({"path": "A", "scan_ms": 5}),
+        json!({"path": "A", "scan_ms": -5}),
+        json!({"path": "A", "enabled": "no"}),
+        json!({"path": "A", "colour": 1}),
     ] {
         assert_eq!(w.create_group(&audit, &actor(), ID, &body, Some(&o.revision)).unwrap_err().status, 422, "{body}");
     }
@@ -484,7 +486,7 @@ fn a_hand_written_group_object_is_checked_at_load() {
         (json!([{"path": "A._hidden"}]), "tag group 'A._hidden' has a segment starting with '_'"),
         (json!([{"path": "A. B"}]), "in tag group 'A. B'"),
         (json!([{"path": "A.\"B\""}]), "in tag group 'A.\"B\"'"),
-        (json!([{"path": "A", "enabled": false}]), "unknown field `enabled`"),
+        (json!([{"path": "A", "colour": "red"}]), "unknown field `colour`"),
         (json!([{"description": "no path"}]), "missing field `path`"),
     ] {
         let e = with(groups.clone(), None).unwrap_err();
