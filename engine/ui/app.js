@@ -1035,8 +1035,8 @@
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
         events: [], eventsState: "loading", evMin: "info", hint: "",
-        wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" },
-        gd: { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] },
+        wr: { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", errors: [], fieldError: "", info: "" },
+        gd: { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", enabled: true, scan: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] },
         devDlg: { open: false, mode: "", channel: "", id: "", orig: null, f: {}, errors: {}, error: "", busy: false, test: "", testClass: "" },
         wd: { open: false, step: "", device: "", tag: "", conf: null, grant: null, text: "", pick: "", pickAgain: "", again: "", req: null, token: "", busy: false, error: "", errors: {}, left: 0 },
         wp: { open: false, items: [], loading: false, error: "", sel: "", busy: false, kill: false, reason: "", note: "" },
@@ -1355,7 +1355,7 @@
             function tagRow(name, label, d) {
               var v = (entry && entry.values && entry.values[name]) || {}, c = self.tagConf(id, name);
               out.push(row("tag:" + id + "/" + name, "tag", d, label, { quality: v.quality || "", hint: v.quality === undefined ? "" : self.fmt(v.value),
-                href: self.tagHref(id, name), dim: !!(c && c.enabled === false), selected: s.kind === "tag" && s.id === id && s.tag === name }));
+                href: self.tagHref(id, name), dim: !!(c && c.enabled === false) || !!self.groupEff(id, name, false).off, selected: s.kind === "tag" && s.id === id && s.tag === name }));
               shown += 1;
             }
             // group objects of the device (TAG-15): a group shows without a tag below it, and carries its description
@@ -1388,7 +1388,11 @@
               node.groups.forEach(function (g) {
                 if (shown >= TREE_TAG_ROWS) return;
                 var key = "grp:" + id + "/" + prefix + g.name + ".", open = self.isOpen(key);
-                out.push(row(key, "group", d, g.name, { expandable: true, open: open, hint: String(g.count), dev: id, group: prefix + g.name, title: g.desc }));
+                var ge = self.groupEff(id, prefix + g.name, true), own = self.groupObj(id, prefix + g.name);
+                out.push(row(key, "group", d, g.name, { expandable: true, open: open, hint: String(g.count), dev: id, group: prefix + g.name,
+                  title: g.desc + (ge.off ? (g.desc ? " — " : "") + tr("grp.off_title", { group: ge.off }) : ""), dim: !!ge.off,
+                  off: ge.off ? (ge.off === prefix + g.name ? tr("grp.off_badge") : tr("grp.off_by", { group: ge.off })) : "",
+                  rate: own && own.scan_ms ? self.ms(own.scan_ms) : "" }));
                 if (open) emit(g, d + 1, prefix + g.name + ".");
               });
               node.tags.forEach(function (t) { if (shown < TREE_TAG_ROWS) tagRow(t.name, t.label, d); });
@@ -1592,7 +1596,7 @@
           this.focusWr();
         },
         focusWr: function () { setTimeout(function () { var d = document.getElementById("ws-wdlg"); if (d) d.focus(); }, 0); },
-        closeWr: function () { this.wr = { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", fieldError: "", info: "" }; },
+        closeWr: function () { this.wr = { open: false, mode: "", what: "channel", name: "", enabled: true, busy: false, error: "", errors: [], fieldError: "", info: "" }; },
         wrTitle: function () { return this.wr.mode === "delete" ? tr(this.wr.what === "tags" ? "ws.delete_tags" : this.wr.what === "tag" ? "ws.delete_tag" : this.wr.what === "device" ? "ws.delete_device" : "ws.delete_channel") : tr("ws.new_channel"); },
         wrOk: function () { return this.wr.mode === "delete" ? tr("ws.delete") : tr("ws.create"); },
         wrIsNew: function () { return this.wr.mode === "new"; },
@@ -1615,7 +1619,7 @@
         submitWr: function () {
           var self = this, w = this.wr, req;
           if (this.wrDisabled()) return;
-          w.busy = true; w.error = ""; w.fieldError = "";
+          w.busy = true; w.error = ""; w.errors = []; w.fieldError = "";
           var rev = this.cfgRevision;
           if (w.mode === "new") req = call("POST", "/api/v1/channels", { body: { name: w.name.trim(), enabled: !!w.enabled }, rev: rev });
           else if (w.what === "tags") req = call("DELETE", "/api/v1/devices/" + encId(w.device) + "/tags", { body: w.names, rev: rev });
@@ -1633,7 +1637,11 @@
           }).catch(function (e) {
             var cur = self.wr;
             cur.busy = false;
-            if (e.status === 422 && e.data && Array.isArray(e.data.detail)) {
+            if (e.status === 409 && e.data && Array.isArray(e.data.detail) && e.data.detail.length) {
+              // refused because something names the tag: the engine's list, as the group delete shows it
+              cur.error = self.clean(e.data.message || "");
+              cur.errors = e.data.detail.map(function (x) { var loc = (x.loc || []).join("."); return self.clean(loc ? loc + ": " + (x.msg || "") : (x.msg || "")); });
+            } else if (e.status === 422 && e.data && Array.isArray(e.data.detail)) {
               var sp = splitErrors(e, ["name"]);
               cur.fieldError = sp.fields.name || ""; cur.error = self.clean(sp.general.join(" "));
             } else cur.error = self.failText(e);
@@ -1650,16 +1658,43 @@
         // ---- tag groups (D-482 routes): New Tag Group, Rename or move, Properties (the description), Delete. A group is a prefix
         // of dotted tag names; one with a description or with no tag in it is also an object in the device's "groups".
         groupStat: function (dev, path) {
-          var c = this.cfg[dev] || {}, pre = path + ".", seen = {}, out = { tags: 0, groups: 0, description: "" };
+          var c = this.cfg[dev] || {}, pre = path + ".", seen = {}, out = { tags: 0, groups: 0, description: "", enabled: true, scan_ms: 0 };
           function below(p) { while (p.length > path.length) { seen[p] = true; p = p.slice(0, p.lastIndexOf(".")); } }
           (c.tags || []).forEach(function (t) { if (t.name.indexOf(pre) === 0) { out.tags += 1; below(t.name.slice(0, t.name.lastIndexOf("."))); } });
           (c.groups || []).forEach(function (g) {
-            if (g.path === path) out.description = g.description || "";
+            if (g.path === path) { out.description = g.description || ""; out.enabled = g.enabled !== false; out.scan_ms = g.scan_ms || 0; }
             else if (String(g.path).indexOf(pre) === 0) below(g.path);
           });
           out.groups = Object.keys(seen).length;
           return out;
         },
+        groupObj: function (dev, path) { var r = null; ((this.cfg[dev] || {}).groups || []).forEach(function (g) { if (g.path === path) r = g; }); return r; },
+        // What the tag groups above a name do (D-511, D-512), as the engine folds them at load: the nearest group that is off
+        // (`off`), and the nearest one above that sets a scan rate (`scan`, from `from`). A group row asks about its own path.
+        groupEff: function (dev, name, own) {
+          var by = {}, out = { off: "", scan: 0, from: "" }, p = name;
+          ((this.cfg[dev] || {}).groups || []).forEach(function (g) { by[g.path] = g; });
+          if (!own) { var i0 = name.lastIndexOf("."); p = i0 > 0 ? name.slice(0, i0) : ""; }
+          while (p) {
+            var g = by[p];
+            if (g) {
+              if (g.enabled === false && !out.off) out.off = p;
+              if (!out.scan && g.scan_ms > 0) { out.scan = g.scan_ms; out.from = p; }
+            }
+            var i = p.lastIndexOf(".");
+            p = i > 0 ? p.slice(0, i) : "";
+          }
+          return out;
+        },
+        // the rate a tag is read at and where it comes from: its own, the nearest group's, the device's
+        tagRate: function (dev, name, c) {
+          var ge = this.groupEff(dev, name, false), cd = this.cfg[dev] || this.cfgDevices[dev];
+          if (c && c.scan_ms) return { ms: c.scan_ms, src: "tag", group: "" };
+          if (ge.scan) return { ms: ge.scan, src: "group", group: ge.from };
+          if (cd && cd.scan_ms) return { ms: cd.scan_ms, src: "device", group: "" };
+          return { ms: 0, src: "", group: "" };
+        },
+        rateSource: function (r) { return r.src ? tr("grp.src_" + r.src, { group: r.group }) : ""; },
         // the group the selected tag lives in ("" at the device level)
         selGroupPath: function () { var t = this.sel.kind === "tag" ? this.sel.tag : "", i = t.lastIndexOf("."); return i > 0 ? t.slice(0, i) : ""; },
         groupItems: function () {
@@ -1671,15 +1706,21 @@
         },
         openGd: function (mode, dev, path, more) {
           if (!dev || !this.cfg[dev]) return;
-          var st = path ? this.groupStat(dev, path) : { tags: 0, groups: 0, description: "" }, cut = path.lastIndexOf(".");
+          var st = path ? this.groupStat(dev, path) : { tags: 0, groups: 0, description: "", enabled: true, scan_ms: 0 }, cut = path.lastIndexOf(".");
           this.gd = Object.assign({ open: true, mode: mode, device: dev, path: path, parent: cut < 0 ? "" : path.slice(0, cut), name: cut < 0 ? path : path.slice(cut + 1),
-                                    description: st.description, recursive: false, tags: st.tags, groups: st.groups, busy: false, error: "", errors: [], done: "", notes: [] }, more || {});
+                                    description: st.description, enabled: st.enabled, scan: st.scan_ms ? String(st.scan_ms) : "", recursive: false, tags: st.tags, groups: st.groups, busy: false, error: "", errors: [], done: "", notes: [] }, more || {});
           setTimeout(function () { var d = document.getElementById("ws-gdlg"); if (d) d.focus(); }, 0);
         },
         openGroupNew: function (dev, parent) { if (this.canEdit()) this.openGd("new", dev, "", { parent: parent || "", name: "" }); },
         openGroupRename: function (dev, path) { if (this.canEdit()) this.openGd("rename", dev, path); },
         openGroupProps: function (dev, path) { this.openGd("props", dev, path); },
         openGroupDelete: function (dev, path) { if (this.canEdit()) this.openGd("delete", dev, path); },
+        // Rename of one tag (D-513): the same dialog; what names the tag follows it, or the engine refuses with the list
+        openTagRename: function () {
+          var dev = this.selDeviceId();
+          if (!this.canEdit() || !dev || this.sel.kind !== "tag" || !this.tagConf(dev, this.sel.tag)) return;
+          this.openGd("trename", dev, this.sel.tag, { name: this.sel.tag, parent: "" });
+        },
         // New Tag from a group's menu: the tag dialog with the group's prefix in the name
         openGroupTag: function (dev, path) {
           if (!this.canEdit() || !dev) return;
@@ -1687,10 +1728,10 @@
           this.ensureDriverInfo(this.tgDriverName());
           this.focusTg();
         },
-        closeGd: function () { this.gd = { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] }; },
+        closeGd: function () { this.gd = { open: false, mode: "", device: "", path: "", parent: "", name: "", description: "", enabled: true, scan: "", recursive: false, tags: 0, groups: 0, busy: false, error: "", errors: [], done: "", notes: [] }; },
         gdIs: function (mode) { return this.gd.mode === mode; },
         gdTitle: function () { return this.gd.mode ? tr("grp.title_" + this.gd.mode, { name: this.gd.path }) : ""; },
-        gdOk: function () { var m = this.gd.mode; return tr(m === "new" ? "ws.create" : m === "delete" ? "ws.delete" : m === "rename" ? "grp.rename_ok" : "ws.save"); },
+        gdOk: function () { var m = this.gd.mode; return tr(m === "new" ? "ws.create" : m === "delete" ? "ws.delete" : m === "rename" || m === "trename" ? "grp.rename_ok" : "ws.save"); },
         gdHasOk: function () { return this.gd.mode !== "done" && this.canEdit(); },
         gdNonEmpty: function () { return this.gd.tags + this.gd.groups > 0; },
         gdNewPath: function () { var g = this.gd, p = g.parent.trim(), n = g.name.trim(); return p ? p + "." + n : n; },
@@ -1699,6 +1740,8 @@
           if (g.busy || !this.canEdit()) return true;
           if (g.mode === "new") return !g.name.trim();
           if (g.mode === "rename") return !g.name.trim() || this.gdNewPath() === g.path;
+          if (g.mode === "trename") return !g.name.trim() || g.name.trim() === g.path;
+          if (g.mode === "props") return !!this.gdScanError();
           if (g.mode === "delete") return this.gdNonEmpty() && !g.recursive;
           return false;
         },
@@ -1707,6 +1750,7 @@
           return this.gdNonEmpty() ? tr("grp.delete_full", { name: g.path, device: g.device, tags: g.tags, groups: g.groups }) : tr("grp.delete_empty", { name: g.path, device: g.device });
         },
         gdCounts: function () { return tr("grp.counts", { tags: this.gd.tags, groups: this.gd.groups }); },
+        gdScanError: function () { var v = String(this.gd.scan).trim(); return v && !/^[0-9]+$/.test(v) ? tr("ws.field_integer") : ""; },
         gdRenameNote: function () { return tr("grp.rename_note", { n: this.gd.tags }); },
         // the tree opens down to a group that was just made or renamed
         openGroupPath: function (dev, path) {
@@ -1724,17 +1768,26 @@
             if (g.description.trim()) body.description = g.description.trim();
             req = call("POST", base, { body: body, rev: rev });
           } else if (g.mode === "rename") req = call("PATCH", one, { body: { name: g.name.trim(), parent: g.parent.trim() }, rev: rev });
-          else if (g.mode === "props") req = call("PATCH", one, { body: { description: g.description.trim() }, rev: rev });
+          else if (g.mode === "trename") req = call("PATCH", "/api/v1/devices/" + encId(g.device) + "/tags/" + enc(g.path), { body: { name: g.name.trim() }, rev: rev });
+          else if (g.mode === "props") {
+            var sc = String(g.scan).trim();
+            req = call("PATCH", one, { body: { description: g.description.trim(), enabled: !!g.enabled, scan_ms: sc ? parseInt(sc, 10) : null }, rev: rev });
+          }
           else req = call("DELETE", one + (g.recursive ? "?recursive=true" : ""), { rev: rev });
           req.then(function (r) {
             var mode = g.mode, data = (r && r.data) || {}, now = data.group ? data.group.path : g.path, text, notes = ((r && r.warnings) || []).slice();
             if (mode === "new") text = tr("grp.created", { name: now });
             else if (mode === "rename") text = tr("grp.renamed", { from: g.path, to: now, n: data.tags_renamed || 0 });
+            else if (mode === "trename") { now = g.name.trim(); text = tr("grp.trenamed", { from: g.path, to: now }); }
             else if (mode === "props") text = tr("grp.saved", { name: now });
             else text = tr("grp.deleted", { name: g.path, n: data.deleted ? data.deleted.tags : 0 });
-            (data.references_updated || []).forEach(function (u) { notes.push(tr("grp.ref_line", { kind: u.kind, id: u.id, field: u.field, from: u.from, to: u.to })); });
+            (data.references_updated || (r && r.references_updated) || []).forEach(function (u) { notes.push(tr("grp.ref_line", { kind: u.kind, id: u.id, field: u.field, from: u.from, to: u.to })); });
             // a selected tag of the group has a new name or is gone: the selection goes back to the device
             if ((mode === "rename" || mode === "delete") && self.sel.kind === "tag" && self.sel.id === g.device && self.sel.tag.indexOf(g.path + ".") === 0) location.hash = "#/tree/dev/" + encId(g.device);
+            if (mode === "trename") {
+              if (self.sel.kind === "tag" && self.sel.id === g.device && self.sel.tag === g.path) location.hash = self.tagHref(g.device, now);
+              var cutp = now.lastIndexOf("."); if (cutp > 0) self.openGroupPath(g.device, now.slice(0, cutp));
+            }
             if (mode === "new" || mode === "rename") self.openGroupPath(g.device, now);
             changed(); self.cfg = {}; self.cfgTags = {}; self.refreshAll();
             if (notes.length) { var cur = self.gd; cur.busy = false; cur.mode = "done"; cur.done = text; cur.notes = notes.map(function (n) { return self.clean(n); }); }
@@ -2485,6 +2538,7 @@
             if (kind === "tag" && this.writeOffered()) out.push(this.writeItem());
             if (kind === "tag") this.tagsEnabledItems().forEach(function (it) { out.push(it); });
             if (kind === "tag") out.push({ key: "edit_tag", label: tr("ws.edit_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("edit_tag") });
+            if (kind === "tag") out.push({ key: "rename_tag", label: tr("grp.rename_tag"), disabled: !this.canEdit() || !this.tagConf(this.sel.id, this.sel.tag), title: this.writeBlocked("rename_tag") });
             out.push({ key: "properties", label: tr("ws.properties"), shortcut: "F2" });
             out.push({ key: "delete", label: tr("ws.delete"), disabled: !this.canDeleteHere(), title: this.writeBlocked("delete"), shortcut: "Del" });
             if (kind === "channel") out.push({ key: "toggle_channel", label: tr(this.channelEnabled(this.sel.id) ? "ws.disable_channel" : "ws.enable_channel"), disabled: !this.canEdit(), title: this.writeBlocked("toggle_channel") });
@@ -2600,6 +2654,7 @@
           else if (kind === "import_tags") this.importTagsCsv();
           else if (kind === "export_tags") this.exportTagsCsv();
           else if (kind === "edit_tag") this.openEditTag();
+          else if (kind === "rename_tag") this.openTagRename();
           else if (kind === "browse_tags") this.openBrowse(false);
           else if (kind === "auto_generate") this.openBrowse(true);
           else if (kind === "gen_tags") this.openGenerate();
@@ -3016,8 +3071,11 @@
             if (v || tc) {
               add(tr("common.tag"), s.tag); add(tr("common.device"), s.id);
               if (tc) {
-                add(tr("common.address"), tc.address); add(tr("tree.dtype"), tc.dtype); if (tc.array && tc.array.length) add(tr("ws.tag_array"), arrayText(tc.array)); add(tr("common.enabled"), this.yesNo(tc.enabled !== false));
+                add(tr("common.address"), tc.address); add(tr("tree.dtype"), tc.dtype); if (tc.array && tc.array.length) add(tr("ws.tag_array"), arrayText(tc.array)); add(tr("common.enabled"), this.yesNo(tc.enabled !== false && !this.groupEff(s.id, s.tag, false).off));
+                if (this.groupEff(s.id, s.tag, false).off) add(tr("grp.off_detail"), this.groupEff(s.id, s.tag, false).off);
                 if (tc.scan_ms) add(tr("tree.tag_scan"), this.ms(tc.scan_ms));
+                var eff = this.tagRate(s.id, s.tag, tc);
+                if (eff.ms) add(tr("grp.rate_effective"), this.ms(eff.ms) + " (" + this.rateSource(eff) + ")");
                 if (tc.scale) add(tr("tree.scaling"), this.short(tc.scale, 200));
                 if (tc.description) add(tr("tree.description"), tc.description);
               }
@@ -3072,10 +3130,10 @@
           if (f) names = names.filter(function (n) { return n.toLowerCase().indexOf(f) !== -1; });
           return names.map(function (n) {
             var c = self.tagConf(id, n) || {}, v = (e && e.values && e.values[n]) || null;
-            var scan = c.scan_ms || (cd && cd.scan_ms) || null;
-            return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: (c.dtype || "") + arraySuffix(c.array), on: c.enabled !== false,
-                     scan: scan ? self.ms(scan) : "—", scaling: c.scale ? self.short(c.scale, 60) : "—", description: c.description || "",
-                     value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false,
+            var rate = self.tagRate(id, n, c), scan = rate.ms || null, off = self.groupEff(id, n, false).off;
+            return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: (c.dtype || "") + arraySuffix(c.array), on: c.enabled !== false && !off,
+                     scan: scan ? self.ms(scan) : "—", scanSrc: self.rateSource(rate), scanFrom: rate.src === "group" ? tr("grp.src_group_short", { group: rate.group }) : "", scaling: c.scale ? self.short(c.scale, 60) : "—", description: c.description || "",
+                     value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false || !!off,
                      selected: self.markedCount() ? self.isMarked(n) : (s.kind === "tag" && s.tag === n), icon: "ico-q ico-q-" + (v ? v.quality : "none") };
           });
         },

@@ -152,6 +152,8 @@
                 <span :class="iconCls(r)" aria-hidden="true"></span>
                 <span class="tree-label" x-text="r.label"></span>
                 <span class="tree-hint" x-text="r.hint"></span>
+                <span class="tree-flag tree-off" x-show="r.off" x-text="r.off"></span>
+                <span class="tree-flag tree-rate" x-show="r.rate" x-text="r.rate"></span>
               </button>
             </template>
             <template x-if="isNote(r)"><span class="tree-note muted small" x-text="r.label"></span></template>
@@ -218,7 +220,7 @@
                 </td>
                 <td class="num" data-col="scan_ms">
                   <template x-if="isEditing(tg, 'scan_ms')"><input id="ws-cell-edit" class="cell-edit" type="text" inputmode="numeric" autocomplete="off" x-model="edit.text" @keydown.enter.prevent.stop="commitEdit()" @keydown.escape.prevent.stop="cancelEdit()" @keydown.stop="noop()" @click.stop="noop()" @dblclick.stop="noop()" @blur="commitEdit()"></template>
-                  <template x-if="!isEditing(tg, 'scan_ms')"><span x-text="tg.scan"></span></template>
+                  <template x-if="!isEditing(tg, 'scan_ms')"><span><span x-text="tg.scan" :title="tg.scanSrc"></span> <small class="muted" x-show="tg.scanFrom" x-text="tg.scanFrom"></small></span></template>
                 </td>
                 <td x-text="tg.scaling"></td>
                 <td data-col="description">
@@ -321,6 +323,7 @@
         </template>
         <p x-show="wrIsDelete()" x-text="wr.info"></p>
         <p class="error" role="alert" x-show="wr.error" x-text="wr.error"></p>
+        <ul id="ws-wr-errors" class="error small" x-show="(wr.errors || []).length"><template x-for="(m, i) in (wr.errors || [])" :key="i"><li x-text="m"></li></template></ul>
       </form>
       <div class="ws-dlg-foot">
         <button type="button" @click="closeWr()" x-text="t('ws.cancel')"></button>
@@ -343,10 +346,21 @@
             <p class="muted small" x-show="gdIs('rename')" x-text="gdRenameNote()"></p>
           </div>
         </template>
+        <template x-if="gdIs('trename')">
+          <div class="stack">
+            <label><span x-text="t('grp.tag_name')"></span> <input type="text" name="tag-new-name" autocomplete="off" spellcheck="false" x-model="gd.name"></label>
+            <p class="muted small" x-text="t('grp.trename_note')"></p>
+          </div>
+        </template>
         <template x-if="gdIs('props')">
           <div class="stack">
             <p><span class="muted" x-text="t('grp.path')"></span> <code x-text="gd.path"></code> <span class="muted small" x-text="gdCounts()"></span></p>
             <label><span x-text="t('tree.description')"></span> <input type="text" name="group-description" autocomplete="off" x-model="gd.description" :disabled="!canEdit()"></label>
+            <label class="check"><input type="checkbox" name="group-enabled" x-model="gd.enabled" :disabled="!canEdit()"> <span x-text="t('common.enabled')"></span></label>
+            <p class="muted small" x-text="t('grp.enabled_note')"></p>
+            <label><span x-text="t('grp.scan')"></span> <input type="text" name="group-scan" inputmode="numeric" autocomplete="off" x-model="gd.scan" :disabled="!canEdit()"></label>
+            <p class="error small" x-show="gdScanError()" x-text="gdScanError()"></p>
+            <p class="muted small" x-text="t('grp.scan_note')"></p>
             <p class="muted small" x-text="t('grp.props_note')"></p>
           </div>
         </template>

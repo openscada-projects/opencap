@@ -4,7 +4,10 @@
 // The tree shows groups from group objects and from dotted names together (an empty group too, with its description); a group's
 // context menu makes a tag and a group in it, renames it (the tags and what names them follow), edits its description and
 // deletes it (a group with tags asks first; one that something names is refused with the list). After a reload the renamed
-// tags have values under their new names.
+// tags have values under their new names. A group's Properties set its switch and its scan rate (D-511, D-512): the tree shows a
+// disabled group and its rate, the tag table shows the rate in effect and where it comes from. A single tag is renamed from its
+// menu (what names it follows, D-513) and deleted with the list of what refuses it. A second pass in the pseudo language checks
+// that every string of those dialogs comes from the table.
 // Fails on any assertion, console error or Content-Security-Policy violation. No PLC, no broker, no real data.
 "use strict";
 let playwright;
@@ -15,6 +18,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const net = require("net");
+const w = require("./live_world.js");
 
 const [engine, shots] = process.argv.slice(2);
 const TOKEN = "ui-groups-admin";
@@ -75,6 +79,14 @@ async function shot(page, name) {
 const grp = (p) => `#tree-list li[data-key='grp:Sim/S1/${p}.']`;
 const tag = (n) => `#tree-list li[data-key='tag:Sim/S1/${n}']`;
 const DLG = "#ws-gdlg";
+
+// a change through the API, with the revision it needs
+async function change(base, method, urlPath, body) {
+  const rev = (await api(base, "/api/v1/project/status")).revision;
+  const r = await fetch(base + urlPath, { method, headers: { ...AUTH, "If-Match": '"' + rev + '"', "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await r.text();
+  return { status: r.status, body: text ? JSON.parse(text) : null };
+}
 
 async function api(base, urlPath) {
   const r = await fetch(base + urlPath, { headers: AUTH });
@@ -243,6 +255,160 @@ async function run(base) {
   await page.waitForFunction(() => /42/.test(document.querySelector("#tree-list li[data-key='tag:Sim/S1/Motors.P1.Speed']")?.textContent || ""), null, { timeout: 30000 });
   check(true, "after the reload the renamed tag has its value under the new name");
   await shot(page, "groups-after-reload");
+
+  // ---- a group's Properties: the rate and the switch (D-511, D-512)
+  for (const [name, address] of [["Aux.A1", "CONST(5)"], ["Aux.Sub.A2", "CONST(6)"]]) {
+    const r = await change(base, "POST", "/api/v1/devices/Sim/S1/tags", { name, address, dtype: "float32" });
+    check(r.status === 201, "the tag " + name + " is made through the API: " + r.status);
+  }
+  await page.goto(base + "/ui/#/tree/dev/Sim/S1");
+  await page.reload();
+  await page.waitForSelector(grp("Aux"));
+  await menu(page, grp("Aux"), "Properties");
+  await page.waitForSelector(DLG, { state: "visible" });
+  check((await page.locator(DLG + " input[name=group-enabled]").isChecked()), "a group is enabled until it is switched off");
+  await page.fill(DLG + " input[name=group-scan]", "abc");
+  check(await page.locator(DLG + " button[name=group-ok]").isDisabled(), "a scan rate that is not a whole number is not sent");
+  await page.fill(DLG + " input[name=group-scan]", "250");
+  await shot(page, "groups-properties");
+  await page.click(DLG + " button[name=group-ok]");
+  await page.waitForSelector(DLG, { state: "hidden" });
+  await page.waitForFunction(() => /250/.test(document.querySelector("#tree-list li[data-key='grp:Sim/S1/Aux.'] .tree-rate")?.textContent || ""));
+  check(true, "the group row shows the rate it sets");
+  let aux = (await api(base, "/api/v1/devices/Sim/S1/groups/Aux")).group;
+  check(aux.scan_ms === 250 && aux.enabled === true, "the group has its scan rate in the project: " + JSON.stringify(aux));
+  // the table of the device: the rate in effect and where it comes from
+  await page.goto(base + "/ui/#/tree/dev/Sim/S1");
+  const cell = (n) => `#ws-tags tr:has(td:text-is('${n}')) td[data-col=scan_ms]`;
+  await page.waitForSelector(cell("Aux.A1"));
+  const waitRate = (n, src) => page.waitForFunction(([name, re]) => {
+    const row = [...document.querySelectorAll("#ws-tags tbody tr")].find((r) => r.children[1] && r.children[1].textContent.trim() === name);
+    const c = row && row.querySelector("td[data-col=scan_ms]");
+    return !!c && new RegExp(re).test(c.textContent);
+  }, [n, src]);
+  const rateOf = async (n) => ((await page.locator(cell(n)).textContent()) || "").replace(/\s+/g, " ").trim();
+  await waitRate("Aux.Sub.A2", "250");
+  check(/250/.test(await rateOf("Aux.A1")) && /Aux/.test(await rateOf("Aux.A1")), "a tag of the group shows the group's rate and the group: " + await rateOf("Aux.A1"));
+  check(/250/.test(await rateOf("Aux.Sub.A2")), "a tag in a group below it takes the rate of the group above: " + await rateOf("Aux.Sub.A2"));
+  check(/200/.test(await rateOf("Level")) && !/group/.test(await rateOf("Level")), "a tag outside the group keeps the device's rate: " + await rateOf("Level"));
+  // a rate of the nearest group wins, and a tag's own rate wins over both
+  await expand(page, "#tree-list li[data-key='dev:Sim/S1']", grp("Aux"));
+  await expand(page, grp("Aux"), grp("Aux.Sub"));
+  await menu(page, grp("Aux.Sub"), "Properties");
+  await page.waitForSelector(DLG, { state: "visible" });
+  await page.fill(DLG + " input[name=group-scan]", "500");
+  await page.click(DLG + " button[name=group-ok]");
+  await page.waitForSelector(DLG, { state: "hidden" });
+  await waitRate("Aux.Sub.A2", "500");
+  check(/250/.test(await rateOf("Aux.A1")), "the group above keeps its own rate: " + await rateOf("Aux.A1"));
+  const own = await change(base, "PATCH", "/api/v1/devices/Sim/S1/tags/Aux.A1", { scan_ms: 100 });
+  check(own.status === 200, "a tag's own rate is set through the API");
+  await page.reload();
+  await waitRate("Aux.A1", "100");
+  check(!/Aux/.test(await rateOf("Aux.A1")), "a tag with a rate of its own does not name a group: " + await rateOf("Aux.A1"));
+  // the switch: the group and what is in it show as disabled
+  await expand(page, "#tree-list li[data-key='dev:Sim/S1']", grp("Aux"));
+  await menu(page, grp("Aux"), "Properties");
+  await page.waitForSelector(DLG, { state: "visible" });
+  await page.uncheck(DLG + " input[name=group-enabled]");
+  await page.click(DLG + " button[name=group-ok]");
+  await page.waitForSelector(DLG, { state: "hidden" });
+  await page.waitForFunction(() => /disabled/.test(document.querySelector("#tree-list li[data-key='grp:Sim/S1/Aux.'] .tree-off")?.textContent || ""));
+  check((await page.locator(grp("Aux")).getAttribute("class")).split(/\s+/).includes("dim"), "a disabled group is dimmed in the tree");
+  aux = (await api(base, "/api/v1/devices/Sim/S1/groups/Aux")).group;
+  check(aux.enabled === false && aux.effective_enabled === false, "the project has the group disabled: " + JSON.stringify(aux));
+  const sub = (await api(base, "/api/v1/devices/Sim/S1/groups/Aux.Sub")).group;
+  check(sub.enabled === true && sub.effective_enabled === false, "a group below it is disabled by it: " + JSON.stringify(sub));
+  await expand(page, grp("Aux"), grp("Aux.Sub"));
+  check(/Aux/.test(await page.locator(grp("Aux.Sub") + " .tree-off").textContent()), "the group below says which group disables it");
+  await shot(page, "groups-disabled");
+  // a group that something reads cannot be switched off: the engine's reason is in the dialog
+  await menu(page, grp("Motors"), "Properties");
+  await page.waitForSelector(DLG, { state: "visible" });
+  await page.uncheck(DLG + " input[name=group-enabled]");
+  await page.click(DLG + " button[name=group-ok]");
+  await page.waitForFunction(() => /dbl|Motors/.test((document.querySelector("#ws-gdlg .error")?.textContent || "") + (document.querySelector("#ws-gd-errors")?.textContent || "")));
+  check(true, "a group that a derived tag reads is not switched off, with the engine's reason");
+  await page.click(DLG + " button[name=group-cancel]");
+  await page.waitForSelector(DLG, { state: "hidden" });
+
+  // ---- one tag: rename follows what names it, delete is refused with the list (D-513)
+  await expand(page, grp("Motors"), grp("Motors.P1"));
+  await expand(page, grp("Motors.P1"), tag("Motors.P1.Speed"));
+  await menu(page, tag("Motors.P1.Speed"), "Rename tag");
+  await page.waitForSelector(DLG, { state: "visible" });
+  check(await page.locator(DLG + " button[name=group-ok]").isDisabled(), "a tag is not renamed before its name changes");
+  await page.fill(DLG + " input[name=tag-new-name]", "Motors.P1.Rpm");
+  await shot(page, "tag-rename");
+  await page.click(DLG + " button[name=group-ok]");
+  await page.waitForSelector("#ws-gd-notes li");
+  check(/Motors\.P1\.Speed is now Motors\.P1\.Rpm/.test(await page.locator(DLG + " .ws-dlg-body").textContent()), "the dialog says which tag was renamed");
+  const tnotes = (await page.locator("#ws-gd-notes li").allTextContents()).join(" | ");
+  check(/Sim\/S1\/Motors\.P1\.Speed/.test(tnotes) && /Sim\/S1\/Motors\.P1\.Rpm/.test(tnotes), "the dialog lists the reference that followed: " + tnotes);
+  await page.click(DLG + " button[name=group-cancel]");
+  await page.waitForSelector(DLG, { state: "hidden" });
+  const dj = JSON.stringify(await api(base, "/api/v1/derived"));
+  check(dj.includes("Sim/S1/Motors.P1.Rpm") && !dj.includes("Motors.P1.Speed"), "the derived tag reads the tag under its new name");
+  await expand(page, grp("Motors.P1"), tag("Motors.P1.Rpm"));
+  await menu(page, tag("Motors.P1.Rpm"), "Delete");
+  await page.waitForSelector("#ws-wdlg", { state: "visible" });
+  await page.click("#ws-wdlg .ws-dlg-foot button.primary");
+  await page.waitForSelector("#ws-wr-errors li");
+  const wrRefused = (await page.locator("#ws-wr-errors li").allTextContents()).join(" | ");
+  check(/dbl/.test(wrRefused), "the delete of a tag is refused and names the derived tag that reads it: " + wrRefused);
+  await shot(page, "tag-delete-refused");
+  await page.click("#ws-wdlg .ws-dlg-foot button:not(.primary)");
+  await page.waitForSelector("#ws-wdlg", { state: "hidden" });
+  check((await api(base, "/api/v1/devices/Sim/S1/tags/Motors.P1.Rpm")).tag.name === "Motors.P1.Rpm", "the refused tag is still in the project");
+  // a tag nothing refers to is deleted as before
+  await menu(page, tag("Motors.P1.Running"), "Delete");
+  await page.waitForSelector("#ws-wdlg", { state: "visible" });
+  await page.click("#ws-wdlg .ws-dlg-foot button.primary");
+  await page.waitForSelector("#ws-wdlg", { state: "hidden" });
+  await page.waitForSelector(tag("Motors.P1.Running"), { state: "detached" });
+  check(true, "a tag that nothing refers to is deleted");
+
+  // ---- the same dialogs in the pseudo language: every string comes from the table
+  const pctx = await w.newContext(browser, true);
+  const ppage = await pctx.newPage();
+  ppage.on("console", (m) => { if ((m.type() === "error" || m.type() === "warning") && !/status of 4\d\d/.test(m.text())) problems.push(`console ${m.type()}: ${m.text()}`); });
+  ppage.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+  const data = await w.collectData(ppage);
+  for (const d of ["Aux", "Sub", "A1", "A2", "Motors", "Rpm", "Level", "Sim", "S1", "dbl", "Pumps", "Spare", "Valves"]) data.add(d);
+  const translated = w.translator(ppage, data, true);
+  await ppage.goto(base + "/ui/");
+  await ppage.waitForSelector("#view-login");
+  await ppage.fill("#view-login input[name=token]", TOKEN);
+  await ppage.click("#view-login button[type=submit]");
+  await ppage.waitForSelector("#view-tree");
+  await ppage.goto(base + "/ui/#/tree/dev/Sim/S1");
+  await ppage.waitForSelector(grp("Aux"));
+  await translated("#view-tree", "the tree with a disabled group and a group rate");
+  await menu(ppage, grp("Aux"), "Properties");
+  await ppage.waitForSelector(DLG, { state: "visible" });
+  await translated(DLG, "the tag group properties");
+  await ppage.fill(DLG + " input[name=group-scan]", "abc");
+  await translated(DLG, "the tag group properties with a scan rate that is not a number");
+  await ppage.click(DLG + " button[name=group-cancel]");
+  await ppage.waitForSelector(DLG, { state: "hidden" });
+  await expand(ppage, grp("Motors"), grp("Motors.P1"));
+  await expand(ppage, grp("Motors.P1"), tag("Motors.P1.Rpm"));
+  await menu(ppage, tag("Motors.P1.Rpm"), "Rename tag");
+  await ppage.waitForSelector(DLG, { state: "visible" });
+  await translated(DLG, "the tag rename dialog");
+  await ppage.click(DLG + " button[name=group-cancel]");
+  await ppage.waitForSelector(DLG, { state: "hidden" });
+  await menu(ppage, tag("Motors.P1.Rpm"), "Delete");
+  await ppage.waitForSelector("#ws-wdlg", { state: "visible" });
+  await translated("#ws-wdlg", "the tag delete dialog");
+  await ppage.click("#ws-wdlg .ws-dlg-foot button.primary");
+  await ppage.waitForSelector("#ws-wr-errors li");
+  await translated("#ws-wdlg", "the tag delete dialog after the refusal, with the list");
+  await ppage.click("#ws-wdlg .ws-dlg-foot button:not(.primary)");
+  await ppage.waitForSelector("#ws-wdlg", { state: "hidden" });
+  await ppage.goto(base + "/ui/#/tree/dev/Sim/S1");
+  await ppage.waitForSelector("#ws-tags");
+  await translated("#view-tree", "the tag table with the rate in effect and its source");
 
   check(problems.length === 0, "no console error or CSP violation: " + problems.join("; "));
   await browser.close();
