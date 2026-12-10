@@ -56,3 +56,7 @@ and `stale` (no good read for three scan periods).
 Modbus TCP, Modbus RTU and the Allen-Bradley drivers are the best exercised. S7, MELSEC, FINS, BACnet/IP
 and OPC UA have been tested against simulators and still need a check against real equipment: compare
 one `read` with a value you know from the PLC before relying on the numbers.
+
+[`opencap-engine field-check`](../commissioning/field-check.md) does that comparison as a fixed sequence of steps and
+writes a report; [Field validation](field-validation.md) lists which driver has been checked against which real device
+(none yet).

@@ -20,6 +20,9 @@
 5. **Run.** `opencap-engine run`, then watch `mosquitto_sub -t '#' -v`, the Event Log and `/health/ready`.
 6. **Siemens S7 and Mitsubishi.** On the first real PLC, confirm rack and slot (S7) or `plc_type` (MELSEC), that the PLC
    allows PUT/GET or MC protocol access, and that data blocks are not optimized-access.
+7. **The first device of a kind.** `opencap-engine field-check "<channel>/<device>" --config DIR --expect expected.csv`
+   runs steps 2 and 3, timed read cycles, a comparison with values you know, a reconnect and a browse probe in one go, and
+   writes a redacted report: see [Field check](field-check.md), which also lists what to verify per driver.
 
 ## Commands to start with
 
@@ -34,6 +37,7 @@
 ./opencap-engine check --config DIR -v          # config errors, driver not built in, read plan
 ./opencap-engine read "Plant/PLC1" --config DIR # does one read work?
 ./opencap-engine identity "Plant/PLC1" --config DIR
+./opencap-engine field-check "Plant/PLC1" --config DIR  # every step with a verdict, and a report (field-check.md)
 ./opencap-engine browse "Plant/PLC1" --config DIR  # the device's tag list (Logix, OPC UA)
 ./opencap-engine info                           # support summary
 ./opencap-engine drivers                        # which drivers this build has

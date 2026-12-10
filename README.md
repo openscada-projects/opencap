@@ -106,7 +106,7 @@ From the team behind [OpenEMST](https://openemst.com/open-source/):
 Planned, in no fixed order (the full page, with every driver and feature, is the
 [roadmap](https://openscada-projects.github.io/opencap/roadmap/); the engineering version is [ROADMAP.md](ROADMAP.md)):
 
-- **Drivers:** field checks of the built drivers first; generic EtherNet/IP; OPC UA client subscriptions; an OPC DA client on Windows.
+- **Drivers:** field checks of the built drivers first (with `opencap-engine field-check`, [how](docs/commissioning/field-check.md)); generic EtherNet/IP; OPC UA client subscriptions; an OPC DA client on Windows.
 - **Configuration:** edit the device map and overrides in the web UI.
 - **Servers for SCADA:** Modbus TCP, DNP3 and IEC 104 servers; an OPC DA bridge on Windows.
 - **Data features:** time-window aggregates for derived tags; more import coverage.
