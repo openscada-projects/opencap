@@ -74,12 +74,7 @@ fn sim_objects(sim: &BacnetSim) {
 }
 
 /// The simulator, a device of `tags` (name, address, dtype) with `params` and the scan period, and a started worker.
-async fn start(
-    tags: &[(&str, &str, DType)],
-    params: Json,
-    scan_ms: i64,
-    prepare: impl FnOnce(&BacnetSim),
-) -> Rig {
+async fn start(tags: &[(&str, &str, DType)], params: Json, scan_ms: i64, prepare: impl FnOnce(&BacnetSim)) -> Rig {
     let sim = BacnetSim::start(BacnetOptions::default()).await.unwrap();
     sim_objects(&sim);
     prepare(&sim);
@@ -112,13 +107,9 @@ async fn live(rig: &Rig) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_is_in_the_store_long_before_the_next_scan() {
-    let rig = start(
-        &[("t", "AI:1 COV", DType::Float32), ("fan", "BI:1 COV", DType::Bool)],
-        json!({}),
-        LONG_SCAN_MS,
-        |_| {},
-    )
-    .await;
+    let rig =
+        start(&[("t", "AI:1 COV", DType::Float32), ("fan", "BI:1 COV", DType::Bool)], json!({}), LONG_SCAN_MS, |_| {})
+            .await;
     live(&rig).await;
     // the initial notifications bring the values; the scan is a minute away
     wait_for("initial values", 5.0, || rig.float("t") == Some(21.5) && rig.get("fan").quality == Quality::Good).await;
@@ -177,11 +168,7 @@ async fn a_subscription_is_renewed_before_its_lifetime_ends_and_nothing_overlaps
     // lifetime 10 s, renewed at 5 s and at 10 s; every answer takes 30 ms and a polled tag is scanned every 100 ms,
     // so a renewal sent while a scan's request is still unanswered would show as two requests outstanding
     let rig = start(
-        &[
-            ("t", "AI:1 COV", DType::Float32),
-            ("fan", "BI:1 COV", DType::Bool),
-            ("polled", "AI:3", DType::Float32),
-        ],
+        &[("t", "AI:1 COV", DType::Float32), ("fan", "BI:1 COV", DType::Bool), ("polled", "AI:3", DType::Float32)],
         json!({"cov_lifetime": 10, "cov_poll": 0}),
         100,
         |sim| sim.faults(|f| f.delay = Some(Duration::from_millis(30))),
@@ -208,13 +195,11 @@ async fn a_subscription_is_renewed_before_its_lifetime_ends_and_nothing_overlaps
 
 #[tokio::test(flavor = "multi_thread")]
 async fn objects_the_device_refuses_are_polled_and_the_others_are_not() {
-    let rig = start(
-        &[("ok", "AI:1 COV", DType::Float32), ("no", "AI:2 COV", DType::Float32)],
-        json!({}),
-        3000,
-        |sim| sim.faults(|f| f.refuse_cov_for = vec![ai(2)]),
-    )
-    .await;
+    let rig =
+        start(&[("ok", "AI:1 COV", DType::Float32), ("no", "AI:2 COV", DType::Float32)], json!({}), 3000, |sim| {
+            sim.faults(|f| f.refuse_cov_for = vec![ai(2)])
+        })
+        .await;
     live(&rig).await;
     wait_for("both values", 5.0, || rig.float("ok") == Some(21.5) && rig.float("no") == Some(4.0)).await;
     let push = rig.worker.device_status("S/D").unwrap().push.unwrap();
@@ -273,10 +258,11 @@ async fn a_device_that_forgot_its_subscriptions_is_subscribed_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_subscription_that_ended_early_is_found_by_the_quiet_read() {
     // the device ends every subscription after 1 s, whatever lifetime was asked for
-    let rig = start(&[("fan", "BI:1 COV", DType::Bool)], json!({"cov_lifetime": 10, "cov_poll": 2}), LONG_SCAN_MS, |sim| {
-        sim.faults(|f| f.lifetime_cap = Some(Duration::from_secs(1)));
-    })
-    .await;
+    let rig =
+        start(&[("fan", "BI:1 COV", DType::Bool)], json!({"cov_lifetime": 10, "cov_poll": 2}), LONG_SCAN_MS, |sim| {
+            sim.faults(|f| f.lifetime_cap = Some(Duration::from_secs(1)));
+        })
+        .await;
     live(&rig).await;
     wait_for("the value", 5.0, || rig.get("fan").value == Some(Value::Bool(true))).await;
     tokio::time::sleep(Duration::from_millis(1300)).await;
@@ -362,5 +348,8 @@ async fn the_plan_marks_cov_blocks_as_subscribed_and_others_as_polled() {
     let plan = driver.plan_tags(&tags);
     let mut kinds: Vec<(String, bool)> = plan.blocks.iter().map(|b| (b.describe(), b.subscribed())).collect();
     kinds.sort();
-    assert_eq!(kinds, vec![("COV AI:1".to_string(), true), ("RPM AI:2..3 (2 objects, 4 properties)".to_string(), false)]);
+    assert_eq!(
+        kinds,
+        vec![("COV AI:1".to_string(), true), ("RPM AI:2..3 (2 objects, 4 properties)".to_string(), false)]
+    );
 }

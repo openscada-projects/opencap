@@ -990,14 +990,14 @@ async fn a_service_that_is_always_due_does_not_starve_the_scans_and_scans_do_not
     let w = rig.worker("S", opts());
     w.start();
     wait_for("both", 10.0, || rig.script("S/D").service_calls.len() >= 6 && rig.script("S/D").reads.len() >= 6).await;
-    let s = rig.script("S/D");
+    let (scans, calls) = {
+        let s = rig.script("S/D");
+        (s.reads.len(), s.service_calls.len())
+    };
     assert!(
-        s.reads.len() * 2 >= s.service_calls.len() && s.service_calls.len() * 2 >= s.reads.len(),
-        "neither starves the other: {} scans, {} service calls",
-        s.reads.len(),
-        s.service_calls.len()
+        scans * 2 >= calls && calls * 2 >= scans,
+        "neither starves the other: {scans} scans, {calls} service calls"
     );
-    drop(s);
     assert_eq!(rig.probes["S"].max.load(Ordering::SeqCst), 1);
     w.stop().await;
 }

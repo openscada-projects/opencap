@@ -762,13 +762,11 @@ impl Runner {
         };
         let outcome = match res {
             Ok(Ok(outcome)) => outcome,
-            Ok(Err(DriverError::NotImplemented(why))) => {
-                Subscribed {
-                    refused: request.tags().map(|t| (t.clone(), why.clone())).collect(),
-                    keepalive: None,
-                    service_in: None,
-                }
-            }
+            Ok(Err(DriverError::NotImplemented(why))) => Subscribed {
+                refused: request.tags().map(|t| (t.clone(), why.clone())).collect(),
+                keepalive: None,
+                service_in: None,
+            },
             Ok(Err(e)) => {
                 self.end_subscription(st, w);
                 return Ok(Some(format!("subscribe failed: {}", e.describe())));
@@ -814,14 +812,8 @@ impl Runner {
         *lock(&push.live) = Some(Live { tags: live_tags, keepalive_s });
         st.fallback = fallback;
         let service_due = outcome.service_in.map(|d| mono() + d.as_secs_f64().max(MIN_SERVICE_S));
-        st.sub = Some(SubState {
-            refused: outcome.refused,
-            live,
-            live_total,
-            keepalive_s,
-            service_due,
-            served_last: false,
-        });
+        st.sub =
+            Some(SubState { refused: outcome.refused, live, live_total, keepalive_s, service_due, served_last: false });
         METRICS.push_subscribed_tags.with_label_values(&[&self.id]).set(live_total as i64);
         Ok(None)
     }

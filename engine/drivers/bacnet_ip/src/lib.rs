@@ -575,7 +575,12 @@ impl BacnetDriver {
     /// Read an object that has a subscription to make sure of it: what a notification may have missed (a change
     /// below the object's COV increment, a device that forgot the subscription). `due`: the check is because the
     /// object was quiet; flags or a state that differ from the last notice then mean the subscription is gone.
-    async fn check_object(&mut self, object: &ObjectRead, notice: Option<&conn::Notice>, due: bool) -> Result<Results, TxError> {
+    async fn check_object(
+        &mut self,
+        object: &ObjectRead,
+        notice: Option<&conn::Notice>,
+        due: bool,
+    ) -> Result<Results, TxError> {
         let id = object.object;
         let results = self.poll(std::slice::from_ref(object)).await?;
         let heard: Vec<(PropertyRef, Vec<BacValue>)> = [property::PRESENT_VALUE, property::STATUS_FLAGS]

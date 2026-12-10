@@ -282,7 +282,9 @@ fn dispatch(socket: &UdpSocket, slots: &Slots, datagram: &[u8], from: SocketAddr
         // A confirmed notification is kept like an unconfirmed one and answered with a SimpleACK, as the device
         // retries it until it is. Only one of ours (our process, from our device) is answered; a segmented one
         // is not understood and is left alone (D-493).
-        Apdu::ConfirmedRequest { segment: None, service: confirmed::CONFIRMED_COV_NOTIFICATION, invoke, data, .. } => {
+        Apdu::ConfirmedRequest {
+            segment: None, service: confirmed::CONFIRMED_COV_NOTIFICATION, invoke, data, ..
+        } => {
             let Ok(notice) = CovNotification::parse(data) else { return };
             let mut ours = false;
             for slot in live.iter().filter(|s| s.process == notice.process && s.is_from(station, source)) {

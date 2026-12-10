@@ -8,7 +8,7 @@ use crate::service::{confirmed, unconfirmed};
 
 /// `Ok` for Register-Foreign-Device, and for a unicast, broadcast or distributed datagram holding a Who-Is, a
 /// ReadProperty, ReadPropertyMultiple or SubscribeCOV request, a client's SegmentACK, or the SimpleACK of a
-/// ConfirmedCOVNotification (D-493): the reply a device waits for after it reports a change. That ACK answers a
+/// ConfirmedCOVNotification (D-494): the reply a device waits for after it reports a change. That ACK answers a
 /// report; it names no object and carries no value, so it cannot change anything in a device.
 pub fn check_read_only(datagram: &[u8]) -> Result<(), String> {
     let refuse = |why: String| Err(format!("refused to send: {why} (read-only, ADR-0008)"));

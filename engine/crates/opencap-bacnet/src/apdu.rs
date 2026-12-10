@@ -164,7 +164,7 @@ pub fn unconfirmed(service: u8, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The SimpleACK of a confirmed request (the client sends it for a ConfirmedCOVNotification, D-493).
+/// The SimpleACK of a confirmed request (the client sends it for a ConfirmedCOVNotification, D-494).
 pub fn simple_ack(invoke: u8, service: u8) -> Vec<u8> {
     vec![pdu::SIMPLE_ACK << 4, invoke, service]
 }

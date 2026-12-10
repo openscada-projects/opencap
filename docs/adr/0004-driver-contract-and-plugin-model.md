@@ -77,5 +77,9 @@ WASM component networking matures, or third-party driver demand appears (05 "rev
 - The worker, not the driver, still owns reconnects, backoff, health, demotion, scaling and staleness: a
   driver reports that its subscription is alive (`PushSink::alive`) or lost (`PushSink::lost`) and the
   worker acts on it.
-- First user: `opcua_client` with `update_mode: subscribe` (D-461). The plugin protocol
-  (`opencap.plugin.v1`) has no subscribe call yet; an out-of-process driver is polled.
+- Users: `opcua_client` with `update_mode: subscribe` (D-461) and `bacnet_ip` for `COV` tags (D-493). The
+  plugin protocol (`opencap.plugin.v1`) has no subscribe call yet; an out-of-process driver is polled.
+- A subscription that needs wire work of its own (renewing a BACnet COV lifetime, a check read, a DNP3
+  poll between scans) says when in `Subscribed::service_in`, or asks at once with `PushSink::request_service`;
+  the worker calls `Driver::service()` under the channel's wire lock from the device's poll task, so it never
+  overlaps a scan or another device's request (D-492). The default asks for nothing and costs nothing.

@@ -127,12 +127,29 @@ The ones you are most likely to need:
 - Polled tags are read with ReadPropertyMultiple, split to fit the device's maximum APDU. A segmented
   reply is reassembled. A reply the device cannot send halves the request. A device without
   ReadPropertyMultiple is read one property at a time.
-- `COV` tags are subscribed with unconfirmed notifications. The engine has no push path for drivers yet,
-  so a notification becomes the tag's value at the next scan (the scan rate is the latency); between
-  notifications a scan sends nothing. The subscription is renewed at half `cov_lifetime`, the object is
-  read anyway after `cov_poll` seconds without news (an analog object changes smaller than its
-  COV increment reach opencap this way), and a device that refuses SubscribeCOV is polled.
-  A device that dies silently keeps its `COV` tags good until that check or a renewal fails.
+- `COV` tags are subscribed to on the engine's push path (D-493): a notification becomes the tag's value
+  when it arrives, not at the next scan, and between notifications a scan sends nothing. Notifications that
+  the device sends confirmed are acknowledged at once (the subscription asks for unconfirmed ones; some
+  devices send confirmed ones anyway). A tag whose address names a `COV` has no other switch: `COV` on the
+  address is the setting, and a device without any `COV` tag is polled exactly as before.
+  - The wire work of the subscriptions (renewals, the check reads below) is done by the engine's worker
+    under the channel's wire lock, between the scans of the device and never during one, so nothing of it
+    overlaps a request of a scan on the socket.
+  - The subscription is renewed at half `cov_lifetime`. The object is read anyway after `cov_poll`
+    seconds without news: an analog object changes smaller than its COV increment reach opencap this
+    way, and a device that restarted and forgot the subscription is found by it (a binary or multistate
+    object whose state differs from the last notification; an analog one is subscribed again at the next
+    renewal, so after a restart its changes below the increment are the only ones that come late). The
+    value of such a read is delivered like a notification.
+  - A device that refuses SubscribeCOV for an object, and a tag on a property a notification does not
+    carry (only the present value and the status flags are notified), are polled at the device's scan
+    rate; the device status lists them with the reason.
+  - A fault is delivered at once from the status flags (`bad_decode`); the object's Reliability is then
+    read once and the quality follows it (`bad_comm` for communication-failure).
+  - A subscription counts as alive while notifications, renewals or check reads come in; a renewal or check
+    that gets no answer ends it, the connection is made again and the device's tags are `bad_comm` until it
+    is. A device that dies silently keeps its `COV` tags good until that renewal or check fails (at most
+    half `cov_lifetime`, or `cov_poll` if that is shorter and not 0).
 - `opencap-engine check` shows the requests without touching the network; `opencap-engine identity` reads
   the vendor, model, firmware and APDU limits of the device.
 
@@ -154,6 +171,8 @@ channel are not converted (they are kept in the device's `source` for you to ent
 
 ## Limits
 
-BACnet/IP over IPv4 only: no BACnet/SC, MS/TP (except through a router) or IPv6. No confirmed COV
-notifications, no alarm and event services, no trend log reading, no segmented requests. Writing is not
-possible.
+BACnet/IP over IPv4 only: no BACnet/SC, MS/TP (except through a router) or IPv6. Subscriptions ask for
+unconfirmed notifications (no switch for confirmed ones; a confirmed one a device sends is acknowledged), no
+COV increment is set by opencap (the object's own applies), no alarm and event services, no trend log reading,
+no segmented requests. Writing is not possible: the only frames opencap sends are the read, subscribe and
+Who-Is requests, a foreign device registration, SegmentACKs and the SimpleACK of a confirmed notification.
