@@ -1,21 +1,24 @@
 //! OPC UA client driver (#46, D-124): reads the configured nodes with the Read service on
 //! async-opcua, one request per block of up to `max_items` distinct nodes.
 //!
-//! Polled, not subscribed: the worker's scan period drives the reads, so staleness, the store and the
-//! publishers behave as for every other driver. (The Python driver subscribes; monitored items are a
-//! follow-up, D-124.)
+//! Polled by default: the worker's scan period drives the reads, so staleness, the store and the
+//! publishers behave as for every other driver. With the device param `update_mode: subscribe` the nodes
+//! are monitored items of a subscription instead and the server's notifications reach the tag store through
+//! the worker's push path between scans (`subscribe.rs`, D-460, D-461).
 //!
-//! Read-only (ADR-0008): this crate calls `Session::read` only. `tests/read_only.rs` fails if its
-//! sources name `write`, `call`, `history_update` or a node-management service.
+//! Read-only (ADR-0008): this crate calls the Read, Browse, CreateSubscription and CreateMonitoredItems
+//! services (and closes its session). `tests/read_only.rs` fails if its sources name `write`, `call`,
+//! `history_update` or a node-management service.
 
 pub mod browse;
 pub mod keys;
 pub mod params;
+pub mod subscribe;
 pub mod values;
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -26,11 +29,17 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use opencap_core::config::{DType, Device, Tag};
-use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{
+    Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, PushSink, ReadResult, SubscribeRequest,
+    Subscribed,
+};
 use opencap_core::value::{Quality, TagValue};
 
 pub use params::OpcUaParams;
 use values::data_value_to_tag;
+
+/// The largest message a subscribing session accepts from the server (as our own OPC UA server sends).
+const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 
 /// Resolves an environment variable name (the user name and password are never in a file).
 pub type EnvFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -48,6 +57,15 @@ pub struct OpcUaItem {
 pub struct OpcUaBlock {
     pub items: Vec<OpcUaItem>,
     tags: Vec<String>,
+    /// `update_mode: subscribe`: the nodes are monitored items; the block is read only for the nodes the
+    /// server refused to monitor, and by a one-shot read.
+    subscribed: bool,
+}
+
+impl OpcUaBlock {
+    fn read_label(&self) -> String {
+        format!("UA read {} nodes", self.items.len())
+    }
 }
 
 impl Block for OpcUaBlock {
@@ -56,7 +74,20 @@ impl Block for OpcUaBlock {
     }
 
     fn describe(&self) -> String {
-        format!("UA read {} nodes", self.items.len())
+        if self.subscribed {
+            format!("UA monitor {} nodes", self.items.len())
+        } else {
+            self.read_label()
+        }
+    }
+
+    /// A subscribed block sends nothing per scan.
+    fn wire_requests(&self) -> usize {
+        usize::from(!self.subscribed)
+    }
+
+    fn subscribed(&self) -> bool {
+        self.subscribed
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -97,7 +128,7 @@ pub fn plan_tags<'a>(params: &OpcUaParams, tags: impl IntoIterator<Item = &'a Ta
     for chunk in items.chunks(params.max_items) {
         let mut names: Vec<String> = chunk.iter().flat_map(|i| i.tags.iter().map(|(n, _)| n.clone())).collect();
         names.sort();
-        let block: BlockRef = Arc::new(OpcUaBlock { items: chunk.to_vec(), tags: names });
+        let block: BlockRef = Arc::new(OpcUaBlock { items: chunk.to_vec(), tags: names, subscribed: params.subscribe });
         plan.blocks.push(block);
     }
     plan
@@ -109,6 +140,20 @@ pub struct OpcUaClientDriver {
     env: EnvFn,
     session: Option<Arc<Session>>,
     event_loop: Option<JoinHandle<opcua::types::StatusCode>>,
+    /// The sink of the session's subscriptions: the session's event loop reports its own end through it, so
+    /// the worker reconnects at once instead of at the next scan.
+    session_sink: Arc<Mutex<Option<PushSink>>>,
+    /// Subscriptions were created on this session: `close()` closes the session so the server drops them.
+    has_subscriptions: bool,
+}
+
+impl Drop for OpcUaClientDriver {
+    fn drop(&mut self) {
+        // a driver dropped without `close()` must not leave its session task running
+        if let Some(h) = self.event_loop.take() {
+            h.abort();
+        }
+    }
 }
 
 impl OpcUaClientDriver {
@@ -124,7 +169,13 @@ impl OpcUaClientDriver {
             env,
             session: None,
             event_loop: None,
+            session_sink: Arc::new(Mutex::new(None)),
+            has_subscriptions: false,
         })
+    }
+
+    fn session_sink(&self) -> std::sync::MutexGuard<'_, Option<PushSink>> {
+        self.session_sink.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn timeout(&self) -> Duration {
@@ -199,6 +250,14 @@ impl Driver for OpcUaClientDriver {
             .trust_server_certs(p.trust_server_certs)
             .session_retry_limit(0)
             .session_timeout(p.session_timeout_ms);
+        if p.subscribe {
+            // a Publish request waits at the server for up to one keep-alive: it must not time out first
+            let quiet = u64::from(p.keepalive_ms.max(p.publishing_interval_ms.unwrap_or(0)));
+            b = b.publish_timeout(Duration::from_millis(quiet.saturating_mul(3)).max(Duration::from_secs(60)));
+            // a publish response carries up to 1000 values (`subscribe::MAX_NOTIFICATIONS_PER_PUBLISH`): the
+            // stack's 5 chunks of 64 KiB do not hold that many strings
+            b = b.max_message_size(MAX_MESSAGE_SIZE).max_chunk_count(MAX_MESSAGE_SIZE / 65_535 + 1);
+        }
         match (&p.certificate, &p.private_key) {
             (Some(c), Some(k)) => {
                 // documented: a self-signed pair is made at both paths when both files are missing
@@ -223,7 +282,15 @@ impl Driver for OpcUaClientDriver {
             Ok(Err(e)) => return Err(lost(self, e.to_string())),
             Ok(Ok(x)) => x,
         };
-        let handle = event_loop.spawn();
+        let session_sink = self.session_sink.clone();
+        let handle = tokio::spawn(async move {
+            let status = event_loop.run().await;
+            // the session is over (the server went away, the channel closed): its subscriptions are too
+            if let Some(sink) = session_sink.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                sink.lost(format!("the session ended: {status}"));
+            }
+            status
+        });
         match tokio::time::timeout(self.timeout(), session.wait_for_connection()).await {
             Ok(true) => {
                 self.session = Some(session);
@@ -245,10 +312,43 @@ impl Driver for OpcUaClientDriver {
     }
 
     async fn close(&mut self) {
+        // no report from a session this driver closes itself
+        self.session_sink().take();
+        if std::mem::take(&mut self.has_subscriptions) && self.connected() {
+            // CloseSession with DeleteSubscriptions: the server frees the monitored items now instead of
+            // when the subscription's lifetime or the session runs out. Bounded: a dead link is not waited for.
+            if let Some(session) = &self.session {
+                let limit = self.timeout().min(Duration::from_secs(2));
+                let _ = tokio::time::timeout(limit, session.disconnect()).await;
+            }
+        }
         if let Some(h) = self.event_loop.take() {
             h.abort();
         }
         self.session = None;
+    }
+
+    /// `update_mode: subscribe` (D-461): monitored items for the blocks of the request, on the session
+    /// `connect()` just opened. The worker calls this after every connect, so a returning server gets its
+    /// subscriptions again.
+    async fn subscribe(&mut self, request: &SubscribeRequest, sink: PushSink) -> Result<Subscribed, DriverError> {
+        if request.groups.is_empty() {
+            return Ok(Subscribed::default());
+        }
+        let where_ = self.where_();
+        let Some(session) = self.session.clone().filter(|_| self.connected()) else {
+            return Err(DriverError::ConnectionLost(format!("{where_}: not connected")));
+        };
+        self.has_subscriptions = true;
+        let gone = || self.event_loop.as_ref().is_none_or(|h| h.is_finished());
+        let outcome =
+            subscribe::establish(&session, &self.params, request, &sink, self.timeout(), &where_, &gone).await?;
+        *self.session_sink() = Some(sink.clone());
+        if gone() {
+            // the session ended while the subscriptions were made: its task may have looked before the sink was set
+            sink.lost("the session ended");
+        }
+        Ok(outcome)
     }
 
     async fn read(&mut self, block: &dyn Block) -> ReadResult {
@@ -273,7 +373,7 @@ impl Driver for OpcUaClientDriver {
             Err(_) => {
                 return Err(DriverError::Comm(format!(
                     "{where_} {}: no reply within {} ms",
-                    block.describe(),
+                    block.read_label(),
                     self.device.timeout_ms
                 )))
             }
@@ -283,7 +383,7 @@ impl Driver for OpcUaClientDriver {
                 return Err(if gone {
                     DriverError::ConnectionLost(format!("{where_}: {e}"))
                 } else {
-                    DriverError::Comm(format!("{where_} {}: {e}", block.describe()))
+                    DriverError::Comm(format!("{where_} {}: {e}", block.read_label()))
                 });
             }
             Ok(Ok(v)) => v,

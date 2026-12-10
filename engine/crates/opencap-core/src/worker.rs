@@ -28,8 +28,34 @@
 //! - NotImplemented / a driver that cannot be built: the device stops being polled.
 //! - Demotion closes the connection; the probe runs when the period is over, the group is
 //!   due and no reconnect backoff is pending; it stops at its first failed block.
+//!
+//! Values between scans (D-460)
+//! - A device whose plan has subscribed blocks (`Block::subscribed`), or whose driver says `pushes()`, has a
+//!   bounded push queue (`crate::push`). After every successful connect the worker calls `Driver::subscribe`
+//!   under the wire lock and hands the driver the queue's sink; the driver delivers values from its own task
+//!   whenever the device sends them. A device without either is polled exactly as before: no queue, no task.
+//! - The pump (one task per such device) takes what is in the queue and writes it to the store through the
+//!   same `finish()` as a polled value (scaling, quality, default `source_ts`). Several values of one tag are
+//!   written one after the other, each a store update of its own, so the bus carries every change in order;
+//!   values of different tags that arrived together share one store write. The pump takes neither the
+//!   device's state lock nor the wire lock, so a scan never delays a pushed value and a push never delays a
+//!   scan. A cycle takes the queue itself just before it writes its own results, which keeps the order
+//!   "pushed during the read, then the read" for a tag that is both.
+//! - Subscribed blocks are not read while their subscription is established. Tags the device refused to
+//!   report are planned again as ordinary blocks and polled at their rate (`fallback`). `read_once()` on a
+//!   device without a poll loop reads everything, subscribed blocks included.
+//! - The wire rule covers what the engine sends: `subscribe` holds the wire lock like `connect` and `read`.
+//!   Receiving a notification holds nothing.
+//! - Staleness: a tag delivered by a live subscription counts as read as long as the subscription shows
+//!   signs of life (`PushSink::alive`, any push) within the keep-alive the driver named, so a value that does
+//!   not change is not stale. A subscription that is silent for longer, or that the driver reports lost, or
+//!   whose connection closed, is dropped at the next cycle of a group with subscribed tags (at once when the
+//!   driver reported it): the worker reconnects and subscribes again, and if that fails the group's
+//!   subscribed tags are `bad_comm` like the tags of a block that could not be read.
+//! - Each connection has its own sink: closing the connection first writes what the sink already delivered
+//!   and then closes it, so nothing from an abandoned session reaches the store later.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
@@ -45,9 +71,13 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
 use crate::config::{Channel, Device, Scale, Tag};
-use crate::driver::{BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, DriverFactory};
+use crate::driver::{
+    BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, DriverFactory, SubscribeGroup, SubscribeRequest,
+    Subscribed,
+};
 use crate::health::{Backoff, DeviceHealth, HealthEvent, HealthStatus, State};
 use crate::metrics::{device_counts, observe_cycle, DeviceCounts, METRICS};
+use crate::push::{queue_capacity, PushQueue, PushUpdate};
 use crate::registry::DevicePlan;
 use crate::scheduler::{DeviceSchedule, START_JITTER};
 use crate::store::{DeviceWriter, Snapshot, TagIndex, TagStore};
@@ -86,6 +116,9 @@ pub struct WorkerOptions {
     pub seed: Option<u64>,
     pub on_cycle: Option<OnCycle>,
     pub clock: Option<Clock>,
+    /// Updates a device's push queue holds (D-460); `None` = `push::queue_capacity` of its tag count (four
+    /// per tag, at least 1024).
+    pub push_queue: Option<usize>,
 }
 
 impl Default for WorkerOptions {
@@ -98,8 +131,27 @@ impl Default for WorkerOptions {
             seed: None,
             on_cycle: None,
             clock: None,
+            push_queue: None,
         }
     }
+}
+
+/// How the values of a device that uses the push path are delivered right now (D-460).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PushStatus {
+    /// A subscription is established on the current connection.
+    pub live: bool,
+    /// Tags that subscription delivers (they are not polled).
+    pub subscribed_tags: u64,
+    /// Tags the plan subscribes to that the device refused, with its reason: they are polled.
+    pub refused: BTreeMap<String, String>,
+    /// Pushed values written to the tag store, and pushed values dropped by a full queue, since the process
+    /// started (`push_updates_total`, `push_overflow_total`).
+    pub updates: u64,
+    pub overflow: u64,
+    /// Values waiting in the queue now, and what it holds.
+    pub queued: usize,
+    pub queue_capacity: usize,
 }
 
 /// Python `device_status()`: health status plus cycle_ms, last_error, connected.
@@ -119,9 +171,11 @@ pub struct DeviceStatus {
     pub error_since: Option<String>,
     /// The most recent connect attempt failed (false before the first attempt).
     pub last_connect_failed: bool,
-    /// Tags in the blocks being polled now: accepted by the plan and not in a block disabled
-    /// by a `BlockConfigError` (system tag `_ActiveTagCount`).
+    /// Tags being acquired now: in the blocks being polled (accepted by the plan and not in a block disabled
+    /// by a `BlockConfigError`) or delivered by a live subscription (system tag `_ActiveTagCount`).
     pub scanned_tags: u64,
+    /// `None` for a device that is only polled.
+    pub push: Option<PushStatus>,
 }
 
 impl DeviceStatus {
@@ -258,8 +312,48 @@ struct RunnerState {
     last_error: Option<String>,
     connect_error: Option<String>,
     cycle_ms: Option<f64>,
+    /// The blocks polled at each rate group's period (subscribed blocks are in `Runner::sub_blocks`).
     groups: Vec<Vec<BlockRef>>,
+    /// Per rate group: blocks polled in place of a subscription, for the tags the device refused to report.
+    /// Empty while there is no subscription.
+    fallback: Vec<Vec<BlockRef>>,
+    /// The subscription on the current connection (`Driver::subscribe` answered).
+    sub: Option<SubState>,
+    /// Tags of a fallback block the device also rejected as a read (`BlockConfigError`): never read again.
+    sub_rejected: HashSet<String>,
+    /// What the device refused the last time, so the same refusal is logged once and not at every reconnect.
+    last_refused: Option<BTreeMap<String, String>>,
 }
+
+/// An established subscription.
+struct SubState {
+    refused: BTreeMap<String, String>,
+    /// Tags it delivers, per rate group and in all.
+    live: Vec<usize>,
+    live_total: usize,
+    /// Longest silence before it counts as dead (`Subscribed::keepalive`).
+    keepalive_s: Option<f64>,
+}
+
+/// The push side of a device (D-460): the queue its driver's sink feeds and what the pump needs.
+struct Push {
+    queue: Arc<PushQueue>,
+    /// Held while the queue is taken and written, by the pump or by a cycle: pushed values reach the store in
+    /// the order they arrived.
+    drain: StdMutex<()>,
+    /// The tags the live subscription delivers (store indices) and its keep-alive limit, for the stale rule.
+    live: StdMutex<Option<Live>>,
+    /// `PushQueue::dropped_total` already counted in `/metrics`, and when an overflow was last logged.
+    dropped_seen: StdMutex<(u64, f64)>,
+}
+
+struct Live {
+    tags: Vec<TagIndex>,
+    keepalive_s: Option<f64>,
+}
+
+/// An overflowing push queue is logged at most this often per device.
+const OVERFLOW_LOG_INTERVAL_S: f64 = 10.0;
 
 struct Runner {
     id: String,
@@ -267,6 +361,11 @@ struct Runner {
     plan: Option<Arc<DevicePlan>>,
     tags: HashMap<String, Tag>,
     max_age_s: HashMap<String, f64>,
+    /// The blocks the driver subscribes to (`Block::subscribed`), per rate group like `RunnerState::groups`.
+    sub_blocks: Vec<Vec<BlockRef>>,
+    rates_ms: Vec<i64>,
+    /// `None` for a device that is only polled.
+    push: Option<Push>,
     /// Set when the device registers in the store (once).
     writer: OnceLock<Registered>,
     safety_s: f64,
@@ -329,16 +428,28 @@ impl Runner {
         let max_age_s =
             tags.iter().map(|(n, t)| (n.clone(), STALE_FACTOR * device.effective_rate_ms(t) as f64 / 1000.0)).collect();
         let usable = plan.as_ref().is_some_and(|p| p.ok());
-        let groups: Vec<Vec<BlockRef>> = if usable {
-            plan.as_ref().unwrap().groups.iter().map(|g| g.plan.blocks.clone()).collect()
-        } else {
-            Vec::new()
+        let planned: &[crate::registry::RateGroupPlan] = match &plan {
+            Some(p) if usable => &p.groups,
+            _ => &[],
         };
-        let rates_s = if usable {
-            plan.as_ref().unwrap().groups.iter().map(|g| g.rate_ms as f64 / 1000.0).collect()
-        } else {
-            Vec::new()
+        let split = |subscribed: bool| -> Vec<Vec<BlockRef>> {
+            planned
+                .iter()
+                .map(|g| g.plan.blocks.iter().filter(|b| b.subscribed() == subscribed).cloned().collect())
+                .collect()
         };
+        let (groups, sub_blocks) = (split(false), split(true));
+        let rates_ms: Vec<i64> = planned.iter().map(|g| g.rate_ms).collect();
+        let rates_s = rates_ms.iter().map(|r| *r as f64 / 1000.0).collect();
+        let push = plan.as_ref().filter(|p| usable && p.uses_push()).map(|_| Push {
+            queue: PushQueue::with_clock(
+                w.opts.push_queue.unwrap_or_else(|| queue_capacity(tags.len())),
+                w.opts.clock.clone(),
+            ),
+            drain: StdMutex::new(()),
+            live: StdMutex::new(None),
+            dropped_seen: StdMutex::new((0, f64::NEG_INFINITY)),
+        });
         let state = RunnerState {
             health: DeviceHealth::new(device.demote_after, device.demote_for_ms),
             backoff: Backoff::new(w.opts.backoff_base_s, w.opts.backoff_max_s),
@@ -349,7 +460,11 @@ impl Runner {
             last_error: None,
             connect_error: None,
             cycle_ms: None,
+            fallback: vec![Vec::new(); groups.len()],
             groups,
+            sub: None,
+            sub_rejected: HashSet::new(),
+            last_refused: None,
         };
         let counts = device_counts(&device.id);
         let runner = Self {
@@ -359,6 +474,9 @@ impl Runner {
             plan,
             tags,
             max_age_s,
+            sub_blocks,
+            rates_ms,
+            push,
             writer: OnceLock::new(),
             polled: AtomicBool::new(false),
             first_cycle_done: AtomicBool::new(false),
@@ -375,6 +493,7 @@ impl Runner {
                 error_since: None,
                 last_connect_failed: false,
                 scanned_tags: 0,
+                push: None,
             }),
             counts,
             unsupported: StdMutex::new(None),
@@ -410,10 +529,38 @@ impl Runner {
         if let Some(b) = self.broken() {
             return Some(b);
         }
-        if st.groups.iter().all(|g| g.is_empty()) {
+        if st.groups.iter().all(|g| g.is_empty()) && self.sub_blocks.iter().all(|g| g.is_empty()) {
             return Some("no readable blocks".into());
         }
         None
+    }
+
+    fn has_sub(&self, group: usize) -> bool {
+        self.sub_blocks.get(group).is_some_and(|b| !b.is_empty())
+    }
+
+    /// The blocks a cycle of rate group `i` reads: the polled ones and those polled in place of a
+    /// subscription.
+    fn cycle_blocks(st: &RunnerState, i: usize) -> Vec<BlockRef> {
+        st.groups[i].iter().chain(st.fallback[i].iter()).cloned().collect()
+    }
+
+    /// The group has nothing left to do: no polled block, no fallback block and nothing subscribed.
+    fn group_idle(&self, st: &RunnerState, i: usize) -> bool {
+        st.groups[i].is_empty() && st.fallback[i].is_empty() && !self.has_sub(i)
+    }
+
+    fn push_status(&self, st: &RunnerState) -> Option<PushStatus> {
+        let push = self.push.as_ref()?;
+        Some(PushStatus {
+            live: st.sub.is_some(),
+            subscribed_tags: st.sub.as_ref().map_or(0, |s| s.live_total as u64),
+            refused: st.sub.as_ref().map(|s| s.refused.clone()).unwrap_or_default(),
+            updates: 0,
+            overflow: 0,
+            queued: 0,
+            queue_capacity: push.queue.capacity(),
+        })
     }
 
     fn refresh_status(&self, st: &RunnerState, w: &Shared) {
@@ -443,7 +590,15 @@ impl Runner {
             consecutive_failures: st.health.consecutive_failures,
             error_since: st.health.error_since.map(crate::value::iso_utc),
             last_connect_failed: st.last_connect_failed,
-            scanned_tags: st.groups.iter().flatten().map(|b| b.tags().len() as u64).sum(),
+            scanned_tags: st
+                .groups
+                .iter()
+                .chain(st.fallback.iter())
+                .flatten()
+                .map(|b| b.tags().len() as u64)
+                .sum::<u64>()
+                + st.sub.as_ref().map_or(0, |s| s.live_total as u64),
+            push: self.push_status(st),
         };
         *lock(&self.status) = snap;
     }
@@ -476,6 +631,266 @@ impl Runner {
         for blocks in st.groups.iter_mut() {
             blocks.retain(|b| !Arc::ptr_eq(b, block));
         }
+        if st.fallback.iter().flatten().any(|b| Arc::ptr_eq(b, block)) {
+            // a fallback block is planned again at every subscribe: remember its tags instead
+            st.sub_rejected.extend(block.tags().iter().cloned());
+            for blocks in st.fallback.iter_mut() {
+                blocks.retain(|b| !Arc::ptr_eq(b, block));
+            }
+        }
+    }
+
+    // --- values between scans (D-460) ---------------------------------------------
+
+    /// Write pushed values to the store, in order. Values of different tags share one store write; a second
+    /// value of a tag starts a new one, so every value of a tag is a change of its own on the bus.
+    fn apply_pushes(&self, w: &Shared, items: Vec<PushUpdate>) -> usize {
+        let Some(push) = &self.push else { return 0 };
+        let total = push.queue.dropped_total();
+        {
+            let mut seen = lock(&push.dropped_seen);
+            if total > seen.0 {
+                let new = total - seen.0;
+                seen.0 = total;
+                self.counts.push().1.inc_by(new);
+                let now = mono();
+                if now - seen.1 >= OVERFLOW_LOG_INTERVAL_S {
+                    seen.1 = now;
+                    warn!(channel = %w.channel, device = %self.id, dropped = new, total,
+                          capacity = push.queue.capacity(), "device.push_overflow");
+                }
+            }
+        }
+        if items.is_empty() {
+            return 0;
+        }
+        let reg = self.registered(w);
+        let now = w.clock();
+        let mut fallback_ts: Option<DateTime<Utc>> = None;
+        let mut run: IndexMap<String, TagValue> = IndexMap::new();
+        let (mut written, mut unknown) = (0u64, 0usize);
+        let flush = |run: &mut IndexMap<String, TagValue>| {
+            if !run.is_empty() {
+                // a pushed value is a read at the time it arrived: before the update, as in a cycle
+                reg.note_read(run, now);
+                reg.writer.update(&*run);
+                run.clear();
+            }
+        };
+        for u in items {
+            if !self.tags.contains_key(&u.tag) {
+                unknown += 1;
+                continue;
+            }
+            if run.contains_key(&u.tag) {
+                flush(&mut run);
+            }
+            let tv = self.finish(w, &u.tag, Some(&u.value), &mut fallback_ts);
+            run.insert(u.tag, tv);
+            written += 1;
+        }
+        flush(&mut run);
+        if unknown > 0 {
+            debug!(channel = %w.channel, device = %self.id, count = unknown, "device.push_unknown_tag");
+        }
+        self.counts.push().0.inc_by(written);
+        written as usize
+    }
+
+    /// Take what the driver pushed so far and write it. Called by the pump and, before its own write, by a
+    /// cycle.
+    fn drain_pushes(&self, w: &Shared) -> usize {
+        let Some(push) = &self.push else { return 0 };
+        let _order = lock(&push.drain);
+        let items = push.queue.take();
+        self.apply_pushes(w, items)
+    }
+
+    /// The current connection delivers no more: what its sink already took is written, then the sink is
+    /// closed, so a late notification of an abandoned session can never follow a `bad_comm` or mix with the
+    /// next session's values.
+    fn end_subscription(&self, st: &mut RunnerState, w: &Shared) {
+        let Some(push) = &self.push else { return };
+        {
+            let _order = lock(&push.drain);
+            let rest = push.queue.shut();
+            self.apply_pushes(w, rest);
+        }
+        *lock(&push.live) = None;
+        for blocks in st.fallback.iter_mut() {
+            blocks.clear();
+        }
+        if st.sub.take().is_some() {
+            METRICS.push_subscribed_tags.with_label_values(&[&self.id]).set(0);
+            debug!(channel = %w.channel, device = %self.id, "device.subscription_ended");
+        }
+    }
+
+    /// Ask the driver to subscribe, on a connection that was just opened. `Ok(None)`: the subscription is
+    /// established (or the device has none to make). `Ok(Some(reason))`: the connection is not usable; the
+    /// caller closes it.
+    async fn subscribe(&self, st: &mut RunnerState, w: &Shared) -> Result<Option<String>, Unsupported> {
+        let Some(push) = &self.push else { return Ok(None) };
+        if !self.polled.load(Ordering::SeqCst) {
+            return Ok(None); // no poll loop, no pump: `read_once()` reads the subscribed blocks instead
+        }
+        self.end_subscription(st, w);
+        let request = SubscribeRequest {
+            groups: self
+                .sub_blocks
+                .iter()
+                .zip(&self.rates_ms)
+                .filter(|(blocks, _)| !blocks.is_empty())
+                .map(|(blocks, rate_ms)| SubscribeGroup { rate_ms: *rate_ms, blocks: blocks.clone() })
+                .collect(),
+        };
+        let budget = Duration::from_secs_f64(self.safety_s)
+            + self.sub_blocks.iter().flatten().map(|b| self.read_budget(b)).sum::<Duration>();
+        let sink = push.queue.open();
+        let t0 = mono();
+        let res = {
+            let drv = st.driver.as_mut().expect("a connected device has a driver");
+            let _wire = w.wire().await;
+            tokio::time::timeout(budget, drv.subscribe(&request, sink)).await
+        };
+        let outcome = match res {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(DriverError::NotImplemented(why))) => {
+                Subscribed { refused: request.tags().map(|t| (t.clone(), why.clone())).collect(), keepalive: None }
+            }
+            Ok(Err(e)) => {
+                self.end_subscription(st, w);
+                return Ok(Some(format!("subscribe failed: {}", e.describe())));
+            }
+            Err(_) => {
+                self.end_subscription(st, w);
+                return Ok(Some("subscribe failed: no answer within the safety timeout".into()));
+            }
+        };
+        let writer = self.ensure_registered(w);
+        let mut live_tags: Vec<TagIndex> = Vec::new();
+        let mut live: Vec<usize> = vec![0; self.sub_blocks.len()];
+        let drv = st.driver.as_ref().expect("a connected device has a driver");
+        let mut fallback: Vec<Vec<BlockRef>> = vec![Vec::new(); self.sub_blocks.len()];
+        for (g, blocks) in self.sub_blocks.iter().enumerate() {
+            let mut polled: Vec<&Tag> = Vec::new();
+            for name in blocks.iter().flat_map(|b| b.tags()) {
+                if !outcome.refused.contains_key(name) {
+                    live[g] += 1;
+                    live_tags.extend(writer.index_of(name));
+                } else if !st.sub_rejected.contains(name) {
+                    polled.extend(self.tags.get(name));
+                }
+            }
+            if !polled.is_empty() {
+                // pure: the driver plans the refused tags as it plans any tag; the worker polls the blocks
+                fallback[g] = drv.plan(&polled).blocks;
+            }
+        }
+        let live_total: usize = live.iter().sum();
+        let ms = round1((mono() - t0) * 1000.0);
+        if !request.groups.is_empty() {
+            info!(channel = %w.channel, device = %self.id, subscribed = live_total, refused = outcome.refused.len(),
+                  ms, "device.subscribed");
+        }
+        if !outcome.refused.is_empty() && st.last_refused.as_ref() != Some(&outcome.refused) {
+            let first: Vec<String> = outcome.refused.iter().take(20).map(|(t, why)| format!("{t}: {why}")).collect();
+            warn!(channel = %w.channel, device = %self.id, count = outcome.refused.len(), tags = ?first,
+                  "device.subscribe_refused; polling these tags");
+        }
+        st.last_refused = Some(outcome.refused.clone());
+        let keepalive_s = outcome.keepalive.map(|k| k.as_secs_f64());
+        *lock(&push.live) = Some(Live { tags: live_tags, keepalive_s });
+        st.fallback = fallback;
+        st.sub = Some(SubState { refused: outcome.refused, live, live_total, keepalive_s });
+        METRICS.push_subscribed_tags.with_label_values(&[&self.id]).set(live_total as i64);
+        Ok(None)
+    }
+
+    /// Why the subscription of the current connection delivers no more, if it does not.
+    fn sub_dead(&self, st: &RunnerState) -> Option<String> {
+        let push = self.push.as_ref()?;
+        let sub = st.sub.as_ref()?;
+        if st.driver.as_ref().is_some_and(|d| d.reports_connection() && !d.connected()) {
+            return Some("subscription lost: the connection closed".into());
+        }
+        if let Some(reason) = push.queue.lost() {
+            return Some(format!("subscription lost: {reason}"));
+        }
+        match (sub.keepalive_s, push.queue.silent_for()) {
+            (Some(limit), Some(silent)) if silent > limit => {
+                Some(format!("subscription lost: no keep-alive for {silent:.1} s"))
+            }
+            _ => None,
+        }
+    }
+
+    /// Before a cycle of the poll loop of a device with a push sink: a dead subscription is dropped, and a
+    /// missing connection or subscription is made (one attempt, inside the backoff, as a read would).
+    /// `Ok(Some(reason))`: the device is not connected.
+    async fn supervise(&self, st: &mut RunnerState, w: &Shared, force: bool) -> Result<Option<String>, Unsupported> {
+        if st.connected {
+            let dead = match &st.sub {
+                Some(_) => self.sub_dead(st),
+                // connected by a `read_once()` before the poll loop existed: connect again, subscribing
+                None => Some("no subscription on this connection yet".to_string()),
+            };
+            if let Some(reason) = dead {
+                if st.sub.is_some() {
+                    self.counts.request("conn_error");
+                    info!(channel = %w.channel, device = %self.id, reason = %reason, "device.subscription_lost");
+                }
+                self.drop_conn(st, w, &reason).await;
+            }
+        }
+        if !st.connected {
+            return self.connect(st, w, force).await;
+        }
+        Ok(None)
+    }
+
+    /// A subscribed tag is as fresh as its subscription: while that shows signs of life, each tag it
+    /// delivers counts as read now (ADR-0006's "no good read within 3 x rate", D-326 and D-460).
+    fn refresh_subscribed(&self, reg: &Registered, now: DateTime<Utc>) {
+        let Some(push) = &self.push else { return };
+        let live = lock(&push.live);
+        let Some(live) = live.as_ref() else { return };
+        if push.queue.lost().is_some() {
+            return;
+        }
+        match (live.keepalive_s, push.queue.silent_for()) {
+            (_, None) => return,
+            (Some(limit), Some(silent)) if silent > limit => return,
+            _ => {}
+        }
+        let mut read_at = lock(&reg.read_at);
+        for &i in &live.tags {
+            let i = i as usize;
+            if read_at.len() <= i {
+                read_at.resize(i + 1, None);
+            }
+            read_at[i] = Some(now);
+        }
+    }
+
+    /// The pump: writes what the driver pushes as it arrives. It holds neither the device's state lock nor
+    /// the wire lock.
+    async fn pump(self: Arc<Self>, w: Arc<Shared>) {
+        let Some(push) = &self.push else { return };
+        loop {
+            push.queue.changed().await;
+            match std::panic::catch_unwind(AssertUnwindSafe(|| self.drain_pushes(&w))) {
+                Ok(0) => {}
+                Ok(_) => w.notify(&self.id),
+                Err(_) => {
+                    METRICS.driver_panics.with_label_values(&[&self.id]).inc();
+                    tracing::error!(channel = %w.channel, device = %self.id, "device.push_error");
+                }
+            }
+            if push.queue.lost().is_some() {
+                self.wake.notify_one(); // the poll loop reconnects without waiting for its next cycle
+            }
+        }
     }
 
     // --- connection ---------------------------------------------------------------
@@ -499,6 +914,7 @@ impl Runner {
             )));
         }
         let safety = self.safety_s;
+        self.end_subscription(st, w); // a driver's connect() drops its previous session
         let drv = self.ensure_driver(st, w)?;
         let budget = drv.connect_timeout().unwrap_or(Duration::from_secs_f64(safety));
         let t0 = mono();
@@ -506,7 +922,7 @@ impl Runner {
             let _wire = w.wire().await;
             tokio::time::timeout(budget, drv.connect()).await
         };
-        let reason = match res {
+        let mut reason = match res {
             Ok(Ok(())) => None,
             Ok(Err(DriverError::NotImplemented(m))) => {
                 return Err(Unsupported(DriverError::NotImplemented(m).describe()));
@@ -514,6 +930,10 @@ impl Runner {
             Ok(Err(e)) => Some(e.describe()),
             Err(_) => Some("no answer within the safety timeout".to_string()),
         };
+        if reason.is_none() {
+            // a connection that cannot carry the device's subscription is a failed connect
+            reason = self.subscribe(st, w).await?;
+        }
         let ms = round1((mono() - t0) * 1000.0);
         if let Some(reason) = reason {
             let err = format!("connect failed: {reason}");
@@ -553,6 +973,7 @@ impl Runner {
     }
 
     async fn close_driver(&self, st: &mut RunnerState, w: &Shared) {
+        self.end_subscription(st, w);
         let Some(drv) = st.driver.as_mut() else { return };
         let _wire = w.wire().await;
         if tokio::time::timeout(Duration::from_secs_f64(self.safety_s), drv.close()).await.is_err() {
@@ -688,39 +1109,51 @@ impl Runner {
         let mut out = IndexMap::new();
         let mut fallback_ts: Option<DateTime<Utc>> = None;
         for name in block.tags() {
-            let Some(tv) = result.get(name) else {
-                out.insert(name.clone(), TagValue::bad(Quality::BadDecode, None));
-                continue;
-            };
-            let Some(value) = tv.value.as_ref().filter(|_| tv.quality == Quality::Good) else {
-                let quality = if tv.quality == Quality::Good { Quality::BadDecode } else { tv.quality };
-                out.insert(name.clone(), TagValue::bad(quality, tv.source_ts));
-                continue;
-            };
-            let mut value = value.clone();
-            if let Some(scale) = self.tags.get(name).and_then(|t| t.scale.as_ref()) {
-                match scale_value(scale, &value) {
-                    Ok(v) => value = v,
-                    Err(e) => {
-                        debug!(channel = %w.channel, device = %self.id, tag = %name, error = %e, "device.scale_error");
-                        out.insert(name.clone(), TagValue::bad(Quality::BadDecode, tv.source_ts));
-                        continue;
-                    }
-                }
-            }
-            let ts = tv.source_ts.unwrap_or_else(|| *fallback_ts.get_or_insert_with(|| w.clock()));
-            out.insert(name.clone(), TagValue::good(value, ts));
+            out.insert(name.clone(), self.finish(w, name, result.get(name), &mut fallback_ts));
         }
         out
     }
 
+    /// One value as a driver gave it -> the value the store takes, for a polled and a pushed value alike:
+    /// a missing value or a good one without a value is `bad_decode`, a bad one keeps its quality, a good
+    /// one is scaled and gets `source_ts` (the driver's, else the clock's, once per batch).
+    fn finish(
+        &self,
+        w: &Shared,
+        name: &str,
+        tv: Option<&TagValue>,
+        fallback_ts: &mut Option<DateTime<Utc>>,
+    ) -> TagValue {
+        let Some(tv) = tv else { return TagValue::bad(Quality::BadDecode, None) };
+        let Some(value) = tv.value.as_ref().filter(|_| tv.quality == Quality::Good) else {
+            let quality = if tv.quality == Quality::Good { Quality::BadDecode } else { tv.quality };
+            return TagValue::bad(quality, tv.source_ts);
+        };
+        let mut value = value.clone();
+        if let Some(scale) = self.tags.get(name).and_then(|t| t.scale.as_ref()) {
+            match scale_value(scale, &value) {
+                Ok(v) => value = v,
+                Err(e) => {
+                    debug!(channel = %w.channel, device = %self.id, tag = %name, error = %e, "device.scale_error");
+                    return TagValue::bad(Quality::BadDecode, tv.source_ts);
+                }
+            }
+        }
+        let ts = tv.source_ts.unwrap_or_else(|| *fallback_ts.get_or_insert_with(|| w.clock()));
+        TagValue::good(value, ts)
+    }
+
     // --- one cycle ----------------------------------------------------------------
 
+    /// `group` is the rate group whose period this cycle is (the poll loop); `None` for a cycle outside the
+    /// schedule (`read_once`). With a group, a device that uses the push path first has its connection and
+    /// subscription looked after, and the group's subscribed tags take part in the outcome.
     async fn cycle(
         &self,
         st: &mut RunnerState,
         w: &Shared,
         blocks: &[BlockRef],
+        group: Option<usize>,
         probe: bool,
         mut force_connect: bool,
     ) -> Result<Outcome, Unsupported> {
@@ -728,8 +1161,23 @@ impl Runner {
         let mut any_ok = false;
         let mut comm_failed = false;
         let mut errors: Vec<String> = Vec::new();
-        let mut batched = self.read_batch(st, w, blocks).await;
-        for (i, block) in blocks.iter().enumerate() {
+        let mut down: Option<String> = None;
+        if group.is_some() && self.push.is_some() {
+            down = self.supervise(st, w, force_connect).await?;
+            force_connect = false;
+        }
+        if let Some(error) = &down {
+            // not connected: as a failed connect before the first block, no request is sent
+            comm_failed = true;
+            self.counts.failed_reads.inc();
+            errors.push(error.clone());
+            for name in blocks.iter().flat_map(|b| b.tags()) {
+                values.insert(name.clone(), TagValue::bad(Quality::BadComm, None));
+            }
+        }
+        let read: &[BlockRef] = if down.is_some() { &[] } else { blocks };
+        let mut batched = self.read_batch(st, w, read).await;
+        for (i, block) in read.iter().enumerate() {
             let res = match batched[i].take() {
                 Some(values) => BlockResult { kind: Kind::Ok, values, error: None },
                 None => self.read_block(st, w, block, force_connect).await?,
@@ -754,7 +1202,7 @@ impl Runner {
                     self.counts.failed_reads.inc();
                     errors.push(res.error.unwrap_or_else(|| "communication failed".into()));
                     let abort = res.kind == Kind::ConnDown || (probe && !any_ok);
-                    let failed: &[BlockRef] = if abort { &blocks[i..] } else { std::slice::from_ref(block) };
+                    let failed: &[BlockRef] = if abort { &read[i..] } else { std::slice::from_ref(block) };
                     for b in failed {
                         for name in b.tags() {
                             values.insert(name.clone(), TagValue::bad(Quality::BadComm, None));
@@ -766,9 +1214,30 @@ impl Runner {
                 }
             }
         }
+        if let Some(g) = group.filter(|g| self.has_sub(*g)) {
+            match &st.sub {
+                // a live subscription is this group's good "read"
+                Some(sub) if sub.live[g] > 0 => any_ok = true,
+                Some(_) => {}
+                None => {
+                    // no connection, so no subscription: the group's subscribed tags are bad_comm, like the
+                    // tags of a block that could not be read
+                    if !comm_failed {
+                        comm_failed = true;
+                        self.counts.failed_reads.inc();
+                        errors.push("the subscription is down: not connected".into());
+                    }
+                    for name in self.sub_blocks[g].iter().flat_map(|b| b.tags()) {
+                        values.entry(name.clone()).or_insert_with(|| TagValue::bad(Quality::BadComm, None));
+                    }
+                }
+            }
+        }
+        // what the driver pushed until now goes first: it is older than what this cycle read
+        self.drain_pushes(w);
         if !values.is_empty() {
             let registered = self.registered(w);
-            if st.driver.as_ref().is_some_and(|d| d.stale_by_read_time()) {
+            if self.push.is_some() || st.driver.as_ref().is_some_and(|d| d.stale_by_read_time()) {
                 // before the update, so that expiry never sees the new value without its read time
                 registered.note_read(&values, w.clock());
             }
@@ -815,6 +1284,7 @@ impl Runner {
     fn mark_unsupported(&self, st: &mut RunnerState, w: &Shared, reason: String) {
         *lock(&self.unsupported) = Some(reason.clone());
         self.polled.store(false, Ordering::SeqCst);
+        self.end_subscription(st, w);
         st.last_error = Some(reason.clone());
         st.connected = false;
         warn!(channel = %w.channel, device = %self.id, error = %reason, "device.unsupported");
@@ -836,7 +1306,7 @@ impl Runner {
             self.rates_s
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| st.groups.get(*i).is_some_and(|g| !g.is_empty()))
+                .filter(|(i, _)| st.groups.get(*i).is_some_and(|g| !g.is_empty()) || self.has_sub(*i))
                 .map(|(i, r)| (i, *r))
                 .collect()
         };
@@ -885,6 +1355,18 @@ impl Runner {
             }
         }
         if wait > 0.0 {
+            if self.push.as_ref().is_some_and(|p| p.queue.lost().is_some()) {
+                // The driver says its subscription is gone: look after it now instead of at the next cycle.
+                // Nothing is read and the schedule is not touched; a reconnect that fails marks the tags.
+                let mut st = self.state.lock().await;
+                if st.health.state != State::Demoted {
+                    let group = (0..self.sub_blocks.len()).find(|g| self.has_sub(*g)).unwrap_or(slot.index);
+                    self.cycle(&mut st, w, &[], Some(group), false, false).await?;
+                    drop(st);
+                    w.notify(&self.id);
+                    return Ok(());
+                }
+            }
             self.sleep(wait).await;
             return Ok(());
         }
@@ -893,9 +1375,9 @@ impl Runner {
             return Ok(()); // a read_once() demoted the device while we waited
         }
         let probe = st.health.state == State::Demoted;
-        let blocks = st.groups[slot.index].clone();
+        let blocks = Self::cycle_blocks(&st, slot.index);
         let started = mono();
-        self.cycle(&mut st, w, &blocks, probe, false).await?;
+        self.cycle(&mut st, w, &blocks, Some(slot.index), probe, false).await?;
         let ended = mono();
         let cycle_ms = round1((ended - started) * 1000.0);
         st.cycle_ms = Some(cycle_ms);
@@ -907,7 +1389,7 @@ impl Runner {
             self.counts.overruns.inc();
             debug!(channel = %w.channel, device = %self.id, rate_ms = (slot.rate_s * 1000.0).round(), cycle_ms, "device.overrun");
         }
-        if st.groups[slot.index].is_empty() {
+        if self.group_idle(&st, slot.index) {
             sched.remove(slot.index);
         }
         self.refresh_status(&st, w);
@@ -920,8 +1402,11 @@ impl Runner {
         self.ensure_registered(w);
         {
             let mut st = self.state.lock().await;
-            let blocks: Vec<BlockRef> = st.groups.iter().flatten().cloned().collect();
-            if let Err(Unsupported(reason)) = self.cycle(&mut st, w, &blocks, false, true).await {
+            // Subscribed blocks are read only while no subscription delivers them (a device without a poll
+            // loop, or one that is not connected): otherwise their values are already in the store.
+            let subscribed = if st.sub.is_some() { &st.fallback } else { &self.sub_blocks };
+            let blocks: Vec<BlockRef> = st.groups.iter().chain(subscribed.iter()).flatten().cloned().collect();
+            if let Err(Unsupported(reason)) = self.cycle(&mut st, w, &blocks, None, false, true).await {
                 self.mark_unsupported(&mut st, w, reason.clone());
                 return Err(ReadOnceError::Unusable(format!("{}: {reason}", self.id)));
             }
@@ -1114,6 +1599,9 @@ impl ChannelWorker {
             METRICS.device_state.with_label_values(&[&r.id]).set(State::Offline.code());
             r.polled.store(true, Ordering::SeqCst);
             tasks.push(tokio::spawn(r.clone().poll_loop(w.clone())));
+            if r.push.is_some() {
+                tasks.push(tokio::spawn(r.clone().pump(w.clone())));
+            }
         }
         if !polled.is_empty() {
             tasks.push(tokio::spawn(housekeeping(w.clone(), polled.clone())));
@@ -1242,7 +1730,15 @@ impl ChannelWorker {
     }
 
     pub fn device_status(&self, device_id: &str) -> Option<DeviceStatus> {
-        self.runners.get(device_id).map(|r| lock(&r.status).clone())
+        let r = self.runners.get(device_id)?;
+        let mut status = lock(&r.status).clone();
+        if let (Some(p), Some(push)) = (status.push.as_mut(), r.push.as_ref()) {
+            // the counters move between cycles: read them now
+            p.queued = push.queue.len();
+            let (updates, overflow) = r.counts.push();
+            (p.updates, p.overflow) = (updates.get(), overflow.get());
+        }
+        Some(status)
     }
 }
 
@@ -1258,6 +1754,7 @@ async fn housekeeping(w: Arc<Shared>, runners: Vec<Arc<Runner>>) {
         let now = w.clock();
         for r in &runners {
             if let Some(reg) = r.writer.get() {
+                r.refresh_subscribed(reg, now);
                 reg.expire(now);
             }
         }

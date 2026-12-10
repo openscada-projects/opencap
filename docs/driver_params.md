@@ -217,8 +217,12 @@ properties read by key suffix and not verified; tag addresses are kept as they a
 | `message_mode` | str | "None" | `opcuaclient.CHANNEL_UA_SERVER_MESSAGE_MODE` |
 | `username_env` | str \| null | null | set only when the channel has a username: name of the env var holding it |
 | `password_env` | str \| null | null | set only when the channel has a password: name of the env var holding it |
-| `publishing_interval_ms` | int \| null | null | `opcuaclient.DEVICE_SUBSCRIPTION_PUBLISHING_INTERVAL_MILLISECONDS` (null = the device's fastest rate group) |
-| `sampling_interval_ms` | int \| null | null | `opcuaclient.DEVICE_MONITORED_ITEMS_SAMPLE_INTERVAL_MILLISECONDS` (null = each tag's rate) |
+| `update_mode` | str | "poll" | — (`poll`: the Read service at the scan rate; `subscribe`: monitored items, values arrive between scans, D-461; KEPServerEX's name `exception` is accepted for `subscribe`; not set by the import) |
+| `publishing_interval_ms` | int \| null | null | `opcuaclient.DEVICE_SUBSCRIPTION_PUBLISHING_INTERVAL_MILLISECONDS` (subscribe mode; null = the device's fastest rate group, at most 5000) |
+| `sampling_interval_ms` | int \| null | null | `opcuaclient.DEVICE_MONITORED_ITEMS_SAMPLE_INTERVAL_MILLISECONDS` (subscribe mode; null = each tag's rate, 0 = as fast as the server samples, -1 = the publishing interval) |
+| `queue_size` | int \| null | null | — (subscribe mode; monitored item queue, oldest discarded; null = the samples of one publishing interval and one more) |
+| `keepalive_ms` | int | 5000 | — (subscribe mode; a subscription without changes sends a keep-alive about this often) |
+| `max_items_per_subscription` | int \| null | null | — (subscribe mode; null = one subscription for the device) |
 | `certificate` | str \| null | null | — (client certificate path, DER or PEM; needed by a security policy other than None) |
 | `private_key` | str \| null | null | — (its key; a self-signed pair is generated at both paths when both files are missing) |
 | `private_key_password_env` | str \| null | null | — (name of the env var holding the key password, if the key is encrypted) |

@@ -29,6 +29,9 @@ Device ids contain `/` and spaces: `curl -H "Authorization: Bearer $T" 'http://1
 | `poll_cycle_seconds` | histogram | `device` |
 | `poll_overrun_total` | counter | `device` (cycles longer than their scan rate) |
 | `device_state` | gauge | `device` (0 ok, 1 offline, 2 demoted) |
+| `push_updates_total` | counter | `device`: values a driver delivered between scans (a subscription, D-460); only for devices that subscribe |
+| `push_overflow_total` | counter | `device`: pushed values dropped because the engine's queue was full (the newest value of each tag is kept) |
+| `push_subscribed_tags` | gauge | `device`: tags delivered by a live subscription now, not polled |
 | `mqtt_published_total` | counter | messages acknowledged by the broker |
 | `saf_queue_messages` | gauge | messages waiting in the outbox |
 | `saf_dropped_total` | counter | messages dropped by the `saf.max_bytes` cap |

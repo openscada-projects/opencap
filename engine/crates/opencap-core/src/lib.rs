@@ -11,6 +11,7 @@ pub mod driver;
 pub mod eventlog;
 pub mod health;
 pub mod metrics;
+pub mod push;
 pub mod pyfmt;
 pub mod reasons;
 pub mod registry;
