@@ -202,6 +202,40 @@ impl OpcUaClientDriver {
         format!("{} ({})", self.device.id, self.params.endpoint)
     }
 
+    /// The status the session ended with, and for a refused certificate where to look.
+    fn refusal_text(&self, status: opcua::types::StatusCode) -> String {
+        use opcua::types::StatusCode as S;
+        let certificate = matches!(
+            status,
+            S::BadSecurityChecksFailed
+                | S::BadCertificateUntrusted
+                | S::BadCertificateInvalid
+                | S::BadCertificateUseNotAllowed
+                | S::BadCertificateUriInvalid
+                | S::BadCertificateHostNameInvalid
+                | S::BadCertificateTimeInvalid
+                | S::BadCertificateIssuerTimeInvalid
+                | S::BadCertificateRevocationUnknown
+        );
+        if !certificate || self.params.policy == opcua::crypto::SecurityPolicy::None {
+            return status.to_string();
+        }
+        let pki = self.pki_dir();
+        format!(
+            "{status} (a certificate was refused: this client keeps the server's certificate in {0}/rejected, move it to {0}/trusted to trust it, \
+             or set trust_server_certs; if it is the server that refused this client's certificate, trust that certificate in the server's own list)",
+            pki.display()
+        )
+    }
+
+    fn pki_dir(&self) -> std::path::PathBuf {
+        self.params
+            .pki_dir
+            .clone()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("opencap-opcua-client-pki"))
+    }
+
     fn identity_token(&self) -> Result<IdentityToken, String> {
         match (&self.params.username_env, &self.params.password_env) {
             (None, None) => Ok(IdentityToken::Anonymous),
@@ -253,11 +287,7 @@ impl Driver for OpcUaClientDriver {
             |this: &Self, why: String| DriverError::ConnectionLost(format!("{}: connect failed: {why}", this.where_()));
         let identity = self.identity_token().map_err(|e| lost(self, e))?;
         let p = &self.params;
-        let pki = p
-            .pki_dir
-            .clone()
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("opencap-opcua-client-pki"));
+        let pki = self.pki_dir();
         let mut b = ClientBuilder::new()
             .application_name("opencap")
             .application_uri(p.application_uri.clone())
@@ -266,6 +296,9 @@ impl Driver for OpcUaClientDriver {
             .trust_server_certs(p.trust_server_certs)
             .session_retry_limit(0)
             .session_timeout(p.session_timeout_ms);
+        if let Some(ms) = p.channel_lifetime_ms {
+            b = b.channel_lifetime(ms);
+        }
         if p.subscribe {
             // a Publish request waits at the server for up to one keep-alive: it must not time out first
             let quiet = u64::from(p.keepalive_ms.max(p.publishing_interval_ms.unwrap_or(0)));
@@ -295,11 +328,14 @@ impl Driver for OpcUaClientDriver {
         .await;
         let (session, event_loop) = match started {
             Err(_) => return Err(lost(self, format!("no answer within {} ms", self.device.timeout_ms))),
-            Ok(Err(e)) => return Err(lost(self, e.to_string())),
+            Ok(Err(e)) => {
+                let text = self.refusal_text(e.status());
+                return Err(lost(self, if text.starts_with(&e.status().to_string()) { text } else { e.to_string() }));
+            }
             Ok(Ok(x)) => x,
         };
         let session_sink = self.session_sink.clone();
-        let handle = tokio::spawn(async move {
+        let mut handle = tokio::spawn(async move {
             let status = event_loop.run().await;
             // the session is over (the server went away, the channel closed): its subscriptions are too
             if let Some(sink) = session_sink.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -307,21 +343,28 @@ impl Driver for OpcUaClientDriver {
             }
             status
         });
-        match tokio::time::timeout(self.timeout(), session.wait_for_connection()).await {
-            Ok(true) => {
+        // The session opens, or its event loop ends first with the reason (certificate refused, wrong user, ...): a
+        // refusal is reported at once, not after the whole device timeout.
+        let opened = tokio::select! {
+            up = tokio::time::timeout(self.timeout(), session.wait_for_connection()) => Ok(up),
+            ended = &mut handle => Err(ended.unwrap_or(opcua::types::StatusCode::BadInternalError)),
+        };
+        match opened {
+            Ok(Ok(true)) => {
                 self.session = Some(session);
                 self.event_loop = Some(handle);
                 Ok(())
             }
-            other => {
-                // the event loop ends with the reason (certificate refused, bad user, ...)
-                let why = match tokio::time::timeout(Duration::from_millis(500), &mut { handle }).await {
-                    Ok(Ok(status)) => format!("{status}"),
+            Err(status) => Err(lost(self, self.refusal_text(status))),
+            Ok(other) => {
+                let why = match tokio::time::timeout(Duration::from_millis(500), &mut handle).await {
+                    Ok(Ok(status)) => self.refusal_text(status),
                     _ => match other {
                         Err(_) => format!("no session within {} ms", self.device.timeout_ms),
                         _ => "the session did not open".into(),
                     },
                 };
+                handle.abort();
                 Err(lost(self, why))
             }
         }

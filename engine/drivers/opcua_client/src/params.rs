@@ -34,6 +34,9 @@ pub struct OpcUaParams {
     /// nodes per Read request (and per block)
     pub max_items: usize,
     pub session_timeout_ms: u32,
+    /// Requested lifetime of the secure channel's security token; the stack renews it after three quarters of it.
+    /// `None` = the stack's 60 s.
+    pub channel_lifetime_ms: Option<u32>,
     /// `update_mode: subscribe`: the tags are monitored items of a subscription and their values arrive
     /// between scans (D-461). Off (`poll`, the default): the Read service at the scan rate.
     pub subscribe: bool,
@@ -192,6 +195,7 @@ impl OpcUaParams {
             application_uri: string(raw, "application_uri")?.unwrap_or_else(|| "urn:opencap:client".into()),
             max_items: int(raw, "max_items", 100, 1)? as usize,
             session_timeout_ms: int(raw, "session_timeout_ms", 60_000, 1000)? as u32,
+            channel_lifetime_ms: opt_int(raw, "channel_lifetime_ms", 1000)?.map(clamp_u32),
             subscribe,
             publishing_interval_ms: sub_int("publishing_interval_ms", 1)?.map(clamp_u32),
             sampling_interval_ms: sub_int("sampling_interval_ms", -1)?,

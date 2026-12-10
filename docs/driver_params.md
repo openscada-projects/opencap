@@ -243,6 +243,7 @@ properties read by key suffix and not verified; tag addresses are kept as they a
 | `application_uri` | str | "urn:opencap:client" | — (must match the client certificate's URI) |
 | `max_items` | int | 100 | — (monitored items per CreateMonitoredItems, nodes per Read, tags per block) |
 | `session_timeout_ms` | int | 60000 | — (requested session timeout; a dropped session is cleaned up on the server after it) |
+| `channel_lifetime_ms` | int \| null | null | — (requested lifetime of the secure channel's security token, at least 1000; renewed after three quarters of it; null = 60000) |
 
 Credentials are **never** copied from the KEPServer export into any generated file.
 

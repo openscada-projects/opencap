@@ -667,6 +667,14 @@
               "null"
             ]
           },
+          "channel_lifetime_ms": {
+            "description": "requested lifetime of the secure channel's security token, renewed after three quarters of it (null: 60000)",
+            "minimum": 1000,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session_timeout_ms": {
             "default": 60000,
             "description": "requested session timeout",

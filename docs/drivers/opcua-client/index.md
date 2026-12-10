@@ -17,6 +17,7 @@
 | `queue_size` | int \| null | null | — (subscribe mode; monitored item queue, the oldest value is discarded when it is full; null = the samples of one publishing interval and one more, 2 to 1000, or 10 with `sampling_interval_ms: 0`) |
 | `keepalive_ms` | int | 5000 | — (subscribe mode; a subscription without changes sends a keep-alive about this often; at least 100) |
 | `max_items_per_subscription` | int \| null | null | — (subscribe mode; null = one subscription for the device) |
+| `channel_lifetime_ms` | int \| null | null | — (requested lifetime of the secure channel's security token, at least 1000; the stack renews the token after three quarters of it; null = 60000. Only a secure policy renews anything worth testing; a short value is for tests and slow links.) |
 | `certificate` | str \| null | null | — (client certificate path, DER or PEM; needed by a security policy other than None) |
 | `private_key` | str \| null | null | — (its key; a self-signed pair is generated at both paths when both files are missing) |
 | `private_key_password_env` | str \| null | null | — (name of the env var holding the key password, if the key is encrypted) |
