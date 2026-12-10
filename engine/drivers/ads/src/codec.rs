@@ -1,11 +1,14 @@
 //! The ADS wire format (AMS/TCP): framing, the three requests this driver sends and the replies to them. No I/O.
 //!
-//! **Read-only by construction (ADR-0008, ADR-0020).** [`Request`] has three variants: ReadDeviceInfo (command 1), Read
-//! (command 2) and ReadState (command 4). There is no encoder for Write (3), ReadWrite (9), WriteControl (5) or for
-//! notifications (6, 7), so the driver cannot send them: `tests/read_only.rs` checks the list, the bytes the encoder
-//! produces and that nothing else in the crate writes to the socket. ReadWrite is left out although the symbol handle
-//! services (`SYM_HNDBYNAME`) and the sum commands use it: it carries data to the device. Symbol names are resolved from
-//! the symbol table (plain Reads of the upload index groups) instead.
+//! **Read-only by construction (ADR-0008, ADR-0020).** [`Request`] has five variants: ReadDeviceInfo (command 1), Read
+//! (command 2), ReadState (command 4) and, since D-497 (ADR-0020, section of 2026-12-10), AddDeviceNotification
+//! (command 6) and DeleteDeviceNotification (command 7). Those two make and remove a subscription on the router and
+//! change no PLC variable. There is no encoder for Write (3), WriteControl (5), ReadWrite (9) or any other command, so the
+//! driver cannot send them: `tests/read_only.rs` checks the list, the bytes the encoder produces and that nothing else
+//! in the crate writes to the socket. ReadWrite is left out although the symbol handle services (`SYM_HNDBYNAME`) and
+//! the sum commands use it: it carries data to the device. Symbol names are resolved from the symbol table (plain Reads
+//! of the upload index groups) instead, and a notification names a place (index group, offset, length), not a handle.
+//! The device sends command 8 (DeviceNotification), which is only ever decoded here.
 //!
 //! Layout (Beckhoff, "ADS/AMS specification"; all integers little endian):
 //!
@@ -98,7 +101,12 @@ pub struct AmsAddr {
     pub port: u16,
 }
 
-/// The requests the driver sends. All three read.
+/// The ADS transmission mode of a notification that the driver asks for: the server looks at the variable every cycle
+/// time and sends it when it has changed (`ADSTRANS_SERVERONCHA`). Nothing else is offered.
+pub const TRANS_SERVER_ON_CHANGE: u32 = 4;
+
+/// The requests the driver sends. The first three read; the last two make and remove a subscription on the router and
+/// change no variable of the PLC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
     /// Command 1: the device's name and version.
@@ -107,6 +115,11 @@ pub enum Request {
     Read { group: u32, offset: u32, length: u32 },
     /// Command 4: the ADS state and the device state.
     ReadState,
+    /// Command 6: report the `length` bytes at `offset` of `group` when they change. `max_delay_ms` and `cycle_ms` are
+    /// in milliseconds (the frame carries 100 ns units).
+    AddDeviceNotification { group: u32, offset: u32, length: u32, max_delay_ms: u32, cycle_ms: u32 },
+    /// Command 7: end the notification with this handle.
+    DeleteDeviceNotification { handle: u32 },
 }
 
 impl Request {
@@ -115,6 +128,8 @@ impl Request {
             Request::ReadDeviceInfo => 1,
             Request::Read { .. } => 2,
             Request::ReadState => 4,
+            Request::AddDeviceNotification { .. } => 6,
+            Request::DeleteDeviceNotification { .. } => 7,
         }
     }
 
@@ -122,6 +137,22 @@ impl Request {
     fn data(&self) -> Vec<u8> {
         match self {
             Request::ReadDeviceInfo | Request::ReadState => Vec::new(),
+            Request::AddDeviceNotification { group, offset, length, max_delay_ms, cycle_ms } => {
+                let mut d = Vec::with_capacity(40);
+                for v in [
+                    *group,
+                    *offset,
+                    *length,
+                    TRANS_SERVER_ON_CHANGE,
+                    max_delay_ms.saturating_mul(10_000),
+                    cycle_ms.saturating_mul(10_000),
+                ] {
+                    d.extend_from_slice(&v.to_le_bytes());
+                }
+                d.extend_from_slice(&[0u8; 16]);
+                d
+            }
+            Request::DeleteDeviceNotification { handle } => handle.to_le_bytes().to_vec(),
             Request::Read { group, offset, length } => {
                 let mut d = Vec::with_capacity(12);
                 d.extend_from_slice(&group.to_le_bytes());
@@ -137,6 +168,10 @@ impl Request {
             Request::ReadDeviceInfo => "ReadDeviceInfo".into(),
             Request::ReadState => "ReadState".into(),
             Request::Read { group, offset, length } => format!("Read {group:#x}:{offset:#x} ({length} bytes)"),
+            Request::AddDeviceNotification { group, offset, length, .. } => {
+                format!("AddDeviceNotification {group:#x}:{offset:#x} ({length} bytes)")
+            }
+            Request::DeleteDeviceNotification { handle } => format!("DeleteDeviceNotification {handle:#x}"),
         }
     }
 }
@@ -257,6 +292,10 @@ pub enum Answer {
     DeviceInfo(DeviceInfo),
     Read(Vec<u8>),
     State { ads: u16, device: u16 },
+    /// The handle of a new notification.
+    Handle(u32),
+    /// A notification was deleted.
+    Deleted,
 }
 
 /// A reply that is not data: the router or the device refused, or the bytes do not fit the command.
@@ -325,7 +364,85 @@ pub fn parse_answer(request: &Request, frame: &Frame) -> Result<Answer, Refusal>
             }
             Ok(Answer::Read(d[8..8 + n].to_vec()))
         }
+        Request::AddDeviceNotification { .. } => {
+            if d.len() < 8 {
+                return Err(short("no notification handle"));
+            }
+            Ok(Answer::Handle(u32_at(d, 4)))
+        }
+        Request::DeleteDeviceNotification { .. } => Ok(Answer::Deleted),
     }
+}
+
+/// Command 8: a device sends this on its own, no request asks for it and nothing answers it.
+pub const COMMAND_DEVICE_NOTIFICATION: u16 = 8;
+
+/// One sample of a notification: the handle it belongs to and the bytes of the notified place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sample {
+    pub handle: u32,
+    pub data: Vec<u8>,
+}
+
+/// Samples that were taken at one time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    /// Windows FILETIME: 100 ns since 1601-01-01 UTC.
+    pub filetime: u64,
+    pub samples: Vec<Sample>,
+}
+
+/// Seconds between 1601-01-01 and 1970-01-01.
+const FILETIME_UNIX_EPOCH_S: u64 = 11_644_473_600;
+
+/// A FILETIME as a UTC time; `None` for 0 and for a value that is not a time (before 1970 or past the year 9999).
+pub fn filetime_to_utc(filetime: u64) -> Option<chrono::DateTime<chrono::Utc>> {
+    let secs = (filetime / 10_000_000).checked_sub(FILETIME_UNIX_EPOCH_S).filter(|s| *s <= 253_402_300_799)?;
+    let nanos = (filetime % 10_000_000) as u32 * 100;
+    chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, nanos)
+}
+
+/// The stream of a DeviceNotification (command 8): length, number of stamps, then per stamp the FILETIME, the number of
+/// samples and each sample's handle, size and bytes. Every length is checked against the bytes there are.
+pub fn parse_notification(data: &[u8]) -> Result<Vec<Stamp>, Malformed> {
+    let bad = |what: &str| Malformed(format!("a device notification is malformed: {what}"));
+    if data.len() < 8 {
+        return Err(bad("no header"));
+    }
+    let announced = u32_at(data, 0) as usize;
+    if announced != data.len() - 4 {
+        return Err(bad(&format!("it announces {announced} bytes and carries {}", data.len() - 4)));
+    }
+    let count = u32_at(data, 4) as usize;
+    let mut at = 8;
+    let mut stamps = Vec::new();
+    for _ in 0..count {
+        if data.len() < at + 12 {
+            return Err(bad("a time stamp is cut off"));
+        }
+        let filetime = u64::from(u32_at(data, at)) | (u64::from(u32_at(data, at + 4)) << 32);
+        let samples = u32_at(data, at + 8) as usize;
+        at += 12;
+        let mut list = Vec::new();
+        for _ in 0..samples {
+            if data.len() < at + 8 {
+                return Err(bad("a sample is cut off"));
+            }
+            let handle = u32_at(data, at);
+            let size = u32_at(data, at + 4) as usize;
+            at += 8;
+            if data.len() - at < size {
+                return Err(bad(&format!("a sample announces {size} bytes and {} are left", data.len() - at)));
+            }
+            list.push(Sample { handle, data: data[at..at + size].to_vec() });
+            at += size;
+        }
+        stamps.push(Stamp { filetime, samples: list });
+    }
+    if at != data.len() {
+        return Err(bad("bytes are left after the last sample"));
+    }
+    Ok(stamps)
 }
 
 /// The name of an ADS state.
@@ -385,6 +502,11 @@ pub fn error_text(code: u32) -> String {
         0x70B => "invalid parameter value",
         0x70C => "not found",
         0x70D => "syntax error",
+        0x713 => "transmission mode not supported",
+        0x714 => "notification handle invalid",
+        0x715 => "notification client not registered",
+        0x716 => "no more notification handles",
+        0x717 => "notification size too large",
         0x710 => "symbol not found",
         0x711 => "symbol version invalid",
         0x712 => "server is in an invalid state",
@@ -443,15 +565,101 @@ mod tests {
     }
 
     #[test]
-    fn only_read_commands_exist() {
+    fn only_these_commands_exist() {
         let src = addr(5, 1);
         let dst = addr(1, 851);
-        for r in [Request::ReadDeviceInfo, Request::ReadState, Request::Read { group: 1, offset: 2, length: 3 }] {
+        for r in [
+            Request::ReadDeviceInfo,
+            Request::ReadState,
+            Request::Read { group: 1, offset: 2, length: 3 },
+            Request::AddDeviceNotification { group: 1, offset: 2, length: 3, max_delay_ms: 4, cycle_ms: 5 },
+            Request::DeleteDeviceNotification { handle: 9 },
+        ] {
             let f = encode_request(dst, src, 1, &r);
             let frame = decode_frame(&f[TCP_HEADER..]).unwrap();
-            assert!([1, 2, 4].contains(&frame.command), "{r:?} sends command {}", frame.command);
+            assert!([1, 2, 4, 6, 7].contains(&frame.command), "{r:?} sends command {}", frame.command);
             assert!(!frame.is_response());
         }
+    }
+
+    #[test]
+    fn a_notification_request_has_the_documented_bytes() {
+        let add = Request::AddDeviceNotification { group: 0x4020, offset: 16, length: 2, max_delay_ms: 50, cycle_ms: 100 };
+        let f = encode_request(addr(1, 851), addr(5, 32905), 7, &add);
+        let data: String = f[TCP_HEADER + AMS_HEADER..].iter().map(|b| format!("{b:02x}")).collect();
+        let want = "20400000".to_string() // index group
+            + "10000000" // offset
+            + "02000000" // length
+            + "04000000" // ADSTRANS_SERVERONCHA
+            + "20a10700" // max delay 50 ms in 100 ns
+            + "40420f00" // cycle time 100 ms in 100 ns
+            + &"00".repeat(16);
+        assert_eq!(data, want);
+        let del = encode_request(addr(1, 851), addr(5, 32905), 8, &Request::DeleteDeviceNotification { handle: 0x0102_0304 });
+        assert_eq!(&del[TCP_HEADER + AMS_HEADER..], &[4, 3, 2, 1]);
+        assert_eq!(u16::from_le_bytes([del[22], del[23]]), 7);
+    }
+
+    #[test]
+    fn notification_answers_are_parsed() {
+        let add = Request::AddDeviceNotification { group: 1, offset: 2, length: 3, max_delay_ms: 0, cycle_ms: 10 };
+        let ok = reply(&add, 0, &[0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(parse_answer(&add, &ok), Ok(Answer::Handle(0x1234_5678)));
+        assert_eq!(parse_answer(&add, &reply(&add, 0, &[0x16, 7, 0, 0])), Err(Refusal::Ads(0x716)));
+        assert!(matches!(parse_answer(&add, &reply(&add, 0, &[0, 0, 0, 0, 1])), Err(Refusal::Malformed(_))));
+        let del = Request::DeleteDeviceNotification { handle: 1 };
+        assert_eq!(parse_answer(&del, &reply(&del, 0, &[0, 0, 0, 0])), Ok(Answer::Deleted));
+        assert_eq!(parse_answer(&del, &reply(&del, 0, &[0x14, 7, 0, 0])), Err(Refusal::Ads(0x714)));
+        assert!(error_text(0x716).contains("no more notification handles"));
+    }
+
+    fn stream(stamps: &[(u64, &[(u32, &[u8])])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(stamps.len() as u32).to_le_bytes());
+        for (ft, samples) in stamps {
+            body.extend_from_slice(&ft.to_le_bytes());
+            body.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+            for (h, d) in *samples {
+                body.extend_from_slice(&h.to_le_bytes());
+                body.extend_from_slice(&(d.len() as u32).to_le_bytes());
+                body.extend_from_slice(d);
+            }
+        }
+        let mut out = (body.len() as u32).to_le_bytes().to_vec();
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn a_notification_stream_is_parsed_with_every_length_checked() {
+        let good = stream(&[(1, &[(7, &[1, 2][..]), (8, &[][..])][..]), (2, &[(7, &[3][..])][..])]);
+        let stamps = parse_notification(&good).unwrap();
+        assert_eq!(stamps.len(), 2);
+        assert_eq!(stamps[0].samples, vec![Sample { handle: 7, data: vec![1, 2] }, Sample { handle: 8, data: vec![] }]);
+        assert_eq!((stamps[1].filetime, stamps[1].samples[0].data.clone()), (2, vec![3]));
+        assert_eq!(parse_notification(&stream(&[])).unwrap(), Vec::new());
+        // every prefix and every extension is refused, and so is a count or size that does not fit
+        for n in 0..good.len() {
+            assert!(parse_notification(&good[..n]).is_err(), "{n}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert!(parse_notification(&longer).is_err());
+        for at in [0usize, 4, 16, 24, 34] {
+            let mut bad = good.clone();
+            bad[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(parse_notification(&bad).is_err(), "a length of 0xffffffff at {at}");
+        }
+    }
+
+    #[test]
+    fn a_filetime_is_a_utc_time() {
+        // 2026-01-01T00:00:00Z
+        let t = filetime_to_utc((1_767_225_600 + 11_644_473_600) * 10_000_000 + 1_234_567).unwrap();
+        assert_eq!(t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true), "2026-01-01T00:00:00.123456700Z");
+        assert_eq!(filetime_to_utc(0), None, "the PLC sent no time");
+        assert_eq!(filetime_to_utc(10_000_000 * 11_644_473_599), None, "before 1970");
+        assert_eq!(filetime_to_utc(u64::MAX), None, "past the year 9999");
     }
 
     fn reply(request: &Request, error: u32, data: &[u8]) -> Frame {

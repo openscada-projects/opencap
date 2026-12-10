@@ -35,6 +35,18 @@ pub struct AdsParams {
     pub max_array: usize,
     /// Whose clock the PLC's DT and DATE values are in (`device_timezone`, DEV-13); UTC when it is not set.
     pub zone: opencap_core::device_time::DeviceZone,
+    /// `update_mode: subscribe` (D-497): the PLC reports changes by device notifications between scans.
+    pub subscribe: bool,
+    /// A notification's cycle time: how often the PLC looks at the variable, in milliseconds.
+    pub notify_cycle_ms: u32,
+    /// A notification's maximum delay: how long the router may hold a change to send several together, in milliseconds.
+    pub notify_max_delay_ms: u32,
+    /// The most bytes of one variable that is notified; a larger one stays polled.
+    pub notify_max_bytes: usize,
+    /// Seconds without any sign of life from the PLC after which the subscription asks the PLC for its state; 0 = never.
+    pub keepalive_s: u64,
+    /// Seconds between two reads of the notified variables that compare them with what was notified; 0 = never.
+    pub notify_check_s: u64,
 }
 
 fn get<'a>(p: &'a Map<String, Json>, key: &str) -> Option<&'a Json> {
@@ -81,6 +93,17 @@ impl AdsParams {
             zone: opencap_core::device_time::check_param(p.get("device_timezone"))
                 .map_err(|e| format!("ads param device_timezone {e}"))?
                 .unwrap_or(opencap_core::device_time::DeviceZone::Utc),
+            subscribe: match get(p, "update_mode") {
+                None => false,
+                Some(Json::String(s)) if s.eq_ignore_ascii_case("poll") => false,
+                Some(Json::String(s)) if s.eq_ignore_ascii_case("subscribe") => true,
+                Some(v) => return Err(bad("update_mode", v, "must be poll or subscribe")),
+            },
+            notify_cycle_ms: int(p, "notify_cycle_ms", 1, 3_600_000)?.unwrap_or(100) as u32,
+            notify_max_delay_ms: int(p, "notify_max_delay_ms", 0, 3_600_000)?.unwrap_or(0) as u32,
+            notify_max_bytes: int(p, "notify_max_bytes", 1, 65_536)?.unwrap_or(4096) as usize,
+            keepalive_s: int(p, "keepalive_s", 0, 86_400)?.unwrap_or(10) as u64,
+            notify_check_s: int(p, "notify_check_s", 0, 86_400)?.unwrap_or(60) as u64,
         })
     }
 
@@ -120,6 +143,24 @@ mod tests {
     }
 
     #[test]
+    fn update_mode_and_notification_parameters() {
+        let p = params(json!({})).unwrap();
+        assert_eq!(
+            (p.subscribe, p.notify_cycle_ms, p.notify_max_delay_ms, p.notify_max_bytes, p.keepalive_s, p.notify_check_s),
+            (false, 100, 0, 4096, 10, 60)
+        );
+        let p = params(json!({"update_mode": "subscribe", "notify_cycle_ms": 20, "notify_max_delay_ms": 50,
+                              "notify_max_bytes": 256, "keepalive_s": 0, "notify_check_s": 0}))
+        .unwrap();
+        assert_eq!(
+            (p.subscribe, p.notify_cycle_ms, p.notify_max_delay_ms, p.notify_max_bytes, p.keepalive_s, p.notify_check_s),
+            (true, 20, 50, 256, 0, 0)
+        );
+        assert!(!params(json!({"update_mode": "poll"})).unwrap().subscribe);
+        assert!(!params(json!({"update_mode": null})).unwrap().subscribe);
+    }
+
+    #[test]
     fn net_ids_and_ports() {
         let p = params(json!({"ams_net_id": "5.1.2.3.1.1", "ams_port": 852, "source_net_id": "10.0.0.9.1.1", "source_port": 40000})).unwrap();
         assert_eq!(p.ams_net_id.unwrap().to_string(), "5.1.2.3.1.1");
@@ -143,6 +184,13 @@ mod tests {
             json!({"symbol_check_s": "x"}),
             json!({"max_upload_bytes": 100}),
             json!({"max_array": 0}),
+            json!({"update_mode": "push"}),
+            json!({"update_mode": 1}),
+            json!({"notify_cycle_ms": 0}),
+            json!({"notify_max_delay_ms": -1}),
+            json!({"notify_max_bytes": 0}),
+            json!({"keepalive_s": "x"}),
+            json!({"notify_check_s": 100000}),
         ] {
             let e = params(bad.clone()).unwrap_err();
             assert!(e.starts_with("ads param"), "{bad}: {e}");
