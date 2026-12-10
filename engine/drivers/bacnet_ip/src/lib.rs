@@ -11,10 +11,11 @@
 //!   replies are reassembled; a reply that still does not fit halves the request; a device without
 //!   ReadPropertyMultiple is read one property at a time.
 //! - A present value's quality comes from the object's StatusFlags and, in fault, its Reliability.
-//! - `COV` tags are subscribed to. Their notifications are taken up at each scan (the engine has no push path
-//!   for drivers yet), so a scan costs no request while the subscription is alive. The subscription is renewed
-//!   at half its lifetime, the object is read anyway after `cov_poll` seconds without news, and a device that
-//!   refuses SubscribeCOV is polled.
+//! - `COV` tags are subscribed to on the engine's push path (D-493): a notification, confirmed (acknowledged at
+//!   once) or not, reaches the tag store when it arrives, and a scan costs no request. The wire work of the
+//!   subscriptions goes through `Driver::service` under the channel's wire lock: the subscription is renewed at
+//!   half its lifetime, an object is read anyway after `cov_poll` seconds without news (a device that forgot the
+//!   subscription, a change below the object's COV increment), and a device that refuses SubscribeCOV is polled.
 
 pub mod address;
 pub mod browse;
@@ -24,7 +25,7 @@ pub mod params;
 pub mod plan;
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -42,7 +43,10 @@ use opencap_bacnet::service::{self, segmentation, PropertyRef, PropertyValue, Re
 use opencap_bacnet::value::{BacValue, MAX_INSTANCE};
 use opencap_bacnet::ObjectId;
 use opencap_core::config::{Device, Tag};
-use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{
+    Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, PushSink, PushUpdate, ReadResult,
+    SubscribeRequest, Subscribed,
+};
 use opencap_core::value::{now_utc, Quality, TagValue};
 
 pub use address::{parse_bacnet_address, AddressError, BacnetAddress, Reason};
@@ -116,6 +120,11 @@ impl Block for BacnetBlock {
         reads + usize::from(self.shared.faults.load(Ordering::Relaxed))
     }
 
+    /// A `COV` object is delivered by subscription (D-493).
+    fn subscribed(&self) -> bool {
+        matches!(self.request, Request::Cov(_))
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -171,10 +180,69 @@ struct Subscription {
     confirmed_at: Option<Instant>,
     /// Reliability read for the notification of this number
     reliability: Option<(u64, Option<u32>)>,
+    /// when the subscription was made (or made again); the push path reads the object when no notification
+    /// followed
+    subscribed_at: Option<Instant>,
+    /// why the device refused, for the engine's report
+    why: Option<String>,
+}
+
+/// COV notifications carry the present value and the status flags and nothing else.
+fn notifiable(p: PropertyRef) -> bool {
+    p.index.is_none() && matches!(p.property, property::PRESENT_VALUE | property::STATUS_FLAGS)
+}
+
+/// How many requests one `service` call sends at most: the rest waits for the next call, so a scan never waits
+/// behind hundreds of renewals.
+const SERVICE_BATCH: usize = 16;
+
+/// What the push path delivers for the objects of a connection. Shared by the driver and the hub's receive task,
+/// which calls [`CovPush::notified`] for every notification.
+pub(crate) struct CovPush {
+    sink: PushSink,
+    device: String,
+    /// subscribed objects, in plan order
+    order: Vec<ObjectId>,
+    objects: HashMap<ObjectId, ObjectRead>,
+    /// objects that need a read: a notification that lacks a property a tag names, a fault whose Reliability the
+    /// notification did not tell
+    pending: Mutex<HashSet<ObjectId>>,
+}
+
+impl CovPush {
+    fn lock_pending(&self) -> std::sync::MutexGuard<'_, HashSet<ObjectId>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hand the tag values of `results` to the engine.
+    fn deliver(&self, read: &ObjectRead, results: &Results, at: DateTime<Utc>) {
+        let mut out = HashMap::new();
+        tag_values(read, results, at, &self.device, &mut out);
+        self.sink.push_all(out.into_iter().map(|(tag, value)| PushUpdate { tag, value }));
+    }
+
+    /// A notification arrived: its values are in the store before this returns. Runs in the receive task.
+    fn notified(&self, object: ObjectId, values: &[(PropertyRef, Vec<BacValue>)]) {
+        let Some(read) = self.objects.get(&object) else { return };
+        let results: Results = values.iter().map(|(p, v)| ((object, *p), Outcome::Values(v.clone()))).collect();
+        let complete = read.items.iter().all(|i| values.iter().any(|(p, _)| *p == i.property));
+        if !complete {
+            self.lock_pending().insert(object);
+            self.sink.request_service();
+            return;
+        }
+        self.deliver(read, &results, now_utc());
+        // a fault: Reliability says what kind, and only a read can tell
+        if flags_of(&results, object).is_some_and(|f| f.fault) {
+            self.lock_pending().insert(object);
+            self.sink.request_service();
+        }
+    }
 }
 
 pub(crate) struct Session {
     pub(crate) link: Link,
+    push: Option<Arc<CovPush>>,
     pub(crate) info: DeviceInfo,
     subscriptions: HashMap<ObjectId, Subscription>,
     pub(crate) object_list: Option<Vec<ObjectId>>,
@@ -454,8 +522,10 @@ impl BacnetDriver {
         Ok(results)
     }
 
-    /// Subscribe (or renew) when due. `Ok(false)`: the device refuses; the object is polled.
-    async fn subscribe(&mut self, object: ObjectId) -> Result<bool, TxError> {
+    /// Subscribe (or renew) when due. `Ok(false)`: the device refuses; the object is polled. `wait`: after a
+    /// first subscription, wait a moment for the notification the device sends at once (a read saves a read);
+    /// the push path does not wait, the listener hears of it.
+    async fn cov_subscribe(&mut self, object: ObjectId, wait: bool) -> Result<bool, TxError> {
         let now = Instant::now();
         let lifetime = self.params.cov_lifetime;
         let (process, timeout) = (self.shared.process, self.timeout());
@@ -478,6 +548,9 @@ impl BacnetDriver {
                 let first = entry.renew_at.is_none();
                 entry.renew_at = Some(now + Duration::from_secs(u64::from(lifetime)) / 2);
                 if first {
+                    entry.subscribed_at = Some(now);
+                }
+                if first && wait {
                     // the device sends the present value at once; it saves a read
                     session.link.wait_notice(object, (timeout / 2).min(Duration::from_secs(1))).await;
                     entry_mut(session, object).confirmed_at = Some(Instant::now());
@@ -487,6 +560,7 @@ impl BacnetDriver {
             Err(e @ (TxError::Error { .. } | TxError::Reject(_) | TxError::Abort(_))) => {
                 warn!(device = %self.device.id, object = %object.label(), error = %e.text(timeout), "bacnet_ip.cov_refused; polling");
                 entry.refused = true;
+                entry.why = Some(e.text(timeout));
                 session.link.forget(object);
                 Ok(false)
             }
@@ -498,10 +572,45 @@ impl BacnetDriver {
         }
     }
 
+    /// Read an object that has a subscription to make sure of it: what a notification may have missed (a change
+    /// below the object's COV increment, a device that forgot the subscription). `due`: the check is because the
+    /// object was quiet; flags or a state that differ from the last notice then mean the subscription is gone.
+    async fn check_object(&mut self, object: &ObjectRead, notice: Option<&conn::Notice>, due: bool) -> Result<Results, TxError> {
+        let id = object.object;
+        let results = self.poll(std::slice::from_ref(object)).await?;
+        let heard: Vec<(PropertyRef, Vec<BacValue>)> = [property::PRESENT_VALUE, property::STATUS_FLAGS]
+            .into_iter()
+            .filter_map(|p| values_of(&results, id, p).map(|v| (PropertyRef::new(p), v.to_vec())))
+            .collect();
+        let session = self.session.as_mut().ok_or_else(|| TxError::Lost("not connected".into()))?;
+        // flags or a state the notifications never told us: the subscription is gone (a restarted device).
+        // An analog value proves nothing: a device notifies only beyond the object's COV_Increment.
+        let analog = names::is_analog(id.object_type);
+        let missed = due
+            && notice.is_some_and(|n| {
+                heard
+                    .iter()
+                    .filter(|(p, _)| !(analog && p.property == property::PRESENT_VALUE))
+                    .any(|(p, v)| n.values.iter().any(|(q, w)| q == p && w != v))
+            });
+        let state = entry_mut(session, id);
+        state.confirmed_at = Some(Instant::now());
+        if missed {
+            info!(device = %self.device.id, object = %id.label(), "bacnet_ip.cov_missed; subscribing again");
+            state.renew_at = None;
+        }
+        if !heard.is_empty() {
+            session.link.keep(id, heard);
+            let number = session.link.notice(id).map_or(0, |n| n.number);
+            entry_mut(session, id).reliability = Some((number, reliability_of(&results, id)));
+        }
+        Ok(results)
+    }
+
     /// A `COV` object: what its last notification said, or a read when there is none or it is too long ago.
     async fn read_subscribed(&mut self, object: &ObjectRead) -> Result<(Results, DateTime<Utc>), TxError> {
         let id = object.object;
-        if !self.subscribe(id).await? {
+        if !self.cov_subscribe(id, true).await? {
             return Ok((self.poll(std::slice::from_ref(object)).await?, now_utc()));
         }
         let quiet = Duration::from_secs(u64::from(self.params.cov_poll));
@@ -516,33 +625,7 @@ impl BacnetDriver {
             Some(n) => !quiet.is_zero() && confirmed_at.map_or(n.heard, |c| c.max(n.heard)).elapsed() >= quiet,
         };
         if due || !complete {
-            let results = self.poll(std::slice::from_ref(object)).await?;
-            let heard: Vec<(PropertyRef, Vec<BacValue>)> = [property::PRESENT_VALUE, property::STATUS_FLAGS]
-                .into_iter()
-                .filter_map(|p| values_of(&results, id, p).map(|v| (PropertyRef::new(p), v.to_vec())))
-                .collect();
-            let session = self.session.as_mut().ok_or_else(|| TxError::Lost("not connected".into()))?;
-            // flags or a state the notifications never told us: the subscription is gone (a restarted device).
-            // An analog value proves nothing: a device notifies only beyond the object's COV_Increment.
-            let analog = names::is_analog(id.object_type);
-            let missed = due
-                && notice.as_ref().is_some_and(|n| {
-                    heard
-                        .iter()
-                        .filter(|(p, _)| !(analog && p.property == property::PRESENT_VALUE))
-                        .any(|(p, v)| n.values.iter().any(|(q, w)| q == p && w != v))
-                });
-            let state = entry_mut(session, id);
-            state.confirmed_at = Some(Instant::now());
-            if missed {
-                info!(device = %self.device.id, object = %id.label(), "bacnet_ip.cov_missed; subscribing again");
-                state.renew_at = None;
-            }
-            if !heard.is_empty() {
-                session.link.keep(id, heard);
-                let number = session.link.notice(id).map_or(0, |n| n.number);
-                entry_mut(session, id).reliability = Some((number, reliability_of(&results, id)));
-            }
+            let results = self.check_object(object, notice.as_ref(), due).await?;
             return Ok((results, now_utc()));
         }
         let notice = notice.expect("complete");
@@ -565,6 +648,47 @@ impl BacnetDriver {
             }
         }
         Ok((results, notice.at))
+    }
+
+    /// How long a subscribed object may stay without a first notification before it is read.
+    fn settle(&self) -> Duration {
+        self.timeout().min(Duration::from_secs(2))
+    }
+
+    /// When an object of the push path next needs the wire: a renewal (or a subscription that was dropped to be
+    /// made again), a read of an object nobody has reported for `cov_poll` seconds or that never reported, a
+    /// read a notification asked for. `None`: it does not (refused objects, which are polled).
+    fn due_at(&self, session: &Session, push: &CovPush, object: ObjectId) -> Option<Instant> {
+        let state = session.subscriptions.get(&object)?;
+        if state.refused {
+            return None;
+        }
+        let now = Instant::now();
+        let Some(renew) = state.renew_at else { return Some(now) };
+        if push.lock_pending().contains(&object) {
+            return Some(now);
+        }
+        let quiet = Duration::from_secs(u64::from(self.params.cov_poll));
+        let notice = session.link.notice(object);
+        let since = [state.confirmed_at, notice.as_ref().map(|n| n.heard)].into_iter().flatten().max();
+        let check = match (since, state.subscribed_at) {
+            (Some(at), _) => (!quiet.is_zero()).then(|| at + quiet),
+            (None, Some(at)) => Some(at + self.settle()),
+            (None, None) => Some(now),
+        };
+        Some(check.map_or(renew, |c| c.min(renew)))
+    }
+
+    /// The time until the push path next needs the wire; `None` when it never will (nothing is subscribed).
+    fn next_service(&self) -> Option<Duration> {
+        let session = self.session.as_ref()?;
+        let push = session.push.as_ref()?;
+        let now = Instant::now();
+        push.order
+            .iter()
+            .filter_map(|o| self.due_at(session, push, *o))
+            .min()
+            .map(|at| at.saturating_duration_since(now))
     }
 
     fn error(&mut self, e: TxError, what: &str) -> DriverError {
@@ -650,7 +774,7 @@ impl BacnetDriver {
                 return Err(format!("the device answering is instance {}, not {want}", info.instance));
             }
         }
-        Ok(Session { link, info, subscriptions: HashMap::new(), object_list: None })
+        Ok(Session { link, push: None, info, subscriptions: HashMap::new(), object_list: None })
     }
 
     /// What I-Am would have said, read from the device object (a device that broadcasts its I-Am to another port,
@@ -799,6 +923,142 @@ impl Driver for BacnetDriver {
             tag_values(object, &results, at, &self.device.id, &mut out);
         }
         Ok(out)
+    }
+
+    /// COV on the push path (D-493): one SubscribeCOV per object, the notifications reaching the sink from the
+    /// hub's receive task. An object the device refuses, or that has a tag on a property a notification does not
+    /// carry, is refused and polled.
+    async fn subscribe(&mut self, request: &SubscribeRequest, sink: PushSink) -> Result<Subscribed, DriverError> {
+        if self.session.is_none() {
+            return Err(self.not_connected());
+        }
+        let mut order = Vec::new();
+        let mut objects = HashMap::new();
+        for block in request.groups.iter().flat_map(|g| &g.blocks) {
+            let Some(BacnetBlock { request: Request::Cov(read), .. }) = block.as_any().downcast_ref::<BacnetBlock>()
+            else {
+                continue;
+            };
+            if objects.insert(read.object, read.clone()).is_none() {
+                order.push(read.object);
+            }
+        }
+        let push = Arc::new(CovPush {
+            sink,
+            device: self.device.id.clone(),
+            order: order.clone(),
+            objects,
+            pending: Mutex::default(),
+        });
+        {
+            let heard = push.clone();
+            let Some(session) = self.session.as_mut() else { return Err(self.not_connected()) };
+            session.link.set_listener(Some(Arc::new(move |object, values| heard.notified(object, values))));
+            session.push = Some(push.clone());
+        }
+        let mut refused = BTreeMap::new();
+        let mut live = 0usize;
+        for object in order {
+            let read = &push.objects[&object];
+            let why = if read.items.iter().any(|i| !notifiable(i.property)) {
+                if let Some(session) = self.session.as_mut() {
+                    let state = entry_mut(session, object);
+                    state.refused = true;
+                    state.why = Some("a notification carries only the present value and the status flags".into());
+                }
+                Some("COV notifications carry only the present value and the status flags".to_string())
+            } else {
+                match self.cov_subscribe(object, false).await {
+                    Ok(true) => None,
+                    Ok(false) => {
+                        let session = self.session.as_ref();
+                        let why = session.and_then(|s| s.subscriptions.get(&object)).and_then(|s| s.why.clone());
+                        Some(format!("the device refused SubscribeCOV: {}", why.unwrap_or_default()))
+                    }
+                    Err(e) => return Err(self.error(e, &format!("SubscribeCOV {}", object.label()))),
+                }
+            };
+            match why {
+                Some(why) => refused.extend(read.tags().map(|t| (t.clone(), why.clone()))),
+                None => live += 1,
+            }
+        }
+        let lifetime = Duration::from_secs(u64::from(self.params.cov_lifetime));
+        Ok(Subscribed {
+            refused,
+            // renewed at half the lifetime, which is a sign of life: a quarter of it is the grace
+            keepalive: (live > 0).then(|| lifetime * 3 / 4),
+            service_in: if live > 0 { self.next_service() } else { None },
+        })
+    }
+
+    /// Renewals, the read of a quiet object, and the read a notification asked for (D-493). At most
+    /// `SERVICE_BATCH` requests a call.
+    async fn service(&mut self) -> Result<Option<Duration>, DriverError> {
+        let Some(push) = self.session.as_ref().and_then(|s| s.push.clone()) else { return Ok(None) };
+        let mut requests = 0usize;
+        let mut answered = false;
+        for object in push.order.iter().copied() {
+            let Some(read) = push.objects.get(&object) else { continue };
+            let due = match self.session.as_ref() {
+                Some(session) => self.due_at(session, &push, object).is_some_and(|at| at <= Instant::now()),
+                None => return Err(self.not_connected()),
+            };
+            if !due {
+                continue;
+            }
+            if requests >= SERVICE_BATCH {
+                return Ok(Some(Duration::from_millis(10)));
+            }
+            let what = format!("{} {}", self.where_(), object.label());
+            // 1. the subscription: renewed at half its lifetime, or made again after it was found lost
+            let renew = match self.session.as_ref() {
+                Some(session) => {
+                    session.subscriptions.get(&object).and_then(|s| s.renew_at).is_none_or(|at| Instant::now() >= at)
+                }
+                None => return Err(self.not_connected()),
+            };
+            if renew {
+                requests += 1;
+                match self.cov_subscribe(object, false).await {
+                    Ok(true) => answered = true,
+                    Ok(false) => {
+                        return Err(DriverError::Comm(format!("{what}: the device no longer takes SubscribeCOV")))
+                    }
+                    Err(e) => return Err(self.error(e, &format!("renewing the subscription of {}", object.label()))),
+                }
+            }
+            // 2. a read: a notification asked for it, or the object has been quiet
+            let asked = push.lock_pending().remove(&object);
+            let quiet_due = match self.session.as_ref() {
+                Some(session) => {
+                    let state = session.subscriptions.get(&object).cloned().unwrap_or_default();
+                    let notice = session.link.notice(object);
+                    let quiet = Duration::from_secs(u64::from(self.params.cov_poll));
+                    let since = [state.confirmed_at, notice.as_ref().map(|n| n.heard)].into_iter().flatten().max();
+                    match (since, state.subscribed_at) {
+                        (Some(at), _) => !quiet.is_zero() && at.elapsed() >= quiet,
+                        (None, Some(at)) => at.elapsed() >= self.settle(),
+                        (None, None) => true,
+                    }
+                }
+                None => return Err(self.not_connected()),
+            };
+            if asked || quiet_due {
+                requests += 1;
+                let notice = self.session.as_ref().and_then(|s| s.link.notice(object));
+                let results = match self.check_object(read, notice.as_ref(), quiet_due).await {
+                    Ok(r) => r,
+                    Err(e) => return Err(self.error(e, &format!("reading {}", object.label()))),
+                };
+                push.deliver(read, &results, now_utc());
+                answered = true;
+            }
+        }
+        if answered {
+            push.sink.alive();
+        }
+        Ok(self.next_service())
     }
 
     /// The device object: vendor, model, firmware, name. Empty when not connected; never fails.

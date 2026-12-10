@@ -3,8 +3,9 @@
 //! A [`Hub`] owns one UDP socket and a receive task; each device has a [`Link`] on a hub. A device with no
 //! `local_port` has a hub (and port) of its own; devices that name the same port share one, as KEPServerEX
 //! shares a channel's port. The hub hands each datagram to the device it came from (and, behind a router, from
-//! the right network address). COV notifications are kept as the latest per object, so a burst between two
-//! scans cannot lose the newest value.
+//! the right network address). COV notifications are kept as the latest per object, so a read can use them, and
+//! handed to the device's listener when it has one (the push path, D-493). A confirmed notification is
+//! acknowledged here, at once, whatever else the device's task is doing: it is a reply, not a request.
 //!
 //! Every datagram passes [`opencap_bacnet::guard::check_read_only`] before it is sent (ADR-0008).
 
@@ -25,9 +26,13 @@ use opencap_bacnet::apdu::{self, Apdu};
 use opencap_bacnet::bvlc::{self, function, Bvlc};
 use opencap_bacnet::npdu::{self, Address};
 use opencap_bacnet::segment::{Ack, Reassembly, Step};
-use opencap_bacnet::service::{self, CovNotification, IAm, PropertyRef, Request};
+use opencap_bacnet::service::{self, confirmed, CovNotification, IAm, PropertyRef, Request};
 use opencap_bacnet::{guard, names, BacValue, ObjectId};
 use opencap_core::value::now_utc;
+
+/// What a device's driver does with a COV notification when it arrives: the object and the properties it reports.
+/// It runs in the hub's receive task: it must not block or wait for the wire.
+pub type Listener = Arc<dyn Fn(ObjectId, &[(PropertyRef, Vec<BacValue>)]) + Send + Sync>;
 
 /// Replies and I-Ams waiting to be looked at, per device.
 const QUEUE: usize = 1024;
@@ -126,6 +131,7 @@ struct Slot {
     notices: Mutex<Notices>,
     notified: Notify,
     queue: mpsc::Sender<Heard>,
+    listener: Mutex<Option<Listener>>,
 }
 
 impl Slot {
@@ -139,16 +145,26 @@ impl Slot {
         }
     }
 
-    fn keep(&self, object: ObjectId, values: Vec<(PropertyRef, Vec<BacValue>)>) {
-        let mut n = lock(&self.notices);
-        if n.latest.len() >= MAX_NOTICES && !n.latest.contains_key(&object) {
-            return;
+    /// Keep `values` as the latest notice of `object`. `announce`: the notice came from the device (and not from
+    /// a read the driver made), so the device's listener hears of it.
+    fn keep(&self, object: ObjectId, values: Vec<(PropertyRef, Vec<BacValue>)>, announce: bool) {
+        let kept = values.clone();
+        {
+            let mut n = lock(&self.notices);
+            if n.latest.len() >= MAX_NOTICES && !n.latest.contains_key(&object) {
+                return;
+            }
+            n.count += 1;
+            let notice = Notice { values, at: now_utc(), heard: Instant::now(), number: n.count };
+            n.latest.insert(object, notice);
         }
-        n.count += 1;
-        let notice = Notice { values, at: now_utc(), heard: Instant::now(), number: n.count };
-        n.latest.insert(object, notice);
-        drop(n);
         self.notified.notify_one();
+        if announce {
+            let listener = lock(&self.listener).clone();
+            if let Some(listener) = listener {
+                listener(object, &kept);
+            }
+        }
     }
 }
 
@@ -212,7 +228,7 @@ async fn receive(socket: Arc<UdpSocket>, slots: Slots) {
     let mut buffer = vec![0u8; 2048];
     loop {
         match socket.recv_from(&mut buffer).await {
-            Ok((n, SocketAddr::V4(from))) => dispatch(&slots, &buffer[..n], from),
+            Ok((n, SocketAddr::V4(from))) => dispatch(&socket, &slots, &buffer[..n], from),
             Ok(_) => {}
             // Windows reports an unreachable peer here; the socket stays usable
             Err(e) => {
@@ -223,7 +239,7 @@ async fn receive(socket: Arc<UdpSocket>, slots: Slots) {
     }
 }
 
-fn dispatch(slots: &Slots, datagram: &[u8], from: SocketAddrV4) {
+fn dispatch(socket: &UdpSocket, slots: &Slots, datagram: &[u8], from: SocketAddrV4) {
     let live: Vec<Arc<Slot>> = {
         let mut s = lock(slots);
         s.retain(|w| w.strong_count() > 0);
@@ -260,7 +276,21 @@ fn dispatch(slots: &Slots, datagram: &[u8], from: SocketAddrV4) {
         Apdu::Unconfirmed { service: service::unconfirmed::COV_NOTIFICATION, data } => {
             let Ok(notice) = CovNotification::parse(data) else { return };
             for slot in live.iter().filter(|s| s.process == notice.process && s.is_from(station, source)) {
-                slot.keep(notice.object, notice.values.clone());
+                slot.keep(notice.object, notice.values.clone(), true);
+            }
+        }
+        // A confirmed notification is kept like an unconfirmed one and answered with a SimpleACK, as the device
+        // retries it until it is. Only one of ours (our process, from our device) is answered; a segmented one
+        // is not understood and is left alone (D-493).
+        Apdu::ConfirmedRequest { segment: None, service: confirmed::CONFIRMED_COV_NOTIFICATION, invoke, data, .. } => {
+            let Ok(notice) = CovNotification::parse(data) else { return };
+            let mut ours = false;
+            for slot in live.iter().filter(|s| s.process == notice.process && s.is_from(station, source)) {
+                slot.keep(notice.object, notice.values.clone(), true);
+                ours = true;
+            }
+            if ours {
+                acknowledge_notification(socket, station, source, invoke);
             }
         }
         Apdu::ComplexAck { .. }
@@ -274,6 +304,20 @@ fn dispatch(slots: &Slots, datagram: &[u8], from: SocketAddrV4) {
         }
         // a confirmed notification, another client's request, anything else: not ours to answer
         _ => {}
+    }
+}
+
+/// The SimpleACK of a ConfirmedCOVNotification, sent from the receive task without waiting: a reply to a report,
+/// which names no object and carries no value (the guard lets exactly this one reply through).
+fn acknowledge_notification(socket: &UdpSocket, to: SocketAddrV4, source: Option<&Address>, invoke: u8) {
+    let apdu = apdu::simple_ack(invoke, confirmed::CONFIRMED_COV_NOTIFICATION);
+    let datagram = bvlc::frame(function::ORIGINAL_UNICAST, &npdu::encode(source, None, false, &apdu));
+    if let Err(e) = guard::check_read_only(&datagram) {
+        warn!(error = %e, "bacnet_ip: the acknowledgement of a notification was refused");
+        return;
+    }
+    if let Err(e) = socket.try_send_to(&datagram, SocketAddr::V4(to)) {
+        debug!(error = %e, "bacnet_ip: could not acknowledge a notification");
     }
 }
 
@@ -330,6 +374,7 @@ impl Link {
             notices: Mutex::default(),
             notified: Notify::new(),
             queue,
+            listener: Mutex::new(None),
         });
         lock(&hub.slots).push(Arc::downgrade(&slot));
         // not from 0 every time: a late reply of an earlier connection should not match
@@ -562,7 +607,12 @@ impl Link {
 
     /// Put what a read said in place of the notification.
     pub fn keep(&self, object: ObjectId, values: Vec<(PropertyRef, Vec<BacValue>)>) {
-        self.slot.keep(object, values);
+        self.slot.keep(object, values, false);
+    }
+
+    /// What to do with each notification the device sends (or none).
+    pub fn set_listener(&self, listener: Option<Listener>) {
+        *lock(&self.slot.listener) = listener;
     }
 
     pub fn forget(&self, object: ObjectId) {
