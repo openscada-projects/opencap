@@ -137,7 +137,7 @@ pub enum DriverError { Comm(String), ConnectionLost(String), BlockConfig(String)
   and demotion. `Driver.stale_by_read_time` makes staleness count from the last `read()`
   instead of the device timestamp, because monitored items report only changes. Cost: up to
   one rate period of latency, and changes between two reads are coalesced. *Rust, as built
-  (D-460; users: `opcua_client` with `update_mode: subscribe`, D-461, `bacnet_ip` for `COV` tags, D-493, and `dnp3` with `update_mode: subscribe`, D-495):* the plan marks the
+  (D-460; users: `ads` with `update_mode: subscribe`, D-497, `opcua_client` with `update_mode: subscribe`, D-461, `bacnet_ip` for `COV` tags, D-493, and `dnp3` with `update_mode: subscribe`, D-495):* the plan marks the
   blocks a driver will have delivered by subscription (`Block::subscribed`, pure, so `check`
   shows them without a connection). After every successful connect the worker calls
   `subscribe(request, sink)` under the channel's wire lock; the driver then hands values to the

@@ -291,7 +291,10 @@ impl DeviceInfo {
 pub enum Answer {
     DeviceInfo(DeviceInfo),
     Read(Vec<u8>),
-    State { ads: u16, device: u16 },
+    State {
+        ads: u16,
+        device: u16,
+    },
     /// The handle of a new notification.
     Handle(u32),
     /// A notification was deleted.
@@ -584,7 +587,8 @@ mod tests {
 
     #[test]
     fn a_notification_request_has_the_documented_bytes() {
-        let add = Request::AddDeviceNotification { group: 0x4020, offset: 16, length: 2, max_delay_ms: 50, cycle_ms: 100 };
+        let add =
+            Request::AddDeviceNotification { group: 0x4020, offset: 16, length: 2, max_delay_ms: 50, cycle_ms: 100 };
         let f = encode_request(addr(1, 851), addr(5, 32905), 7, &add);
         let data: String = f[TCP_HEADER + AMS_HEADER..].iter().map(|b| format!("{b:02x}")).collect();
         let want = "20400000".to_string() // index group
@@ -595,7 +599,8 @@ mod tests {
             + "40420f00" // cycle time 100 ms in 100 ns
             + &"00".repeat(16);
         assert_eq!(data, want);
-        let del = encode_request(addr(1, 851), addr(5, 32905), 8, &Request::DeleteDeviceNotification { handle: 0x0102_0304 });
+        let del =
+            encode_request(addr(1, 851), addr(5, 32905), 8, &Request::DeleteDeviceNotification { handle: 0x0102_0304 });
         assert_eq!(&del[TCP_HEADER + AMS_HEADER..], &[4, 3, 2, 1]);
         assert_eq!(u16::from_le_bytes([del[22], del[23]]), 7);
     }
@@ -613,7 +618,8 @@ mod tests {
         assert!(error_text(0x716).contains("no more notification handles"));
     }
 
-    fn stream(stamps: &[(u64, &[(u32, &[u8])])]) -> Vec<u8> {
+    type Spec<'a> = (u64, &'a [(u32, &'a [u8])]);
+    fn stream(stamps: &[Spec]) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&(stamps.len() as u32).to_le_bytes());
         for (ft, samples) in stamps {

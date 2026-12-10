@@ -413,18 +413,16 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// One stamp of a DeviceNotification: its FILETIME and the samples (handle, bytes) under it.
+pub type StampSpec = (u64, Vec<(u32, Vec<u8>)>);
+
 /// A Windows FILETIME for a time in milliseconds since 1970.
 pub fn filetime_of_unix_ms(ms: u64) -> u64 {
     ms * 10_000 + 116_444_736_000_000_000
 }
 
 /// A DeviceNotification frame (command 8) for the client at `to`: stamps (FILETIME), each with its samples.
-fn notification_frame(
-    opts: &AdsOptions,
-    to: ([u8; 6], u16),
-    invoke: u32,
-    stamps: &[(u64, Vec<(u32, Vec<u8>)>)],
-) -> Vec<u8> {
+fn notification_frame(opts: &AdsOptions, to: ([u8; 6], u16), invoke: u32, stamps: &[StampSpec]) -> Vec<u8> {
     let mut body = Vec::new();
     put_u32(&mut body, stamps.len() as u32);
     for (filetime, samples) in stamps {
@@ -466,7 +464,7 @@ fn place_bytes(memory: &HashMap<u32, Vec<u8>>, group: u32, offset: u32, length: 
 /// Put the bytes into memory and send every client the notifications for what changed, one DeviceNotification frame for
 /// each client with a stamp for each distinct time and a sample for each changed place, in the order of the changes.
 fn apply_changes(state: &mut State, opts: &AdsOptions, changes: &[(u32, u32, Vec<u8>, u64)]) {
-    let mut per_client: Vec<Vec<(u64, Vec<(u32, Vec<u8>)>)>> = vec![Vec::new(); state.clients.len()];
+    let mut per_client: Vec<Vec<StampSpec>> = vec![Vec::new(); state.clients.len()];
     for (group, offset, bytes, ms) in changes {
         let m = state.memory.entry(*group).or_default();
         let end = *offset as usize + bytes.len();
@@ -963,7 +961,7 @@ impl AdsSim {
     }
 
     /// Send every connection a DeviceNotification of your own making: stamps as (FILETIME, samples of (handle, bytes)).
-    pub fn send_notification(&self, stamps: &[(u64, Vec<(u32, Vec<u8>)>)]) {
+    pub fn send_notification(&self, stamps: &[StampSpec]) {
         let opts = self.opts.clone();
         self.with(|s| {
             for i in 0..s.clients.len() {

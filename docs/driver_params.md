@@ -182,6 +182,12 @@ There is no secret: the PLC needs a route for this client's AMS NetId.
 | `symbol_check_s` | int 0-86400 | 30 | seconds between checks of the symbol table version (0: never) |
 | `max_upload_bytes` | int 65536-268435456 | 16 MiB | the most bytes of symbol or data type table read |
 | `max_array` | int 1-100000 | 1000 | the most elements of an array a browse lists |
+| `update_mode` | `poll` \| `subscribe` | `poll` | `subscribe`: device notifications on change (push path, D-497) |
+| `notify_cycle_ms` | int 1-3600000 | 100 | subscribe: shortest time between two notifications of a variable |
+| `notify_max_delay_ms` | int 0-3600000 | 0 | subscribe: longest time the PLC may hold a change back (0: at once) |
+| `notify_max_bytes` | int 1-65536 | 4096 | subscribe: most bytes one notification covers; a larger tag stays polled |
+| `keepalive_s` | int 0-86400 | 10 | subscribe: seconds between checks that the PLC answers and has not restarted (0: never) |
+| `notify_check_s` | int 0-86400 | 60 | subscribe: seconds between reads comparing notified values with the last notification (0: never) |
 
 dtypes: the integer and float types, `bool`, `string`. KEPServerEX import: driver `Beckhoff TwinCAT`, the identifier as an
 AMS NetId or IP address, port 48898; the other properties are not read.

@@ -146,14 +146,28 @@ mod tests {
     fn update_mode_and_notification_parameters() {
         let p = params(json!({})).unwrap();
         assert_eq!(
-            (p.subscribe, p.notify_cycle_ms, p.notify_max_delay_ms, p.notify_max_bytes, p.keepalive_s, p.notify_check_s),
+            (
+                p.subscribe,
+                p.notify_cycle_ms,
+                p.notify_max_delay_ms,
+                p.notify_max_bytes,
+                p.keepalive_s,
+                p.notify_check_s
+            ),
             (false, 100, 0, 4096, 10, 60)
         );
         let p = params(json!({"update_mode": "subscribe", "notify_cycle_ms": 20, "notify_max_delay_ms": 50,
                               "notify_max_bytes": 256, "keepalive_s": 0, "notify_check_s": 0}))
         .unwrap();
         assert_eq!(
-            (p.subscribe, p.notify_cycle_ms, p.notify_max_delay_ms, p.notify_max_bytes, p.keepalive_s, p.notify_check_s),
+            (
+                p.subscribe,
+                p.notify_cycle_ms,
+                p.notify_max_delay_ms,
+                p.notify_max_bytes,
+                p.keepalive_s,
+                p.notify_check_s
+            ),
             (true, 20, 50, 256, 0, 0)
         );
         assert!(!params(json!({"update_mode": "poll"})).unwrap().subscribe);

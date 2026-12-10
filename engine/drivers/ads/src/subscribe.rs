@@ -21,7 +21,7 @@ use crate::codec::{Answer, Refusal, Request};
 use crate::conn::{ConnError, Receiver};
 use crate::notify::{Entry, Listener, PlaceRead};
 use crate::plan::{self, Work};
-use crate::{Asked, AdsBlock, AdsDriver};
+use crate::{AdsBlock, AdsDriver, Asked};
 
 /// The shortest time between two service calls.
 const MIN_SERVICE: Duration = Duration::from_millis(10);
@@ -219,7 +219,7 @@ impl AdsDriver {
         let (entries, symbols) = self.notification_entries(request, &mut refused).await?;
         let tag_lists: Vec<Vec<String>> = entries.iter().map(|e| e.tags().cloned().collect()).collect();
         let places: Vec<(u32, u32, u32)> = entries.iter().map(Entry::key).collect();
-        let listener = Listener::new(sink.clone(), self.params.zone.clone(), entries);
+        let listener = Listener::new(sink.clone(), self.params.zone, entries);
         // from here on the connection hands every notification to the listener, which holds them until the values are in
         let receiver: Arc<dyn Receiver> = listener.clone();
         if let Some(c) = self.conn.as_ref() {

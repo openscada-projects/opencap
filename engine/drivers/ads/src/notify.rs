@@ -212,7 +212,10 @@ impl Listener {
         match result {
             Ok(bytes) => {
                 for (slice, base) in &e.entry.slices {
-                    out.push(PushUpdate { tag: slice.tag.clone(), value: value_of(&self.zone, slice, bytes, *base, ts) });
+                    out.push(PushUpdate {
+                        tag: slice.tag.clone(),
+                        value: value_of(&self.zone, slice, bytes, *base, ts),
+                    });
                 }
                 e.last = Some(bytes.clone());
             }
@@ -288,7 +291,9 @@ impl Listener {
         for e in &mut st.entries {
             match e.suspect {
                 Some(then) if e.samples == then => {
-                    dead.get_or_insert_with(|| format!("{:#x}:{:#x} ({} bytes)", e.entry.group, e.entry.offset, e.entry.length));
+                    dead.get_or_insert_with(|| {
+                        format!("{:#x}:{:#x} ({} bytes)", e.entry.group, e.entry.offset, e.entry.length)
+                    });
                 }
                 Some(_) => e.suspect = None,
                 None => {}

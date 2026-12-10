@@ -74,8 +74,7 @@ async fn plc() -> AdsSim {
 type TagSpec<'a> = (&'a str, &'a str, DType, Option<Vec<u32>>);
 
 fn device(port: u16, tags: &[TagSpec], params: Json, scan_ms: i64, timeout_ms: i64) -> Device {
-    let tags: Vec<Tag> =
-        tags.iter().map(|(n, a, d, arr)| Tag { array: arr.clone(), ..Tag::new(n, a, *d) }).collect();
+    let tags: Vec<Tag> = tags.iter().map(|(n, a, d, arr)| Tag { array: arr.clone(), ..Tag::new(n, a, *d) }).collect();
     let mut d = Device::new(DEV, "PLC", "P1", "ads", "127.0.0.1", i64::from(port), tags);
     (d.scan_ms, d.min_scan_ms, d.timeout_ms, d.retries) = (scan_ms, scan_ms.min(100), timeout_ms, 0);
     d.demote_after = 1000;
@@ -140,7 +139,10 @@ impl Rig {
         assert_eq!(c.forbidden(), 0, "nothing that writes or restarts a PLC reached it: {c:?}");
         assert_eq!(c.misrouted, 0, "{c:?}");
         let commands = self.sim.commands();
-        assert!(commands.keys().all(|k| [1u16, 2, 4, 6, 7].contains(k)), "only commands 1, 2, 4, 6 and 7: {commands:?}");
+        assert!(
+            commands.keys().all(|k| [1u16, 2, 4, 6, 7].contains(k)),
+            "only commands 1, 2, 4, 6 and 7: {commands:?}"
+        );
         assert!(self.sim.requests().iter().all(|r| [1, 2, 4, 6, 7].contains(&r.command)), "{:?}", self.sim.requests());
     }
 }
@@ -217,7 +219,8 @@ const BASIC: &[TagSpec] = &[
 async fn a_change_is_in_the_store_long_before_the_next_scan_with_the_plcs_own_time() {
     let rig = start(BASIC, json!({}), |_| {}).await;
     live(&rig).await;
-    wait_for("the initial values", 5.0, || rig.num("Counter") == Some(123_456.0) && rig.num("Word") == Some(4660.0)).await;
+    wait_for("the initial values", 5.0, || rig.num("Counter") == Some(123_456.0) && rig.num("Word") == Some(4660.0))
+        .await;
     let push = rig.push_status();
     assert_eq!((push.subscribed_tags, push.refused.len()), (4, 0), "{push:?}");
     let c = rig.sim.counters();
@@ -287,7 +290,11 @@ async fn a_notified_value_is_the_value_a_read_gives_for_every_kind_of_tag() {
         }
         wait_for(name, 5.0, || rig.get(name).value == want[*name].value).await;
         let got = rig.get(name);
-        assert_eq!((got.quality, &got.value), (want[*name].quality, &want[*name].value), "{name}: pushed and read differ");
+        assert_eq!(
+            (got.quality, &got.value),
+            (want[*name].quality, &want[*name].value),
+            "{name}: pushed and read differ"
+        );
     }
     // the same after a change, of values of every size
     rig.sim.change_batch(&[
@@ -303,7 +310,10 @@ async fn a_notified_value_is_the_value_a_read_gives_for_every_kind_of_tag() {
         if refused.contains_key(*name) {
             continue;
         }
-        let r = polled.read(plan.blocks.iter().find(|b| b.tags().contains(&name.to_string())).unwrap().as_ref()).await.unwrap();
+        let r = polled
+            .read(plan.blocks.iter().find(|b| b.tags().contains(&name.to_string())).unwrap().as_ref())
+            .await
+            .unwrap();
         wait_for(name, 5.0, || rig.get(name).value == r[*name].value).await;
         assert_eq!(rig.get(name).quality, r[*name].quality, "{name}");
     }
@@ -356,7 +366,8 @@ async fn several_stamps_and_samples_in_one_frame_arrive_in_order_each_with_its_t
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notification_that_arrives_while_a_read_waits_for_its_answer_is_delivered_and_the_answer_is_the_answer() {
     let sim = plc().await;
-    let tags: Vec<TagSpec> = vec![("Counter", "MAIN.nCounter", DType::Uint32, None), ("Temp", "MAIN.rTemp", DType::Float32, None)];
+    let tags: Vec<TagSpec> =
+        vec![("Counter", "MAIN.nCounter", DType::Uint32, None), ("Temp", "MAIN.rTemp", DType::Float32, None)];
     let mut d = AdsDriver::new(&device(sim.port(), &tags, json!({}), LONG_SCAN_MS, 3000)).unwrap();
     d.connect().await.unwrap();
     let list: Vec<Tag> = tags.iter().map(|(n, a, dt, _)| Tag::new(n, a, *dt)).collect();
@@ -364,7 +375,8 @@ async fn a_notification_that_arrives_while_a_read_waits_for_its_answer_is_delive
     let plan = d.plan(&refs);
     assert!(plan.blocks.iter().all(|b| b.subscribed()));
     let q = PushQueue::new(1024);
-    let request = SubscribeRequest { groups: vec![SubscribeGroup { rate_ms: LONG_SCAN_MS, blocks: plan.blocks.clone() }] };
+    let request =
+        SubscribeRequest { groups: vec![SubscribeGroup { rate_ms: LONG_SCAN_MS, blocks: plan.blocks.clone() }] };
     d.subscribe(&request, q.open()).await.unwrap();
     let initial = q.take();
     // the current value of each tag, by the Read the subscription makes and by the PLC's first notification
@@ -433,7 +445,10 @@ async fn a_place_the_plc_refuses_stays_polled_with_the_reason_in_the_status() {
     wait_for("the polled tag's next scan", 5.0, || rig.num("Temp") == Some(22.5)).await;
     // the polled tag is read by symbol and the notified ones are not read again
     let reads: Vec<_> = rig.sim.memory_reads().into_iter().filter(|r| r.group == G).collect();
-    assert!(reads.iter().skip(1).all(|r| (r.offset, r.length) == (4, 4)), "only the refused place is polled: {reads:?}");
+    assert!(
+        reads.iter().skip(1).all(|r| (r.offset, r.length) == (4, 4)),
+        "only the refused place is polled: {reads:?}"
+    );
     rig.clean();
     rig.stop().await;
 }
@@ -452,7 +467,10 @@ async fn a_plc_that_runs_out_of_handles_leaves_the_rest_polled_and_is_not_asked_
     let push = rig.push_status();
     assert_eq!(push.subscribed_tags, 2, "{push:?}");
     assert_eq!(push.refused.len(), 3, "{push:?}");
-    assert!(push.refused.values().all(|why| why.contains("no more notification handles") && why.contains("polled")), "{push:?}");
+    assert!(
+        push.refused.values().all(|why| why.contains("no more notification handles") && why.contains("polled")),
+        "{push:?}"
+    );
     let c = rig.sim.counters();
     assert_eq!(c.add_notification, 3, "two taken, one refused, and the others not asked: {c:?}");
     assert_eq!(rig.sim.notifications().len(), 2);
@@ -496,7 +514,8 @@ async fn too_large_a_variable_stays_polled_and_arrays_and_strings_are_notified()
     let push = rig.push_status();
     assert_eq!(push.refused.keys().map(String::as_str).collect::<Vec<_>>(), ["Name"], "{push:?}");
     assert!(push.refused["Name"].contains("21 bytes") && push.refused["Name"].contains("notify_max_bytes"), "{push:?}");
-    wait_for("values", 5.0, || rig.get("Name").quality == Quality::Good && rig.get("Levels").quality == Quality::Good).await;
+    wait_for("values", 5.0, || rig.get("Name").quality == Quality::Good && rig.get("Levels").quality == Quality::Good)
+        .await;
     rig.sim.change_batch(&[
         (G, 32, 1u16.to_le_bytes().to_vec(), T0_MS),
         (G, 36, 3u16.to_le_bytes().to_vec(), T0_MS),
@@ -530,7 +549,10 @@ async fn a_lost_connection_is_made_again_and_the_notifications_are_added_again()
     wait_for("initial values", 5.0, || rig.num("Counter") == Some(123_456.0)).await;
     rig.sim.disconnect_clients();
     // the worker is told at once (the receive task saw the connection end), not at the next scan a minute away
-    wait_for("the notifications again", 5.0, || rig.sim.counters().add_notification >= 8 && rig.sim.notifications().len() == 4).await;
+    wait_for("the notifications again", 5.0, || {
+        rig.sim.counters().add_notification >= 8 && rig.sim.notifications().len() == 4
+    })
+    .await;
     live(&rig).await;
     rig.sim.set_u32(G, 0, 31337);
     let took = wait_for("a change on the new connection", 5.0, || rig.num("Counter") == Some(31337.0)).await;
@@ -552,7 +574,8 @@ async fn a_plc_that_restarts_and_whose_router_forgot_the_handles_gets_them_added
     // and runs again: that is a change of state too, and the notifications are made once more
     let asked = rig.sim.counters().read_state;
     rig.sim.set_ads_state(5);
-    wait_for("the keep-alive to look at the state three times", 10.0, || rig.sim.counters().read_state >= asked + 3).await;
+    wait_for("the keep-alive to look at the state three times", 10.0, || rig.sim.counters().read_state >= asked + 3)
+        .await;
     live(&rig).await;
     wait_for("the notifications of the running PLC", 8.0, || rig.sim.notifications().len() == 4).await;
     rig.sim.set_u32(G, 0, 424_242);
@@ -612,11 +635,7 @@ async fn a_symbol_version_change_looks_the_symbols_up_again_and_notifies_the_new
     rig.sim.add_symbol(SimSymbol::new("MAIN.nCounter", "UDINT", G, 200, 4, ADST_UINT32));
     rig.sim.add_symbol(SimSymbol::new("MAIN.rTemp", "REAL", G, 4, 4, ADST_REAL32));
     rig.sim.add_symbol(SimSymbol::new("MAIN.stPump", "ST_Pump", G, 16, 12, ADST_BIGTYPE));
-    rig.sim.add_type(SimType::structure(
-        "ST_Pump",
-        12,
-        vec![SimField::new("rSpeed", "REAL", 0, 4, ADST_REAL32)],
-    ));
+    rig.sim.add_type(SimType::structure("ST_Pump", 12, vec![SimField::new("rSpeed", "REAL", 0, 4, ADST_REAL32)]));
     rig.sim.set_u32(G, 200, 4242);
     wait_for("the new place", 8.0, || rig.num("Counter") == Some(4242.0)).await;
     assert!(rig.sim.notifications().iter().any(|n| (n.1, n.2, n.3) == (G, 200, 4)), "{:?}", rig.sim.notifications());
@@ -700,7 +719,10 @@ async fn frames_that_are_not_what_they_should_be_are_dropped_and_the_connection_
 async fn values_arrive_when_the_plc_sends_no_first_notification() {
     let rig = start(BASIC, json!({}), |sim| sim.set_initial_notification(false)).await;
     live(&rig).await;
-    wait_for("the values the start read", 5.0, || rig.num("Counter") == Some(123_456.0) && rig.num("Temp") == Some(21.5)).await;
+    wait_for("the values the start read", 5.0, || {
+        rig.num("Counter") == Some(123_456.0) && rig.num("Temp") == Some(21.5)
+    })
+    .await;
     assert_eq!(rig.sim.frames_sent(), 0);
     rig.sim.set_f32(G, 4, 3.5);
     wait_for("a change", 3.0, || rig.num("Temp") == Some(3.5)).await;
@@ -747,11 +769,15 @@ fn the_plan_says_which_devices_subscribe_and_the_params_are_checked() {
     };
     assert!(polled.blocks.iter().all(|b| !b.subscribed()), "polling is the default");
     assert!(polled.blocks.iter().all(|b| b.wire_requests() == 1));
-    let explicit = AdsDriver::new(&device(48898, &tags, json!({"update_mode": "poll"}), 1000, 1000)).unwrap().plan(&refs);
+    let explicit =
+        AdsDriver::new(&device(48898, &tags, json!({"update_mode": "poll"}), 1000, 1000)).unwrap().plan(&refs);
     assert!(explicit.blocks.iter().all(|b| !b.subscribed()));
     let plan = AdsDriver::new(&device(48898, &tags, json!({}), 1000, 1000)).unwrap().plan(&refs);
     assert_eq!(plan.blocks.len(), 2);
-    assert!(plan.blocks.iter().all(|b| b.subscribed() && b.wire_requests() == 0), "a subscribed block sends nothing per scan");
+    assert!(
+        plan.blocks.iter().all(|b| b.subscribed() && b.wire_requests() == 0),
+        "a subscribed block sends nothing per scan"
+    );
     assert!(plan.blocks.iter().all(|b| b.describe().contains("notifications")), "{:?}", plan.blocks);
     for (bad, why) in [
         (json!({"update_mode": "push"}), "update_mode"),

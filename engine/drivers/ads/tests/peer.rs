@@ -170,3 +170,49 @@ async fn a_peer_that_stays_silent_costs_the_connection_not_the_process() {
     d.close().await;
     assert!(peer.commands().iter().all(|c| [1, 2, 4].contains(c)));
 }
+
+/// Notifications against the peer (D-499). The pyads server accepts AddDeviceNotification and DeleteDeviceNotification
+/// (it registers a handle and answers), so what this checks, independently of the driver's own encoder and parser, is
+/// that a subscribing driver's Add and Delete are understood by someone else's server, that the handle it gets back is
+/// used for the Delete, and that nothing but 1, 2, 4, 6 and 7 is ever sent. The server delivers a notification only to a
+/// callback of its own process and never writes a DeviceNotification frame to the socket, so the stream is NOT tested
+/// here: `tests/oracle.rs` checks it against ads-rs, which is the only independent decoder.
+#[tokio::test]
+async fn the_peer_accepts_the_add_and_delete_of_a_subscribing_driver() {
+    use opencap_core::driver::{SubscribeGroup, SubscribeRequest};
+    use opencap_core::push::PushQueue;
+    let Some(peer) = start() else { return };
+    let tags = vec![
+        Tag::new("A", "0x4020:16", DType::Uint16),
+        Tag::new("B", "0x4020:32", DType::Float32),
+        Tag::new("C", "M:40", DType::Int32),
+    ];
+    let mut dev = device(peer.port, tags.clone());
+    dev.params.insert("update_mode".into(), json!("subscribe"));
+    let mut d = AdsDriver::new(&dev).unwrap();
+    d.connect().await.expect("connect");
+    let refs: Vec<&Tag> = tags.iter().collect();
+    let plan = d.plan(&refs);
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert!(plan.blocks.iter().all(|b| b.subscribed()));
+    let q = PushQueue::new(64);
+    let request = SubscribeRequest { groups: vec![SubscribeGroup { rate_ms: 60_000, blocks: plan.blocks.clone() }] };
+    let answer = d.subscribe(&request, q.open()).await.expect("subscribe");
+    assert!(answer.refused.is_empty(), "the peer accepted every notification: {:?}", answer.refused);
+    // the first values come from the Read the subscription makes
+    let got: std::collections::HashMap<String, Option<Value>> =
+        q.take().into_iter().map(|u| (u.tag, u.value.value)).collect();
+    assert_eq!(got["A"], Some(Value::Int(1234)));
+    assert_eq!(got["B"], Some(Value::Float(1.5)));
+    assert_eq!(got["C"], Some(Value::Int(-70000)));
+    assert_eq!(d.identity().await["notifications"], 3);
+    d.close().await;
+    let seen = peer.commands();
+    let count = |c: u16| seen.iter().filter(|&&x| x == c).count();
+    assert_eq!(count(6), 3, "one AddDeviceNotification per place: {seen:?}");
+    assert_eq!(count(7), 3, "and one DeleteDeviceNotification each on a clean stop: {seen:?}");
+    assert!(
+        seen.iter().all(|c| [1, 2, 4, 6, 7].contains(c)),
+        "only reads and notification requests reached the peer: {seen:?}"
+    );
+}

@@ -21,9 +21,10 @@ state, and lists the PLC's symbol table so tags can be generated from what the p
     nothing has run against a real PLC.** The symbol and data type upload (browse, and reads by symbol name) is checked
     against the simulator and ads-rs only. Compare one `read` with a value you know before relying on the numbers.
 
-opencap never writes to a PLC: it sends ReadDeviceInfo, Read and ReadState and nothing else. Write, WriteControl (start,
-stop), ReadWrite (also used for symbol handles and the sum commands) and notifications are not available, and a test fails
-if the driver's source names them (ADR-0020).
+opencap never writes to a PLC: it sends ReadDeviceInfo, Read and ReadState and, with `update_mode: subscribe`,
+AddDeviceNotification and DeleteDeviceNotification (on change) and nothing else. Write, WriteControl (start, stop) and
+ReadWrite (also used for symbol handles and the sum commands) are not available, and a test fails if the driver's source
+names them (ADR-0020 and its amendment of 2026-12-10, D-498).
 
 ## A device
 
@@ -123,8 +124,51 @@ set `params.device_timezone` when that is not UTC. A variable of another type as
 | `symbol_check_s` | int 0-86400 | 30 | seconds between checks of the PLC's symbol table version (0: never) |
 | `max_upload_bytes` | int 65536-268435456 | 16 MiB | the most bytes of symbol or data type table read from the PLC |
 | `max_array` | int 1-100000 | 1000 | the most elements of an array that a browse lists |
+| `update_mode` | `poll` or `subscribe` | `poll` | `subscribe`: the PLC sends device notifications on change (below) |
+| `notify_cycle_ms` | int 1-3600000 | 100 | subscribe: the shortest time between two notifications of one variable |
+| `notify_max_delay_ms` | int 0-3600000 | 0 | subscribe: the longest time the PLC may hold a change back to batch it (0: at once) |
+| `notify_max_bytes` | int 1-65536 | 4096 | subscribe: the most bytes one notification covers; a larger tag stays polled |
+| `keepalive_s` | int 0-86400 | 10 | subscribe: seconds between checks that the PLC answers and has not restarted (0: never) |
+| `notify_check_s` | int 0-86400 | 60 | subscribe: seconds between reads that compare the notified values with the last notification (0: never) |
 
 `timeout_ms` of the device applies to every request.
+
+## Device notifications (`update_mode: subscribe`, D-497)
+
+With `"update_mode": "subscribe"` the driver asks the PLC to send a value when it changes instead of reading it every
+scan. The default, `poll`, is unchanged.
+
+- **What is sent.** One AddDeviceNotification per distinct place (index group, offset, length; tags that share a place
+  share a notification), "on change", with `notify_cycle_ms` and `notify_max_delay_ms`. Symbols are resolved with the
+  symbol table as for a Read, and the notification is added for the symbol's place, not for a symbol handle. The PLC then
+  sends DeviceNotification frames at any time on the same TCP connection; the driver decodes each sample with the same
+  function a Read uses and stores it with **the notification's own time** (the PLC's FILETIME) as the source time, in the
+  order the frames arrived. Every tag also gets one Read when the subscription starts, so it has a value without waiting
+  for a change.
+- **What stays polled, and why.** A tag whose symbol is not found, whose place is larger than `notify_max_bytes`, or that
+  the PLC refuses (error code per place, for example 0x716 no more notification handles, or 0x701 or 0x713 for a PLC that
+  does not support the command) is read by the scan group as in poll mode. The device status and `check` say which tags
+  and why. After one of the codes 0x701, 0x70A, 0x713 or 0x716 the driver stops adding and the remaining tags are polled.
+  Arrays and strings are notified like any variable of that size.
+- **Stop and change.** The driver deletes its notifications on a clean stop and when the tags change (best effort, one
+  `timeout_ms` for all of them). If it cannot, the PLC's router frees the handles when the TCP connection closes.
+- **Lost notifications.** After a reconnect, and when the driver finds that the PLC restarted or the router forgot its
+  handles, all notifications are added again. It finds this by: the ADS state of the PLC changing from the one at
+  subscribe (`ReadState` every `keepalive_s`), the symbol table version changing, and the **check read**: every
+  `notify_check_s` the notified places are read and compared with the last notified bytes. A difference with no newer
+  notification is stored (so the value is right) and counted in the identity as `notifications_unreported_changes`;
+  if still no notification comes after the cycle, the delay and the timeout, the subscription is taken as dead and
+  re-made. A PLC that restarts faster than `keepalive_s` with an unchanged symbol table and unchanged values is found
+  only by the check read, up to `notify_check_s` later.
+- **Time and quality.** `update_mode: subscribe` makes the device's read time stale-aware as for the other push drivers:
+  a tag is as new as its notification or the last check, and a device that goes silent past the keepalive limit goes
+  `BadComm` and is re-connected.
+- **Memory is bounded.** Frames received while a subscription starts are held in a bounded buffer (65,536 samples); after
+  that the push queue (D-460) is bounded and counts what overflowed.
+- **Not offered.** The "server cycle" transmission mode, symbol handles and sum commands. Nothing is validated against a
+  real TwinCAT: the notification stream is checked against opencap's simulator and the ads-rs client only (the pyads test
+  server never sends a notification over TCP). The error codes 0x713 to 0x717 are from Beckhoff's documentation and have
+  not been seen from a PLC.
 
 ## How it reads
 
@@ -162,8 +206,8 @@ not read (their keys are not verified against a real export), so check `ams_port
 
 ## Limits
 
-No writes, no WriteControl, no notifications (they keep state in the PLC and need commands that opencap does not send), no
-symbol handles or sum reads (they are ReadWrite). A client talks to the PLC's TCP port directly: the PLC needs a route, and
+No writes, no WriteControl, no symbol handles or sum reads (they are ReadWrite). Notifications only when
+`update_mode: subscribe` is set (they keep a handle in the PLC per place; see above). A client talks to the PLC's TCP port directly: the PLC needs a route, and
 secure ADS (TLS, PSK) and ADS over UDP are not supported. The tests do not cover: a symbol table from a real TwinCAT
 (attributes, type GUIDs, function blocks and methods, enumerations, big programs), TwinCAT 2, and the `%I` and `%Q`
 absolute addresses on a real I/O process image.
