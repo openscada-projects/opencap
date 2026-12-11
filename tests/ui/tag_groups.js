@@ -6,7 +6,8 @@
 // deletes it (a group with tags asks first; one that something names is refused with the list). After a reload the renamed
 // tags have values under their new names. A group's Properties set its switch and its scan rate (D-511, D-512): the tree shows a
 // disabled group and its rate, the tag table shows the rate in effect and where it comes from. A single tag is renamed from its
-// menu (what names it follows, D-513) and deleted with the list of what refuses it. A second pass in the pseudo language checks
+// menu (what names it follows, D-513) and deleted with the list of what refuses it; a device and a channel that a derived tag
+// reads are refused the same way and one nothing refers to is deleted (D-515). A second pass in the pseudo language checks
 // that every string of those dialogs comes from the table.
 // Fails on any assertion, console error or Content-Security-Policy violation. No PLC, no broker, no real data.
 "use strict";
@@ -368,6 +369,32 @@ async function run(base) {
   await page.waitForSelector(tag("Motors.P1.Running"), { state: "detached" });
   check(true, "a tag that nothing refers to is deleted");
 
+  // ---- a device and a channel that a derived tag reads are refused with the same list (D-515), and nothing is removed
+  for (const [row, what] of [["#tree-list li[data-key='dev:Sim/S1']", "device"], ["#tree-list li[data-key='ch:Sim']", "channel"]]) {
+    await menu(page, row, "Delete");
+    await page.waitForSelector("#ws-wdlg", { state: "visible" });
+    await page.click("#ws-wdlg .ws-dlg-foot button.primary");
+    await page.waitForSelector("#ws-wr-errors li");
+    const refusedBulk = (await page.locator("#ws-wr-errors li").allTextContents()).join(" | ");
+    check(/dbl/.test(refusedBulk) && /Motors\.P1\.Rpm/.test(refusedBulk), "the delete of a " + what + " is refused and names the derived tag that reads one of its tags: " + refusedBulk);
+    await shot(page, what + "-delete-refused");
+    await page.click("#ws-wdlg .ws-dlg-foot button:not(.primary)");
+    await page.waitForSelector("#ws-wdlg", { state: "hidden" });
+    check((await api(base, "/api/v1/devices/Sim/S1/tags/Motors.P1.Rpm")).tag.name === "Motors.P1.Rpm", "the " + what + " is still in the project after the refusal");
+  }
+  // a device nothing refers to is deleted as before
+  const made = await change(base, "POST", "/api/v1/channels/Sim/devices", { name: "Free", driver: "simulator", host: "sim", port: 0, tags: [{ name: "T", address: "CONST(1)", dtype: "float32" }] });
+  check(made.status === 201, "a second device is made through the API: " + made.status);
+  await page.reload();
+  await page.waitForSelector("#view-tree");
+  await page.waitForSelector("#tree-list li[data-key='dev:Sim/Free']");
+  await menu(page, "#tree-list li[data-key='dev:Sim/Free']", "Delete");
+  await page.waitForSelector("#ws-wdlg", { state: "visible" });
+  await page.click("#ws-wdlg .ws-dlg-foot button.primary");
+  await page.waitForSelector("#ws-wdlg", { state: "hidden" });
+  await page.waitForSelector("#tree-list li[data-key='dev:Sim/Free']", { state: "detached" });
+  check(true, "a device that nothing refers to is deleted");
+
   // ---- the same dialogs in the pseudo language: every string comes from the table
   const pctx = await w.newContext(browser, true);
   const ppage = await pctx.newPage();
@@ -406,6 +433,16 @@ async function run(base) {
   await translated("#ws-wdlg", "the tag delete dialog after the refusal, with the list");
   await ppage.click("#ws-wdlg .ws-dlg-foot button:not(.primary)");
   await ppage.waitForSelector("#ws-wdlg", { state: "hidden" });
+  for (const [row, what] of [["#tree-list li[data-key='dev:Sim/S1']", "device"], ["#tree-list li[data-key='ch:Sim']", "channel"]]) {
+    await menu(ppage, row, "Delete");
+    await ppage.waitForSelector("#ws-wdlg", { state: "visible" });
+    await translated("#ws-wdlg", "the " + what + " delete dialog");
+    await ppage.click("#ws-wdlg .ws-dlg-foot button.primary");
+    await ppage.waitForSelector("#ws-wr-errors li");
+    await translated("#ws-wdlg", "the " + what + " delete dialog after the refusal, with the list");
+    await ppage.click("#ws-wdlg .ws-dlg-foot button:not(.primary)");
+    await ppage.waitForSelector("#ws-wdlg", { state: "hidden" });
+  }
   await ppage.goto(base + "/ui/#/tree/dev/Sim/S1");
   await ppage.waitForSelector("#ws-tags");
   await translated("#view-tree", "the tag table with the rate in effect and its source");
