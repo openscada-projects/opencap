@@ -1,0 +1,31 @@
+{
+  "document": "project",
+  "expected_error": "a scan rate cannot be negative",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [],
+            "groups": [
+              {
+                "path": "Pump",
+                "scan_ms": -5
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

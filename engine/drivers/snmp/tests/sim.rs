@@ -375,3 +375,30 @@ async fn only_gets_leave_the_driver() {
     assert_eq!((c.set, c.other, c.malformed), (0, 0, 0), "{c:?}");
     assert!(c.get > 0 && c.get_bulk > 0);
 }
+
+/// D-470: a number reads as an 8-bit dtype when it fits; BCD and date have no SNMP form and are refused when planning.
+#[tokio::test]
+async fn eight_bit_dtypes_fit_or_are_a_decode_error_and_bcd_and_date_are_refused() {
+    let sim = sim().await;
+    let tags = vec![
+        tag("Small", "1.3.6.1.4.1.54321.1.0", DType::Uint8),
+        tag("Signed", "1.3.6.1.4.1.54321.1.0", DType::Int8),
+        tag("TooBig", "1.3.6.1.4.1.54321.5.0", DType::Uint8),
+    ];
+    let mut d = SnmpDriver::new(&device(sim.port(), json!({}), tags.clone())).unwrap();
+    d.connect().await.unwrap();
+    let v = read_all(&mut d, &tags).await.unwrap();
+    assert_eq!(v["Small"].value, Some(Value::Int(42)));
+    assert_eq!(v["Signed"].value, Some(Value::Int(42)));
+    assert_eq!(v["TooBig"].quality, Quality::BadDecode);
+    let refused = [
+        tag("b", "1.3.6.1.4.1.54321.1.0", DType::Bcd16),
+        tag("l", "1.3.6.1.4.1.54321.1.0", DType::Bcd32),
+        tag("d", "1.3.6.1.4.1.54321.1.0", DType::Date),
+    ];
+    let refs: Vec<&Tag> = refused.iter().collect();
+    let plan = d.plan(&refs);
+    assert!(plan.blocks.is_empty());
+    assert!(plan.invalid["b"].contains("not BCD") && plan.invalid["l"].contains("not BCD"), "{:?}", plan.invalid);
+    assert!(plan.invalid["d"].contains("dtype string"), "{:?}", plan.invalid);
+}

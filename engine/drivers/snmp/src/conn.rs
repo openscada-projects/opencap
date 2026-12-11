@@ -79,11 +79,11 @@ fn oid_of(arcs: &[u32]) -> Result<Oid<'static>, ConnError> {
     Oid::from(&wide).map_err(|_| ConnError::Bad(format!("{} is not an OID", crate::names::dotted(arcs))))
 }
 
-fn arcs_of(oid: &Oid<'_>) -> Vec<u32> {
+pub(crate) fn arcs_of(oid: &Oid<'_>) -> Vec<u32> {
     oid.iter().map(|it| it.filter_map(|a| u32::try_from(a).ok()).collect()).unwrap_or_default()
 }
 
-fn raw_of(v: Value<'_>) -> Raw {
+pub(crate) fn raw_of(v: Value<'_>) -> Raw {
     match v {
         Value::Boolean(b) => Raw::Boolean(b),
         Value::Null => Raw::Null,

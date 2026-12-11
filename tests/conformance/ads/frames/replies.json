@@ -85,6 +85,56 @@
    "expected": {
     "data": "48656c6c6f000000"
    }
+  },
+  {
+   "id": "pyads-5-adddevicenotification",
+   "description": "reply to AddDeviceNotification from the pyads test server",
+   "input": {
+    "frame": "0000280000000a000005010131757f0000010101530306000500080000000000000006000000000000000a000000",
+    "request": {
+     "command": 6,
+     "group": 16416,
+     "offset": 16,
+     "length": 2,
+     "max_delay_ms": 0,
+     "cycle_ms": 100
+    }
+   },
+   "expected": {
+    "handle": 10
+   }
+  },
+  {
+   "id": "pyads-6-adddevicenotification",
+   "description": "reply to AddDeviceNotification from the pyads test server",
+   "input": {
+    "frame": "0000280000000a000005010131757f0000010101530306000500080000000000000007000000000000000a000000",
+    "request": {
+     "command": 6,
+     "group": 16416,
+     "offset": 32,
+     "length": 4,
+     "max_delay_ms": 250,
+     "cycle_ms": 1000
+    }
+   },
+   "expected": {
+    "handle": 10
+   }
+  },
+  {
+   "id": "pyads-7-deletedevicenotification",
+   "description": "reply to DeleteDeviceNotification from the pyads test server",
+   "input": {
+    "frame": "0000240000000a000005010131757f000001010153030700050004000000000000000800000000000000",
+    "request": {
+     "command": 7,
+     "handle": 10
+    }
+   },
+   "expected": {
+    "deleted": true
+   }
   }
  ]
 }

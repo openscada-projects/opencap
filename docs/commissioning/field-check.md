@@ -124,7 +124,8 @@ SERIAL_LO,0x1F
   42.55, `42.50` from 42.495 to 42.505, `42` from 41.5 to 42.5. That is what a display showing that many digits means.
   When both the expected value and the value read are whole numbers they must be equal.
 - **Booleans**: `true` or `false` (`1`, `0`, `on`, `off` also work). **Strings** must be equal, character for
-  character. **Arrays**: the elements in brackets, each compared like a single value.
+  character. **Arrays**: the elements in brackets, each compared like a single value. A two-dimensional tag is written as rows
+  inside brackets, `[[0,0,0,0],[0,0,99,0],[7,0,0,0]]`; the rows and columns must match too.
 - A tag with a `scale` is compared after scaling: write the engineering value.
 - Every good read of the tag is compared, not only the last one, so a value that moves while the check runs needs a
   tolerance that covers the movement. The report says in how many reads it matched (`matched 100 of 100`).
@@ -248,13 +249,37 @@ what you found. Nothing here is a statement about how a device behaves: it is th
 | `modbus_tcp` | the repository names no open protocol question. The two settings that differ from device to device are `zero_based` and the word order of 32-bit values; the hints of the expect step look for both | [troubleshooting](index.md#common-problems) |
 | `modbus_rtu` | a slave on a real RS-485 line: inter-frame timing and local echo; RFC 2217 against a real COM-port server | D-038, [roadmap](../roadmap.md) |
 | `ab_df1` | a MicroLogix or SLC on a real RS-232 port and through the site's serial gateways: the error check (BCC or CRC), station numbers, `request_size` (a PLC that refuses a large read makes the block `bad_config`), ACK timing over the link to the gateways | D-038 |
-| `ab_logix`, `ab_pccc` | the repository names no open protocol question for the Rust drivers; both are tested against simulators only, like every driver | [roadmap](../roadmap.md) |
+| `ab_logix` | the element order of a two-dimensional array (the driver reads the last index as the fastest; `ab_server` and the path bytes of pycomm3 agree, a controller has not been asked); whether the configured `array: [rows, cols]` matches the dimensions in the controller (the driver does not compare them); a `date` tag against the controller's own clock (LINT microseconds since 1970 UTC, `WallClockTime`, not local time); element indexes above 65535 (pycomm3 and libplctag differ on the segment). Recipes: [Array order and date types](#array-order-and-date-types) | D-470, D-472, D-509, D-510 |
+| `ab_pccc` | the repository names no open protocol question for the Rust driver; it is tested against simulators only, like every driver | [roadmap](../roadmap.md) |
 | `opcua_client` | simulator only: the secure policies are untested; the importer's mapping of KEPServerEX security-policy and message-mode codes is unverified | [roadmap](../roadmap.md), D-010 |
 | `dnp3` | the link addresses and the port; that every wanted point is in the integrity poll and has an event class; the static and event variations; the outstation's clock and time base; the event buffer size against the scan rate; whether the outstation insists on the restart bit being cleared or on time synchronisation before it reports; the importer's property names | [DNP3: Check on site](../drivers/dnp3/index.md#check-on-site), D-322, D-325 |
 | `iec104` | nothing has run against a real RTU or relay: the device's time zone, how it ends an interrogation, the quality bits it sets and the object addresses it exposes; the KEPServerEX address syntax has not been checked against a real export | [IEC 60870-5-104](../drivers/iec104/index.md), D-350, D-351 |
 | `bacnet_ip` | not yet checked against a real controller | [BACnet/IP](../drivers/bacnet-ip/index.md), D-302 |
 | `snmp` | not yet checked against a real device; AES-192 and AES-256 key extension and SHA-2 authentication are not verified against an independent agent | [SNMP](../drivers/snmp/index.md), D-362 |
-| `ads` | nothing has run against a real PLC: the symbol and data type upload (browse, and reads by symbol name) against a real symbol table; enumerations; the importer's keys, so check `ams_port` after an import | [Beckhoff ADS](../drivers/ads/index.md), D-383, D-388, D-389 |
+| `ads` | nothing has run against a real PLC: the symbol and data type upload (browse, and reads by symbol name) against a real symbol table; enumerations; the importer's keys, so check `ams_port` after an import; date types: whether `DT` holds UTC or local time on the PLC, that `DATE` is seconds (not days), `TIME` and `TOD` in milliseconds, and the 64-bit `LDT`, `LDATE`, `LTOD` and `LTIME` in nanoseconds (no independent implementation was found for the first three; see [Array order and date types](#array-order-and-date-types)) | [Beckhoff ADS](../drivers/ads/index.md), D-383, D-388, D-389, D-470, D-509 |
+
+## Array order and date types
+
+Two things were checked against other implementations and the simulators only (D-509), and a real device has to settle them.
+Example files are in `docs/commissioning/examples/`; opencap does not write to the device, so the values are entered at
+the controller's own programming tool first.
+
+**Two-dimensional array order (`ab_logix`).** Create `OpencapGrid` as `DINT[3,4]` (3 rows, 4 columns), all zero, then set
+`OpencapGrid[1,2]` to 99 and `OpencapGrid[2,0]` to 7 (first index = row). Use `logix-2d-array-order.tags.json` (or `.csv`) with
+your device's address and an expected file that says `GRID,"[[0,0,0,0],[0,0,99,0],[7,0,0,0]]"`, `ELEMENT_1_2,99`, and
+`FROM_ROW_1,"[[0,0,99,0],[7,0,0,0]]"`. A pass means the controller stores the last index fastest as the driver assumes, and that a
+sub-range starts where its address says. A fail on `GRID` with 99 and 7 elsewhere means the order is not what the driver
+assumes: report it, do not work around it.
+
+**Logix `date`.** Set `OpencapStamp` (LINT) to `1794824100123456` and expect `2026-11-16T10:15:00.123Z`
+(`logix-date.tags.json`). To compare with the controller's clock instead, read `WallClockTime` with GSV into a LINT and
+expect the UTC time its programming tool shows, not the local time. A shift by whole hours means a zone is being applied
+somewhere; a shift of 30 years means the epoch is wrong.
+
+**ADS dates (`ads`).** `ads-date-and-time.tags.json` reads `MAIN.tFixed` (DT 2026-11-16 10:15:00), `MAIN.tLate` (DT 2040-01-01),
+`MAIN.ltFixed` (LDT), `MAIN.tmFixed` (TIME T#1m30s, expect 90000) and `MAIN.todFixed` (TOD 23:59:59.999, expect 86399999).
+Compare against what TwinCAT shows. If `tFixed` is off by the PLC's offset from UTC, the PLC holds local time: set
+`params.device_timezone` and report it. A `DATE` variable is expected in seconds, not days.
 
 ## Submit a report
 

@@ -4,6 +4,10 @@
 //! written from RFC 3416 and X.690 and not shared with the driver's `snmp2`, so the two can disagree. A SET is
 //! counted and refused (`notWritable`): the agent has no way to change its own objects from the network.
 //!
+//! The agent's other direction is [`notify`]: datagrams of SNMP notifications (v1 traps, v2c traps, informs) and a sender
+//! that sends them to a manager, so a manager can be tested on what it receives (D-500). They are encoded here, from the
+//! RFCs, not by the library the driver uses.
+//!
 //! SNMPv3 is not simulated (USM needs a real second implementation): the driver is run against net-snmp's `snmpd`
 //! for it (`drivers/snmp/tests/snmpd_peer.rs`).
 
@@ -424,7 +428,13 @@ fn oid_of(text: &str) -> Vec<u32> {
 
 impl SnmpSim {
     pub async fn start(options: SnmpOptions) -> std::io::Result<Self> {
-        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        Self::start_on(options, "127.0.0.1").await
+    }
+
+    /// An agent on another loopback address (`127.0.0.2`): a second agent whose notifications come from an address of its
+    /// own.
+    pub async fn start_on(options: SnmpOptions, ip: &str) -> std::io::Result<Self> {
+        let socket = UdpSocket::bind((ip, 0)).await?;
         let port = socket.local_addr()?.port();
         let state = Arc::new(Mutex::new(State { objects: BTreeMap::new(), drop_next: 0 }));
         let counters = Arc::new(Mutex::new(Counters::default()));
@@ -495,9 +505,181 @@ impl SnmpSim {
     }
 }
 
+/// Notifications an agent sends: v1 traps, v2c traps and informs, and the socket that sends them (D-500).
+pub mod notify {
+    use super::*;
+
+    const PDU_TRAP_V1: u8 = 0xa4;
+    const PDU_INFORM: u8 = 0xa6;
+    const PDU_TRAP_V2: u8 = 0xa7;
+    const SYS_UP_TIME: &str = "1.3.6.1.2.1.1.3.0";
+    const SNMP_TRAP_OID: &str = "1.3.6.1.6.3.1.1.4.1.0";
+
+    fn message(version: i64, community: &str, pdu: Vec<u8>) -> Vec<u8> {
+        tlv(T_SEQUENCE, &[tlv(T_INTEGER, &signed(version)), tlv(T_OCTETS, community.as_bytes()), pdu].concat())
+    }
+
+    fn bindings(binds: &[(&str, SimValue)]) -> Vec<u8> {
+        let list: Vec<u8> = binds
+            .iter()
+            .flat_map(|(o, v)| tlv(T_SEQUENCE, &[tlv(T_OID, &oid_bytes(&oid_of(o))), encode_value(v)].concat()))
+            .collect();
+        tlv(T_SEQUENCE, &list)
+    }
+
+    /// The bindings of a v2 notification: `sysUpTime.0`, `snmpTrapOID.0`, then `binds`.
+    fn v2_bindings(binds: &[(&str, SimValue)], trap_oid: &str, uptime: u32) -> Vec<u8> {
+        let mut all: Vec<(&str, SimValue)> =
+            vec![(SYS_UP_TIME, SimValue::TimeTicks(uptime)), (SNMP_TRAP_OID, SimValue::Oid(oid_of(trap_oid)))];
+        all.extend(binds.iter().map(|(o, v)| (*o, v.clone())));
+        bindings(&all)
+    }
+
+    fn v2_pdu(tag: u8, request_id: i32, status: i64, index: i64, list: Vec<u8>) -> Vec<u8> {
+        tlv(
+            tag,
+            &[
+                tlv(T_INTEGER, &signed(i64::from(request_id))),
+                tlv(T_INTEGER, &signed(status)),
+                tlv(T_INTEGER, &signed(index)),
+                list,
+            ]
+            .concat(),
+        )
+    }
+
+    /// An SNMPv2c trap.
+    pub fn v2c_trap(
+        community: &str,
+        request_id: i32,
+        binds: &[(&str, SimValue)],
+        trap_oid: &str,
+        uptime: u32,
+    ) -> Vec<u8> {
+        message(1, community, v2_pdu(PDU_TRAP_V2, request_id, 0, 0, v2_bindings(binds, trap_oid, uptime)))
+    }
+
+    /// An SNMPv2c InformRequest.
+    pub fn v2c_inform(
+        community: &str,
+        request_id: i32,
+        binds: &[(&str, SimValue)],
+        trap_oid: &str,
+        uptime: u32,
+    ) -> Vec<u8> {
+        message(1, community, v2_pdu(PDU_INFORM, request_id, 0, 0, v2_bindings(binds, trap_oid, uptime)))
+    }
+
+    /// An SNMPv1 Trap-PDU (RFC 1157 section 4.1.6).
+    pub fn v1_trap(
+        community: &str,
+        enterprise: &str,
+        agent_addr: [u8; 4],
+        generic: i64,
+        specific: i64,
+        uptime: u32,
+        binds: &[(&str, SimValue)],
+    ) -> Vec<u8> {
+        let pdu = tlv(
+            PDU_TRAP_V1,
+            &[
+                tlv(T_OID, &oid_bytes(&oid_of(enterprise))),
+                tlv(T_IP, &agent_addr),
+                tlv(T_INTEGER, &signed(generic)),
+                tlv(T_INTEGER, &signed(specific)),
+                tlv(T_TIMETICKS, &unsigned(u64::from(uptime))),
+                bindings(binds),
+            ]
+            .concat(),
+        );
+        message(0, community, pdu)
+    }
+
+    /// What a datagram is, read independently of the manager under test.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Decoded {
+        pub version: i64,
+        pub community: Vec<u8>,
+        /// The PDU's type byte (0xa2 = Response, 0xa6 = InformRequest, ...).
+        pub pdu: u8,
+        pub request_id: i64,
+        pub error_status: i64,
+        pub error_index: i64,
+        /// Each variable binding as its encoded bytes.
+        pub bindings: Vec<Vec<u8>>,
+    }
+
+    pub fn decode(datagram: &[u8]) -> Option<Decoded> {
+        let mut top = Reader(datagram);
+        let mut msg = Reader(top.expect(T_SEQUENCE)?);
+        let version = msg.integer()?;
+        let community = msg.expect(T_OCTETS)?.to_vec();
+        let (pdu, body) = msg.tlv()?;
+        let mut body = Reader(body);
+        let request_id = body.integer()?;
+        let error_status = body.integer()?;
+        let error_index = body.integer()?;
+        let mut list = Reader(body.expect(T_SEQUENCE)?);
+        let mut bindings = Vec::new();
+        while !list.0.is_empty() {
+            let before = list.0;
+            list.expect(T_SEQUENCE)?;
+            bindings.push(before[..before.len() - list.0.len()].to_vec());
+        }
+        Some(Decoded { version, community, pdu, request_id, error_status, error_index, bindings })
+    }
+
+    /// A UDP socket that sends datagrams to a manager from an address of its own (`127.0.0.1`, or `127.0.0.2` for a second
+    /// agent: the manager routes by source address) and receives what comes back.
+    pub struct Sender {
+        socket: UdpSocket,
+    }
+
+    impl Sender {
+        pub async fn bind(ip: &str) -> std::io::Result<Self> {
+            Ok(Self { socket: UdpSocket::bind((ip, 0)).await? })
+        }
+
+        pub async fn send(&self, manager_port: u16, datagram: &[u8]) -> std::io::Result<()> {
+            self.socket.send_to(datagram, ("127.0.0.1", manager_port)).await.map(|_| ())
+        }
+
+        pub async fn send_to(&self, manager: std::net::SocketAddr, datagram: &[u8]) -> std::io::Result<()> {
+            self.socket.send_to(datagram, manager).await.map(|_| ())
+        }
+
+        /// The next datagram that comes back within `ms`, if any.
+        pub async fn receive(&self, ms: u64) -> Option<Vec<u8>> {
+            let mut buf = vec![0u8; 65_535];
+            match tokio::time::timeout(std::time::Duration::from_millis(ms), self.socket.recv_from(&mut buf)).await {
+                Ok(Ok((n, _))) => Some(buf[..n].to_vec()),
+                _ => None,
+            }
+        }
+
+        pub fn local_port(&self) -> u16 {
+            self.socket.local_addr().map(|a| a.port()).unwrap_or(0)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notifications_are_encoded_and_decoded() {
+        let t =
+            notify::v2c_trap("c", 7, &[("1.3.6.1.4.1.54321.1.0", SimValue::Integer(-3))], "1.3.6.1.4.1.54321.0.1", 99);
+        let d = notify::decode(&t).unwrap();
+        assert_eq!((d.version, d.pdu, d.request_id, d.bindings.len()), (1, 0xa7, 7, 3));
+        let i = notify::v2c_inform("c", 8, &[], "1.3.6.1.4.1.54321.0.1", 99);
+        assert_eq!(notify::decode(&i).unwrap().pdu, 0xa6);
+        // the v1 form decodes as a trap PDU whose first field is not a request id: only the framing is checked
+        let v1 = notify::v1_trap("c", "1.3.6.1.4.1.54321", [192, 0, 2, 7], 6, 17, 5, &[]);
+        assert_eq!(v1[0], 0x30);
+        assert!(notify::decode(&v1).is_none());
+    }
 
     #[test]
     fn ber_round_trips() {

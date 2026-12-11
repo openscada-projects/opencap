@@ -114,6 +114,9 @@ async function scenario(pseudo) {
   await page.fill("input[name=wiz-host]", "127.0.0.1");
   await page.fill("input[name=wiz-port]", String(world.simPort));
   await page.waitForSelector("#ws-wzdlg input[name=wiz-drv-community_env]");
+  for (const key of ["traps", "trap_port", "trap_bind", "trap_community_env"]) {
+    check((await page.locator(`[name=wiz-drv-${key}]`).count()) === 1, "the notification setting " + key + " is a form field");
+  }
   await page.selectOption("select[name=wiz-drv-version]", "3");
   await page.selectOption("select[name=wiz-drv-security_level]", "authNoPriv");
   await page.selectOption("select[name=wiz-drv-auth_protocol]", "sha256");

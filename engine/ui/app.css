@@ -210,6 +210,7 @@ tr.changed td { background: var(--info-bg); transition: background 0.6s; }
 .tree-link:hover { text-decoration: none; background: var(--code-bg); }
 .tree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-hint { margin-left: auto; color: var(--muted); font-size: 0.8em; white-space: nowrap; max-width: 40%; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.tree-flag { margin-left: 0.5em; color: var(--muted); font-size: 0.8em; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tree-note { padding: 2px 6px 2px 28px; }
 .dot.hidden { visibility: hidden; }
 .tree-main { min-width: 0; }

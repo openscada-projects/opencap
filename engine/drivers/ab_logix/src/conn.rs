@@ -293,7 +293,7 @@ impl Conn {
         let mut requests = Vec::with_capacity(members.len());
         for r in members {
             let path = cip::symbolic_path(&r.name).map_err(NetError::Protocol)?;
-            requests.push(cip::read_tag_request(&path, 1).map_err(NetError::Protocol)?);
+            requests.push(cip::read_tag_request(&path, r.elements.max(1)).map_err(NetError::Protocol)?);
         }
         let packet = cip::multiple_service_request(&requests).map_err(NetError::Protocol)?;
         let reply = self.send_connected(&packet).await?;
@@ -329,10 +329,14 @@ impl Conn {
     async fn read_single(&mut self, r: &Resolved) -> Result<NameResult, NetError> {
         let path = cip::symbolic_path(&r.name).map_err(NetError::Protocol)?;
         let message = 2 + 1 + path.len() + 1 + 2;
-        let fragmented = r.data_size + message > self.connection_size;
-        let first =
-            if fragmented { cip::read_fragmented_request(&path, 1, 0) } else { cip::read_tag_request(&path, 1) }
-                .map_err(NetError::Protocol)?;
+        let fragmented = r.reply_size() + message > self.connection_size;
+        let elements = r.elements.max(1);
+        let first = if fragmented {
+            cip::read_fragmented_request(&path, elements, 0)
+        } else {
+            cip::read_tag_request(&path, elements)
+        }
+        .map_err(NetError::Protocol)?;
         let mut reply = self.send_connected(&first).await?;
         if reply.status == cip::STATUS_PARTIAL {
             let mut typed: Option<Typed> = None;
@@ -357,7 +361,8 @@ impl Conn {
                 if guard > 1000 || bytes.is_empty() {
                     return Err(NetError::Protocol("fragmented read does not end".into()));
                 }
-                let next = cip::read_fragmented_request(&path, 1, bytes.len() as u32).map_err(NetError::Protocol)?;
+                let next =
+                    cip::read_fragmented_request(&path, elements, bytes.len() as u32).map_err(NetError::Protocol)?;
                 reply = self.send_connected(&next).await?;
                 if reply.status != cip::STATUS_OK && reply.status != cip::STATUS_PARTIAL {
                     return Ok(failed(&reply));
@@ -382,7 +387,7 @@ pub fn pack_groups(names: &[Resolved], connection_size: usize) -> Vec<Vec<usize>
     let mut open: Vec<usize> = Vec::new();
     for (i, r) in names.iter().enumerate() {
         let path_bytes = crate::address::epath_size(&r.name) - 1;
-        let size = r.data_size + (2 + 1 + path_bytes + 1 + 2) + 2;
+        let size = r.reply_size() + (2 + 1 + path_bytes + 1 + 2) + 2;
         if size > connection_size {
             groups.push(vec![i]);
             continue;
@@ -410,8 +415,27 @@ fn failed(r: &CipReply) -> NameResult {
     }
 }
 
+/// The elements of an array read: `elements` values of one atomic type, one after another.
+fn decode_elements(code: u8, bytes: &[u8], elements: u16) -> Result<Value, String> {
+    let size = cip::atomic_size(code)
+        .ok_or_else(|| format!("an array of CIP data type {code:#04x} is not read: address one element"))?;
+    let want = size * usize::from(elements);
+    if bytes.len() != want {
+        return Err(format!(
+            "{} bytes in reply for {elements} {} elements ({want} expected)",
+            bytes.len(),
+            cip::atomic_name(code)
+        ));
+    }
+    bytes.chunks_exact(size).map(|c| cip::decode_atomic(code, c)).collect::<Result<Vec<_>, _>>().map(Value::List)
+}
+
 fn value_result(typed: Typed, r: &Resolved) -> NameResult {
     let value = match typed {
+        Typed::Atomic { code, bytes } if r.elements > 1 => decode_elements(code, &bytes, r.elements),
+        Typed::Structure { handle, .. } if r.elements > 1 => {
+            Err(format!("an array of structure {handle:#06x} is not read: address a member of one element"))
+        }
         Typed::Atomic { code, bytes } => cip::decode_atomic(code, &bytes),
         Typed::Structure { bytes, .. } if r.is_string => cip::decode_logix_string(&bytes),
         Typed::Structure { handle, .. } => {
@@ -449,6 +473,7 @@ mod tests {
             node: Node { kind: Kind::Atomic(0xCA), dims: 0 },
             data_size: size,
             is_string: false,
+            elements: 1,
         }
     }
 
@@ -467,6 +492,25 @@ mod tests {
         // a value bigger than the connection is alone
         let big = vec![res("A", 4), res("BIG", 600), res("B", 4)];
         assert_eq!(pack_groups(&big, 500), vec![vec![1], vec![0, 2]]);
+        // and so is an array whose elements together are
+        let array = vec![res("A", 4), Resolved { elements: 150, ..res("ARR", 4) }, res("B", 4)];
+        assert_eq!(pack_groups(&array, 500), vec![vec![1], vec![0, 2]]);
+    }
+
+    #[test]
+    fn an_array_reply_is_its_elements_and_nothing_else() {
+        let arr = |elements: u16| Resolved { elements, ..res("ARR", 2) };
+        let ints = Typed::Atomic { code: 0xC3, bytes: vec![1, 0, 0xFE, 0xFF, 3, 0] };
+        assert_eq!(
+            value_result(ints.clone(), &arr(3)).value,
+            Some(Value::List(vec![Value::Int(1), Value::Int(-2), Value::Int(3)]))
+        );
+        // a single value takes the first element, as it always has
+        assert_eq!(value_result(ints.clone(), &arr(1)).value, Some(Value::Int(1)));
+        let short = value_result(ints, &arr(4));
+        assert!(short.error.as_deref().is_some_and(|e| e.contains("6 bytes in reply for 4 INT elements")), "{short:?}");
+        let udt = value_result(Typed::Structure { handle: 0x0FCE, bytes: vec![0; 16] }, &arr(2));
+        assert!(udt.error.as_deref().is_some_and(|e| e.contains("an array of structure")), "{udt:?}");
     }
 
     #[test]

@@ -5,8 +5,17 @@
 //! documentation and not shared with the driver, so the two can disagree; `drivers/ads/tests/oracle.rs` also runs the
 //! independent `ads` crate against it.
 //!
-//! The device cannot be changed from the network: Write, ReadWrite, WriteControl and the notification commands are
-//! counted and refused with `service not supported` (0x701). The counters say what a client sent.
+//! The device cannot be changed from the network: Write, ReadWrite and WriteControl are counted and refused with
+//! `service not supported` (0x701). The counters and `commands()` (every command id received, with how many) say what a
+//! client sent.
+//!
+//! **Notifications (D-497).** AddDeviceNotification (6) and DeleteDeviceNotification (7) are served like a TwinCAT does:
+//! a notification belongs to a connection, the current value is sent right after it is added (`set_initial_notification`),
+//! and every change of the notified bytes (by `set_memory` and its relatives, as the PLC's program would change them)
+//! is sent at once as a DeviceNotification (8) frame that can hold several stamps and several samples
+//! (`change_batch`). It can refuse a place (`refuse_notification_at`), run out of handles (`set_max_notifications`),
+//! forget every handle while the connection stays (`forget_notifications`, a restarted runtime), have no notifications
+//! at all (`refuse_notifications`), and send frames of the test's own making (`send_notification`, `send_raw`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -152,12 +161,14 @@ pub struct Counters {
     pub device_info: u64,
     pub read: u64,
     pub read_state: u64,
+    /// AddDeviceNotification (command 6).
+    pub add_notification: u64,
+    /// DeleteDeviceNotification (command 7).
+    pub delete_notification: u64,
     /// Write: the driver never sends one; the device refuses it.
     pub write: u64,
     pub write_control: u64,
     pub read_write: u64,
-    /// AddDeviceNotification and DeleteDeviceNotification.
-    pub notification: u64,
     /// Any other command id.
     pub other: u64,
     /// Requests for another AMS NetId or port, answered with a router error.
@@ -165,9 +176,15 @@ pub struct Counters {
 }
 
 impl Counters {
-    /// Everything but the three reads.
+    /// Everything but the three reads (so also the notification commands).
     pub fn not_reads(&self) -> u64 {
-        self.write + self.write_control + self.read_write + self.notification + self.other
+        self.forbidden() + self.add_notification + self.delete_notification
+    }
+
+    /// Commands that can change a PLC or its state, or that ADS has no use for here: Write, WriteControl, ReadWrite and
+    /// anything not named. AddDeviceNotification and DeleteDeviceNotification are not in it (D-497).
+    pub fn forbidden(&self) -> u64 {
+        self.write + self.write_control + self.read_write + self.other
     }
 }
 
@@ -175,14 +192,31 @@ impl Counters {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Logged {
     pub command: u16,
-    /// For Read: index group, offset and length. 0 for the others.
+    /// For Read and AddDeviceNotification: index group, offset and length. 0 for the others.
     pub group: u32,
     pub offset: u32,
     pub length: u32,
     pub source_port: u16,
 }
 
-#[derive(Default)]
+/// A notification a client made: its place, and the bytes last sent (or the bytes at the time it was made).
+#[derive(Debug, Clone)]
+struct Notif {
+    group: u32,
+    offset: u32,
+    length: u32,
+    last: Vec<u8>,
+}
+
+/// An open connection and its notifications. Notifications belong to a connection, as they do to an ADS port.
+struct Client {
+    id: u64,
+    tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    notifs: BTreeMap<u32, Notif>,
+    /// The AMS address the client's requests came from: where notifications go.
+    source: ([u8; 6], u16),
+}
+
 struct State {
     memory: HashMap<u32, Vec<u8>>,
     symbols: Vec<SimSymbol>,
@@ -194,15 +228,60 @@ struct State {
     ams_error: Option<u32>,
     ads_state: u16,
     counters: Counters,
+    /// Every command id received, with how many.
+    by_command: BTreeMap<u16, u64>,
     log: Vec<Logged>,
-    /// Bumped to close every open connection.
-    epoch: u64,
+    clients: Vec<Client>,
+    next_client: u64,
+    next_handle: u32,
+    next_invoke: u32,
+    /// Answer AddDeviceNotification with "service not supported" (a device without notifications).
+    refuse_notifications: bool,
+    /// Answer AddDeviceNotification for this place with this ADS error.
+    notification_errors: BTreeMap<(u32, u32), u32>,
+    /// At most this many notifications per connection; the next is refused with "no more notification handles".
+    max_notifications: Option<usize>,
+    /// Send the current value right after a notification is added, as TwinCAT does.
+    initial_notification: bool,
+    /// DeviceNotification frames sent.
+    frames_sent: u64,
+}
+
+impl State {
+    fn new(opts: &AdsOptions) -> Self {
+        Self {
+            memory: HashMap::new(),
+            symbols: Vec::new(),
+            types: Vec::new(),
+            sym_version: 0,
+            drop_next: 0,
+            errors: BTreeMap::new(),
+            refuse_upload: false,
+            ams_error: None,
+            ads_state: opts.ads_state,
+            counters: Counters::default(),
+            by_command: BTreeMap::new(),
+            log: Vec::new(),
+            clients: Vec::new(),
+            next_client: 1,
+            next_handle: 0x100,
+            next_invoke: 1,
+            refuse_notifications: false,
+            notification_errors: BTreeMap::new(),
+            max_notifications: None,
+            initial_notification: true,
+            frames_sent: 0,
+        }
+    }
 }
 
 pub struct AdsSim {
     state: Arc<Mutex<State>>,
+    opts: AdsOptions,
     port: u16,
     delay_ms: Arc<AtomicU64>,
+    /// Bumped to close every open connection.
+    epoch: tokio::sync::watch::Sender<u64>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -314,25 +393,130 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 // ---------------------------------------------------------------------------------------------------------- server
 
-/// What the device does with one request: bytes to send, nothing (a dropped request) or "close the connection".
+/// What the device does with one request: bytes to send, or nothing (a dropped request).
 enum Action {
     Reply(Vec<u8>),
     Drop,
 }
 
-fn handle(state: &mut State, opts: &AdsOptions, frame: &[u8]) -> Action {
+/// What a request makes the device do: the action, and frames that follow the reply (the first sample of a notification).
+struct Outcome {
+    action: Action,
+    after: Vec<Vec<u8>>,
+}
+
+fn reply_only(action: Action) -> Outcome {
+    Outcome { action, after: Vec::new() }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// One stamp of a DeviceNotification: its FILETIME and the samples (handle, bytes) under it.
+pub type StampSpec = (u64, Vec<(u32, Vec<u8>)>);
+
+/// A Windows FILETIME for a time in milliseconds since 1970.
+pub fn filetime_of_unix_ms(ms: u64) -> u64 {
+    ms * 10_000 + 116_444_736_000_000_000
+}
+
+/// A DeviceNotification frame (command 8) for the client at `to`: stamps (FILETIME), each with its samples.
+fn notification_frame(opts: &AdsOptions, to: ([u8; 6], u16), invoke: u32, stamps: &[StampSpec]) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_u32(&mut body, stamps.len() as u32);
+    for (filetime, samples) in stamps {
+        body.extend_from_slice(&filetime.to_le_bytes());
+        put_u32(&mut body, samples.len() as u32);
+        for (handle, bytes) in samples {
+            put_u32(&mut body, *handle);
+            put_u32(&mut body, bytes.len() as u32);
+            body.extend_from_slice(bytes);
+        }
+    }
+    let mut data = Vec::new();
+    put_u32(&mut data, body.len() as u32);
+    data.extend_from_slice(&body);
+    let mut f = Vec::with_capacity(38 + data.len());
+    f.extend_from_slice(&[0, 0]);
+    put_u32(&mut f, (32 + data.len()) as u32);
+    f.extend_from_slice(&to.0);
+    put_u16(&mut f, to.1);
+    f.extend_from_slice(&opts.net_id);
+    put_u16(&mut f, opts.port);
+    put_u16(&mut f, 8);
+    put_u16(&mut f, 0x0004);
+    put_u32(&mut f, data.len() as u32);
+    put_u32(&mut f, 0);
+    put_u32(&mut f, invoke);
+    f.extend_from_slice(&data);
+    f
+}
+
+/// The bytes of a notified place now, or `None` when the memory does not reach that far.
+fn place_bytes(memory: &HashMap<u32, Vec<u8>>, group: u32, offset: u32, length: u32) -> Option<Vec<u8>> {
+    let m = memory.get(&group)?;
+    let start = offset as usize;
+    let end = start.checked_add(length as usize)?;
+    (end <= m.len()).then(|| m[start..end].to_vec())
+}
+
+/// Put the bytes into memory and send every client the notifications for what changed, one DeviceNotification frame for
+/// each client with a stamp for each distinct time and a sample for each changed place, in the order of the changes.
+fn apply_changes(state: &mut State, opts: &AdsOptions, changes: &[(u32, u32, Vec<u8>, u64)]) {
+    let mut per_client: Vec<Vec<StampSpec>> = vec![Vec::new(); state.clients.len()];
+    for (group, offset, bytes, ms) in changes {
+        let m = state.memory.entry(*group).or_default();
+        let end = *offset as usize + bytes.len();
+        if m.len() < end {
+            m.resize(end, 0);
+        }
+        m[*offset as usize..end].copy_from_slice(bytes);
+        let filetime = filetime_of_unix_ms(*ms);
+        for (ci, client) in state.clients.iter_mut().enumerate() {
+            for (handle, n) in client.notifs.iter_mut() {
+                if n.group != *group {
+                    continue;
+                }
+                let Some(now) = place_bytes(&state.memory, n.group, n.offset, n.length) else { continue };
+                if now == n.last {
+                    continue;
+                }
+                n.last = now.clone();
+                match per_client[ci].last_mut() {
+                    Some((ft, samples)) if *ft == filetime => samples.push((*handle, now)),
+                    _ => per_client[ci].push((filetime, vec![(*handle, now)])),
+                }
+            }
+        }
+    }
+    for (ci, stamps) in per_client.iter().enumerate() {
+        if stamps.is_empty() {
+            continue;
+        }
+        let client = &state.clients[ci];
+        let frame = notification_frame(opts, client.source, state.next_invoke, stamps);
+        state.next_invoke = state.next_invoke.wrapping_add(1);
+        state.frames_sent += 1;
+        let _ = client.tx.send(frame);
+    }
+}
+
+fn handle(state: &mut State, opts: &AdsOptions, client_id: u64, frame: &[u8]) -> Outcome {
     let target_net: [u8; 6] = frame[6..12].try_into().expect("6 bytes");
     let target_port = u16::from_le_bytes([frame[12], frame[13]]);
+    let source_net: [u8; 6] = frame[14..20].try_into().expect("6 bytes");
     let source_port = u16::from_le_bytes([frame[20], frame[21]]);
     let command = u16::from_le_bytes([frame[22], frame[23]]);
     let data = &frame[38..];
     let mut logged = Logged { command, group: 0, offset: 0, length: 0, source_port };
-    if command == 2 && data.len() >= 12 {
+    if (command == 2 && data.len() >= 12) || (command == 6 && data.len() >= 12) {
         logged.group = u32_at(data, 0);
         logged.offset = u32_at(data, 4);
         logged.length = u32_at(data, 8);
     }
     state.log.push(logged.clone());
+    *state.by_command.entry(command).or_default() += 1;
     match command {
         1 => state.counters.device_info += 1,
         2 => state.counters.read += 1,
@@ -340,28 +524,32 @@ fn handle(state: &mut State, opts: &AdsOptions, frame: &[u8]) -> Action {
         3 => state.counters.write += 1,
         5 => state.counters.write_control += 1,
         9 => state.counters.read_write += 1,
-        6 | 7 => state.counters.notification += 1,
+        6 => state.counters.add_notification += 1,
+        7 => state.counters.delete_notification += 1,
         _ => state.counters.other += 1,
+    }
+    if let Some(c) = state.clients.iter_mut().find(|c| c.id == client_id) {
+        c.source = (source_net, source_port);
     }
     if state.drop_next > 0 {
         state.drop_next -= 1;
-        return Action::Drop;
+        return reply_only(Action::Drop);
     }
     if let Some(code) = state.ams_error {
-        return Action::Reply(reply_frame(frame, code, &[]));
+        return reply_only(Action::Reply(reply_frame(frame, code, &[])));
     }
     if target_net != opts.net_id {
         state.counters.misrouted += 1;
-        return Action::Reply(reply_frame(frame, 7, &[]));
+        return reply_only(Action::Reply(reply_frame(frame, 7, &[])));
     }
     if target_port != opts.port {
         state.counters.misrouted += 1;
-        return Action::Reply(reply_frame(frame, 6, &[]));
+        return reply_only(Action::Reply(reply_frame(frame, 6, &[])));
     }
     let result = |code: u32| {
         let mut d = Vec::new();
         put_u32(&mut d, code);
-        Action::Reply(reply_frame(frame, 0, &d))
+        reply_only(Action::Reply(reply_frame(frame, 0, &d)))
     };
     match command {
         1 => {
@@ -373,14 +561,14 @@ fn handle(state: &mut State, opts: &AdsOptions, frame: &[u8]) -> Action {
             let mut name = opts.device_name.as_bytes().to_vec();
             name.resize(16, 0);
             d.extend_from_slice(&name[..16]);
-            Action::Reply(reply_frame(frame, 0, &d))
+            reply_only(Action::Reply(reply_frame(frame, 0, &d)))
         }
         4 => {
             let mut d = Vec::new();
             put_u32(&mut d, 0);
             put_u16(&mut d, state.ads_state);
             put_u16(&mut d, 0);
-            Action::Reply(reply_frame(frame, 0, &d))
+            reply_only(Action::Reply(reply_frame(frame, 0, &d)))
         }
         2 => {
             if data.len() < 12 {
@@ -441,63 +629,144 @@ fn handle(state: &mut State, opts: &AdsOptions, frame: &[u8]) -> Action {
             put_u32(&mut d, 0);
             put_u32(&mut d, bytes.len() as u32);
             d.extend_from_slice(&bytes);
-            Action::Reply(reply_frame(frame, 0, &d))
+            reply_only(Action::Reply(reply_frame(frame, 0, &d)))
+        }
+        // AddDeviceNotification: group, offset, length, transmission mode, max delay, cycle time, 16 reserved bytes
+        6 => {
+            if state.refuse_notifications {
+                return result(0x701);
+            }
+            if data.len() != 40 {
+                return result(0x705);
+            }
+            let (group, offset, length) = (logged.group, logged.offset, logged.length);
+            if let Some(code) = state.notification_errors.get(&(group, offset)) {
+                return result(*code);
+            }
+            if !matches!(u32_at(data, 12), 1..=6 | 10) {
+                return result(0x713);
+            }
+            let Some(now) = place_bytes(&state.memory, group, offset, length) else {
+                return result(if state.memory.contains_key(&group) { 0x703 } else { 0x702 });
+            };
+            let handle = state.next_handle;
+            let at = state.clients.iter().position(|c| c.id == client_id);
+            let Some(at) = at else { return result(0x715) };
+            if state.max_notifications.is_some_and(|m| state.clients[at].notifs.len() >= m) {
+                return result(0x716);
+            }
+            state.next_handle += 1;
+            state.clients[at].notifs.insert(handle, Notif { group, offset, length, last: now.clone() });
+            let mut d = Vec::new();
+            put_u32(&mut d, 0);
+            put_u32(&mut d, handle);
+            let mut after = Vec::new();
+            if state.initial_notification {
+                let to = state.clients[at].source;
+                after.push(notification_frame(
+                    opts,
+                    to,
+                    state.next_invoke,
+                    &[(filetime_of_unix_ms(now_ms()), vec![(handle, now)])],
+                ));
+                state.next_invoke = state.next_invoke.wrapping_add(1);
+                state.frames_sent += 1;
+            }
+            Outcome { action: Action::Reply(reply_frame(frame, 0, &d)), after }
+        }
+        // DeleteDeviceNotification: the handle
+        7 => {
+            if data.len() != 4 {
+                return result(0x705);
+            }
+            let handle = u32_at(data, 0);
+            let removed = state
+                .clients
+                .iter_mut()
+                .find(|c| c.id == client_id)
+                .is_some_and(|c| c.notifs.remove(&handle).is_some());
+            result(if removed { 0 } else { 0x714 })
         }
         // nothing that changes the device is done
         _ => result(0x701),
     }
 }
 
-async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>, opts: AdsOptions, delay_ms: Arc<AtomicU64>) {
-    let epoch = state.lock().unwrap_or_else(|e| e.into_inner()).epoch;
+async fn serve(
+    stream: TcpStream,
+    state: Arc<Mutex<State>>,
+    opts: AdsOptions,
+    delay_ms: Arc<AtomicU64>,
+    mut epoch: tokio::sync::watch::Receiver<u64>,
+) {
+    let (mut read, mut write) = stream.into_split();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let id = {
+        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+        let id = s.next_client;
+        s.next_client += 1;
+        s.clients.push(Client { id, tx: tx.clone(), notifs: BTreeMap::new(), source: ([0; 6], 0) });
+        id
+    };
+    let writer = tokio::spawn(async move {
+        while let Some(bytes) = rx.recv().await {
+            if write.write_all(&bytes).await.is_err() {
+                return;
+            }
+        }
+    });
+    epoch.borrow_and_update();
     loop {
         let mut head = [0u8; 6];
-        if stream.read_exact(&mut head).await.is_err() {
-            return;
+        tokio::select! {
+            r = read.read_exact(&mut head) => if r.is_err() { break },
+            _ = epoch.changed() => break,
         }
         let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
         if !(32..=1 << 20).contains(&len) {
-            return;
+            break;
         }
         let mut body = vec![0u8; len];
-        if stream.read_exact(&mut body).await.is_err() {
-            return;
+        if read.read_exact(&mut body).await.is_err() {
+            break;
         }
         let mut frame = head.to_vec();
         frame.extend(body);
-        let action = {
+        let outcome = {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.epoch != epoch {
-                return;
-            }
-            handle(&mut s, &opts, &frame)
+            handle(&mut s, &opts, id, &frame)
         };
         let delay = delay_ms.load(Ordering::Relaxed);
         if delay > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         }
-        if let Action::Reply(bytes) = action {
-            if stream.write_all(&bytes).await.is_err() {
-                return;
+        if let Action::Reply(bytes) = outcome.action {
+            let _ = tx.send(bytes);
+            for f in outcome.after {
+                let _ = tx.send(f);
             }
         }
     }
+    state.lock().unwrap_or_else(|e| e.into_inner()).clients.retain(|c| c.id != id);
+    writer.abort();
 }
 
 impl AdsSim {
     pub async fn start(opts: AdsOptions) -> std::io::Result<AdsSim> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
-        let state = Arc::new(Mutex::new(State { ads_state: opts.ads_state, ..Default::default() }));
+        let state = Arc::new(Mutex::new(State::new(&opts)));
         let delay_ms = Arc::new(AtomicU64::new(0));
-        let (st, d) = (state.clone(), delay_ms.clone());
+        let (epoch, _) = tokio::sync::watch::channel(0u64);
+        let (st, d, o, e) = (state.clone(), delay_ms.clone(), opts.clone(), epoch.clone());
         let task = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { continue };
-                tokio::spawn(serve(stream, st.clone(), opts.clone(), d.clone()));
+                let _ = stream.set_nodelay(true);
+                tokio::spawn(serve(stream, st.clone(), o.clone(), d.clone(), e.subscribe()));
             }
         });
-        Ok(AdsSim { state, port, delay_ms, task })
+        Ok(AdsSim { state, opts, port, delay_ms, epoch, task })
     }
 
     pub fn port(&self) -> u16 {
@@ -508,16 +777,22 @@ impl AdsSim {
         f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Put bytes into an index group's memory (it grows to hold them).
+    /// Put bytes into an index group's memory (it grows to hold them). A client that has a notification on a place that
+    /// changed is sent it, at once, stamped with the current time.
     pub fn set_memory(&self, group: u32, offset: u32, bytes: &[u8]) {
-        self.with(|s| {
-            let m = s.memory.entry(group).or_default();
-            let end = offset as usize + bytes.len();
-            if m.len() < end {
-                m.resize(end, 0);
-            }
-            m[offset as usize..end].copy_from_slice(bytes);
-        });
+        self.set_memory_at(group, offset, bytes, now_ms());
+    }
+
+    /// [`set_memory`](Self::set_memory) with the time stamp the PLC puts on the notification (milliseconds since 1970).
+    pub fn set_memory_at(&self, group: u32, offset: u32, bytes: &[u8], unix_ms: u64) {
+        self.change_batch(&[(group, offset, bytes.to_vec(), unix_ms)]);
+    }
+
+    /// Several changes that one DeviceNotification frame reports: one stamp for each distinct time (changes with the same
+    /// time share a stamp) and one sample for each place that changed, in the order given.
+    pub fn change_batch(&self, changes: &[(u32, u32, Vec<u8>, u64)]) {
+        let opts = self.opts.clone();
+        self.with(|s| apply_changes(s, &opts, changes));
     }
 
     pub fn memory(&self, group: u32, offset: u32, len: usize) -> Vec<u8> {
@@ -602,13 +877,18 @@ impl AdsSim {
         self.with(|s| s.ads_state = state);
     }
 
-    /// Close every open connection (the device restarts).
+    /// Close every open connection at once (the device restarts); the notifications of the connections go with them.
     pub fn disconnect_clients(&self) {
-        self.with(|s| s.epoch += 1);
+        self.epoch.send_modify(|e| *e += 1);
     }
 
     pub fn counters(&self) -> Counters {
         self.with(|s| s.counters)
+    }
+
+    /// Every command id received since the log was cleared, with how many of each.
+    pub fn commands(&self) -> BTreeMap<u16, u64> {
+        self.with(|s| s.by_command.clone())
     }
 
     /// Every request, in order.
@@ -619,6 +899,7 @@ impl AdsSim {
     pub fn clear_log(&self) {
         self.with(|s| {
             s.log.clear();
+            s.by_command.clear();
             s.counters = Counters::default();
         });
     }
@@ -635,5 +916,75 @@ impl AdsSim {
                     )
             })
             .collect()
+    }
+
+    // ------------------------------------------------------------------------------------------------ notifications
+
+    /// Refuse every AddDeviceNotification with "service not supported" (a device that has no notifications).
+    pub fn refuse_notifications(&self, yes: bool) {
+        self.with(|s| s.refuse_notifications = yes);
+    }
+
+    /// Refuse AddDeviceNotification for this place with this ADS error (the variable cannot be notified).
+    pub fn refuse_notification_at(&self, group: u32, offset: u32, code: u32) {
+        self.with(|s| {
+            s.notification_errors.insert((group, offset), code);
+        });
+    }
+
+    /// At most `n` notifications for each connection (TwinCAT has a limit); the next is refused with 0x716.
+    pub fn set_max_notifications(&self, n: Option<usize>) {
+        self.with(|s| s.max_notifications = n);
+    }
+
+    /// Whether the current value is sent right after a notification is added (TwinCAT does; the default).
+    pub fn set_initial_notification(&self, yes: bool) {
+        self.with(|s| s.initial_notification = yes);
+    }
+
+    /// The notifications that exist now, over every connection: handle, index group, offset and length.
+    pub fn notifications(&self) -> Vec<(u32, u32, u32, u32)> {
+        self.with(|s| {
+            let mut v: Vec<_> = s
+                .clients
+                .iter()
+                .flat_map(|c| c.notifs.iter().map(|(h, n)| (*h, n.group, n.offset, n.length)))
+                .collect();
+            v.sort();
+            v
+        })
+    }
+
+    /// The router forgets every notification and keeps the connections (a PLC runtime that restarted).
+    pub fn forget_notifications(&self) {
+        self.with(|s| s.clients.iter_mut().for_each(|c| c.notifs.clear()));
+    }
+
+    /// Send every connection a DeviceNotification of your own making: stamps as (FILETIME, samples of (handle, bytes)).
+    pub fn send_notification(&self, stamps: &[StampSpec]) {
+        let opts = self.opts.clone();
+        self.with(|s| {
+            for i in 0..s.clients.len() {
+                let frame = notification_frame(&opts, s.clients[i].source, s.next_invoke, stamps);
+                s.next_invoke = s.next_invoke.wrapping_add(1);
+                s.frames_sent += 1;
+                let _ = s.clients[i].tx.send(frame);
+            }
+        });
+    }
+
+    /// Send every connection these bytes as they are (a frame that is not what it should be).
+    pub fn send_raw(&self, bytes: &[u8]) {
+        self.with(|s| s.clients.iter().for_each(|c| drop(c.tx.send(bytes.to_vec()))));
+    }
+
+    /// DeviceNotification frames the device has sent.
+    pub fn frames_sent(&self) -> u64 {
+        self.with(|s| s.frames_sent)
+    }
+
+    /// Connections that are open.
+    pub fn open_connections(&self) -> usize {
+        self.with(|s| s.clients.len())
     }
 }

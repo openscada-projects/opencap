@@ -255,6 +255,32 @@ pub fn parse_fins_address(address: &str, dtype: Option<&str>, model: &str) -> Re
     let sfx = m.name("sfx").map(|s| num(s.as_str()));
     let order = m.name("order").map(|o| o.as_str().chars().next().expect("one char"));
     let bcd = m.name("bcd").is_some();
+    // the dtypes of D-470: BCD is a way to read words, the others have no FINS form
+    match dtype {
+        Some("int8" | "uint8") => {
+            return Err(err(
+                Reason::Unsupported,
+                "a FINS word is 16 bits, so there is no 8-bit read: use int16 or uint16 (or bool with a .bit suffix)"
+                    .into(),
+            ));
+        }
+        Some("date") => {
+            return Err(err(
+                Reason::Unsupported,
+                "the FINS memory areas hold no date type: read the words as numbers".into(),
+            ));
+        }
+        Some("bcd16" | "bcd32") if sfx.is_some() || matches!(raw, "TS" | "CS" | "TK") => {
+            return Err(err(
+                Reason::Unsupported,
+                "BCD is read from a word address, not from a bit, flag or string".into(),
+            ));
+        }
+        Some("bcd32") if raw == "IR" => {
+            return Err(err(Reason::Unsupported, "index registers are binary 32-bit values, not BCD".into()));
+        }
+        _ => {}
+    }
     let area = if let Some(bank) = m.name("bank") {
         if raw != "E" {
             return Err(err(Reason::Syntax, "only EM takes a bank (E<bank>:<word>)".into()));

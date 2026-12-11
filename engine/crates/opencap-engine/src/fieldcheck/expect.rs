@@ -236,16 +236,36 @@ pub fn parse_bool(text: &str) -> Option<bool> {
     }
 }
 
-/// An array as written: `[1, 2, 3]`, `[1;2;3]` or `[1 2 3]`. `None` when the text is not in brackets.
+/// An array as written: `[1, 2, 3]`, `[1;2;3]` or `[1 2 3]`; an element may itself be an array (`[[1, 2], [3, 4]]`, a
+/// two-dimensional tag as rows), kept as text with its brackets. `None` when the text is not in brackets or its brackets
+/// do not match.
 pub fn parse_list(text: &str) -> Option<Vec<String>> {
     let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?;
-    Some(
-        inner
-            .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect(),
-    )
+    let (mut items, mut current, mut depth) = (Vec::new(), String::new(), 0i32);
+    for c in inner.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+        if depth == 0 && (c == ',' || c == ';' || c.is_whitespace()) {
+            if !current.is_empty() {
+                items.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(c);
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if !current.is_empty() {
+        items.push(current);
+    }
+    Some(items)
 }
 
 /// The tolerance of a comparison without one: half a unit of the last decimal the expected value was written with,
@@ -673,6 +693,16 @@ mod tests {
         assert_eq!(compare(&json!([true, false]), "[1 0]", None), Cmp::Match);
         assert!(matches!(compare(&json!([1, 2]), "1", None), Cmp::Incomparable(_)));
         assert!(matches!(compare(&json!([1, 2]), "[1, x]", None), Cmp::Incomparable(_)));
+        // a two-dimensional tag is a list of rows
+        let grid = json!([[0, 0, 0, 0], [0, 0, 99, 0], [0, 0, 0, 0]]);
+        assert_eq!(compare(&grid, "[[0,0,0,0],[0,0,99,0],[0,0,0,0]]", None), Cmp::Match);
+        assert_eq!(compare(&grid, "[[0 0 0 0]; [0 0 99 0]; [0 0 0 0]]", None), Cmp::Match);
+        assert_eq!(compare(&grid, "[[0,0,0,0],[0,99,0,0],[0,0,0,0]]", None), Cmp::Mismatch, "99 in the wrong column");
+        assert_eq!(compare(&grid, "[[0,0,0,0],[0,0,99,0]]", None), Cmp::Mismatch, "a row missing");
+        assert_eq!(compare(&grid, "[0,0,0,0,0,0,99,0]", None), Cmp::Mismatch, "a flat list for a grid");
+        assert_eq!(parse_list("[[1, 2], [3]]"), Some(vec!["[1, 2]".to_string(), "[3]".to_string()]));
+        assert_eq!(parse_list("[[1, 2]"), None, "unbalanced brackets");
+        assert_eq!(parse_list("[1, 2]]"), None);
     }
 
     /// The value a float32 has when its two words are swapped on the wire.

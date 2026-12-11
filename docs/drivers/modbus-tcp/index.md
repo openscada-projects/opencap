@@ -25,3 +25,8 @@
 **No browse.** Modbus has register numbers only, no names or types to list, so the browse route answers 409 with that reason.
 Generate many tags from a range with `tags:generate` (`{"range": {"from": 40001, "to": 40100}}`; `step: "auto"` advances by the
 dtype's size in registers).
+
+8-bit, BCD and date types (D-470): `bcd16` reads one register and `bcd32` two (the same word order as a 32-bit integer)
+as binary-coded decimal, 0 to 9999 and 0 to 99999999; they also work as arrays (`400001[4]`). A register that holds a
+digit above 9 is `bad_decode`, never a number. `int8`, `uint8` and `date` are refused when the tags are planned
+(`bad_config`): a register is 16 bits and Modbus has no date type.

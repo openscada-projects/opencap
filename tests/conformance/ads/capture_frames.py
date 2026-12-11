@@ -57,6 +57,12 @@ plc.read_state()
 plc.read(0x4020, 16, pyads.PLCTYPE_UINT)
 plc.read(0x4020, 32, pyads.PLCTYPE_REAL)
 plc.read(0x4040, 0, pyads.PLCTYPE_STRING)
+# AddDeviceNotification (on change) and DeleteDeviceNotification, as AdsLib builds them. The pyads server answers
+# with a handle but never sends a DeviceNotification over the socket, so no stream frame is captured.
+attr = pyads.NotificationAttrib(2, trans_mode=pyads.ADSTRANS_SERVERONCHA, max_delay=0, cycle_time=100)
+handles = plc.add_device_notification((0x4020, 16), attr, lambda *a: None)
+plc.add_device_notification((0x4020, 32), pyads.NotificationAttrib(4, trans_mode=pyads.ADSTRANS_SERVERONCHA, max_delay=250, cycle_time=1000), lambda *a: None)
+plc.del_device_notification(*handles)
 plc.close()
 time.sleep(0.2)
 
@@ -76,7 +82,15 @@ def request_vector(i, frame):
     if command == 2:
         group, offset, length = struct.unpack("<III", data)
         request.update({"group": group, "offset": offset, "length": length})
-    names = {1: "ReadDeviceInfo", 2: "Read", 4: "ReadState"}
+    if command == 6:
+        group, offset, length, mode, delay, cycle = struct.unpack("<IIIIII", data[:24])
+        assert mode == 4 and len(data) == 40 and data[24:] == bytes(16), (mode, len(data))
+        request.update({"group": group, "offset": offset, "length": length, "max_delay_ms": delay // 10000, "cycle_ms": cycle // 10000})
+        assert delay % 10000 == 0 and cycle % 10000 == 0
+    if command == 7:
+        (handle,) = struct.unpack("<I", data)
+        request.update({"handle": handle})
+    names = {1: "ReadDeviceInfo", 2: "Read", 4: "ReadState", 6: "AddDeviceNotification", 7: "DeleteDeviceNotification"}
     assert command in names and flags == 4, (command, flags)
     return {
         "id": "adslib-%d-%s" % (i, names[command].lower()),
@@ -90,7 +104,7 @@ def request_vector(i, frame):
 
 
 def reply_vector(i, frame, request):
-    names = {1: "ReadDeviceInfo", 2: "Read", 4: "ReadState"}
+    names = {1: "ReadDeviceInfo", 2: "Read", 4: "ReadState", 6: "AddDeviceNotification", 7: "DeleteDeviceNotification"}
     command = struct.unpack("<H", frame[6 + 16:6 + 18])[0]
     data = frame[6 + 32:]
     assert struct.unpack("<I", data[:4])[0] == 0
@@ -100,6 +114,11 @@ def reply_vector(i, frame, request):
     elif command == 4:
         ads, device = struct.unpack("<HH", data[4:8])
         expected = {"state": {"ads": ads, "device": device}}
+    elif command == 6:
+        (handle,) = struct.unpack("<I", data[4:8])
+        expected = {"handle": handle}
+    elif command == 7:
+        expected = {"deleted": True}
     else:
         (n,) = struct.unpack("<I", data[4:8])
         expected = {"data": data[8:8 + n].hex()}

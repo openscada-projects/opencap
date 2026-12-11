@@ -101,6 +101,15 @@ Notes from the runs:
 - A deliberate bug shows what the suite catches: serving `int16` tags as `Int32` fails
   "Read Value, DataType" for every client (`assert 'i=6' == 'i=4'`).
 
+## A server of open62541 for the OPC UA client driver
+
+`open62541-server/` builds `opencap_peer_server`, a small open62541 *server* with a known address space (every scalar type,
+arrays, strings, a timer-driven counter, a node with a minimum sampling interval, 150 numbered nodes, optional security),
+which the OPC UA client driver's subscription tests run against (`engine/drivers/opcua_client/tests/open62541_peer.rs`,
+`.github/workflows/opcua-peer.yml`, D-504). It uses the same pinned open62541 build as the client above. Run it with
+`tests/scada/open62541-server/build.sh` and `OPENCAP_OPEN62541_SERVER=<binary>` (or leave the default build path); without
+the binary the tests are skipped unless `OPENCAP_REQUIRE_OPCUA_PEER` is set.
+
 ## Client protocol
 
 Each client is a program `<client> --scenario <name> [--option value]...`. It prints JSON lines

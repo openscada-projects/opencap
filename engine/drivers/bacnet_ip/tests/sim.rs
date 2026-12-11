@@ -583,6 +583,76 @@ async fn browse_lists_the_object_list_with_names_and_units() {
     }
 }
 
+fn array_tag(name: &str, address: &str, dtype: DType, dims: &[u32]) -> Tag {
+    Tag { array: Some(dims.to_vec()), ..Tag::new(name, address, dtype) }
+}
+
+/// Array tags (D-506): a BACnet array or list read whole with ReadProperty-in-RPM, element by element, exactly the
+/// declared length.
+#[tokio::test]
+async fn an_array_tag_reads_a_whole_bacnet_array_with_its_declared_length() {
+    let sim = sim().await;
+    let ao1 = ObjectId::new(names::ANALOG_OUTPUT, 1);
+    let mut slots = vec![BacValue::Null; 16];
+    slots[7] = BacValue::Real(40.0);
+    sim.set(ao1, property::PRIORITY_ARRAY, Prop::Array(slots));
+    let mut d = connected(&device("t/arrays", &sim, json!({}))).await;
+    let t = vec![
+        array_tag("states", "MV:4.StateText", DType::String, &[4]),
+        array_tag("short", "MV:4.StateText", DType::String, &[3]),
+        array_tag("long", "MV:4.StateText", DType::String, &[5]),
+        array_tag("slots", "AO:1.PriorityArray", DType::String, &[16]),
+        array_tag("numbers", "AO:1.PriorityArray", DType::Float32, &[16]),
+        // the same property without the field is what it was: a list of whatever length the device holds
+        Tag::new("plain", "MV:4.StateText", DType::String),
+        Tag::new("present", "AO:1", DType::Float32),
+    ];
+    let p = plan(&d, &t);
+    assert_eq!(p.blocks.len(), 1, "one ReadPropertyMultiple for every tag: {:?}", p.blocks);
+    let v = read(&mut d, &p).await;
+    let text = |l: &[&str]| Value::List(l.iter().map(|s| Value::Str((*s).into())).collect());
+    assert_eq!(good(&v, "states"), text(&["Spring", "Summer", "Autumn", "Winter"]));
+    assert_eq!(good(&v, "plain"), text(&["Spring", "Summer", "Autumn", "Winter"]));
+    // a length that is not the device's is bad_decode, whichever way it is wrong
+    assert_eq!(quality(&v, "short"), Quality::BadDecode);
+    assert_eq!(quality(&v, "long"), Quality::BadDecode);
+    // sixteen priorities: Null is the text null, and a numeric dtype refuses the Null instead of inventing a number
+    let Value::List(slots) = good(&v, "slots") else { panic!("a list") };
+    assert_eq!(slots.len(), 16);
+    assert_eq!((&slots[0], &slots[7]), (&Value::Str("null".into()), &Value::Str("40".into())));
+    assert_eq!(quality(&v, "numbers"), Quality::BadDecode);
+    assert_eq!(good(&v, "present"), float(40.0));
+    // once every slot holds a number, the numeric array reads
+    sim.set(ao1, property::PRIORITY_ARRAY, Prop::Array((0..16).map(|i| BacValue::Real(i as f32)).collect()));
+    let v = read(&mut d, &p).await;
+    assert_eq!(good(&v, "numbers"), Value::List((0..16).map(|i| float(f64::from(i))).collect()));
+}
+
+#[tokio::test]
+async fn what_a_bacnet_property_cannot_hold_as_an_array_is_refused_with_the_reason() {
+    let sim = sim().await;
+    let d = BacnetDriver::new(&device("t/array_refusals", &sim, json!({}))).unwrap();
+    let t = vec![
+        array_tag("present", "AI:1", DType::Float32, &[4]),
+        array_tag("indexed", "MV:4.StateText[1]", DType::String, &[4]),
+        array_tag("covered", "AI:1 COV", DType::Float32, &[4]),
+        array_tag("grid", "MV:4.StateText", DType::String, &[2, 2]),
+        array_tag("objects", "DEV:1234.ObjectList", DType::Uint32, &[3]),
+        array_tag("fine", "DEV:1234.ObjectList", DType::String, &[3]),
+        array_tag("bcd", "AO:1.PriorityArray", DType::Bcd16, &[16]),
+    ];
+    let p = d.plan_tags(&t);
+    let why = |n: &str| p.invalid.get(n).cloned().unwrap_or_default();
+    assert!(why("present").contains("not a BACnet array"), "{:?}", p.invalid);
+    assert!(why("indexed").contains("leave out the index"), "{:?}", p.invalid);
+    assert!(why("covered").contains("is polled"), "{:?}", p.invalid);
+    assert!(why("grid").contains("one-dimensional"), "{:?}", p.invalid);
+    assert!(why("objects").contains("dtype string"), "{:?}", p.invalid);
+    assert!(why("bcd").contains("not BCD"), "{:?}", p.invalid);
+    assert_eq!(p.invalid.len(), 6, "{:?}", p.invalid);
+    assert_eq!(p.blocks.iter().flat_map(|b| b.tags().to_vec()).collect::<Vec<_>>(), ["fine"]);
+}
+
 #[tokio::test]
 async fn identity_comes_from_the_device_object() {
     let sim = sim().await;

@@ -72,6 +72,10 @@ KEPServerEX's form is read as it is: `AnalogValue.100.PresentValue`, `AnalogValu
 Any value can also be read as `string`. A priority-array slot that is relinquished (Null) is `bad_decode`
 in a numeric dtype.
 
+`int8` and `uint8` are integer dtypes like the others (a value outside the range is `bad_decode`). `bcd16`, `bcd32` and
+`date` are refused when the tags are planned (D-470): BACnet numbers are binary, and a Date and a Time are separate
+values without a time zone, which read as `string`.
+
 ## Quality
 
 A present value takes its quality from the object's `StatusFlags` and, in fault, its `Reliability`:
@@ -123,12 +127,29 @@ The ones you are most likely to need:
 - Polled tags are read with ReadPropertyMultiple, split to fit the device's maximum APDU. A segmented
   reply is reassembled. A reply the device cannot send halves the request. A device without
   ReadPropertyMultiple is read one property at a time.
-- `COV` tags are subscribed with unconfirmed notifications. The engine has no push path for drivers yet,
-  so a notification becomes the tag's value at the next scan (the scan rate is the latency); between
-  notifications a scan sends nothing. The subscription is renewed at half `cov_lifetime`, the object is
-  read anyway after `cov_poll` seconds without news (an analog object changes smaller than its
-  COV increment reach opencap this way), and a device that refuses SubscribeCOV is polled.
-  A device that dies silently keeps its `COV` tags good until that check or a renewal fails.
+- `COV` tags are subscribed to on the engine's push path (D-493): a notification becomes the tag's value
+  when it arrives, not at the next scan, and between notifications a scan sends nothing. Notifications that
+  the device sends confirmed are acknowledged at once (the subscription asks for unconfirmed ones; some
+  devices send confirmed ones anyway). A tag whose address names a `COV` has no other switch: `COV` on the
+  address is the setting, and a device without any `COV` tag is polled exactly as before.
+  - The wire work of the subscriptions (renewals, the check reads below) is done by the engine's worker
+    under the channel's wire lock, between the scans of the device and never during one, so nothing of it
+    overlaps a request of a scan on the socket.
+  - The subscription is renewed at half `cov_lifetime`. The object is read anyway after `cov_poll`
+    seconds without news: an analog object changes smaller than its COV increment reach opencap this
+    way, and a device that restarted and forgot the subscription is found by it (a binary or multistate
+    object whose state differs from the last notification; an analog one is subscribed again at the next
+    renewal, so after a restart its changes below the increment are the only ones that come late). The
+    value of such a read is delivered like a notification.
+  - A device that refuses SubscribeCOV for an object, and a tag on a property a notification does not
+    carry (only the present value and the status flags are notified), are polled at the device's scan
+    rate; the device status lists them with the reason.
+  - A fault is delivered at once from the status flags (`bad_decode`); the object's Reliability is then
+    read once and the quality follows it (`bad_comm` for communication-failure).
+  - A subscription counts as alive while notifications, renewals or check reads come in; a renewal or check
+    that gets no answer ends it, the connection is made again and the device's tags are `bad_comm` until it
+    is. A device that dies silently keeps its `COV` tags good until that renewal or check fails (at most
+    half `cov_lifetime`, or `cov_poll` if that is shorter and not 0).
 - `opencap-engine check` shows the requests without touching the network; `opencap-engine identity` reads
   the vendor, model, firmware and APDU limits of the device.
 
@@ -140,6 +161,19 @@ device's object list and show a folder per object type with one tag per object: 
 (`Supply air temperature [°C]`). Other objects (trend logs, schedules, ...) are counted in a note, not
 listed; their properties can still be addressed by hand.
 
+## Array tags (D-506)
+
+`"array": [n]` on the address of a BACnet array or list reads it whole, in the same ReadPropertyMultiple as the other
+properties, and decodes each element as a single value of the tag's `dtype`. The properties are `PriorityArray` (16
+slots), `StateText` and `ObjectList` (dtype `string`: its elements are object identifiers). The device must hold
+exactly n elements, or the tag is `bad_decode`. An index (`[3]`) is a single element and a tag of its own, so an array
+tag with one is refused, as is `array` on any other property, a COV tag and two dimensions. A slot of a priority array
+nobody has written is Null: **no number stands for it**, so a numeric array holding one is `bad_decode` and the message
+names the priority; read the array with dtype `string`, where a Null is the text `null`, or read the present value.
+An array tag is always polled: COV notifies the present value and the status flags only. Without `array`, these three
+properties read as a list of whatever length the device holds, as before. Checked against the testkit's BACnet
+device, not a real one.
+
 ## Importing from KEPServerEX
 
 A KEPServerEX BACnet/IP device is named by its device instance and found with Who-Is, so the export holds
@@ -150,6 +184,8 @@ channel are not converted (they are kept in the device's `source` for you to ent
 
 ## Limits
 
-BACnet/IP over IPv4 only: no BACnet/SC, MS/TP (except through a router) or IPv6. No confirmed COV
-notifications, no alarm and event services, no trend log reading, no segmented requests. Writing is not
-possible.
+BACnet/IP over IPv4 only: no BACnet/SC, MS/TP (except through a router) or IPv6. Subscriptions ask for
+unconfirmed notifications (no switch for confirmed ones; a confirmed one a device sends is acknowledged), no
+COV increment is set by opencap (the object's own applies), no alarm and event services, no trend log reading,
+no segmented requests. Writing is not possible: the only frames opencap sends are the read, subscribe and
+Who-Is requests, a foreign device registration, SegmentACKs and the SimpleACK of a confirmed notification.

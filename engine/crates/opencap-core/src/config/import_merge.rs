@@ -463,6 +463,79 @@ fn merge_tags(
     merged
 }
 
+/// Merge the tag group objects of one device (keyed by `path`), by the rules of the tags (TAG-15, D-483): a
+/// description both sides changed is a `field` conflict, a group the export dropped goes unless you changed it, one
+/// you removed stays removed unless the export changed it. A group of the export whose name is a tag in the merged
+/// device is left out and reported: a name cannot be both.
+fn merge_groups(
+    device_id: &str,
+    base: Option<&[Json]>,
+    ours: &[Json],
+    theirs: &[Json],
+    tags: &[Json],
+    cx: &mut Ctx,
+) -> Vec<Json> {
+    let (ko, kt) = (keyed(ours, "path"), keyed(theirs, "path"));
+    let kb = base.map(|b| keyed(b, "path"));
+    let at = |path: &str| format!("{device_id}/groups/{path}");
+    let mut merged: Vec<Json> = Vec::new();
+    for (path, o) in &ko {
+        let (t, b) = (find(&kt, path), kb.as_ref().and_then(|k| find(k, path)));
+        match (t, b) {
+            (Some(t), b) => {
+                merged.push(merge_value(b, Some(o), Some(t), &at(path), cx).unwrap_or_else(|| (*o).clone()))
+            }
+            (None, Some(b)) if **o == *b => {} // the export dropped the group and you had not touched it
+            (None, Some(b)) => {
+                cx.conflicts.push(removed_conflict(at(path), b.clone(), (*o).clone(), None));
+                merged.push((*o).clone());
+            }
+            (None, None) => merged.push((*o).clone()),
+        }
+    }
+    for (path, t) in &kt {
+        if find(&ko, path).is_some() {
+            continue;
+        }
+        match kb.as_ref().and_then(|k| find(k, path)) {
+            Some(b) if *b == **t => {}
+            Some(b) => cx.conflicts.push(removed_by_you(at(path), b.clone(), (*t).clone())),
+            None => merged.push((*t).clone()),
+        }
+    }
+    // a name cannot be both a tag and a tag group: the tag carries data, so the group object gives way, and it is said
+    let tag_names: BTreeSet<String> = tags.iter().map(|t| name_of(t, "name")).collect();
+    merged.retain(|g| {
+        let path = name_of(g, "path");
+        let clash =
+            std::iter::once(path.as_str()).chain(super::groups::ancestors(&path)).find(|p| tag_names.contains(*p));
+        let Some(tag) = clash else { return true };
+        let yours = find(&ko, &path).is_some();
+        cx.conflicts.push(Conflict {
+            kind: "field",
+            path: at(&path),
+            base: Json::Null,
+            ours: if yours { g.clone() } else { Json::Null },
+            theirs: if yours { Json::Null } else { g.clone() },
+            kept: if yours { "import" } else { "yours" },
+            note: Some(format!(
+                "{tag:?} is a tag of the merged device, and a name cannot be both a tag and a tag group: the group object is left out"
+            )),
+        });
+        false
+    });
+    merged
+}
+
+/// The device without its lists of keyed objects (`tags`, `groups`), which are merged by key.
+fn fields_of(device: &Json) -> Json {
+    without(&without(device, "tags"), "groups")
+}
+
+fn list_of<'a>(device: &'a Json, key: &str) -> &'a [Json] {
+    device.get(key).and_then(Json::as_array).map_or(&[][..], Vec::as_slice)
+}
+
 fn excluded_key(e: &ExcludedDevice) -> String {
     format!("{}/{}", e.channel, e.device)
 }
@@ -673,14 +746,9 @@ pub fn merge_import_with(base: Option<Side>, ours: Side, theirs: Side, opts: &Me
                     devs.push((*od).clone());
                 }
                 (Some(td), bd) => {
-                    let mut merged = merge_value(
-                        bd.map(|b| without(b, "tags")).as_ref(),
-                        Some(&without(od, "tags")),
-                        Some(&without(td, "tags")),
-                        id,
-                        cx,
-                    )
-                    .unwrap_or_else(|| without(od, "tags"));
+                    let mut merged =
+                        merge_value(bd.map(fields_of).as_ref(), Some(&fields_of(od)), Some(&fields_of(td)), id, cx)
+                            .unwrap_or_else(|| fields_of(od));
                     let tags = merge_tags(
                         id,
                         bd.map(|b| b["tags"].as_array().map_or(&[][..], Vec::as_slice)),
@@ -689,7 +757,18 @@ pub fn merge_import_with(base: Option<Side>, ours: Side, theirs: Side, opts: &Me
                         cx,
                         sum,
                     );
+                    let groups = merge_groups(
+                        id,
+                        bd.map(|b| list_of(b, "groups")),
+                        list_of(od, "groups"),
+                        list_of(td, "groups"),
+                        &tags,
+                        cx,
+                    );
                     merged["tags"] = Json::Array(tags);
+                    if !groups.is_empty() {
+                        merged["groups"] = Json::Array(groups);
+                    }
                     if merged != **od {
                         sum.devices_changed.push(id.clone());
                     }

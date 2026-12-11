@@ -227,6 +227,52 @@ async fn reads_seeded_values_errors_restart_and_soak() {
     assert!(r.iter().all(Result::is_ok), "{r:?}");
 }
 
+/// An array tag (D-505) is one libplctag handle with the element count of its shape, read in one call, and each
+/// element is decoded as a single value of the tag's dtype.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_array_tag_is_read_with_its_element_count() {
+    let (port, _sim) = start_on_free_port();
+    seed(port, "N7:0", 10, |t| unsafe {
+        for i in 0..10 {
+            plc_tag_set_int16(t, i * 2, (i * 10 - 20) as i16);
+        }
+    });
+    seed(port, "F8:0", 10, |t| unsafe {
+        for i in 0..10 {
+            plc_tag_set_float32(t, i * 4, i as f32 / 2.0);
+        }
+    });
+    let shaped = |name: &str, address: &str, dtype: DType, dims: &[u32]| Tag {
+        array: Some(dims.to_vec()),
+        ..Tag::new(name, address, dtype)
+    };
+    let t = vec![
+        shaped("w", "N7:0", DType::Int16, &[10]),
+        shaped("part", "N7:3", DType::Uint16, &[3]),
+        shaped("m", "F8:0", DType::Float32, &[2, 5]),
+        Tag::new("one", "N7:2", DType::Int16),
+    ];
+    let mut d = AbPcccEipDriver::new(&device(port, t.clone(), 3000)).unwrap();
+    d.connect().await.unwrap();
+    let mut got = std::collections::HashMap::new();
+    for r in read_blocks(&mut d, &t).await {
+        for (k, v) in r.unwrap() {
+            assert_eq!(v.quality, opencap_core::value::Quality::Good, "{k}");
+            got.insert(k, v.value.expect("a value"));
+        }
+    }
+    let ints = |v: Vec<i64>| Value::List(v.into_iter().map(Value::Int).collect());
+    assert_eq!(got["w"], ints((0..10).map(|i| i * 10 - 20).collect()));
+    assert_eq!(got["part"], ints(vec![10, 20, 30]), "elements 3 to 5");
+    assert_eq!(got["one"], Value::Int(0), "element 2 is 0");
+    let row = |r: [f64; 5]| Value::List(r.into_iter().map(Value::Float).collect());
+    assert_eq!(
+        got["m"],
+        Value::List(vec![row([0.0, 0.5, 1.0, 1.5, 2.0]), row([2.5, 3.0, 3.5, 4.0, 4.5])]),
+        "two rows of five, row by row"
+    );
+}
+
 #[tokio::test]
 async fn bad_params_and_refused_gateway() {
     let mut dev = device(1, vec![], 500);

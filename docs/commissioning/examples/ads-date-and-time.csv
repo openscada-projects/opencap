@@ -1,0 +1,9 @@
+# D-509: MAIN declares these constants (TwinCAT 3), and the device has no device_timezone (the count is read as UTC):
+#   tFixed : DT := DT#2026-11-16-10:15:00;  tLate : DT := DT#2040-01-01-00:00:00;
+#   ltFixed : LDT := LDT#2026-11-16-10:15:00.123456789;  tmFixed : TIME := T#1m30s;  todFixed : TOD := TOD#23:59:59.999;
+tag,expected
+FIXED_DT,2026-11-16T10:15:00.000Z
+LATE_DT,2040-01-01T00:00:00.000Z
+FIXED_LDT,2026-11-16T10:15:00.123Z
+FIXED_TIME,90000
+LAST_MS_OF_DAY,86399999

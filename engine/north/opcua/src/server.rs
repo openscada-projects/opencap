@@ -24,7 +24,7 @@ use crate::auth::Authenticator;
 use crate::config::{policy_of, split_endpoint, users_of, USER_ANONYMOUS};
 use crate::manager::{tag_node_manager, TagNodeManager};
 use crate::status::OpcUaStatus;
-use crate::values::{data_value, default_variant, unece_unit_id};
+use crate::values::{default_array, default_variant, shaped_value, unece_unit_id};
 
 /// Largest array in a request (a Read, CreateMonitoredItems or TranslateBrowsePaths of many nodes).
 const MAX_ARRAY_LENGTH: usize = 100_000;
@@ -36,6 +36,8 @@ const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 struct Var {
     node: NodeId,
     data_type: DataTypeId,
+    /// the shape of an array tag (D-471)
+    dims: Option<Vec<u32>>,
 }
 
 pub struct OpcUaNorth {
@@ -181,12 +183,24 @@ fn add_device(
         &NodeId::new(ns, channel.to_string()),
     );
     for f in &plan.folders {
-        sp.add_folder(
-            &NodeId::new(ns, f.path.clone()),
-            QualifiedName::new(ns, f.name.as_str()),
-            f.name.as_str(),
-            &NodeId::new(ns, f.parent.clone()),
-        );
+        let (id, parent) = (NodeId::new(ns, f.path.clone()), NodeId::new(ns, f.parent.clone()));
+        match &f.description {
+            // TAG-15: the folder of a described tag group carries the description (what `add_folder` builds, plus it)
+            Some(d) => {
+                opcua::server::address_space::ObjectBuilder::new(
+                    &id,
+                    QualifiedName::new(ns, f.name.as_str()),
+                    f.name.as_str(),
+                )
+                .is_folder()
+                .description(d.as_str())
+                .organized_by(parent)
+                .insert(&mut *sp);
+            }
+            None => {
+                sp.add_folder(&id, QualifiedName::new(ns, f.name.as_str()), f.name.as_str(), &parent);
+            }
+        }
     }
     for v in &plan.vars {
         let id = NodeId::new(ns, v.path.clone());
@@ -204,9 +218,13 @@ fn add_device(
         if v.analog {
             b = b.has_type_definition(opcua::types::VariableTypeId::AnalogItemType);
         }
+        if let Some(dims) = &v.dims {
+            // an array tag (D-471): ValueRank is the number of dimensions, ArrayDimensions their lengths
+            b = b.value_rank(dims.len() as i32).array_dimensions(dims).value(default_array(v.data_type, dims));
+        }
         b.insert(&mut *sp);
         add_properties(&mut sp, ns, &id, v);
-        vars.insert(v.tag.clone(), Var { node: id, data_type: v.data_type });
+        vars.insert(v.tag.clone(), Var { node: id, data_type: v.data_type, dims: v.dims.clone() });
     }
     vars
 }
@@ -300,6 +318,12 @@ impl OpcUaNorth {
                 None => server.run().await,
             }
         });
+        // the array variables and their shape (D-471)
+        let shapes: HashMap<NodeId, Vec<u32>> = map
+            .values()
+            .flat_map(|vars| vars.values())
+            .filter_map(|v| Some((v.node.clone(), v.dims.clone()?)))
+            .collect();
         let update = Duration::from_millis(u64::try_from(self.cfg.update_ms).unwrap_or(250).max(10));
         let subs = handle.subscriptions().clone();
         let mut pending: HashMap<NodeId, (DataTypeId, TagValue)> = HashMap::new();
@@ -307,9 +331,14 @@ impl OpcUaNorth {
             if pending.is_empty() {
                 return;
             }
-            let batch: Vec<(NodeId, opcua::types::DataValue)> =
-                pending.drain().map(|(id, (t, tv))| (id, data_value(t, &tv))).collect();
-            let _ = nm.set_values(&subs, batch.iter().map(|(id, dv)| (id, None, dv.clone())));
+            let batch: Vec<(NodeId, opcua::types::DataValue)> = pending
+                .drain()
+                .map(|(id, (t, tv))| {
+                    let dv = shaped_value(t, shapes.get(&id).map(Vec::as_slice), &tv);
+                    (id, dv)
+                })
+                .collect();
+            crate::manager::set_values(&nm, &subs, batch);
         };
         let load = |pending: &mut HashMap<NodeId, (DataTypeId, TagValue)>,
                     device: &str,
@@ -337,8 +366,16 @@ impl OpcUaNorth {
         let mut mirror_tick = tokio::time::interval(Duration::from_secs(5));
         let mut tick = tokio::time::interval(update);
         loop {
+            // when the next monitored item is due for its second look (D-490)
+            let look = async {
+                match crate::manager::next_look(&nm) {
+                    Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 _ = ctx.shutdown.cancelled() => break,
+                _ = look => crate::manager::resample_held(&nm, &subs),
                 // the server ends only on shutdown; if it ends before, say why (a port already in use
                 // was only visible as a log line, and the plugin went on as if it served)
                 ended = &mut server_task => {

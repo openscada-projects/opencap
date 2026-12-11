@@ -49,6 +49,14 @@ or drops a `write` or a `writes`, RFC 0002 section 14.2; the merge refuses to re
 A device or tag that the export dropped but that a derived tag, alarm, stream or log group still names is **kept**, with a
 conflict "removed by import" and the reason. Devices you added yourself are kept (they were never in the base).
 
+**Tag group objects** (`groups` of a device) are merged like the tags, by their `path`: a group or a description you edited
+stays, one the export changed and you did not is taken, both changed is a conflict at `<device>/groups/<path>` (yours
+wins by default). A group you added stays; one the export dropped goes unless you changed it. A group object whose path
+is a tag of the merged device gives way to the tag and is reported as a conflict. A KEPServerEX tag group has no enabled
+flag and no scan rate in the export, so the importer sets neither `enabled` nor `scan_ms` on a group; one you set stays (the
+merge treats them like the description). The merge never drops a tag that an alarm, derived tag, stream or log group names,
+so the reference check of a single tag's delete is already what an import does.
+
 **Reported:** added, changed and removed devices and tags, what was kept because you changed it, the conflicts with both
 values and the result, devices the export dropped, the excluded list (entries for devices that are in the project are
 dropped from it), and **probable renames** (same driver, host, port and parameters and at least 80 percent of the tag
@@ -101,7 +109,9 @@ The review is the same report as the command's (counts, drivers, excluded device
 | Channel | channel (`project.json`); one request on the wire at a time per channel |
 | Device | device, id `<channel>/<device>` |
 | Tag group path | dot-joined tag name (`Group.Sub.TAG`) |
+| Tag group (its description, and a group with no tags) | a group object of the device, `groups: [{path, description}]` ([tag groups](../configuration/index.md#tag-groups)); a group whose name cannot be kept (an empty name, a level starting with `_`, a name that is also a tag) is listed in the report and is not made a group object (its tags are imported as before) |
 | Tag address / data type | `address` / `dtype` (native address syntax kept) |
+| Array data type (`Word Array`, `Float Array`, ...) and the size in its address | `dtype` of the element and `array: [n]` or `[rows, cols]`; the size is cut off the address ([array tags](#array-tags)) |
 | Tag scan rate | `scan_ms` per tag; tags with the same rate are read together |
 | Scan mode "Request data no faster than" | device `min_scan_ms` |
 | Scan mode "Request all data at scan rate" | device `scan_ms`, tag rates not set |
@@ -113,7 +123,32 @@ The review is the same report as the command's (counts, drivers, excluded device
 | IoT Gateway MQTT agent | `node.yaml` `mqtt` and each device's `publish`; payloads: [MQTT and payload](../northbound/index.md) |
 | OPC UA server | [OPC UA server](../northbound/opcua-server/index.md) |
 
-Not carried over: aliases, Advanced Tags, Custom Alarms, the Data Logger, IoT Gateway REST agents and the user manager. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; opencap serves the tag under its own `<channel>.<device>.<tag>` id).
+Not carried over (this is the list of what is **not imported**): array tags of BACnet/IP, SNMP, DNP3 and IEC 104 and any
+array without a size in its address (reported per tag, above); aliases, Advanced Tags, Custom Alarms, the Data Logger, IoT Gateway REST agents and the user manager. The report no longer drops them silently: when the export holds any, `import_summary.json` has a `not_imported` section (alias names and count, Advanced Tag groups, Custom Alarm areas, Data Logger log groups and items) and the console prints a `not imported:` line. Alias names are listed so the SCADA's NodeIds that go through them can be re-created by hand (an alias is a second NodeId for a tag; opencap serves the tag under its own `<channel>.<device>.<tag>` id).
+
+### Array tags
+
+KEPServerEX has a data type for an array of each scalar type (JSON `servermain.TAG_DATA_TYPE` 20 to 34: String Array
+20, Boolean Array 21, Char Array 22, Byte Array 23, Short Array 24, Word Array 25, Long Array 26, DWord Array 27, Float
+Array 28, Double Array 29, BCD Array 30, LBCD Array 31, Date Array 32, LLong Array 33, QWord Array 34; the CSV writes the
+names) and gives the size in the **address**, in the driver's own syntax. The importer cuts the size off and sets the
+tag's `array` (D-508):
+
+| target driver | the size in the KEPServerEX address | example |
+|---|---|---|
+| Modbus TCP and RTU, S7, MELSEC, Omron FINS, PCCC, DF1 | brackets after the address, a space or not: `[n]`, `[rows][cols]` or `[rows,cols]` | `400001 [10]`, `N7:0 [2][5]`, `DB1.DBW0 [5]` |
+| ControlLogix (symbolic), Beckhoff ADS, OPC UA Client | brackets **after a space**; a bracket without one is an element of the address | `Recipe [8]`, `Tag[0] [2,3]` (from element 0), `MAIN.aValues [10]` |
+| BACnet/IP | none: a bracket is an element index, and the length of an array is in no address | refused |
+| SNMP, DNP3, IEC 104 | none: these drivers read single values | refused (one tag per OID, point or information object) |
+
+A tag that cannot be an array is **skipped and listed in the report with the reason**, never imported as a scalar: no
+dimension in the address, a dimension of 0 or that is not a number, more than two dimensions, more than 10 000 elements,
+a driver that reads single values only. An element type the driver does not read behaves as for a single value (Char and
+Byte widen, BCD, LBCD and Date are imported disabled). When a device has array tags the report says so once, because the
+codes 20 to 34 are the scalar code plus 20 as KEPServerEX's documentation lists them and **were not checked against a
+real export** (the project has none with an array tag): check the element types of the first import. What the planner of
+a driver refuses for a given element type (a string array on a Modbus register, say) is reported by `check`, not by the
+import.
 
 ### Advanced Tags and Custom Alarms in a real export
 
@@ -152,6 +187,8 @@ opencap-engine tags import plc1.csv --driver modbus_tcp --out tags.json [--defau
 before importing the file into KEPServerEX). `import` converts a CSV to a JSON tag list for `project.json`: nothing is
 written when a row fails, every failing row is listed with its line number, and each tag's address is checked with the
 driver's planner (a bad address is a warning). `Read/Write` tags are imported as read-only: an import never creates a
-[write grant](../rfc/0002-write-safety.md). Char and Byte become `int16`/`uint16`, BCD, LBCD and Date are imported
-disabled, `Default` needs `--default-type`, array types are refused.
+[write grant](../rfc/0002-write-safety.md). Char, Byte, BCD, LBCD and Date become `int8`, `uint8`, `bcd16`, `bcd32` and `date` when the
+device's driver reads the type (D-470; the table is on the [drivers page](../drivers/index.md)); where it does not, Char and
+Byte become `int16`/`uint16` and BCD, LBCD and Date are imported disabled, with a warning either way. `Default` needs
+`--default-type`. Array types are read as in the JSON import (below).
 

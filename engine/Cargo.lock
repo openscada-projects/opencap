@@ -2050,6 +2050,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "opencap-core",
+ "opencap-driver-ab-logix",
  "opencap-driver-ab-pccc-eip",
  "opencap-plctag-sys",
  "serde_json",
@@ -2344,6 +2345,7 @@ dependencies = [
  "async-opcua",
  "async-trait",
  "chrono",
+ "futures-util",
  "indexmap",
  "opencap-core",
  "opencap-north",
@@ -2359,6 +2361,7 @@ name = "opencap-driver-s7"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "opencap-core",
  "regex",
  "serde_json",
@@ -2384,6 +2387,7 @@ name = "opencap-driver-snmp"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "opencap-core",
  "opencap-testkit",
  "serde_json",

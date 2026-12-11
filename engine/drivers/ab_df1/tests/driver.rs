@@ -403,3 +403,148 @@ async fn short_soak_with_noise() {
     }
     assert!(n.load(Ordering::Relaxed) >= 300 * 8);
 }
+
+// ---------------------------------------------------------------- array tags (D-505)
+
+/// Array files the fake SLC holds: N11 is 100 words (element i holds i), F12 80 floats (element i holds i / 4),
+/// ST13 five strings ("s0" ... "s4"), N14 four words of BCD, one of them not a number.
+fn array_files(plc: &mut Plc) {
+    plc.files.insert((0x89, 11), word_bytes(&(0..100).collect::<Vec<i16>>()));
+    plc.files.insert((0x8A, 12), (0..80).flat_map(|i| (i as f32 / 4.0).to_le_bytes()).collect());
+    let mut st = Vec::new();
+    for i in 0..5 {
+        let mut e = vec![0u8; 84];
+        e[0] = 2;
+        e[2] = b'0' + i; // the characters of a pair are swapped on the wire: 's' goes second
+        e[3] = b's';
+        st.extend(e);
+    }
+    plc.files.insert((0x8D, 13), st);
+    plc.files.insert((0x89, 14), word_bytes(&[0x0123, 0x4567, 0x12F4, 0x0009]));
+}
+
+async fn start_arrays(tags: Vec<Tag>, params: serde_json::Value) -> (Shared, AbDf1Driver) {
+    let (plc, d) = start(tags, params, 2000).await;
+    array_files(&mut plc.lock().unwrap());
+    (plc, d)
+}
+
+fn array(name: &str, address: &str, dtype: DType, dims: &[u32]) -> Tag {
+    Tag { array: Some(dims.to_vec()), ..Tag::new(name, address, dtype) }
+}
+
+fn ints(v: impl IntoIterator<Item = i64>) -> Value {
+    Value::List(v.into_iter().map(Value::Int).collect())
+}
+
+fn reads(plc: &Shared) -> usize {
+    plc.lock().unwrap().commands.iter().filter(|c| c.0 == 0x0F).count()
+}
+
+#[tokio::test]
+async fn an_array_is_read_in_requests_that_fit_the_frame_and_put_together() {
+    // 100 words under max_elements 30: four requests (30, 30, 30, 10), one value of 100 elements
+    let t = array("w", "N11:0", DType::Int16, &[100]);
+    let (plc, mut d) = start_arrays(vec![t.clone()], json!({"max_elements": 30})).await;
+    d.connect().await.unwrap();
+    assert_eq!(one(&mut d, &t).await.unwrap(), ints(0..100));
+    assert_eq!(reads(&plc), 4);
+    // from the middle of the file; max_elements 30 again, so 20 words are one request
+    let t = array("w", "N11:40", DType::Uint16, &[20]);
+    let before = reads(&plc);
+    assert_eq!(one(&mut d, &t).await.unwrap(), ints(40..60));
+    assert_eq!(reads(&plc) - before, 1);
+    // 80 floats are 320 bytes, past the one-byte size of a request: 30 per request (max_elements) in three
+    let t = array("f", "F12:0", DType::Float32, &[80]);
+    let before = reads(&plc);
+    let Value::List(v) = one(&mut d, &t).await.unwrap() else { panic!("a list") };
+    assert_eq!(reads(&plc) - before, 3);
+    assert_eq!((v.len(), &v[0], &v[79]), (80, &Value::Float(0.0), &Value::Float(19.75)));
+    // strings: two to a request
+    let t = array("s", "ST13:0", DType::String, &[5]);
+    let before = reads(&plc);
+    let want: Vec<Value> = (0..5).map(|i| Value::Str(format!("s{i}"))).collect();
+    assert_eq!(one(&mut d, &t).await.unwrap(), Value::List(want));
+    assert_eq!(reads(&plc) - before, 3);
+    // only read commands were sent, as in every other test of this driver
+    assert!(plc.lock().unwrap().commands.iter().all(|c| c.0 == 0x0F && (c.1 == 0xA2 || c.1 == 0xA1)));
+}
+
+#[tokio::test]
+async fn the_request_size_cuts_an_array_even_when_max_elements_would_not() {
+    // 80 floats are 320 bytes: with the default max_elements (100) the one-byte size of a request cuts them
+    let t = array("f", "F12:0", DType::Float32, &[80]);
+    let (plc, mut d) = start_arrays(vec![t.clone()], json!({})).await;
+    d.connect().await.unwrap();
+    let Value::List(v) = one(&mut d, &t).await.unwrap() else { panic!("a list") };
+    assert_eq!(v.len(), 80);
+    assert_eq!(reads(&plc), 2, "58 floats (232 bytes) and 22");
+}
+
+#[tokio::test]
+async fn two_dimensions_are_the_elements_row_by_row() {
+    let t = array("m", "N11:10", DType::Int16, &[3, 4]);
+    let (_plc, mut d) = start_arrays(vec![t.clone()], json!({})).await;
+    d.connect().await.unwrap();
+    let rows = (0..3).map(|r| ints((0..4).map(move |c| 10 + r * 4 + c))).collect();
+    assert_eq!(one(&mut d, &t).await.unwrap(), Value::List(rows));
+}
+
+#[tokio::test]
+async fn an_array_next_to_single_values_in_the_same_file_is_its_own_request() {
+    let tags = vec![
+        array("w", "N11:0", DType::Int16, &[5]),
+        Tag::new("one", "N11:3", DType::Int16),
+        Tag::new("two", "N11:6", DType::Int16),
+    ];
+    let (_plc, mut d) = start_arrays(tags.clone(), json!({})).await;
+    d.connect().await.unwrap();
+    let mut got = HashMap::new();
+    for r in read_all(&mut d, &tags).await {
+        got.extend(r.unwrap());
+    }
+    assert_eq!(got["w"].value, Some(ints(0..5)));
+    assert_eq!(got["one"].value, Some(Value::Int(3)));
+    assert_eq!(got["two"].value, Some(Value::Int(6)));
+    assert!(got.values().all(|v| v.quality == Quality::Good));
+}
+
+#[tokio::test]
+async fn an_array_past_the_end_of_the_file_is_a_config_error_and_a_bad_element_fails_the_tag() {
+    let t = array("w", "N7:0", DType::Int16, &[12]); // N7 holds 10 words
+    let (_plc, mut d) = start_arrays(vec![t.clone()], json!({})).await;
+    d.connect().await.unwrap();
+    let e = one(&mut d, &t).await.unwrap_err();
+    assert!(matches!(&e, DriverError::BlockConfig(m) if m.contains("0x10")), "{e:?}");
+    // one word that is not BCD: the array has one quality, so the tag is bad_decode and has no value
+    let t = array("b", "N14:0", DType::Bcd16, &[4]);
+    let plan = d.plan(&[&t]);
+    let m = d.read(plan.blocks[0].as_ref()).await.unwrap();
+    assert_eq!((m["b"].quality, &m["b"].value), (Quality::BadDecode, &None));
+    let t = array("b", "N14:0", DType::Bcd16, &[2]);
+    assert_eq!(one(&mut d, &t).await.unwrap(), ints([123, 4567]));
+}
+
+#[tokio::test]
+async fn what_a_data_file_cannot_hold_as_an_array_is_refused_with_the_reason() {
+    let tags = [
+        array("timers", "T4:0.ACC", DType::Int16, &[4]),
+        array("bits", "B3:0/0", DType::Bool, &[8]),
+        array("far", "N7:250", DType::Int16, &[10]),
+        array("float_as_string", "F8:0", DType::String, &[3]),
+        array("fine", "N7:0", DType::Int16, &[10]),
+        array("fine_io", "I:1.0", DType::Int16, &[4]),
+    ];
+    let (_plc, d) = start(vec![], json!({}), 1000).await;
+    let refs: Vec<&Tag> = tags.iter().collect();
+    let plan = d.plan(&refs);
+    let why = |n: &str| plan.invalid.get(n).cloned().unwrap_or_default();
+    assert!(why("timers").contains("three words") && why("timers").contains("T4:1.ACC"), "{:?}", plan.invalid);
+    assert!(why("bits").contains("does not start at a bit"), "{:?}", plan.invalid);
+    assert!(why("far").contains("end at element 259"), "{:?}", plan.invalid);
+    assert!(why("float_as_string").contains("not supported"), "{:?}", plan.invalid);
+    assert_eq!(plan.invalid.len(), 4);
+    let mut names: Vec<String> = plan.blocks.iter().flat_map(|b| b.tags().to_vec()).collect();
+    names.sort();
+    assert_eq!(names, ["fine", "fine_io"]);
+}

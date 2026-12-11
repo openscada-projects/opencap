@@ -1,0 +1,7 @@
+[
+  {"name": "FIXED_DT", "address": "MAIN.tFixed", "dtype": "date"},
+  {"name": "LATE_DT", "address": "MAIN.tLate", "dtype": "date"},
+  {"name": "FIXED_LDT", "address": "MAIN.ltFixed", "dtype": "date"},
+  {"name": "FIXED_TIME", "address": "MAIN.tmFixed", "dtype": "uint32"},
+  {"name": "LAST_MS_OF_DAY", "address": "MAIN.todFixed", "dtype": "uint32"}
+]

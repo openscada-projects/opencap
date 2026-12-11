@@ -1,8 +1,9 @@
 //! What the master knows about one outstation: the latest report of every point, the internal indications and the
 //! counters. Pure (time is passed in); the connection task applies every response and unsolicited response to it.
 //!
-//! The scan sees the latest report of a point, so events that arrive between two reads are coalesced (the driver
-//! contract has no event stream yet).
+//! A scan sees the latest report of a point, so events that arrive between two reads are coalesced. A device that
+//! subscribes (D-495) installs a [`Listener`]: every measurement of every response, in the order it arrived, is then
+//! also handed to the push sink as one update per tag of its point, with the point's own time.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +15,7 @@ use opencap_dnp3::response::{flags, Iin, Measurement, PointKind, PointValue, Res
 
 use crate::address::{Attribute, PointAddress};
 use crate::params::DeviceTime;
+use crate::subscribe::Listener;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -40,6 +42,15 @@ pub struct Counters {
     pub device_time_rejected: u64,
 }
 
+/// A point as one measurement left it, and whether the measurement was an event.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Change {
+    pub kind: PointKind,
+    pub index: u16,
+    pub point: Point,
+    pub event: bool,
+}
+
 /// Something in a response the operator should hear about, once per occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
@@ -49,6 +60,10 @@ pub enum Notice {
     DeviceRestart,
     /// IIN1.4 came on: the outstation's clock is not set.
     NeedTime,
+    /// An unsolicited response without objects: the outstation has (re)started. Its unsolicited reporting is off
+    /// again until enabled, and events may have been lost; IIN1.7 alone cannot say it (the bit stays on, because
+    /// opencap never clears it).
+    UnsolicitedStartup,
 }
 
 #[derive(Debug, Default)]
@@ -59,7 +74,11 @@ pub struct Station {
     pub need_integrity: bool,
     /// At least one integrity poll was answered on this connection.
     pub complete: bool,
+    /// The outstation restarted since unsolicited reporting was last asked for: ask again (when the device wants it).
+    pub need_unsolicited: bool,
     pub counters: Counters,
+    /// Where every measurement goes too, when the device subscribes.
+    pub listener: Option<Listener>,
 }
 
 fn utc(ms: u64) -> Option<DateTime<Utc>> {
@@ -72,7 +91,9 @@ impl Station {
         self.points.clear();
         self.iin = None;
         self.need_integrity = false;
+        self.need_unsolicited = false;
         self.complete = false;
+        self.listener = None;
     }
 
     pub fn point(&self, kind: PointKind, index: u16) -> Option<&Point> {
@@ -97,14 +118,26 @@ impl Station {
         self.counters.integrity_polls += 1;
     }
 
-    /// Take in one response or unsolicited response that arrived at `now`.
+    /// Take in one response or unsolicited response that arrived at `now`. With a listener installed the
+    /// measurements are delivered to it in order, under the same lock as the update, so a reader of the station and
+    /// the push sink never disagree about which is newer.
     pub fn apply(&mut self, response: &Response, now: DateTime<Utc>, policy: DeviceTime) -> Vec<Notice> {
-        let notices = self.indications(response.iin);
+        let mut notices = self.indications(response.iin);
         if response.uns {
             self.counters.unsolicited_responses += 1;
+            if response.measurements.is_empty() {
+                notices.push(Notice::UnsolicitedStartup);
+                self.need_unsolicited = true;
+                self.need_integrity |= self.complete;
+            }
         }
-        for m in &response.measurements {
-            self.measurement(m, response.iin, now, policy);
+        let changes: Vec<Change> =
+            response.measurements.iter().filter_map(|m| self.measurement(m, response.iin, now, policy)).collect();
+        if let Some(listener) = &self.listener {
+            listener.deliver(&changes);
+            if self.need_integrity || self.need_unsolicited {
+                listener.wake();
+            }
         }
         notices
     }
@@ -123,6 +156,7 @@ impl Station {
             // the first response of a connection is the integrity poll itself
             if self.complete {
                 self.need_integrity = true;
+                self.need_unsolicited = true;
             }
             out.push(Notice::DeviceRestart);
         }
@@ -132,8 +166,8 @@ impl Station {
         out
     }
 
-    fn measurement(&mut self, m: &Measurement, iin: Iin, now: DateTime<Utc>, policy: DeviceTime) {
-        let Ok(index) = u16::try_from(m.index) else { return };
+    fn measurement(&mut self, m: &Measurement, iin: Iin, now: DateTime<Utc>, policy: DeviceTime) -> Option<Change> {
+        let index = u16::try_from(m.index).ok()?;
         if m.event {
             self.counters.events += 1;
         }
@@ -166,16 +200,23 @@ impl Station {
             variation: m.variation,
         };
         self.points.insert((m.kind, index), point);
+        Some(Change { kind: m.kind, index, point, event: m.event })
     }
 
     /// The value of a tag that reads `address` as `dtype`.
     pub fn read(&self, address: &PointAddress, dtype: DType) -> TagValue {
-        let Some(point) = self.point(address.kind, address.index) else {
+        match self.point(address.kind, address.index) {
+            Some(point) => tag_value(point, address, dtype),
             // every point an outstation serves is in its integrity poll
-            let quality = if self.complete { Quality::BadConfig } else { Quality::Stale };
-            return TagValue::bad(quality, None);
-        };
-        let ts = point.source_ts;
+            None => TagValue::bad(if self.complete { Quality::BadConfig } else { Quality::Stale }, None),
+        }
+    }
+}
+
+/// The value of a tag that reads `address` as `dtype` when its point is as `point` says.
+pub fn tag_value(point: &Point, address: &PointAddress, dtype: DType) -> TagValue {
+    let ts = point.source_ts;
+    {
         match address.attribute {
             Attribute::Value => match quality_of(address.kind, point.flags) {
                 Quality::Good => match convert(point.value, dtype) {
@@ -194,6 +235,7 @@ impl Station {
                 Some(t) => {
                     let v = match dtype {
                         DType::String => Some(Value::Str(iso_utc(t))),
+                        DType::Date => Some(opencap_core::dtypes::date_value(t)),
                         DType::Float64 => Some(Value::Float(t.timestamp_millis() as f64)),
                         _ => integer(i128::from(t.timestamp_millis()), dtype),
                     };
@@ -237,6 +279,8 @@ pub fn quality_of(kind: PointKind, point_flags: Option<u8>) -> Quality {
 
 fn integer(n: i128, dtype: DType) -> Option<Value> {
     let (lo, hi): (i128, i128) = match dtype {
+        DType::Int8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        DType::Uint8 => (0, i128::from(u8::MAX)),
         DType::Int16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
         DType::Uint16 => (0, i128::from(u16::MAX)),
         DType::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),

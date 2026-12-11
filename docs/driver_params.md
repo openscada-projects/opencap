@@ -109,6 +109,8 @@ Addresses `<type>:<index>[.<attribute>]` (`AI:12`, `BI:3`, `CNT:0`, `AI:4.FLAGS`
 | `integrity_interval_s` | int | 3600 | seconds between integrity polls; 0: only at connect, restart and overflow |
 | `class1_events`, `class2_events`, `class3_events` | bool | true | classes of the event poll; all false: every scan reads class 0 |
 | `unsolicited` | bool | false | send ENABLE_UNSOLICITED for the selected classes |
+| `update_mode` | `poll` \| `subscribe` | `poll` | `subscribe`: every event reaches its tags as reported, with its own time (push path, D-495) |
+| `event_poll_ms` | int 0 or 50-3600000 | 1000 | `subscribe`: ms between event polls; 0 needs `unsolicited` |
 | `analog_variation` | int 0-6 | 0 | also read g30 in this variation (5 float, 6 double); 0: the outstation's default |
 | `device_time` | `auto` \| `always` \| `never` | `auto` | time stamp of events: the outstation's or the arrival time |
 
@@ -160,7 +162,12 @@ Secrets are never in the project: `*_env` params name environment variables, and
 | `bulk_repetitions` | int 1-100 | 10 | max-repetitions of a GETBULK |
 | `max_walk` | int 100-1000000 | 20000 | objects read at most per browse listing |
 | `browse_root` | OID | `1.3.6.1.2.1` | where Browse tags starts |
+| `traps` | bool | false | receive v1/v2c traps and informs from the agent on the push path; the tags stay polled (D-500). Not with version 3 |
+| `trap_port` | int 0-65535 | 1162 | UDP port of the listener (162 needs a privilege, see the driver page); 0 = the system chooses |
+| `trap_bind` | IP \| `auto` | `auto` | address the listener binds: `auto` is the local address used to reach the agent |
+| `trap_community_env` | text | none | environment variable holding the community of the agent's notifications (else `community_env`, else `public`) |
 
+Two special addresses read the notification listener (only with `traps`): `trap.last_oid` (`string`) and `trap.count` (integer).
 dtypes: the integer and float types, `bool` (1 true, 0 and 2 false), `string`. KEPServerEX import: host and
 port; the community and v3 credentials are not imported (set the `*_env` params).
 
@@ -180,6 +187,12 @@ There is no secret: the PLC needs a route for this client's AMS NetId.
 | `symbol_check_s` | int 0-86400 | 30 | seconds between checks of the symbol table version (0: never) |
 | `max_upload_bytes` | int 65536-268435456 | 16 MiB | the most bytes of symbol or data type table read |
 | `max_array` | int 1-100000 | 1000 | the most elements of an array a browse lists |
+| `update_mode` | `poll` \| `subscribe` | `poll` | `subscribe`: device notifications on change (push path, D-497) |
+| `notify_cycle_ms` | int 1-3600000 | 100 | subscribe: shortest time between two notifications of a variable |
+| `notify_max_delay_ms` | int 0-3600000 | 0 | subscribe: longest time the PLC may hold a change back (0: at once) |
+| `notify_max_bytes` | int 1-65536 | 4096 | subscribe: most bytes one notification covers; a larger tag stays polled |
+| `keepalive_s` | int 0-86400 | 10 | subscribe: seconds between checks that the PLC answers and has not restarted (0: never) |
+| `notify_check_s` | int 0-86400 | 60 | subscribe: seconds between reads comparing notified values with the last notification (0: never) |
 
 dtypes: the integer and float types, `bool`, `string`. KEPServerEX import: driver `Beckhoff TwinCAT`, the identifier as an
 AMS NetId or IP address, port 48898; the other properties are not read.
@@ -217,15 +230,20 @@ properties read by key suffix and not verified; tag addresses are kept as they a
 | `message_mode` | str | "None" | `opcuaclient.CHANNEL_UA_SERVER_MESSAGE_MODE` |
 | `username_env` | str \| null | null | set only when the channel has a username: name of the env var holding it |
 | `password_env` | str \| null | null | set only when the channel has a password: name of the env var holding it |
-| `publishing_interval_ms` | int \| null | null | `opcuaclient.DEVICE_SUBSCRIPTION_PUBLISHING_INTERVAL_MILLISECONDS` (null = the device's fastest rate group) |
-| `sampling_interval_ms` | int \| null | null | `opcuaclient.DEVICE_MONITORED_ITEMS_SAMPLE_INTERVAL_MILLISECONDS` (null = each tag's rate) |
+| `update_mode` | str | "poll" | — (`poll`: the Read service at the scan rate; `subscribe`: monitored items, values arrive between scans, D-461; KEPServerEX's name `exception` is accepted for `subscribe`; not set by the import) |
+| `publishing_interval_ms` | int \| null | null | `opcuaclient.DEVICE_SUBSCRIPTION_PUBLISHING_INTERVAL_MILLISECONDS` (subscribe mode; null = the device's fastest rate group, at most 5000) |
+| `sampling_interval_ms` | int \| null | null | `opcuaclient.DEVICE_MONITORED_ITEMS_SAMPLE_INTERVAL_MILLISECONDS` (subscribe mode; null = each tag's rate, 0 = as fast as the server samples, -1 = the publishing interval) |
+| `queue_size` | int \| null | null | — (subscribe mode; monitored item queue, oldest discarded; null = the samples of one publishing interval and one more) |
+| `keepalive_ms` | int | 5000 | — (subscribe mode; a subscription without changes sends a keep-alive about this often) |
+| `max_items_per_subscription` | int \| null | null | — (subscribe mode; null = one subscription for the device) |
 | `certificate` | str \| null | null | — (client certificate path, DER or PEM; needed by a security policy other than None) |
 | `private_key` | str \| null | null | — (its key; a self-signed pair is generated at both paths when both files are missing) |
-| `private_key_password_env` | str \| null | null | — (name of the env var holding the key password, if the key is encrypted) |
-| `server_certificate` | str \| null | null | — (pin the server certificate; null = take it from GetEndpoints) |
+| `private_key_password_env` | str \| null | null | — (**not implemented yet**: the driver ignores it, so an encrypted private key is not read) |
+| `server_certificate` | str \| null | null | — (**not implemented yet**: the driver ignores it and takes the server's certificate from GetEndpoints; trust it with `pki_dir/trusted`) |
 | `application_uri` | str | "urn:opencap:client" | — (must match the client certificate's URI) |
 | `max_items` | int | 100 | — (monitored items per CreateMonitoredItems, nodes per Read, tags per block) |
 | `session_timeout_ms` | int | 60000 | — (requested session timeout; a dropped session is cleaned up on the server after it) |
+| `channel_lifetime_ms` | int \| null | null | — (requested lifetime of the secure channel's security token, at least 1000; renewed after three quarters of it; null = 60000) |
 
 Credentials are **never** copied from the KEPServer export into any generated file.
 

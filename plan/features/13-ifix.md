@@ -116,7 +116,10 @@ asks for them, so that blocks read only once at start (outputs, alarm values) ge
 - **Decision:** Adapt: 1-D array tags are served as OPC UA array variables (`ValueRank` 1,
   `ArrayDimensions`), and single elements are read with `IndexRange`. Where a SCADA cannot use
   arrays, define element tags instead.
-- **Status:** Planned (#28)
+- **Status:** Done (D-471). One- and two-dimensional array tags are array variables; `Read` and monitored items take an
+  `IndexRange` on a one-dimensional array (`north/opcua/tests/arrays.rs`). Open: a range per dimension on a two-dimensional
+  array, and the acceptance below as one end-to-end test (the simulator's arrays, the server's arrays and the MQTT
+  payload's list are each tested, not compared in one run).
 - **Requirements:**
   - Array tags appear with the right `DataType`, `ValueRank` and `ArrayDimensions`.
   - `Read` and subscriptions honour `IndexRange` for single elements and ranges.
@@ -151,7 +154,8 @@ asks for them, so that blocks read only once at start (outputs, alarm values) ge
 - **Decision:** Adapt: implement the planned `bcd`/`lbcd` data types (FR-2) in the drivers, then
   scale with a linear `scale` from 0–999 or 0–9999. An invalid digit makes the tag `bad_decode`
   (ADR-0006).
-- **Status:** Not started
+- **Status:** Done (D-470). The types are named `bcd16` and `bcd32`; they decode in Modbus, S7, Logix, PCCC and DF1,
+  MELSEC and FINS, take a `scale` like any number, and the importers bring BCD tags in enabled for those drivers.
 - **Requirements:**
   - `dtype: bcd` (16-bit, 4 digits) and `lbcd` (32-bit, 8 digits) decode in every word-based driver.
     The importer then imports BCD tags enabled instead of disabled (D-010).
@@ -226,9 +230,9 @@ asks for them, so that blocks read only once at start (outputs, alarm values) ge
 | IFIX-03 | KEPServerEX-compatible item paths | Adapt | Planned (#28) | #28, #29 | M3 |
 | IFIX-04 | PDB address migration helper | Defer | Not started | after #17 | — |
 | IFIX-05 | Bit addressing through bool tags | Adapt | Done | — | M1 |
-| IFIX-06 | Array addressing over OPC UA | Adapt | Planned (#28) | #28, #29 | M3 |
+| IFIX-06 | Array addressing over OPC UA | Adapt | Done (D-471) | #28, #29 | M3 |
 | IFIX-07 | Read-side signal conditioning presets | Adapt | Not started | #3 | — |
-| IFIX-08 | BCD signal conditioning | Adapt | Planned (#115) | #115 | — |
+| IFIX-08 | BCD signal conditioning | Adapt | Done (D-470) | #115 | — |
 | IFIX-09 | Out-of-range alarm variants | Defer | Not started | #24 | M5 |
 | IFIX-10 | Write side of conditioning, output blocks | Out of scope | Out of scope | ADR-0008, #19 | — |
 | IFIX-11 | Initial values at SCADA start | Adapt | Done | D-015 | M1 |

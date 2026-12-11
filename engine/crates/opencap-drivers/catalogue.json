@@ -10,6 +10,7 @@
         "400001[8]",
         "400010.10H"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -20,7 +21,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "modbus_tcp",
       "params_schema": {
@@ -133,6 +136,7 @@
         "Motor1.Status.Running",
         "Flags.5"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -143,7 +147,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "ab_logix",
       "params_schema": {
@@ -219,6 +228,7 @@
         "ST10:0",
         "I:0/3"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -229,7 +239,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "ab_pccc",
       "params_schema": {
@@ -298,6 +310,7 @@
         "T1",
         "C2"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -308,7 +321,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "s7",
       "params_schema": {
@@ -383,6 +401,7 @@
         "DSH100.020",
         "ZR500"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -393,7 +412,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "melsec_mc",
       "params_schema": {
@@ -501,6 +522,7 @@
         "ns=4;g=09087e75-8e5e-499b-954f-f2a9603db28a",
         "nsu=urn:example:plant;s=Tank1.Level"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -511,7 +533,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "opcua_client",
       "params_schema": {
@@ -543,11 +568,25 @@
             "minLength": 1,
             "type": "string"
           },
+          "keepalive_ms": {
+            "default": 5000,
+            "description": "update_mode subscribe: a subscription without changes sends a keep-alive about this often",
+            "minimum": 100,
+            "type": "integer"
+          },
           "max_items": {
             "default": 100,
             "description": "monitored items per request, nodes per read, tags per block",
             "minimum": 1,
             "type": "integer"
+          },
+          "max_items_per_subscription": {
+            "description": "update_mode subscribe: monitored items per subscription (null: one subscription for the device)",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "message_mode": {
             "default": "None",
@@ -584,7 +623,15 @@
             ]
           },
           "publishing_interval_ms": {
-            "description": "subscription publishing interval (null: the fastest rate group)",
+            "description": "update_mode subscribe: subscription publishing interval (null: the fastest rate group, at most 5000)",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "queue_size": {
+            "description": "update_mode subscribe: monitored item queue size, the oldest is discarded (null: the samples of one publishing interval and one more)",
             "minimum": 1,
             "type": [
               "integer",
@@ -592,8 +639,8 @@
             ]
           },
           "sampling_interval_ms": {
-            "description": "monitored item sampling interval (null: each tag's rate)",
-            "minimum": 0,
+            "description": "update_mode subscribe: monitored item sampling interval (null: each tag's rate, 0: as fast as the server samples, -1: the publishing interval)",
+            "minimum": -1,
             "type": [
               "integer",
               "null"
@@ -620,11 +667,28 @@
               "null"
             ]
           },
+          "channel_lifetime_ms": {
+            "description": "requested lifetime of the secure channel's security token, renewed after three quarters of it (null: 60000)",
+            "minimum": 1000,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session_timeout_ms": {
             "default": 60000,
             "description": "requested session timeout",
             "minimum": 1000,
             "type": "integer"
+          },
+          "update_mode": {
+            "default": "poll",
+            "description": "poll: the Read service at the scan rate; subscribe: monitored items, changes arrive between scans",
+            "enum": [
+              "poll",
+              "subscribe"
+            ],
+            "type": "string"
           },
           "username_env": {
             "description": "NAME of the environment variable holding the user name",
@@ -652,6 +716,7 @@
         "400001[8]",
         "400010.10H"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -662,7 +727,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "modbus_rtu",
       "params_schema": {
@@ -838,6 +905,7 @@
         "T4:0.ACC",
         "ST10:0"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -848,7 +916,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "ab_df1",
       "params_schema": {
@@ -1007,6 +1077,7 @@
         "TIME",
         "COUNTER"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1017,7 +1088,12 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "bcd16",
+        "bcd32",
+        "date"
       ],
       "name": "simulator",
       "params_schema": {
@@ -1080,6 +1156,7 @@
         "D200.10H",
         "D300[4]"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1090,7 +1167,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "bcd16",
+        "bcd32"
       ],
       "name": "omron_fins",
       "params_schema": {
@@ -1228,6 +1307,7 @@
         "BI:3.TIME",
         "30.0.12.Value"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1238,7 +1318,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "dnp3",
       "params_schema": {
@@ -1285,6 +1368,11 @@
             ],
             "type": "string"
           },
+          "event_poll_ms": {
+            "default": 1000,
+            "description": "update_mode subscribe: milliseconds between event polls (class 1/2/3 reads) between scans; 0: none, unsolicited reports only (needs unsolicited)",
+            "type": "integer"
+          },
           "integrity_interval_s": {
             "default": 3600,
             "description": "seconds between integrity polls; 0: only at connect, restart and overflow",
@@ -1309,6 +1397,15 @@
             "default": false,
             "description": "ask the outstation for unsolicited reports (ENABLE_UNSOLICITED)",
             "type": "boolean"
+          },
+          "update_mode": {
+            "default": "poll",
+            "description": "poll: events are read at each scan; subscribe: every event reaches the tags as it is reported (event polls of their own and unsolicited responses), each with its own time",
+            "enum": [
+              "poll",
+              "subscribe"
+            ],
+            "type": "string"
           }
         },
         "title": "dnp3 params",
@@ -1330,6 +1427,7 @@
         "AnalogValue.100.PresentValue",
         "2.100.85"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1340,7 +1438,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8"
       ],
       "name": "bacnet_ip",
       "params_schema": {
@@ -1462,8 +1562,11 @@
         "ifInOctets.2",
         "ifHCInOctets.1",
         "next:ifDescr",
-        "1.3.6.1.4.1.2021.10.1.3.1"
+        "1.3.6.1.4.1.2021.10.1.3.1",
+        "trap.last_oid",
+        "trap.count"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1474,7 +1577,9 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8"
       ],
       "name": "snmp",
       "params_schema": {
@@ -1581,6 +1686,32 @@
             ],
             "type": "string"
           },
+          "trap_bind": {
+            "description": "address the listener binds (null or auto: the local address used to reach the agent; 0.0.0.0: every interface)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trap_community_env": {
+            "description": "the name of the environment variable that holds the community the agent's notifications carry (null: community_env, else public)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trap_port": {
+            "default": 1162,
+            "description": "UDP port of the notification listener (1162 needs no privilege; 162 does, see the driver page); 0 = the system chooses, one listener for this device",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "traps": {
+            "default": false,
+            "description": "receive SNMPv1 traps, v2c traps and informs from this agent on the push path (the tags stay polled; a notification brings a value sooner). Version 1 and 2c only. Opens a UDP listener, shared by the devices that name the same address and port",
+            "type": "boolean"
+          },
           "use_bulk": {
             "default": true,
             "description": "walk (browse) with GETBULK on v2c and v3; false: GETNEXT",
@@ -1625,6 +1756,7 @@
         "M:100.2",
         "%MW50"
       ],
+      "arrays": true,
       "dtypes": [
         "bool",
         "int16",
@@ -1635,7 +1767,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "ads",
       "params_schema": {
@@ -1655,6 +1790,13 @@
             "description": "the PLC runtime's AMS port (TwinCAT 3: 851, 852 ...; TwinCAT 2: 801)",
             "maximum": 65535,
             "minimum": 1,
+            "type": "integer"
+          },
+          "keepalive_s": {
+            "default": 10,
+            "description": "subscribe: seconds between checks that the PLC answers and has not restarted (0: never)",
+            "maximum": 86400,
+            "minimum": 0,
             "type": "integer"
           },
           "max_array": {
@@ -1685,6 +1827,34 @@
             "minimum": 65536,
             "type": "integer"
           },
+          "notify_check_s": {
+            "default": 60,
+            "description": "subscribe: seconds between reads that compare the notified values with the last notification; a difference is reported and the notifications are added again (0: never)",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notify_cycle_ms": {
+            "default": 100,
+            "description": "subscribe: the shortest time between two notifications of one variable, in milliseconds",
+            "maximum": 3600000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "notify_max_bytes": {
+            "default": 4096,
+            "description": "subscribe: the most bytes one notification covers; a larger tag stays polled",
+            "maximum": 65536,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "notify_max_delay_ms": {
+            "default": 0,
+            "description": "subscribe: the longest time the PLC may hold a change back to batch it, in milliseconds (0: send at once)",
+            "maximum": 3600000,
+            "minimum": 0,
+            "type": "integer"
+          },
           "source_net_id": {
             "description": "this client's AMS NetId, as the PLC's route table has it (null: the local IPv4 address and .1.1)",
             "type": [
@@ -1705,6 +1875,15 @@
             "maximum": 86400,
             "minimum": 0,
             "type": "integer"
+          },
+          "update_mode": {
+            "default": "poll",
+            "enum": [
+              "poll",
+              "subscribe"
+            ],
+            "description": "poll: the scan group reads the tags; subscribe: the PLC sends device notifications on change (opencap only adds and deletes notifications, it never writes to the PLC)",
+            "type": "string"
           }
         },
         "title": "ads params",
@@ -1722,6 +1901,7 @@
         "47.1001.NT",
         "47.1001.TIME"
       ],
+      "arrays": false,
       "dtypes": [
         "bool",
         "int16",
@@ -1732,7 +1912,10 @@
         "uint64",
         "float32",
         "float64",
-        "string"
+        "string",
+        "int8",
+        "uint8",
+        "date"
       ],
       "name": "iec104",
       "params_schema": {

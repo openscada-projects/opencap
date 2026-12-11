@@ -11,10 +11,10 @@
 ![Trusted clients](../../assets/features/opcua-trusted.png)
 
 
-opencap can serve its values to SCADA and other OPC UA clients. In `node.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
+opencap can serve its values to SCADA and other OPC UA clients. In `node.yaml`, `opcua_server` (off by default) serves the latest values, read-only, with KEPServerEX-style NodeIds, `ns=2;s=<channel>.<device>[.<group>].<tag>` (tag groups are folders; a [group object](../../configuration/index.md#tag-groups) gives its folder a Description and makes a group with no tags a folder too), (the per-device `_System` nodes are not served yet, see the gaps). An existing SCADA
 client changes only its endpoint URL. Every write is answered `Bad_NotWritable`; method calls
 and node changes are refused. Scaled tags carry `EURange` and `EngineeringUnits` as properties (D-402), and a tag
-description is the node's `Description`. Arrays and structures are not served (the tag types have none); what is and is not
+description is the node's `Description`. An array tag is an array variable (`ValueRank`, `ArrayDimensions`; one element or a slice with `IndexRange`, D-471); structures are not served (the tag types have none); what is and is not
 done is in [gaps.md](gaps.md). Secure by default:
 
 - anonymous clients are refused unless `anonymous: true`; set users with
@@ -31,14 +31,15 @@ done is in [gaps.md](gaps.md). Secure by default:
   certificate copied in by hand under another name is renamed within five seconds (D-400). A client certificate must always
   be trusted; there is no switch that accepts every certificate. `trusted_certs_dir` (without `pki_dir`) is a folder that is
   mirrored into the trust list and is changed there, not through the API;
-- behind NAT or a container port mapping, `advertised_endpoint` is the URL clients are given;
+- behind NAT or a container port mapping, `advertised_endpoint` is the discovery URL the server lists. The endpoints it returns from GetEndpoints still name the port the server listens on (the stack builds them from its listening port, found by a test in D-503), so a mapping that changes the port does not work for clients that connect to the endpoint URL; keep the same port on both sides;
 - limits (D-395), all keys of `opcua_server`, defaults in the annotated `node.yaml` template: `max_sessions`,
   `max_subscriptions_per_session`, `max_monitored_items` (server-wide, over every session),
   `max_monitored_items_per_subscription`, `min_publishing_interval_ms`, `min_sampling_interval_ms`, `max_queue_size`
   (1 to 100), `max_notifications_per_publish`, `max_queued_notifications`, `max_session_timeout_s` and
   `max_references_per_browse`. A client over a limit gets `BadTooManySessions`, `BadTooManySubscriptions` or, per item,
   `BadTooManyMonitoredItems`; a request for a faster interval, a longer queue or a longer session timeout is revised to the
-  limit, as the specification allows. They are shown, with the live counts, on the status page and in
+  limit, as the specification allows. A change that comes inside an item's sampling interval is reported at the next
+  sample, newest value first (D-490). They are shown, with the live counts, on the status page and in
   `GET /api/v1/opcua-server/status`, and as `opcua_sessions`, `opcua_subscriptions`, `opcua_monitored_items`,
   `opcua_refused_total{reason}` and `opcua_auth_failures_total` on `/metrics`. An admin changes them on the page or with
   `PUT /api/v1/opcua-server/limits` (`If-Match`); they apply at the next reload. Security settings are not changed through the

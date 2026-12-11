@@ -137,3 +137,81 @@ async fn ads_rs_decodes_the_symbol_and_datatype_tables_the_simulator_uploads() {
     assert_eq!(adst::BIGTYPE, 65);
     assert_eq!(sim.counters().not_reads(), 0);
 }
+
+type Samples = Vec<(u32, u64, Vec<u8>)>;
+
+/// Waits for `n` samples from ads-rs' own notification decoder: handle, FILETIME and bytes, in the order they came.
+fn samples_of(next: impl Fn() -> ads::notif::Notification, n: usize) -> Samples {
+    let mut out: Samples = Vec::new();
+    while out.len() < n {
+        let note = next();
+        out.extend(note.samples().map(|s| (s.handle, s.timestamp, s.data.to_vec())));
+    }
+    out
+}
+
+/// D-499: ads-rs, written by someone else, adds and deletes notifications on the simulator and decodes the stream
+/// frames the simulator sends (handles, FILETIMEs, several stamps and samples in one frame). The simulator's encoder and
+/// the driver's parser are both held against it. ads-rs sends its delay and cycle in milliseconds where the
+/// specification has 100 ns units (it passes `as_millis`), so nothing here asserts on the cycle value.
+#[tokio::test(flavor = "multi_thread")]
+async fn ads_rs_adds_and_deletes_notifications_and_decodes_the_stream_the_simulator_sends() {
+    let sim = plc().await;
+    let port = sim.port();
+    sim.set_u32(GROUP_DATA, 0, 7);
+    sim.set_f32(GROUP_DATA, 4, 1.0);
+    let (c, rx, h1, h2, initial) = tokio::task::spawn_blocking(move || {
+        let c = client(port);
+        let rx = c.get_notification_channel();
+        let dev = c.device(plc_addr());
+        let attr = |len| {
+            ads::notif::Attributes::new(
+                len,
+                ads::notif::TransmissionMode::ServerOnChange,
+                std::time::Duration::from_millis(0),
+                std::time::Duration::from_millis(100),
+            )
+        };
+        let h1 = dev.add_notification(GROUP_DATA, 0, &attr(4)).expect("add 1");
+        let h2 = dev.add_notification(GROUP_DATA, 4, &attr(4)).expect("add 2");
+        assert_ne!(h1, h2);
+        let initial = samples_of(
+            || rx.recv_timeout(std::time::Duration::from_secs(5)).expect("a notification frame within 5 s"),
+            2,
+        );
+        (c, rx, h1, h2, initial)
+    })
+    .await
+    .unwrap();
+    // the PLC's first notification of each place carries the value it holds now
+    let first = initial.iter().find(|s| s.0 == h1).expect("a sample of handle 1");
+    assert_eq!(first.2, 7u32.to_le_bytes());
+    assert_eq!(sim.notifications().len(), 2);
+    // one frame, two stamps, one sample each
+    let (t1, t2) = (1_800_000_000_000u64, 1_800_000_000_250u64);
+    sim.change_batch(&[
+        (GROUP_DATA, 0, 99u32.to_le_bytes().to_vec(), t1),
+        (GROUP_DATA, 4, 2.5f32.to_le_bytes().to_vec(), t2),
+    ]);
+    let (c, got) = tokio::task::spawn_blocking(move || {
+        let got = samples_of(
+            || rx.recv_timeout(std::time::Duration::from_secs(5)).expect("a notification frame within 5 s"),
+            2,
+        );
+        let dev = c.device(plc_addr());
+        dev.delete_notification(h1).expect("delete 1");
+        dev.delete_notification(h2).expect("delete 2");
+        assert!(dev.delete_notification(h2).is_err(), "a handle that is gone is an error");
+        (c, got)
+    })
+    .await
+    .unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0], (h1, filetime_of_unix_ms(t1), 99u32.to_le_bytes().to_vec()));
+    assert_eq!(got[1], (h2, filetime_of_unix_ms(t2), 2.5f32.to_le_bytes().to_vec()));
+    drop(c);
+    let n = sim.counters();
+    assert_eq!((n.add_notification, n.delete_notification), (2, 3));
+    assert!(sim.notifications().is_empty());
+    assert_eq!(n.forbidden(), 0);
+}

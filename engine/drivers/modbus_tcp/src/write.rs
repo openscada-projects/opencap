@@ -100,6 +100,9 @@ fn check(a: &ModbusAddress, o: &WriteOptions) -> Result<(), String> {
     if a.str_len.is_some() {
         return Err("a string is not writable over Modbus in phase 1".into());
     }
+    if matches!(a.dtype, "bcd16" | "bcd32") {
+        return Err(format!("a {} tag is read-only: there is no BCD write encoding", a.dtype));
+    }
     match a.fc {
         1 => Ok(()),
         3 => {

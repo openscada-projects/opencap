@@ -26,6 +26,16 @@ way until a field report for it has been reviewed.
 
 The `simulator` driver talks to no device and has no row.
 
+## Open points that need a real device first
+
+Checked against other implementations but not on equipment (D-509, 2026-12-10); the recipes are in
+[Array order and date types](../commissioning/field-check.md#array-order-and-date-types):
+
+- `ab_logix`: the element order of a two-dimensional array, that a configured `array: [rows, cols]` matches the controller's
+  dimensions, and a `date` tag against the controller's clock.
+- `ads`: whether a `DT` is UTC or local time, `DATE` in seconds, `TIME` and `TOD` in milliseconds, and the 64-bit `LDT`,
+  `LDATE`, `LTOD` and `LTIME` (no independent implementation was found for the dates among them).
+
 ## How a row gets filled
 
 1. Someone with the device runs the [field check](../commissioning/field-check.md) against it, with an expected-values

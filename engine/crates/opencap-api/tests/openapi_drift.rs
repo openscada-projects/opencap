@@ -32,6 +32,8 @@ const UNDER_DEVICES: &[&str] = &[
     "/api/v1/devices/{}/tags",
     "/api/v1/devices/{}/browse",
     "/api/v1/devices/{}/tags:generate",
+    "/api/v1/devices/{}/groups",
+    "/api/v1/devices/{}/groups/{}",
     "/devices/{}",
     "/devices/{}/values",
     "/devices/{}/read-once",
@@ -121,4 +123,62 @@ fn every_documented_path_is_served_or_listed_as_not_yet() {
     }
     assert!(unexplained.is_empty(), "documented, not served and not in NOT_YET: {unexplained:?}");
     assert!(stale.is_empty(), "now served: remove from NOT_YET: {stale:?}");
+}
+
+/// Every list of dtypes in the contract is the list the engine accepts (`DType::ALL`), in the same order (D-470).
+#[test]
+fn every_dtype_enum_in_the_contract_is_the_engines_list() {
+    fn walk(v: &serde_json::Value, at: &str, found: &mut Vec<(String, Vec<String>)>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if let Some(serde_json::Value::Array(items)) = o.get("enum") {
+                    let names: Vec<String> = items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect();
+                    if names.iter().any(|n| n == "float64") && names.iter().any(|n| n == "uint16") {
+                        found.push((at.to_string(), names));
+                    }
+                }
+                for (k, child) in o {
+                    walk(child, &format!("{at}/{k}"), found);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().enumerate().for_each(|(i, c)| walk(c, &format!("{at}/{i}"), found)),
+            _ => {}
+        }
+    }
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("api/openapi.json")).unwrap()).unwrap();
+    let want: Vec<String> = opencap_core::config::DType::ALL.iter().map(|d| d.as_str().to_string()).collect();
+    let mut found = Vec::new();
+    walk(&doc, "", &mut found);
+    assert!(found.len() >= 4, "{}", found.len());
+    for (at, names) in found {
+        assert_eq!(names, want, "{at}");
+    }
+}
+
+/// A tag in the contract has the keys a tag of the model has (D-471 added `array`): what the engine writes for a
+/// tag with everything set is accepted by `ConfigTag`, `ConfigTagPut` and `ConfigTagPatch`, and the catalogue entry
+/// documents `arrays` (`opencap-drivers/tests/array_matrix.rs` checks that every entry carries it).
+#[test]
+fn a_tag_of_the_contract_has_the_keys_of_the_model() {
+    use opencap_core::config::{DType, Scale, Tag};
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("api/openapi.json")).unwrap()).unwrap();
+    let tag = Tag {
+        array: Some(vec![2, 3]),
+        scale: Some(Scale::default()),
+        scan_ms: Some(500),
+        description: Some("d".into()),
+        ..Tag::new("T", "400001", DType::Int16)
+    };
+    let written = serde_json::to_value(&tag).unwrap();
+    assert_eq!(written["array"], serde_json::json!([2, 3]));
+    for schema in ["ConfigTag", "ConfigTagPut", "ConfigTagPatch"] {
+        let props = &doc["components"]["schemas"][schema]["properties"];
+        for key in written.as_object().unwrap().keys() {
+            assert!(!props[key].is_null(), "{schema} has no {key:?}: the model writes it");
+        }
+    }
+    let entry = &doc["components"]["schemas"]["DriverEntry"]["properties"];
+    assert_eq!(entry["arrays"]["type"], "boolean");
 }

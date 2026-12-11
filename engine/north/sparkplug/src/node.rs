@@ -131,7 +131,9 @@ impl NodeConfig {
         for d in devices.iter().filter(|d| d.enabled) {
             let mut metrics = Vec::new();
             for t in d.tags.iter().filter(|t| t.enabled) {
-                let datatype = datatype_for(t.dtype.as_str(), t.scale.is_some(), false)
+                // an array tag is born with the array datatype of its element type (D-471)
+                let array = opencap_core::config::arrays::tag_dims(&d.driver, t).ok().flatten().is_some();
+                let datatype = datatype_for(t.dtype.as_str(), t.scale.is_some(), array)
                     .map_err(|e| format!("{} {}: {e}", d.id, t.name))?;
                 let meta = TagMeta {
                     name: metric_name(&t.name),
@@ -682,6 +684,24 @@ mod tests {
         assert!(moved(&r(Value::Bool(true), Quality::Good), &tv(Value::Bool(false), Quality::Good), 5.0));
         assert!(!moved(&r(Value::Str("a".into()), Quality::Good), &tv(Value::Str("a".into()), Quality::Good), 0.0));
         assert!(moved(&r(Value::Int(1), Quality::Good), &tv(Value::Int(2), Quality::Good), 0.0));
+    }
+
+    #[test]
+    fn an_array_tag_is_born_with_the_array_datatype() {
+        use opencap_core::config::{DType, Tag};
+        let tags = vec![
+            Tag::new("Row", "40010[4]", DType::Int16),
+            Tag { array: Some(vec![2, 3]), ..Tag::new("Grid", "40020", DType::Float32) },
+            Tag::new("One", "40040", DType::Int16),
+        ];
+        let dev = Device::new("S/P", "S", "P", "modbus_tcp", "192.0.2.1", 502, tags);
+        let node = NodeConfig::build(&PollerConfig::default(), &[dev], "t").unwrap();
+        let types: Vec<DataType> = node.devices[0].metrics.iter().map(|m| m.meta.datatype).collect();
+        assert_eq!(types, vec![DataType::Int16Array, DataType::FloatArray, DataType::Int16]);
+        // the value of the array metric is the packed elements
+        let list = Value::List(vec![Value::Int(1), Value::Int(-2), Value::Int(3), Value::Int(4)]);
+        let m = metric(&node.devices[0].metrics[0].meta, Some(&tv(list, Quality::Good)), true, true);
+        assert_eq!(m.value, Some(crate::proto::payload::metric::Value::BytesValue(vec![1, 0, 0xFE, 0xFF, 3, 0, 4, 0])));
     }
 
     #[test]

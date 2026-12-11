@@ -240,7 +240,9 @@ impl Driver for ModbusTcpDriver {
     }
 
     fn plan(&self, tags: &[&Tag]) -> Plan {
-        self.plan_tags(tags.iter().copied())
+        // an `array` field means the same as the address suffix (D-471)
+        let shaped: Vec<_> = tags.iter().map(|t| opencap_core::config::arrays::planned_tag("modbus_tcp", t)).collect();
+        self.plan_tags(shaped.iter().map(|t| t.as_ref()))
     }
 
     /// True while the TCP connection is open. False after close(), a peer close seen on a

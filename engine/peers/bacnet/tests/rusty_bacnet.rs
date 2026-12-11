@@ -18,7 +18,8 @@ use bacnet_transport::bip::{BbmdOptions, BipMode, BipTransport};
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier, Segmentation, ServiceSupported};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use opencap_core::config::{DType, Device, Tag};
-use opencap_core::driver::{BrowseRequest, Driver, Plan};
+use opencap_core::driver::{BrowseRequest, Driver, Plan, SubscribeGroup, SubscribeRequest};
+use opencap_core::push::{PushQueue, PushUpdate};
 use opencap_core::value::{Quality, TagValue, Value};
 use opencap_driver_bacnet_ip::BacnetDriver;
 use serde_json::{json, Value as Json};
@@ -107,6 +108,18 @@ async fn read(driver: &mut BacnetDriver, plan: &Plan) -> HashMap<String, TagValu
         out.extend(driver.read(block.as_ref()).await.expect("read"));
     }
     out
+}
+
+/// What the sink delivers, added to `seen`, until `want` says it is enough (4 s at most).
+async fn gather(queue: &PushQueue, mut seen: Vec<PushUpdate>, want: &dyn Fn(&[PushUpdate]) -> bool) -> Vec<PushUpdate> {
+    for _ in 0..80 {
+        seen.extend(queue.take());
+        if want(&seen) {
+            return seen;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(50), queue.changed()).await;
+    }
+    panic!("no notification in 4 s: {seen:?}");
 }
 
 fn good(values: &HashMap<String, TagValue>, name: &str) -> Value {
@@ -224,6 +237,45 @@ async fn cov_notifications_from_rusty_bacnet_arrive() {
         }
     }
     assert_eq!(quality, Quality::Stale);
+    d.close().await;
+    server.stop().await.unwrap();
+}
+
+/// The push path (D-493) against another stack: SubscribeCOV, then every notification reaches the sink when it
+/// arrives, with no read in between, and the driver's service call renews the subscription on the wire.
+#[tokio::test(flavor = "multi_thread")]
+async fn cov_notifications_from_rusty_bacnet_reach_the_push_sink_as_they_arrive() {
+    let (mut server, port) = server(1476, BipMode::Normal).await;
+    let mut d = connected(&device("peer/push", port, json!({"cov_poll": 0, "cov_lifetime": 10}))).await;
+    let p = plan(&d, &[("setpoint", "AV:3 COV", DType::Float32), ("fan", "BI:1 COV", DType::Bool)]);
+    let request = SubscribeRequest { groups: vec![SubscribeGroup { rate_ms: 60_000, blocks: p.blocks.clone() }] };
+    let queue = PushQueue::new(64);
+    let answer = d.subscribe(&request, queue.open()).await.expect("subscribe");
+    assert!(answer.refused.is_empty(), "{:?}", answer.refused);
+    assert!(answer.keepalive.is_some() && answer.service_in.is_some(), "{answer:?}");
+
+    let mut seen: Vec<PushUpdate> = Vec::new();
+    let value_of = |got: &[PushUpdate], tag: &str| {
+        got.iter().rev().find(|u| u.tag == tag).map(|u| (u.value.quality, u.value.value.clone()))
+    };
+    // the notification a subscription is answered with
+    seen = gather(&queue, seen, &|g| value_of(g, "setpoint").is_some() && value_of(g, "fan").is_some()).await;
+    assert_eq!(value_of(&seen, "setpoint"), Some((Quality::Good, Some(Value::Float(0.0)))));
+    assert_eq!(value_of(&seen, "fan"), Some((Quality::Good, Some(Value::Bool(true)))));
+
+    let oid = ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 3).unwrap();
+    let write = |property: PropertyIdentifier, value: PropertyValue| {
+        server.write_local(&oid, property, None, value, None, LocalCommandSource::ServerDevice)
+    };
+    write(PropertyIdentifier::PRESENT_VALUE, PropertyValue::Real(17.5)).await.expect("local write");
+    seen = gather(&queue, seen, &|g| value_of(g, "setpoint") == Some((Quality::Good, Some(Value::Float(17.5))))).await;
+    // out of service reaches the quality through the same notification path
+    write(PropertyIdentifier::OUT_OF_SERVICE, PropertyValue::Boolean(true)).await.expect("local write");
+    seen = gather(&queue, seen, &|g| value_of(g, "setpoint").is_some_and(|(q, _)| q == Quality::Stale)).await;
+    assert!(seen.len() >= 4, "{seen:?}");
+    // the wire work: a service call renews what is due and says when it next needs the wire
+    let next = d.service().await.expect("service");
+    assert!(next.is_some_and(|n| n <= Duration::from_secs(10)), "{next:?}");
     d.close().await;
     server.stop().await.unwrap();
 }

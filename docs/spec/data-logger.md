@@ -171,7 +171,8 @@ Two groups may share a table only when they write the same columns. At most 200 
 | `quality` | text | `good`, `bad_comm`, `bad_config`, `bad_decode`, `stale` |
 
 **Wide**: one row per firing, `time` and one column per tag, typed by the tag's data type: bool `boolean`, 16- and
-32-bit integers and int64 `bigint`, uint64 `numeric(20)`, floats `double precision`, text `text`. A value that is not
+32-bit integers and int64 `bigint`, uint64 `numeric(20)`, floats `double precision`, text `text`; an array tag is one
+`text` column holding the JSON list (D-471). A value that is not
 good is empty (NULL). Wide needs exact tag paths in `include` (no patterns); the column of a tag is `columns[path]`, by
 default the tag name in lower case with everything but `[a-z0-9_]` replaced by `_`; two tags with one column name is a
 load error.

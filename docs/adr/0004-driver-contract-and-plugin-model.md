@@ -63,3 +63,25 @@ WASM component networking matures, or third-party driver demand appears (05 "rev
 - Measured cost of a call is ~0.6 ms p50 / ~1.1 ms p99 per read on a 4 vCPU VM, not the 50–100 µs
   estimated above: Python grpcio's fixed per-call cost. Still small against field round trips
   (04 §4.1, D-092).
+
+## Amendment (2026-12-10, the push path, D-460)
+- "Push-style drivers add `subscribe`" (Decision 1) is built. The trait gains two methods with defaults
+  that change nothing for a polled driver: `pushes()` (false) and `subscribe(request, sink)` (subscribes
+  to nothing), and `Block` gains `subscribed()` (false). A driver that uses them hands values to a
+  `PushSink` at any time; the worker writes them to the tag store through the same code as a polled value.
+  [03 §3.3](../architecture/03-deep-dive.md#33-driver-contract) describes the path.
+- Still **no write method**: subscribing is a read-side service, like BACnet SubscribeCOV (D-303). The
+  guard `tests/no_write_in_driver_trait.rs` covers the new methods.
+- Decision 4 (one request on the wire per channel) covers what the engine sends, `subscribe` included.
+  Receiving an unsolicited message is not a request and takes no turn on the wire.
+- The worker, not the driver, still owns reconnects, backoff, health, demotion, scaling and staleness: a
+  driver reports that its subscription is alive (`PushSink::alive`) or lost (`PushSink::lost`) and the
+  worker acts on it.
+- Users: `snmp` with `traps: true` (D-500, D-501: v1/v2c traps and informs delivered between scans, tags still polled, no keep-alive), `ads` with `update_mode: subscribe` (D-497, device notifications; D-498), `opcua_client` with `update_mode: subscribe` (D-461), `bacnet_ip` for `COV` tags (D-493) and `dnp3`
+  with `update_mode: subscribe` (D-495: every event of a point with the outstation's time, event polls of
+  their own through `service`, unsolicited responses confirmed from the receive task, D-496). The
+  plugin protocol (`opencap.plugin.v1`) has no subscribe call yet; an out-of-process driver is polled.
+- A subscription that needs wire work of its own (renewing a BACnet COV lifetime, a check read, a DNP3
+  poll between scans) says when in `Subscribed::service_in`, or asks at once with `PushSink::request_service`;
+  the worker calls `Driver::service()` under the channel's wire lock from the device's poll task, so it never
+  overlaps a scan or another device's request (D-492). The default asks for nothing and costs nothing.

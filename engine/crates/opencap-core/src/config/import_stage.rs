@@ -50,7 +50,8 @@ fn keyed(items: &[Json]) -> Option<Map<String, Json>> {
     if items.is_empty() || !items.iter().all(Json::is_object) {
         return None;
     }
-    for key in ["id", "name"] {
+    // `path` keys the tag group objects of a device (TAG-15)
+    for key in ["id", "name", "path"] {
         if items.iter().all(|i| i.get(key).is_some()) {
             let names: Vec<String> = items.iter().map(|i| str_of(&i[key])).collect();
             let set: std::collections::HashSet<&String> = names.iter().collect();

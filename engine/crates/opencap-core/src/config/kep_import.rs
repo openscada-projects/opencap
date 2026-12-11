@@ -16,8 +16,10 @@
 //!
 //! Mapping notes (the same as the Python importer; docs/import/index.md):
 //! - "Attempts Before Timeout" counts the first request, so `retries = attempts - 1`.
-//! - Types without an exact dtype: Char -> int16, Byte -> uint16 (widened, reported); BCD, LBCD and Date are
-//!   imported with `enabled: false` (no decoder yet).
+//! - Char, Byte, BCD, LBCD and Date become int8, uint8, bcd16, bcd32 and date where the device's driver reads the type
+//!   ([`super::dtype_support`], D-470). Where it does not: Char -> int16, Byte -> uint16 (widened, reported); BCD, LBCD
+//!   and Date keep their real dtype and are imported with `enabled: false` (reported), so nothing reads them as a
+//!   different number.
 //! - Same-address pairs are counted per (device, address) shared by n tags as n - 1 pairs.
 //! - "Allen-Bradley DF1" devices become `ab_df1` with `transport: unmapped` (host = the COM port name):
 //!   they are skipped until a device with the transport, host and port that reach the COM port is added.
@@ -31,6 +33,10 @@ use regex::Regex;
 use serde_json::{json, Map, Value as Json};
 use unicode_normalization::UnicodeNormalization;
 
+use super::dtype_support::{kep_code_dtype, KepTypeNote};
+use super::kep_arrays::array_type_name;
+use super::kep_arrays::{element_code, split_array_address};
+use super::models::TagGroup;
 use super::models::{
     reserved_word, Channel, DType, Device, DeviceDefaults, DevicesFile, ExcludedDevice, Scale, ScaleType, Tag,
     RESERVED_CHANNEL_NAMES, RESERVED_DEVICE_NAMES, RESERVED_TAG_GROUPS,
@@ -185,37 +191,19 @@ fn kep_type_name(code: i64) -> String {
         12 => "Date",
         13 => "LLong",
         14 => "QWord",
-        other => return other.to_string(),
+        other => {
+            return match element_code(other).and_then(array_type_name) {
+                Some(name) => name.to_string(),
+                None => other.to_string(),
+            }
+        }
     }
     .to_string()
 }
 
+/// The dtype for the reports, which are not about one driver: the exact dtype of the KEPServerEX type.
 fn kep_dtype(code: i64) -> Option<DType> {
-    Some(match code {
-        0 => DType::String,
-        1 => DType::Bool,
-        2 | 4 => DType::Int16,
-        3 | 5 => DType::Uint16,
-        6 => DType::Int32,
-        7 => DType::Uint32,
-        8 => DType::Float32,
-        9 => DType::Float64,
-        13 => DType::Int64,
-        14 => DType::Uint64,
-        // no decoder yet: imported with enabled = false (see map_dtype)
-        10 => DType::Uint16,
-        11 => DType::Uint32,
-        12 => DType::Float64,
-        _ => return None,
-    })
-}
-
-fn is_widened(code: i64) -> bool {
-    matches!(code, 2 | 3)
-}
-
-fn is_disabled_type(code: i64) -> bool {
-    matches!(code, 10..=12)
+    kep_code_dtype(code, "simulator").map(|(d, _)| d)
 }
 
 fn opcua_security_policy(code: i64) -> Option<&'static str> {
@@ -582,7 +570,11 @@ fn default_data_type(dev: &Obj) -> Option<i64> {
 
 /// dtype for the reports (also for devices that are not imported).
 fn dtype_label(code: Option<&Json>) -> String {
-    match int(code, None).and_then(kep_dtype) {
+    let num = int(code, None);
+    if let Some(d) = num.and_then(element_code).and_then(kep_dtype) {
+        return format!("{}[]", d.as_str());
+    }
+    match num.and_then(kep_dtype) {
         Some(d) => d.as_str().to_string(),
         None => format!("kep:{}", str_or_none(code)),
     }
@@ -1500,14 +1492,25 @@ fn map_scale(raw: &Obj, dev_id: &str, name: &str, problems: &mut Vec<String>) ->
     Some(scale)
 }
 
-/// (dtype, enabled); a `None` dtype means the tag cannot be imported.
+/// What the KEPServerEX type and address of a tag make of it.
+struct TagType {
+    dtype: DType,
+    enabled: bool,
+    /// the address to keep (an array's dimensions are cut off) and the shape of an array tag
+    address: String,
+    array: Option<Vec<u32>>,
+}
+
+/// The type of a tag; `None` means the tag cannot be imported (the reason is in `problems`).
 fn map_dtype(
     code_raw: Option<&Json>,
     dev: &Obj,
+    driver: &str,
     dev_id: &str,
     name: &str,
+    address: &str,
     problems: &mut Vec<String>,
-) -> (Option<DType>, bool) {
+) -> Option<TagType> {
     let mut code = int(code_raw, Some(-1)).unwrap_or(-1);
     if code == -1 {
         match default_data_type(dev) {
@@ -1517,38 +1520,62 @@ fn map_dtype(
                     "{dev_id}: tag {}: KEPServer 'Default' data type and no device default; tag skipped",
                     py_repr_str(name)
                 ));
-                return (None, false);
+                return None;
             }
         }
     }
-    let Some(dtype) = kep_dtype(code) else {
+    // an array type (D-508): the element type is the scalar's, the size is in the address
+    let element = element_code(code);
+    let mut address = address.to_string();
+    let mut array = None;
+    if element.is_some() {
+        match split_array_address(driver, &address) {
+            Ok((base_address, dims)) => (address, array) = (base_address, Some(dims)),
+            Err(why) => {
+                problems.push(format!(
+                    "{dev_id}: tag {}: KEPServer {} (code {code}) not imported as an array: {why}; tag skipped",
+                    py_repr_str(name),
+                    kep_type_name(code)
+                ));
+                return None;
+            }
+        }
+    }
+    let code = element.unwrap_or(code);
+    let Some((dtype, note)) = kep_code_dtype(code, driver) else {
         problems.push(format!(
             "{dev_id}: tag {}: unsupported KEPServer data type {}; tag skipped",
             py_repr_str(name),
             code_raw.map_or_else(|| "None".to_string(), py_repr_json)
         ));
-        return (None, false);
+        return None;
     };
-    let kep_name = kep_type_name(code);
-    if is_widened(code) {
-        problems.push(format!(
-            "{dev_id}: tag {}: KEPServer {kep_name} imported as {} (no 8-bit dtype); verify",
+    let kep_name = match element {
+        Some(_) => array_type_name(code).map_or_else(|| kep_type_name(code), str::to_string),
+        None => kep_type_name(code),
+    };
+    match note {
+        Some(KepTypeNote::Widened) => problems.push(format!(
+            "{dev_id}: tag {}: KEPServer {kep_name} imported as {} (the {driver} driver reads no 8-bit dtype); verify",
             py_repr_str(name),
             dtype.as_str()
-        ));
+        )),
+        Some(KepTypeNote::NotRead) => {
+            problems.push(format!(
+                "{dev_id}: tag {}: KEPServer {kep_name} ({}) is not read by the {driver} driver; imported disabled",
+                py_repr_str(name),
+                dtype.as_str()
+            ));
+            return Some(TagType { dtype, enabled: false, address, array });
+        }
+        None => {}
     }
-    if is_disabled_type(code) {
-        problems.push(format!(
-            "{dev_id}: tag {}: KEPServer {kep_name} has no decoder yet; imported disabled",
-            py_repr_str(name)
-        ));
-        return (Some(dtype), false);
-    }
-    (Some(dtype), true)
+    Some(TagType { dtype, enabled: true, address, array })
 }
 
-fn map_tags(dev: &Obj, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<String>) -> Vec<Tag> {
+fn map_tags(dev: &Obj, driver: &str, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<String>) -> Vec<Tag> {
     let mut tags = Vec::new();
+    let mut array_names: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for (name, raw) in tags_of(dev) {
         let first = name.split('.').next().unwrap_or("");
@@ -1582,8 +1609,14 @@ fn map_tags(dev: &Obj, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<Stri
             problems.push(format!("{dev_id}: tag {} has no address; tag skipped", py_repr_str(&name)));
             continue;
         }
-        let (dtype, enabled) = map_dtype(raw.get(K_TAG_TYPE), dev, dev_id, &name, problems);
-        let Some(dtype) = dtype else { continue };
+        let Some(TagType { dtype, enabled, address, array }) =
+            map_dtype(raw.get(K_TAG_TYPE), dev, driver, dev_id, &name, &address, problems)
+        else {
+            continue;
+        };
+        if array.is_some() {
+            array_names.push(name.clone());
+        }
         seen.insert(name.clone());
         let scan = if per_tag_scan { int(raw.get(K_TAG_SCAN), None) } else { None };
         let desc = raw.get(K_DESC).filter(|v| truthy(v)).map(pystr);
@@ -1597,9 +1630,71 @@ fn map_tags(dev: &Obj, dev_id: &str, per_tag_scan: bool, problems: &mut Vec<Stri
             enabled,
             description: desc,
             write: None,
+            array,
         });
     }
+    if !array_names.is_empty() {
+        problems.push(format!(
+            "{dev_id}: {} array tag{} imported with the element type and the shape of the address ({}): the array data \
+             type codes 20 to 34 follow the KEPServerEX documentation and were not checked against a real export; verify \
+             each element type",
+            array_names.len(),
+            if array_names.len() == 1 { "" } else { "s" },
+            array_names.iter().take(5).map(|n| py_repr_str(n)).collect::<Vec<_>>().join(", ")
+                + if array_names.len() > 5 { ", ..." } else { "" }
+        ));
+    }
     tags
+}
+
+/// `(path, raw group)` of the device's tag groups, a group before the groups in it (the export's order).
+fn iter_groups<'a>(container: &'a Obj, prefix: &str, out: &mut Vec<(String, &'a Obj)>) {
+    for group in container.get("tag_groups").and_then(Json::as_array).into_iter().flatten() {
+        if let Some(g) = group.as_object() {
+            let path = format!("{prefix}{}", str_or_empty(g.get(K_NAME)));
+            out.push((path.clone(), g));
+            iter_groups(g, &format!("{path}."), out);
+        }
+    }
+}
+
+/// The tag groups of the export as group objects (TAG-15, D-483): every group, also an empty one, with its
+/// description. A group the project file would refuse is left out and said so; its tags are not affected.
+fn map_groups(dev: &Obj, dev_id: &str, tags: &[Tag], problems: &mut Vec<String>) -> Vec<TagGroup> {
+    let mut raw = Vec::new();
+    iter_groups(dev, "", &mut raw);
+    let names: HashSet<&str> = tags.iter().map(|t| t.name.as_str()).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (path, g) in raw {
+        let first = path.split('.').next().unwrap_or("");
+        let fault = if super::groups::path_fault(&path).is_some() {
+            Some("a group in its path has no name".to_string())
+        } else if let Some(word) = reserved_word(first, &RESERVED_TAG_GROUPS) {
+            Some(format!("it starts with the reserved word {} (system-tag folder)", py_repr_str(word)))
+        } else if path.split('.').any(|seg| seg.starts_with('_')) {
+            Some("it has a segment starting with '_', and such names are reserved for system tags".to_string())
+        } else if path.split('.').any(|seg| !super::models::name_faults(seg, "tag group segment", false).is_empty()) {
+            Some("a name in its path has surrounding whitespace or a character a name cannot have".to_string())
+        } else {
+            std::iter::once(path.as_str())
+                .chain(super::groups::ancestors(&path))
+                .find(|p| names.contains(p))
+                .map(|p| format!("{} is also the name of a tag", py_repr_str(p)))
+        };
+        if let Some(why) = fault {
+            problems.push(format!(
+                "{dev_id}: tag group {} is not kept as a group object: {why}; its description is not imported",
+                py_repr_str(&path)
+            ));
+            continue;
+        }
+        if !seen.insert(path.clone()) {
+            continue; // the same group twice: the first one's description stands
+        }
+        out.push(TagGroup { description: g.get(K_DESC).filter(|v| truthy(v)).map(pystr), ..TagGroup::new(&path) });
+    }
+    out
 }
 
 // --- import ---------------------------------------------------------------------------------
@@ -1670,7 +1765,8 @@ fn build_device(
         ("kep_scan_mode", json!(scan_mode)),
     ]);
     source.extend(mapped.source);
-    let tags = map_tags(dev, &dev_id, per_tag_scan, problems);
+    let tags = map_tags(dev, mapped.driver, &dev_id, per_tag_scan, problems);
+    let groups = map_groups(dev, &dev_id, &tags, problems);
     Ok(Device {
         id: dev_id,
         channel: channel_name.to_string(),
@@ -1696,6 +1792,7 @@ fn build_device(
         enabled: true,
         publish: Default::default(),
         tags,
+        groups,
         source,
         writes: None,
     })

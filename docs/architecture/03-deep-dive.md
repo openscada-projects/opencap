@@ -59,7 +59,9 @@ As built in `engine/crates/opencap-core/src/store.rs` (#41; deviations in D-066)
   worker that is still stopping cannot write over its successor. A write
   (`update`/`update_indexed`/`expire`) is one batch under a short per-device
   `std::sync::Mutex`; no global lock is on the write path. The channel worker writes once
-  per cycle (all blocks of the rate group).
+  per cycle (all blocks of the rate group) and, for a device whose driver delivers values
+  between scans, once for each run of pushed values in which no tag occurs twice (§3.3 push
+  drivers, D-460).
 - **Readers.** `get(device, tag)`, `snapshot(device)`; a snapshot is a copy taken under the
   device lock (125 tags: 2.6 µs). The guard is not `Send`, so no task can hold it across an
   await. North plugins get a read-only `TagStoreReader`.
@@ -106,7 +108,11 @@ pub trait Driver: Send {
     async fn read(&mut self, block: &dyn Block)                   // ONE attempt; downcast via as_any()
         -> Result<HashMap<String, TagValue>, DriverError>;        // every tag of the block, any quality
     async fn identity(&mut self) -> Map<String, Json>;            // {} when the device has none (as Python)
+    fn pushes(&self) -> bool { false }                            // unsolicited values without subscribed blocks
+    async fn subscribe(&mut self, request: &SubscribeRequest, sink: PushSink)   // after every connect; default: nothing
+        -> Result<Subscribed, DriverError>;                       // Subscribed { refused: tag -> reason, keepalive }
 }
+pub trait Block { /* tags, describe, wire_requests, as_any */ fn subscribed(&self) -> bool { false } }
 pub enum DriverError { Comm(String), ConnectionLost(String), BlockConfig(String), NotImplemented(String), Other(String) }
 ```
 
@@ -130,9 +136,26 @@ pub enum DriverError { Comm(String), ConnectionLost(String), BlockConfig(String)
   samples it once per rate period and still owns connection state, reconnect/backoff, health
   and demotion. `Driver.stale_by_read_time` makes staleness count from the last `read()`
   instead of the device timestamp, because monitored items report only changes. Cost: up to
-  one rate period of latency, and changes between two reads are coalesced. *Target (Rust,
-  #46):* `subscribe(blocks, sink)` delivers notification batches straight into the store path,
-  under the same worker ownership.
+  one rate period of latency, and changes between two reads are coalesced. *Rust, as built
+  (D-460; users: `snmp` with `traps: true`, D-500, `ads` with `update_mode: subscribe`, D-497, `opcua_client` with `update_mode: subscribe`, D-461, `bacnet_ip` for `COV` tags, D-493, and `dnp3` with `update_mode: subscribe`, D-495):* the plan marks the
+  blocks a driver will have delivered by subscription (`Block::subscribed`, pure, so `check`
+  shows them without a connection). After every successful connect the worker calls
+  `subscribe(request, sink)` under the channel's wire lock; the driver then hands values to the
+  `PushSink` from its own task whenever the device sends them. They wait in a bounded
+  per-device queue (four values per tag, at least 1,024 and above 65,536 one per tag; when it
+  is full the newest value of every tag is kept and older ones are dropped and counted in
+  `push_overflow_total{device}`),
+  and a pump task writes them through the same code as a polled value (scaling, quality,
+  `source_ts`), each value of a tag as a store update of its own, in order. The pump holds
+  neither the device's state lock nor the wire lock, so a scan and a push never wait for each
+  other; the wire rule (one request of the engine on the channel at a time) covers `subscribe`
+  like `connect` and `read`, not the receiving. Subscribed blocks are not polled; tags the
+  device refuses are planned again and polled at their rate. A subscribed tag is not stale
+  while its subscription shows signs of life within the keep-alive the driver named; a
+  subscription that is silent, reported lost or whose connection closed is dropped, the worker
+  connects and subscribes again, and if that fails the tags go `bad_comm` like polled ones.
+  The worker still owns connection state, reconnect and backoff, health and demotion. There
+  is still no write method: subscribing is a read-side service.
 - **Sync libraries** run on the channel's single-thread executor (Python, D-015) or a
   dedicated blocking thread per channel (Rust, `spawn_blocking` is not used for long-lived
   sockets).

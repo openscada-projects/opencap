@@ -43,7 +43,8 @@ No permissive and maintained crate covers the read subset within the engine's to
    Segmented ComplexACKs are reassembled. COV runs on the push path, and foreign-device
    registration covers other subnets.
 2. **Read-only by construction** (ADR-0008). The framing API can send only ReadProperty,
-   ReadPropertyMultiple and SubscribeCOV. The address parser refuses the write-only
+   ReadPropertyMultiple and SubscribeCOV (and Who-Is, a foreign device registration, SegmentACKs, and, since
+   D-494, the SimpleACK of a ConfirmedCOVNotification: a reply that names no object and carries no value; kept by the lead's decision, D-516). The address parser refuses the write-only
    `PRIORITY` and `RELINQUISH` modifiers.
 3. **Addresses.** KEPServerEX's `<ObjectType>.<Instance>.<Property>[index] [COV]` is accepted, so imported tags read
    unchanged; the short form `AI:1`, `AV:3.PV` is what opencap writes (browse); a numeric form is added for

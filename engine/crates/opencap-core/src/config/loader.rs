@@ -350,6 +350,15 @@ pub fn finalize_project(
     node: PollerConfig,
     mut warnings: Vec<String>,
 ) -> Result<LoadedConfig, ConfigError> {
+    // D-511, D-512: from here on the tags are the tags the engine reads: a disabled group switches its tags off and a
+    // group's scan rate is the rate of the tags that have none, so every check below sees what the planner sees
+    let folded;
+    let project = if project.channels.iter().flat_map(|c| &c.devices).any(|d| !d.groups.is_empty()) {
+        folded = ProjectV2 { channels: super::groups::fold_channels(&project.channels), ..project.clone() };
+        &folded
+    } else {
+        project
+    };
     let mut problems = underscore_names(&project.channels);
     problems.extend(name_rule_problems(&project.channels));
     if !problems.is_empty() {
@@ -362,6 +371,8 @@ pub fn finalize_project(
             "{PROJECT_FILE}: {shown}. In a project v2 the naming rules are errors and names starting with '_' are reserved for system tags"
         )));
     }
+    // TAG-15 (D-481): a name that is both a tag and a group through other tags' names loaded before; it is reported
+    warnings.extend(super::groups::clash_warnings(&project.channels));
     // RFC 0002: grants are validated with the project; a build without the `writes` feature reports each one
     warnings.extend(
         super::grants::grant_warnings(&project.channels, &node.writes, cfg!(feature = "writes"))

@@ -163,7 +163,7 @@ async fn walk(
             let (dtype, array) = typed.next().unwrap_or((None, false));
             let mut n = BrowseNode::tag(&id_text, parent_ref.clone(), name, &id_text, if array { None } else { dtype });
             if array {
-                n.note = Some("an array: opencap reads scalar values".into());
+                n.note = Some("an array: add it by hand as an array tag".into());
             } else if dtype.is_none() {
                 n.note = Some("its data type is not one opencap reads (bool, integers, floats, string)".into());
             }
