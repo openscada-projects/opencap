@@ -131,7 +131,7 @@ async function collectData(page) {
     } catch (e) {
       // a page that navigates, reloads or closes with a request in flight leaves nobody to answer it; that is not a failure of the UI.
       // Anything else (the engine refusing the connection, say) is a problem and fails the run through `problems`.
-      if (!/has been closed|disposed|already handled|Target page/i.test(String(e && e.message))) problems.push("route " + route.request().url() + ": " + (e && e.message));
+      if (!/has been closed|disposed|already handled|Target page|Failed to find browser context/i.test(String(e && e.message))) problems.push("route " + route.request().url() + ": " + (e && e.message));
     }
   });
   return data;
