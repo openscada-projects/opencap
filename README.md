@@ -7,7 +7,7 @@ designed as an open alternative to KEPServerEX.
 
 **Documentation: <https://openscada-projects.github.io/opencap/>**
 
-> **Status: early release (0.1.0).** Try it on a test bench first. No driver has been validated on field equipment yet; see the
+> **Status: early release (1.0.1).** Try it on a test bench first. No driver has been validated on field equipment yet; see the
 > table below.
 
 ## Features

@@ -35,7 +35,7 @@ outage loses no data. It is a single program (`opencap-engine`) with a built-in 
 
 ## Status
 
-This is version 0.1.0, an early release. Test it on a bench before you rely on it. The
+This is version 1.0.1, an early release. Test it on a bench before you rely on it. The
 [release notes](releases.md) list what changed and what is known to be limited.
 
 opencap is open source under the Apache License 2.0:

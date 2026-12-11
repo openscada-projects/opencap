@@ -45,7 +45,7 @@ few hundred cycles at the scan rate the site will use.
 The command prints each step as it finishes:
 
 ```text
-opencap field check: Plant A/PLC1 (modbus_tcp); opencap 0.1.0 on Linux x86_64
+opencap field check: Plant A/PLC1 (modbus_tcp); opencap 1.0.1 on Linux x86_64
 redaction: on: host names, addresses, serial numbers and credentials are replaced; channel, device and tag names are kept (--redact-names replaces them)
 
 pass     config     5 tags in 3 blocks, 3 wire requests per pass; check estimates 180 ms per pass at 60 ms per request (load 18%)

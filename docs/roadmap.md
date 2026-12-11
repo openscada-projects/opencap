@@ -6,7 +6,7 @@ in the repository. Items are in no fixed order inside a stage.
 
 Legend: ✅ built · 🚧 in progress · 📋 planned · 💡 later
 
-!!! warning "Early release (0.1.0)"
+!!! warning "Early release (1.0.1)"
     Every driver below is tested against simulators and, where one exists, an independent implementation of the protocol.
     **No driver has been validated on field equipment yet.** Compare one `read` with a value you know from the PLC before you
     rely on the numbers. [`opencap-engine field-check`](commissioning/field-check.md) is the tool for that first run, and

@@ -2046,7 +2046,7 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "opencap-ab-server"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "cc",
  "opencap-core",
@@ -2059,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-alarms"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-api"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2097,14 +2097,14 @@ dependencies = [
 
 [[package]]
 name = "opencap-bacnet"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "opencap-conformance"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "opencap-core",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-core"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-datalogger"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2168,11 +2168,11 @@ dependencies = [
 
 [[package]]
 name = "opencap-dnp3"
-version = "0.1.0"
+version = "1.0.1"
 
 [[package]]
 name = "opencap-driver-ab-df1"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2187,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-ab-logix"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "indexmap",
@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-ab-pccc"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "indexmap",
  "opencap-core",
@@ -2213,7 +2213,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-ab-pccc-eip"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "opencap-core",
@@ -2226,7 +2226,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-ads"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "ads",
  "async-trait",
@@ -2240,7 +2240,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-bacnet-ip"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-dnp3"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2268,7 +2268,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-iec104"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2285,7 +2285,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-melsec-mc"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "opencap-core",
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-modbus-rtu"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "opencap-core",
@@ -2312,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-modbus-tcp"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "indexmap",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-omron-fins"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "opencap-core",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-opcua-client"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-opcua",
  "async-trait",
@@ -2358,7 +2358,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-s7"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2371,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-simulator"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2384,7 +2384,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-driver-snmp"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-drivers"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "opencap-core",
  "opencap-driver-ab-df1",
@@ -2422,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-engine"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2458,14 +2458,14 @@ dependencies = [
 
 [[package]]
 name = "opencap-iec104"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "opencap-north"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-north-opcua"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-opcua",
  "async-trait",
@@ -2503,7 +2503,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-north-sparkplug"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2523,14 +2523,14 @@ dependencies = [
 
 [[package]]
 name = "opencap-plctag-sys"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "opencap-serial"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "opencap-core",
  "serde_json",
@@ -2541,7 +2541,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-streams"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2560,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "opencap-testkit"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "opencap-bacnet",
  "tokio",

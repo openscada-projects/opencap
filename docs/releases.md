@@ -2,8 +2,23 @@
 
 Releases are published on [GitHub](https://github.com/openscada-projects/opencap/releases) with the Linux and Windows
 archives, the desktop installers, the container image and `SHA256SUMS`. Versions follow [SemVer](https://semver.org/):
-before 1.0.0 a minor release may still change the config files, the MQTT payload or the admin API, and its notes say so.
-Pre-releases (`0.2.0-rc.1`) are marked as such and are not `:latest`.
+an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
+Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
+
+## 1.0.1
+
+The first release with downloadable files. `v1.0.0` was tagged while the engine and the desktop app still said 0.1.0,
+so its release run stopped at the version check and nothing was attached. The engine, the payload's `FirmVersion` and
+the desktop installers now all say 1.0.1.
+
+**New since the `v1.0.0` tag**
+
+- Subscriptions (push) for five drivers: OPC UA client subscriptions, BACnet COV, DNP3 events between scans, ADS device
+  notifications and SNMP v1/v2c traps and informs. No driver can write a value through these.
+- Data types `bcd16`, `bcd32`, `date`, `int8`, `uint8` and one- and two-dimensional arrays, also in the KEPServerEX importer.
+- Tag groups with an `enabled` switch and their own scan rate. Renaming a tag takes its references along; deleting a tag,
+  device or channel that something still names is now refused.
+- `opencap-engine field-check`: a read-only first check of a driver against a real device, with Markdown and JSON reports.
 
 ## 0.1.0
 
