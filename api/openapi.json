@@ -7632,7 +7632,7 @@
                 }
               }
             },
-            "description": "conflicts with the config on disk (e.g. a name in use)"
+            "description": "conflicts with the config on disk (e.g. a name in use); or something of the project names a tag the change would drop (`detail` lists each); nothing was written"
           },
           "412": {
             "content": {
@@ -7685,7 +7685,8 @@
             "description": "the API runs without a config directory"
           }
         },
-        "summary": "Delete Channel"
+        "summary": "Delete Channel",
+        "description": "Delete a channel with its devices. Refused (409, `detail` lists each) while anything of the project names a tag of any device in it, as for a device's delete; nothing is written. A channel nothing refers to is deleted as before."
       },
       "get": {
         "operationId": "get_channel_api_v1_channels__channel__get",
@@ -9891,7 +9892,7 @@
                 }
               }
             },
-            "description": "conflicts with the config on disk (e.g. a name in use)"
+            "description": "conflicts with the config on disk (e.g. a name in use); or something of the project names a tag the change would drop (`detail` lists each); nothing was written"
           },
           "412": {
             "content": {
@@ -9944,7 +9945,8 @@
             "description": "the API runs without a config directory"
           }
         },
-        "summary": "Delete Device"
+        "summary": "Delete Device",
+        "description": "Delete a device. Refused (409, `detail` lists each with its `loc`, as for a tag) while an alarm, a derived tag's input, a column or a literal `select` entry of a stream or log group names a tag of the device: a reference is never left dangling and there is no `force`; change or delete what names the tags first. A `select` pattern that merely reaches a tag does not refuse. The device's own write grants go with it. A device nothing refers to is deleted as before."
       },
       "get": {
         "operationId": "get_device_api_v1_devices__device_id__get",
@@ -10133,7 +10135,7 @@
                 }
               }
             },
-            "description": "conflicts with the config on disk (e.g. a name in use)"
+            "description": "conflicts with the config on disk (e.g. a name in use); or something of the project names a tag the change would drop (`detail` lists each); nothing was written"
           },
           "412": {
             "content": {
@@ -10186,7 +10188,8 @@
             "description": "the API runs without a config directory"
           }
         },
-        "summary": "Patch Device"
+        "summary": "Patch Device",
+        "description": "Merge-patch a device. A patch that replaces `tags` and so leaves out a tag that something names is refused (409, `detail` lists each), as for `PUT`. The id (channel and name) cannot change."
       },
       "put": {
         "operationId": "put_device_api_v1_devices__device_id__put",
@@ -10298,7 +10301,7 @@
                 }
               }
             },
-            "description": "conflicts with the config on disk (e.g. a name in use)"
+            "description": "conflicts with the config on disk (e.g. a name in use); or something of the project names a tag the change would drop (`detail` lists each); nothing was written"
           },
           "412": {
             "content": {
@@ -10351,7 +10354,8 @@
             "description": "the API runs without a config directory"
           }
         },
-        "summary": "Put Device"
+        "summary": "Put Device",
+        "description": "Replace a device. Refused (409, `detail` lists each) when the new body leaves out a tag that an alarm, a derived tag's input, a column or a literal `select` entry names, or that an interlock of a tag that stays reads; tags the body keeps are no reason, and nothing is written. The id (channel and name) cannot change: that is a 409 too."
       }
     },
     "/api/v1/devices/{device_id}/groups": {

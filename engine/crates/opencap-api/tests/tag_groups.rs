@@ -681,3 +681,57 @@ async fn a_tag_that_something_names_is_not_deleted_and_the_refusal_lists_it() {
     change(&a, "DELETE", &format!("{DEV}/tags"), Some(json!(["Pump.Run", "Pump.Speed"])), StatusCode::CONFLICT).await;
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[tokio::test]
+async fn a_device_or_channel_that_something_names_is_not_deleted_and_a_put_cannot_drop_a_named_tag() {
+    let (d, a) = setup("bulk-refs");
+    let bytes = |d: &Path| (std::fs::read(d.join("project.json")).unwrap(), std::fs::read(d.join("audit.jsonl")).ok());
+    let before = bytes(&d);
+    let locs =
+        |r: &Value| -> Vec<String> { r["detail"].as_array().unwrap().iter().map(|e| e["loc"].to_string()).collect() };
+    let named = [
+        r#"["alarms","pump-run","tag"]"#,
+        r#"["derived","d1","inputs.a"]"#,
+        r#"["log_groups","pumps","columns.Plant A/PLC1/Pump.Speed"]"#,
+        r#"["log_groups","pumps","select.include[0]"]"#,
+    ];
+    // the device: the same list a tag delete gives, for every tag at once
+    let r = change(&a, "DELETE", DEV, None, StatusCode::CONFLICT).await;
+    assert_eq!(locs(&r), named);
+    assert!(r["detail"].as_array().unwrap().iter().all(|e| e["type"] == "reference"));
+    // the channel holds that device too
+    let r = change(&a, "DELETE", "/api/v1/channels/Plant A", None, StatusCode::CONFLICT).await;
+    assert_eq!(locs(&r), named);
+    // a PUT whose body leaves out the tags that are named; PATCH with a shorter list is the same
+    let mut body = file(&d)["channels"][0]["devices"][0].clone();
+    body["tags"] = json!([{"name": "LEVEL", "address": "1", "dtype": "float32"}]);
+    let r = change(&a, "PUT", DEV, Some(body.clone()), StatusCode::CONFLICT).await;
+    assert_eq!(locs(&r), named);
+    change(&a, "PATCH", DEV, Some(json!({"tags": body["tags"]})), StatusCode::CONFLICT).await;
+    assert_eq!(bytes(&d), before, "a refusal writes neither the project nor the audit log");
+    // the id cannot move, so no tag path changes under a device write
+    let r = change(&a, "PATCH", DEV, Some(json!({"name": "PLC9"})), StatusCode::CONFLICT).await;
+    assert!(r["detail"].to_string().contains("not implemented"), "{r}");
+    // a PUT that keeps every tag goes through, with whatever else it changes
+    let mut keep = file(&d)["channels"][0]["devices"][0].clone();
+    keep["host"] = json!("192.0.2.77");
+    let o = change(&a, "PUT", DEV, Some(keep), StatusCode::OK).await;
+    assert_eq!(o["action"], "device.update");
+    assert_eq!(file(&d)["channels"][0]["devices"][0]["host"], "192.0.2.77");
+    // a device nothing names is deleted as before
+    let o = change(&a, "DELETE", "/api/v1/devices/Plant A/groups", None, StatusCode::OK).await;
+    assert_eq!(o["action"], "device.delete");
+    assert_eq!(file(&d)["channels"][0]["devices"].as_array().unwrap().len(), 1);
+    // once nothing names its tags, the device and then the channel go
+    let mut f = file(&d);
+    for k in ["alarms", "derived", "log_groups"] {
+        f[k] = json!([]);
+    }
+    std::fs::write(d.join("project.json"), serde_json::to_string_pretty(&f).unwrap()).unwrap();
+    let o = change(&a, "DELETE", "/api/v1/channels/Plant A", None, StatusCode::OK).await;
+    assert_eq!(o["action"], "channel.delete");
+    assert!(file(&d)["channels"].as_array().unwrap().is_empty());
+    let last = audit_lines(&d).pop().unwrap();
+    assert_eq!(last["action"], "channel.delete");
+    std::fs::remove_dir_all(&d).unwrap();
+}
