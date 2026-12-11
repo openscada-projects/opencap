@@ -114,6 +114,43 @@ cargo build --release --locked
 ./target/release/opencap-engine run --config ../demo/config          # two simulated devices
 ```
 
+#### Set the token, open the UI and connect MQTT (Ubuntu)
+
+**1. Set the API token.** The token is the admin password of the web UI and the API. Choose a secret and give it to the engine
+in the environment variable `OPENCAP_API_TOKEN` when you start it (stop the engine from the step above with Ctrl+C first):
+
+```bash
+export OPENCAP_API_TOKEN="$(openssl rand -hex 24)"      # or any secret you choose
+echo "$OPENCAP_API_TOKEN"                                # copy it, you paste it into the login page
+./target/release/opencap-engine run --config ../demo/config
+```
+
+Without a token the UI is read-only and answers only on `localhost`. The token is never written to a config file. For several
+users, named admin and viewer tokens go under `api.tokens` in `node.yaml`
+([Web UI guide](https://openscada-projects.github.io/opencap/web-ui/#tokens-and-roles)).
+
+**2. Open the UI.** In a browser on the same machine open <http://127.0.0.1:8080/ui/>, paste the token on the login page and
+choose **Log in**. The token stays in that browser tab only. To open the UI from another computer, set `api.bind: 0.0.0.0` in
+`node.yaml` (the engine then insists on a token) and browse to `http://<server-ip>:8080/ui/`.
+
+**3. Connect to an MQTT broker.** The broker's address is a setting of this machine, so it is set in `node.yaml` (in the
+config folder, `../demo/config/node.yaml` here), not in the web UI. The UI shows whether the broker is reachable: the **MQTT
+link** on the Dashboard turns to *connected*. For a local test broker (`sudo apt install -y mosquitto mosquitto-clients`):
+
+```yaml
+mqtt:
+  host: 127.0.0.1          # your broker's address
+  port: 1883
+  client_id: opencap-demo
+  username: opencap        # only if the broker needs a login
+```
+
+Put the broker password in the environment variable `OPENCAP_MQTT_PASSWORD`, never in the file, then restart the engine (or
+choose **Reload** in the UI, or `curl -X POST -H "Authorization: Bearer $OPENCAP_API_TOKEN" localhost:8080/reload`). Check the
+data with `mosquitto_sub -h 127.0.0.1 -t '#' -v`. In the UI, **Output streams** can send selected tags to further MQTT brokers
+(and to HTTP and files) once those connections are defined in `node.yaml`
+([Output streams](https://openscada-projects.github.io/opencap/configuration/streams/)).
+
 ### Windows 10 or 11 (x64)
 
 1. Install the **Visual Studio Build Tools** (<https://visualstudio.microsoft.com/downloads/>, "Build Tools for Visual Studio")
