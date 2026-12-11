@@ -11,6 +11,15 @@ The first release with downloadable files. `v1.0.0` was tagged while the engine 
 so its release run stopped at the version check and nothing was attached. The engine, the payload's `FirmVersion` and
 the desktop installers now all say 1.0.1.
 
+**New since the `v1.0.0` tag**
+
+- Subscriptions (push) for five drivers: OPC UA client subscriptions, BACnet COV, DNP3 events between scans, ADS device
+  notifications and SNMP v1/v2c traps and informs. No driver can write a value through these.
+- Data types `bcd16`, `bcd32`, `date`, `int8`, `uint8` and one- and two-dimensional arrays, also in the KEPServerEX importer.
+- Tag groups with an `enabled` switch and their own scan rate. Renaming a tag takes its references along; deleting a tag,
+  device or channel that something still names is now refused.
+- `opencap-engine field-check`: a read-only first check of a driver against a real device, with Markdown and JSON reports.
+
 ## 0.1.0
 
 The first release of the Rust engine.
