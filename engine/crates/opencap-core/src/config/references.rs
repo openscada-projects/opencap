@@ -463,6 +463,70 @@ pub(super) fn delete_blockers(doc: &Json, id: &str, subject: &Subject) -> Option
     })
 }
 
+/// What of the project stands in the way of a change that drops tags in bulk (D-515): the delete of a device, the
+/// delete of a channel, a replacement of a device whose body leaves tags out. `dropped` is, per device id, the names
+/// of the tags the change removes; `doc` is the project as the change leaves it. The rule is the single tag's
+/// (`delete_blockers`): anything that names a dropped tag literally refuses the change, with the list. `survives` says
+/// whether the device stays (a replacement), because then an interlock of a tag that stays is one more reader; when
+/// the whole device goes, its grants and their interlocks go with it and a tag read by another dropped tag is no
+/// reference (the same as `delete_tags` with the tags that read each other in the list).
+pub(super) fn drop_blockers(
+    doc: &Json,
+    dropped: &[(String, Vec<String>)],
+    survives: bool,
+    lead: &str,
+) -> Option<WriteFailure> {
+    let mut blocked = Vec::new();
+    for (id, tags) in dropped.iter().filter(|(_, t)| !t.is_empty()) {
+        let subject = Subject::Tags(tags);
+        if survives {
+            blocked.extend(interlock_readers(doc, id, &subject, "change"));
+        }
+        blocked.extend(named_by(doc, id, &subject));
+    }
+    if blocked.is_empty() {
+        return None;
+    }
+    Some(WriteFailure {
+        status: 409,
+        message: format!("{lead}: {} thing(s) of the project name its tags; nothing was changed", blocked.len()),
+        errors: blocked,
+    })
+}
+
+/// The refusal of `drop_blockers`, or the warnings of a change that goes ahead: a stream's shape text that mentions
+/// a dropped tag, and the write grants that go with the tags (`grants`, counted by the caller).
+pub(super) fn drop_check(
+    doc: &Json,
+    dropped: &[(String, Vec<String>)],
+    survives: bool,
+    lead: &str,
+    grants: usize,
+) -> Result<Vec<String>, WriteFailure> {
+    if let Some(refusal) = drop_blockers(doc, dropped, survives, lead) {
+        return Err(refusal);
+    }
+    let mut warnings = Vec::new();
+    for (_, tags) in dropped.iter().filter(|(_, t)| !t.is_empty()) {
+        shape_mentions(doc, &Subject::Tags(tags), &mut warnings);
+    }
+    let mut seen = std::collections::HashSet::new();
+    warnings.retain(|w| seen.insert(w.clone()));
+    if grants > 0 {
+        warnings.push(format!("{grants} write grant(s) went with the deleted tags"));
+    }
+    Ok(warnings)
+}
+
+/// The tag names of a device JSON, and how many write grants it carries (those of its tags, and its own `writes`).
+pub(super) fn tags_and_grants(dev: &Json) -> (Vec<String>, usize) {
+    let tags = names(dev, "tags", "name");
+    let grants =
+        dev["tags"].as_array().into_iter().flatten().filter(|t| t.get("write").is_some_and(|w| !w.is_null())).count()
+            + usize::from(dev.get("writes").is_some_and(|w| !w.is_null()));
+    (tags, grants)
+}
+
 // ------------------------------------------------------------------------------------------------------- writes
 
 pub(super) struct Applied {

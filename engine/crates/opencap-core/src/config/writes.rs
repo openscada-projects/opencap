@@ -612,7 +612,7 @@ impl ConfigWriter {
         if !body.is_object() {
             return Err(WriteFailure::invalid("device must be a JSON object", &[]));
         }
-        self.run(audit, actor, "device.update", id, if_match, |doc| {
+        self.run_project(audit, actor, "device.update", id, if_match, |doc| {
             let (ci, di) = Self::channels(doc)
                 .iter()
                 .enumerate()
@@ -643,7 +643,25 @@ impl ConfigWriter {
             let channel = Self::channel_name(doc, ci);
             self.check_device(&merged, Some(&old), &channel, &[])?;
             Self::channels(doc)[ci]["devices"][di] = merged.clone();
-            Ok((old, merged.clone(), merged))
+            // a body that leaves a tag out drops it: refused while something names it (D-515)
+            let (old_tags, _) = super::references::tags_and_grants(&old);
+            let kept = super::references::names(&merged, "tags", "name");
+            let omitted: Vec<String> = old_tags.into_iter().filter(|t| !kept.contains(t)).collect();
+            let grants = old["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| omitted.iter().any(|o| t["name"] == json!(o)) && t.get("write").is_some_and(|w| !w.is_null()))
+                .count();
+            let lead = format!("device {id:?} cannot be changed so: its new body leaves out {} tag(s)", omitted.len());
+            let warnings = super::references::drop_check(doc, &[(id.to_string(), omitted)], true, &lead, grants)?;
+            Ok(super::references::Applied {
+                before: old,
+                after: merged.clone(),
+                data: merged,
+                warnings,
+                references_updated: Vec::new(),
+            })
         })
     }
 
@@ -1091,6 +1109,9 @@ impl ConfigWriter {
         })
     }
 
+    /// `DELETE /devices/{id}`. Refused (409, `detail` lists each) while an alarm, a derived tag, a column or a literal
+    /// `select` entry of a stream or log group names a tag of the device (D-515): the rule of a single tag's delete
+    /// (D-513), over every tag at once. The device's own grants go with it.
     pub fn delete_device(
         &self,
         audit: &AuditLog,
@@ -1098,10 +1119,19 @@ impl ConfigWriter {
         id: &str,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        self.run(audit, actor, "device.delete", id, if_match, |doc| {
+        self.run_project(audit, actor, "device.delete", id, if_match, |doc| {
             let (ci, di) = Self::locate(doc, id)?;
+            let (tags, grants) = super::references::tags_and_grants(&Self::channels(doc)[ci]["devices"][di]);
+            let lead = format!("device {id:?} cannot be deleted");
+            let warnings = super::references::drop_check(doc, &[(id.to_string(), tags)], false, &lead, grants)?;
             let removed = Self::channels(doc)[ci]["devices"].as_array_mut().expect("devices is an array").remove(di);
-            Ok((removed, Json::Null, Json::Null))
+            Ok(super::references::Applied {
+                before: removed,
+                after: Json::Null,
+                data: Json::Null,
+                warnings,
+                references_updated: Vec::new(),
+            })
         })
     }
 
@@ -1214,6 +1244,7 @@ impl ConfigWriter {
         })
     }
 
+    /// `DELETE /channels/{name}`: the same refusal as a device's delete, over every tag of every device in it (D-515).
     pub fn delete_channel(
         &self,
         audit: &AuditLog,
@@ -1221,14 +1252,28 @@ impl ConfigWriter {
         name: &str,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        self.run(audit, actor, "channel.delete", name, if_match, |doc| {
+        self.run_project(audit, actor, "channel.delete", name, if_match, |doc| {
             let channels = Self::channels(doc);
             let i = channels
                 .iter()
                 .position(|c| c["name"] == json!(name))
                 .ok_or_else(|| WriteFailure::new(404, format!("unknown channel {name:?}")))?;
-            let removed = channels.remove(i);
-            Ok((removed, Json::Null, Json::Null))
+            let (mut dropped, mut grants) = (Vec::new(), 0);
+            for dev in channels[i]["devices"].as_array().into_iter().flatten() {
+                let (tags, g) = super::references::tags_and_grants(dev);
+                grants += g;
+                dropped.push((dev["id"].as_str().unwrap_or_default().to_string(), tags));
+            }
+            let lead = format!("channel {name:?} cannot be deleted");
+            let warnings = super::references::drop_check(doc, &dropped, false, &lead, grants)?;
+            let removed = Self::channels(doc).remove(i);
+            Ok(super::references::Applied {
+                before: removed,
+                after: Json::Null,
+                data: Json::Null,
+                warnings,
+                references_updated: Vec::new(),
+            })
         })
     }
 }
