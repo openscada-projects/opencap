@@ -92,6 +92,55 @@ and try it with `./opencap-engine read "<channel>/<device>" --config <dir>` befo
 [user guide](https://openscada-projects.github.io/opencap/user-guide/) walks through it; running as a service (systemd,
 Windows service, Docker) is in [Install and run](https://openscada-projects.github.io/opencap/install/).
 
+## Build from source
+
+The engine is Rust (edition 2021, Rust 1.85 or newer) in `engine/`. Every dependency, including libplctag, is vendored or
+fetched by Cargo, so a plain `cargo build` is enough once a Rust toolchain and a C compiler are installed. The result is one
+binary, `opencap-engine`, with the web UI built in.
+
+### Ubuntu (or Debian)
+
+```bash
+sudo apt update
+sudo apt install -y build-essential pkg-config git curl      # C compiler for the bundled SQLite and libplctag
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # installs rustup and the stable Rust toolchain
+source "$HOME/.cargo/env"
+```
+
+```bash
+git clone https://github.com/openscada-projects/opencap && cd opencap/engine
+cargo build --release --locked
+./target/release/opencap-engine drivers                              # the drivers this build has
+./target/release/opencap-engine run --config ../demo/config          # two simulated devices
+```
+
+### Windows 10 or 11 (x64)
+
+1. Install the **Visual Studio Build Tools** (<https://visualstudio.microsoft.com/downloads/>, "Build Tools for Visual Studio")
+   with the workload **Desktop development with C++** (the MSVC compiler and a Windows SDK).
+2. Install Rust with [rustup](https://rustup.rs/) (`rustup-init.exe`, default options, the `x86_64-pc-windows-msvc` host), and
+   install [Git for Windows](https://git-scm.com/download/win).
+3. Open a new **PowerShell** window (so that `cargo` is on the `PATH`) and run:
+
+```powershell
+git clone https://github.com/openscada-projects/opencap
+cd opencap\engine
+cargo build --release --locked
+.\target\release\opencap-engine.exe drivers
+.\target\release\opencap-engine.exe run --config ..\demo\config
+```
+
+### Both systems
+
+- The binary is `engine/target/release/opencap-engine` (`opencap-engine.exe` on Windows). Open <http://127.0.0.1:8080/ui/> once
+  it runs; see [Install and quick start](#install-and-quick-start) for the token, `check` and MQTT.
+- A first build takes several minutes. Run the tests with `cargo test --locked` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+- A smaller engine with fewer drivers: `cargo build --release --locked --no-default-features --features driver-modbus-tcp`.
+- The desktop app in `desktop/` (Tauri) is built separately and needs more packages; on Ubuntu:
+  `sudo apt install libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev file`.
+  See [desktop/README.md](desktop/README.md).
+- A container image is built with `docker build -t opencap .` from the repository root.
+
 ## Guides
 
 From the team behind [OpenEMST](https://openemst.com/open-source/):
