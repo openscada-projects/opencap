@@ -236,6 +236,13 @@
 
   // ---------------------------------------------------------------- shared helpers (mixed into views)
   var helpers = {
+    // Each component's private handles (listeners, pollers, timers), declared here so every component owns them. Alpine writes an
+    // undeclared property to the OUTERMOST scope, which every view shares: the Project view then overwrote the Alarms view's
+    // `_onRoute`, and the Alarms view's destroy (it runs after the new view's init) removed the Project view's listener, so the
+    // Project tab stopped following the URL.
+    _onRoute: null, _stop: null, _clock: null, _fit: null, _ro: null, _key: null, _stopEvents: null, _stopStatus: null, _stopCfg: null, _stopDevs: null,
+    _mv: null, _up: null, _wdTimer: null, _wpTimer: null, _hintTimer: null, _onMessage: null, _stopPoll: null, _onVisible: null, _onHash: null,
+    _pvTimer: null, _drvMsg: null, _drvStop: null,
     // the node's answer about the write path (GET /api/v1/writes/status), or null when it has none (no such route: not built in)
     writesInfo: function () { return Alpine.store("app").writes; },
     // writes can happen on this node right now: built in, switched on, not stopped
@@ -255,6 +262,17 @@
       var s = Alpine.store("app");
       if (s.role !== "admin") return tr(s.open ? "blocked.open" : "blocked.viewer");
       return s.importWritable ? "" : tr("blocked.readonly", { reason: s.writableReason });
+    },
+    // a tag's scale in words ("linear 0…100 → 0…10 bar, clamped"), for the tag table and the tag's properties
+    scaleSummary: function (sc) {
+      if (!sc || typeof sc !== "object") return "";
+      var n = function (v, d) { v = v === undefined || v === null ? d : Number(v); return String(Math.round(v * 1e6) / 1e6); };
+      var out = tr("tree.scale_summary", { type: sc.type || "linear", raw_lo: n(sc.raw_lo, 0), raw_hi: n(sc.raw_hi, 1000), eng_lo: n(sc.eng_lo, 0), eng_hi: n(sc.eng_hi, 1000) });
+      if (sc.units) out += " " + sc.units;
+      var flags = [];
+      if (sc.clamp_lo || sc.clamp_hi) flags.push(tr("tree.scale_clamped"));
+      if (sc.negate) flags.push(tr("tree.scale_negated"));
+      return flags.length ? out + ", " + flags.join(", ") : out;
     },
     editBlockedText: function () {
       var s = Alpine.store("app");
@@ -527,9 +545,32 @@
 
   // dialogs that live in their own files (browse.js, derived.js): each registers `window.opencapMixins.<name>(ui)`, which returns
   // the state and methods to merge into a page component; `ui` is the little of this file they need
+  // One line of a tag box ("name, address[, data type]") as its fields. A tab separates when there is one. Otherwise a comma or
+  // semicolon does, except inside "double quotes" ("" is a quote) and inside (), [] and {}: RAMP(10000,0,100,1) is one address.
+  function splitTagLine(line) {
+    line = String(line);
+    if (line.indexOf("\t") >= 0) return line.split("\t").map(function (x) { return x.trim(); });
+    var parts = [], cur = "", inQuote = false, depth = 0, i, c;
+    for (i = 0; i < line.length; i += 1) {
+      c = line.charAt(i);
+      if (inQuote) {
+        if (c === '"') { if (line.charAt(i + 1) === '"') { cur += '"'; i += 1; } else inQuote = false; } else cur += c;
+        continue;
+      }
+      if (c === '"' && cur.trim() === "") { inQuote = true; cur = ""; continue; }
+      if (c === "(" || c === "[" || c === "{") depth += 1;
+      else if ((c === ")" || c === "]" || c === "}") && depth > 0) depth -= 1;
+      if ((c === "," || c === ";") && depth === 0) { parts.push(cur.trim()); cur = ""; continue; }
+      cur += c;
+    }
+    parts.push(cur.trim());
+    return parts;
+  }
+  // a field for such a line: quoted when it holds a separator or a quote
+  function tagField(v) { v = String(v); return /[,;"\t]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
   function mixin(name, more) {
     var make = window.opencapMixins && window.opencapMixins[name];
-    return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go,
+    return make ? make(Object.assign({ call: call, tr: tr, hasText: hasText, encId: encId, enc: enc, changed: changed, ApiError: ApiError, DTYPES: DTYPES, go: go, splitTagLine: splitTagLine, tagField: tagField,
                                        poll: poll, toEditor: toEditor, fromEditor: fromEditor, makeEditorFrame: makeEditorFrame, darkNow: darkNow,
                                        isAdmin: function () { return Alpine.store("app").role === "admin"; } }, more)) : {};
   }
@@ -1031,7 +1072,7 @@
       var cfgInflight = {};                                            // device configs being fetched
       var chMemo = { data: null, devs: null, chs: null, value: [] };   // channelList() is called a lot per render
       return Object.assign({}, helpers, {
-        data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
+        data: null, error: "", q: "", initialOpen: false, opened: {}, devs: {}, cfgKnown: false, sys: [], sysLoaded: false, diag: { scope: "", items: {} },
         cfgDevices: {}, cfgChannels: {}, cfgRevision: "", cfg: {}, cfgTags: {}, sel: { kind: "root", id: "", tag: "", path: "" },
         menu: "", ctx: { open: false, kind: "", href: "" }, dlg: { open: false, tab: "general", kind: "" }, logOpen: true,
         events: [], eventsState: "loading", evMin: "info", hint: "",
@@ -1138,8 +1179,17 @@
             (r[0].devices || []).forEach(function (d) { devs[d.id] = d; });
             (r[1].channels || []).forEach(function (c) { chs[c.name] = c; });
             if ((r[0].revision || "") !== self.cfgRevision) { self.cfg = {}; self.cfgTags = {}; self.cfgRevision = r[0].revision || ""; }
-            self.cfgDevices = devs; self.cfgChannels = chs;
+            self.cfgDevices = devs; self.cfgChannels = chs; self.cfgKnown = true;
+            self.pruneGone();
           }).catch(function () { /* an engine without the configuration read routes: the tree shows what is polled */ });
+        },
+        // a device removed from the configuration is gone from the tree even while the running engine still polls it (until Reload):
+        // its cached values, its expanded state and its configuration are dropped
+        pruneGone: function () {
+          var self = this, gone = Object.keys(this.devs).filter(function (id) { return !self.cfgDevices[id]; });
+          var open = Object.keys(this.opened).filter(function (k) { return k.indexOf("dev:") === 0 && !self.cfgDevices[k.slice(4)]; });
+          if (gone.length) { var m = Object.assign({}, this.devs); gone.forEach(function (id) { delete m[id]; }); this.devs = m; }
+          if (open.length) { var o = Object.assign({}, this.opened); open.forEach(function (k) { delete o[k]; }); this.opened = o; }
         },
         loadDeviceConfig: function (id) {
           var self = this;
@@ -1303,7 +1353,8 @@
             (byChannel[cd.channel] = byChannel[cd.channel] || []).push(cd);
           });
           ((this.data && this.data.channels) || []).forEach(function (c) {
-            var devices = c.devices.map(function (d) {
+            if (self.cfgKnown && !self.cfgChannels[c.name]) return;                // deleted from the configuration, still polled until Reload
+            var devices = c.devices.filter(function (d) { return !self.cfgKnown || self.cfgDevices[d.id]; }).map(function (d) {
               var cd = self.cfgDevices[d.id];
               return cd && cd.enabled === false ? Object.assign({}, d, { state: "disabled" }) : d;      // configured off: not "offline"
             });
@@ -1844,10 +1895,20 @@
           }).catch(function () { /* an unknown driver: the dialog keeps the raw JSON box */ }).then(function () { delete self.drvLoading[name]; });
         },
         dvInfo: function () { return this.drvInfo[this.devDlg.f.driver] || null; },
+        // a driver with no network endpoint (the simulator: "none (computed values)"): the wizard asks for no host or port
+        dvNoEndpoint: function (name) {
+          var n = name || this.devDlg.f.driver, c = (this.driverCat || []).filter(function (d) { return d.name === n; })[0];
+          return n === "simulator" || !!(c && /^none\b/.test(c.transport || ""));
+        },
         dvDriverChanged: function () {
           var f = this.devDlg.f, old = this.devDlg.lastDriver, nu = f.driver;
           this.ensureDriverInfo(nu);
-          if (this.devDlg.mode === "new" && (!String(f.port).trim() || String(f.port) === (DEFAULT_PORTS[old] || "")) && DEFAULT_PORTS[nu]) f.port = DEFAULT_PORTS[nu];
+          if (this.devDlg.mode === "new" && old !== nu) {
+            // the port and host follow the driver while they are still what the previous driver put there; typed values stay
+            var oldPort = String(f.port).trim(), ours = !oldPort || oldPort === (DEFAULT_PORTS[old] || "") || (this.dvNoEndpoint(old) && oldPort === "0");
+            if (ours) f.port = this.dvNoEndpoint(nu) ? "0" : (DEFAULT_PORTS[nu] || "");
+            if (this.dvNoEndpoint(nu)) f.host = "sim"; else if (this.dvNoEndpoint(old) && String(f.host).trim() === "sim") f.host = "";
+          }
           if (this.devDlg.mode === "new" && old !== nu && !this.devDlg.f.paramsTouched) f.params = "";
           this.devDlg.lastDriver = nu;
         },
@@ -1940,8 +2001,10 @@
             if (!/^-?[0-9]+$/.test(t)) { errs[k] = tr("ws.field_integer"); return; }
             out[k] = parseInt(t, 10);
           }
-          out.driver = String(f.driver).trim(); out.host = String(f.host).trim(); out.enabled = !!f.enabled;
-          num("port", true);
+          var noEp = this.dvNoEndpoint(String(f.driver).trim());
+          out.driver = String(f.driver).trim(); out.host = String(f.host).trim() || (noEp ? "sim" : ""); out.enabled = !!f.enabled;
+          num("port", !noEp);
+          if (noEp && out.port === undefined) out.port = 0;
           ["scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms"].forEach(function (k) { num(k, false); });
           var perr = {}, params = parseJsonField(f.params, "params", perr);
           if (params === undefined) errs.params = perr.params; else out.params = params || {};
@@ -2138,7 +2201,7 @@
           var d = this.tagDlg, out = [], seen = {};
           String(d.bulk || "").split(/\r?\n/).forEach(function (line, i) {
             if (!line.trim()) return;
-            var parts = line.split(line.indexOf("\t") >= 0 ? /\t/ : /[,;]/).map(function (x) { return x.trim(); });
+            var parts = splitTagLine(line);
             var bad = "";
             if (parts.length < 2 || !parts[0] || !parts[1]) bad = tr("ws.bulk_line_short", { n: i + 1 });
             else if (parts.length > 3) bad = tr("ws.bulk_line_long", { n: i + 1 });
@@ -2478,7 +2541,7 @@
         wpIsMine: function (r) { return this.wpMine(r); },
         readOnlyNote: function () { return tr(this.writesLive() ? (this.wpAllowed() ? "writes.note_on" : "writes.note_viewer") : this.writesInfo() && this.writesInfo().kill_switch ? "writes.note_stopped" : "tree.read_only"); },
         writesBadge: function () { var w = this.writesInfo(); return w && w.waiting ? tr("writes.badge", { n: w.waiting }) : ""; },
-        canEditDlg: function () { return this.dlg.open && this.dlg.kind === "device" && this.canEdit(); },
+        canEditDlg: function () { return this.dlg.open && this.dlg.tab !== "about" && this.dlg.kind === "device" && this.canEdit(); },
         editFromDlg: function () { this.openEditDevice(); },
         // a short message in the status bar
         say: function (text) {
@@ -3007,7 +3070,7 @@
           if (s.kind === "events") return tr("ws.event_log");
           return tr("ws.connectivity");
         },
-        kindText: function () { return this.sel.kind === "root" ? "" : tr("tree.kind_" + this.sel.kind); },
+        kindText: function () { return ["root", "aliases", "advanced", "events"].indexOf(this.sel.kind) !== -1 ? "" : tr("tree.kind_" + this.sel.kind); },       // those panes are titled by what they are
         props: function () {
           var s = this.sel, self = this, rows = [];
           function add(label, value, cls) { rows.push({ label: label, value: value === null || value === undefined || value === "" ? "—" : String(value), cls: cls || "" }); }
@@ -3076,7 +3139,7 @@
                 if (tc.scan_ms) add(tr("tree.tag_scan"), this.ms(tc.scan_ms));
                 var eff = this.tagRate(s.id, s.tag, tc);
                 if (eff.ms) add(tr("grp.rate_effective"), this.ms(eff.ms) + " (" + this.rateSource(eff) + ")");
-                if (tc.scale) add(tr("tree.scaling"), this.short(tc.scale, 200));
+                if (tc.scale) add(tr("tree.scaling"), this.scaleSummary(tc.scale));
                 if (tc.description) add(tr("tree.description"), tc.description);
               }
               if (v) {
@@ -3132,7 +3195,7 @@
             var c = self.tagConf(id, n) || {}, v = (e && e.values && e.values[n]) || null;
             var rate = self.tagRate(id, n, c), scan = rate.ms || null, off = self.groupEff(id, n, false).off;
             return { name: n, href: self.tagHref(id, n), address: c.address || "", dtype: (c.dtype || "") + arraySuffix(c.array), on: c.enabled !== false && !off,
-                     scan: scan ? self.ms(scan) : "—", scanSrc: self.rateSource(rate), scanFrom: rate.src === "group" ? tr("grp.src_group_short", { group: rate.group }) : "", scaling: c.scale ? self.short(c.scale, 60) : "—", description: c.description || "",
+                     scan: scan ? self.ms(scan) : "—", scanSrc: self.rateSource(rate), scanFrom: rate.src === "group" ? tr("grp.src_group_short", { group: rate.group }) : "", scaling: c.scale ? self.scaleSummary(c.scale) : "—", description: c.description || "",
                      value: v ? self.fmt(v.value) : "—", quality: v ? v.quality : "", dim: c.enabled === false || !!off,
                      selected: self.markedCount() ? self.isMarked(n) : (s.kind === "tag" && s.tag === n), icon: "ico-q ico-q-" + (v ? v.quality : "none") };
           });
@@ -3380,7 +3443,7 @@
         isEditing: function (t) { return this.editing === t.name; },
         scanText: function (t) { return t.scan_ms === undefined || t.scan_ms === null ? "" : String(t.scan_ms); },
         enabledText: function (t) { return this.yesNo(t.enabled !== false); },
-        scaleText: function (t) { return t.scale ? this.short(JSON.stringify(t.scale), 60) : ""; },
+        scaleText: function (t) { return t.scale ? this.scaleSummary(t.scale) : ""; },
         rowClass: function (t) { return t.enabled === false ? "disabled" : ""; },
         startEdit: function (t) { this.editing = t.name; this.tagEdit = tagForm(t); this.tagErrors = {}; this.tagGeneral = []; },
         cancelEdit: function () { this.editing = ""; },

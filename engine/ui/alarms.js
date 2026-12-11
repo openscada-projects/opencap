@@ -312,6 +312,8 @@
         ed.open = true;
         ed.picking = !tag;
         if (!tag) { ed.device = ""; ed.name = ""; ed.tags = []; this.alLoadDevices(); }
+        // New alarm is offered on every tab, but the definitions (and the revision a save must quote) load only on the Definitions tab
+        if (!this.df.loaded || !this.df.revision) this.alDefinitions();
         setTimeout(function () { var d = document.getElementById("al-dlg"); if (d) d.focus(); }, 0);
       },
       alClose: function () {
@@ -373,6 +375,14 @@
         var spec = toSpec(ed.f, ed.tag, errs);
         ed.errors = errs; ed.general = errs.tag ? [errs.tag] : [];
         if (!spec) return;
+        // a save quotes the revision the definitions were read at: read them first when this page has not (it answers 428 without one)
+        if (!this.df.revision) {
+          ed.busy = true;
+          return this.alDefinitions().then(function () {
+            ed.busy = false;
+            if (self.df.revision) self.alSave(); else ed.general = [self.df.error || tr("alarms.changed_meanwhile")];
+          });
+        }
         ed.busy = true;
         var edit = ed.mode === "edit";
         call(edit ? "PUT" : "POST", "/api/v1/alarms/definitions" + (edit ? "/" + enc(ed.orig) : ""), { body: spec, rev: this.df.revision }).then(function () {

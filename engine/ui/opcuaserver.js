@@ -111,7 +111,7 @@
       // [id, label, now, limit] for the counters that have a limit
       uaCounters: function () {
         var s = this.ua.status;
-        if (!s) return [];
+        if (!s || !s.sessions || !s.subscriptions || !s.monitored_items) return [];       // the counters exist only while the server runs
         var one = function (id, now, max) { return { id: id, label: tr("opcua.cnt_" + id), now: now, max: max === undefined || max === null ? "—" : max }; };
         return [
           one("sessions", s.sessions.current, s.sessions.max),
@@ -121,7 +121,7 @@
       },
       uaFacts: function () {
         var s = this.ua.status;
-        if (!s) return [];
+        if (!s || !s.monitored_items) return [];
         return [
           { id: "refused", label: tr("opcua.fact_refused"), value: s.monitored_items.refused },
           { id: "auth", label: tr("opcua.fact_auth"), value: s.auth_failures },

@@ -13,12 +13,12 @@
 
     // the page that owns each field the engine can complain about
     var PAGE_OF = { "channel.name": "channel", "channel.enabled": "channel", name: "device", enabled: "device", driver: "driver", host: "comm", port: "comm",
-                    params: "comm", scan_ms: "timing", min_scan_ms: "timing", timeout_ms: "timing", retries: "timing", demote_after: "timing",
+                    params: "comm", publish: "device", scan_ms: "timing", min_scan_ms: "timing", timeout_ms: "timing", retries: "timing", demote_after: "timing",
                     demote_for_ms: "timing", tags: "tags" };
     var DEVICE_FIELDS = ["name", "enabled", "driver", "host", "port", "params", "scan_ms", "min_scan_ms", "timeout_ms", "retries", "demote_after", "demote_for_ms", "tags"];
 
     function blankWz() {
-      return { open: false, kind: "", step: 0, channelName: "", channelEnabled: true, tagsText: "", tagDtype: "float32", described: {}, busy: false, error: "", errors: {}, tested: false };
+      return { open: false, kind: "", step: 0, channelName: "", channelEnabled: true, tagsText: "", subDeviceId: "", tagDtype: "float32", described: {}, busy: false, error: "", errors: {}, tested: false };
     }
     function failText(e) { return e && e.message ? e.message : String(e); }
 
@@ -91,7 +91,7 @@
         if (id === "device" && /[./]/.test(String(f.name || ""))) errs.name = tr("wiz.bad_name");
         if (id === "driver" && !f.driver) errs.driver = tr("ws.field_required");
         if (id === "comm") {
-          if (!String(f.host || "").trim()) errs.host = tr("ws.field_required");
+          if (!this.dvNoEndpoint() && !String(f.host || "").trim()) errs.host = tr("ws.field_required");
           var all = {}, pv = this.dvValues(all);
           ["port", "params"].forEach(function (k) { if (all[k]) errs[k] = all[k]; });
           if (!errs.port && (pv.port < 0 || pv.port > 65535)) errs.port = tr("wiz.bad_port");     // whether 0 works depends on the driver: the engine says
@@ -143,7 +143,7 @@
         var w = this.wz, out = [], seen = {};
         String(w.tagsText || "").split(/\r?\n/).forEach(function (line, i) {
           if (!line.trim()) return;
-          var parts = line.split(line.indexOf("\t") >= 0 ? /\t/ : /[,;]/).map(function (x) { return x.trim(); });
+          var parts = ui.splitTagLine(line);
           var bad = "";
           if (parts.length < 2 || !parts[0] || !parts[1]) bad = tr("ws.bulk_line_short", { n: i + 1 });
           else if (parts.length > 3) bad = tr("ws.bulk_line_long", { n: i + 1 });
@@ -172,10 +172,10 @@
         vals.tags = [];
         this.openBrowseUnsaved(vals, function (tags) {
           var have = {};
-          String(self.wz.tagsText || "").split(/\r?\n/).forEach(function (l) { var n = l.split(/[,;\t]/)[0].trim(); if (n) have[n] = true; });
+          String(self.wz.tagsText || "").split(/\r?\n/).forEach(function (l) { var n = ui.splitTagLine(l)[0]; if (n) have[n] = true; });
           var add = tags.filter(function (t) { return !have[t.name]; }).map(function (t) {
             if (t.description) self.wz.described[t.address] = t.description;
-            return t.name + ", " + t.address + ", " + t.dtype;
+            return ui.tagField(t.name) + ", " + ui.tagField(t.address) + ", " + t.dtype;
           });
           if (add.length) self.wz.tagsText = (self.wz.tagsText.trim() ? self.wz.tagsText.replace(/\s+$/, "") + "\n" : "") + add.join("\n") + "\n";
         });
@@ -189,7 +189,8 @@
         else rows.push({ k: tr("common.channel"), v: d.channel });
         rows.push({ k: tr("common.device"), v: String(f.name || "").trim() + (f.enabled ? "" : " " + tr("wiz.disabled")) });
         rows.push({ k: tr("common.driver"), v: f.driver });
-        rows.push({ k: tr("wiz.endpoint"), v: String(f.host || "").trim() + ":" + String(f.port || "").trim() });
+        rows.push({ k: tr("wiz.endpoint"), v: this.dvNoEndpoint() ? tr("wiz.none") : String(f.host || "").trim() + ":" + String(f.port || "").trim() });
+        rows.push({ k: tr("common.subdeviceid"), v: w.subDeviceId.trim() || tr("wiz.none") });
         var p = this.pvParams();
         rows.push({ k: tr("tree.params"), v: p && Object.keys(p).length ? JSON.stringify(p) : tr("wiz.none") });
         rows.push({ k: tr("tree.scan"), v: dflt("scan_ms") });
@@ -214,6 +215,7 @@
         var errs = {}, vals = this.dvValues(errs);
         vals.name = String(d.f.name).trim();
         vals.tags = this.wzTags({});
+        if (w.subDeviceId.trim()) vals.publish = { sub_device_id: w.subDeviceId.trim() };
         w.busy = true; w.error = "";
         var req, rev = this.cfgRevision, id;
         if (w.kind === "channel") {

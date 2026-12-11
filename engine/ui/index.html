@@ -583,6 +583,8 @@
             <h3 x-text="t('wiz.h_device')"></h3>
             <p class="muted small" x-text="t('wiz.p_device')"></p>
             <label class="field"><span x-text="t('wiz.device_name')"></span> <input type="text" name="wiz-device-name" autocomplete="off" x-model="devDlg.f.name" @input="wzClear('name')"><span class="error small" x-show="wzErr('name')" x-text="wzErr('name')"></span></label>
+            <label class="field"><span x-text="t('common.subdeviceid')"></span> <input type="text" name="wiz-sub-device-id" autocomplete="off" x-model="wz.subDeviceId" @input="wzClear('publish')"><span class="error small" x-show="wzErr('publish')" x-text="wzErr('publish')"></span></label>
+            <p class="muted small" x-text="t('wiz.p_subdeviceid')"></p>
             <label class="field check"><input type="checkbox" name="wiz-device-enabled" x-model="devDlg.f.enabled"> <span x-text="t('common.enabled')"></span></label>
           </div>
           <div x-show="wzIs('driver')" class="stack">
@@ -600,8 +602,9 @@
             <h3 x-text="t('wiz.h_comm')"></h3>
             <p class="muted small" x-text="t('wiz.p_comm')"></p>
             <div class="grid-form">
-              <label class="field"><span x-text="t('common.host')"></span> <input type="text" name="wiz-host" autocomplete="off" x-model="devDlg.f.host" @input="wzClear('host')"><span class="error small" x-show="wzErr('host')" x-text="wzErr('host')"></span></label>
-              <label class="field"><span x-text="t('common.port')"></span> <input type="text" inputmode="numeric" name="wiz-port" x-model="devDlg.f.port" @input="wzClear('port')"><span class="error small" x-show="wzErr('port')" x-text="wzErr('port')"></span></label>
+              <p class="muted small wide" x-show="dvNoEndpoint()" x-text="t('wiz.no_endpoint')"></p>
+              <label class="field" x-show="!dvNoEndpoint()"><span x-text="t('common.host')"></span> <input type="text" name="wiz-host" autocomplete="off" x-model="devDlg.f.host" @input="wzClear('host')"><span class="error small" x-show="wzErr('host')" x-text="wzErr('host')"></span></label>
+              <label class="field" x-show="!dvNoEndpoint()"><span x-text="t('common.port')"></span> <input type="text" inputmode="numeric" name="wiz-port" x-model="devDlg.f.port" @input="wzClear('port')"><span class="error small" x-show="wzErr('port')" x-text="wzErr('port')"></span></label>
             </div>
             <fieldset class="wide drv-settings" x-show="pvFields().length">
               <legend x-text="t('ws.drv_settings')"></legend>
@@ -948,7 +951,7 @@
                 </template>
               </tbody>
             </table>
-            <p class="muted small" x-text="t('ws.dlg_read_only')"></p>
+            <p class="muted small" x-show="!canEdit()" x-text="editBlockedText()"></p>
           </div>
         </template>
         <template x-if="isRowsTab()">
