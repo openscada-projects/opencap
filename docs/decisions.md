@@ -4560,7 +4560,7 @@ always taken its grant with it, and so does deleting a group.
 **Not done.** No `?apply=true` on these routes (the Rust device and tag writes have none either). No `force` to rename past a
 refusal. Script and template text is not rewritten, and script files on disk are not scanned. A selection is compared over the
 tags of the group only, with the patterns as written. A single tag's rename and delete are as they were: they still do not look
-at what names the tag. *(Update: they do now, see D-513; device `PUT`, device delete and channel delete still do not, D-514.)*
+at what names the tag. *(Update: they do now, see D-513; device `PUT`, device delete and channel delete do too since D-515.)*
 
 **Check.** `opencap-core/tests/group_edit.rs` (rename in one audited change, references following, the selection refusals, the
 grant and interlock refusals, delete rules, `a_rename_carries_the_array_shape_and_every_dtype_of_a_tag_through`);
@@ -5182,10 +5182,100 @@ answer (and the note under the field says what can follow and what refuses). No 
 (`Protect`); it needs no new check. CSV tag import and `tags:generate` with `replace` never rename or drop a tag. `PATCH /tags` cannot
 rename. These are recorded, not changed.
 
-**Not done.** **Device `PUT`, device delete and channel delete can still drop tags without a reference check**: a `PUT` that omits a
+**Not done.** *(Closed by D-515: refused, no cascade.)* **Device `PUT`, device delete and channel delete could still drop tags without a reference check**: a `PUT` that omits a
 tag, or a delete of a device or channel, can leave an alarm, derived input, log column or stream selection pointing at a tag that is
 gone. The write itself is not refused with a list. Closing it
 means deciding what a device or channel delete does to the alarms, derived tags and streams that name its tags (refuse, as for a tag, or
 cascade), which was not asked for here. The lead should decide.
 
 **Check.** None for the open items; the findings above rest on reading `import_merge`, the CSV path and `tags:generate`.
+
+## D-515: a device or channel delete, and a device replacement, refuse to drop a tag something names (D-514 closed)
+
+**Decision.** The lead decided D-514's open question: **refuse, do not cascade, no `force`.** `DELETE /api/v1/devices/{id}`,
+`DELETE /api/v1/channels/{channel}` and `PUT` and `PATCH /api/v1/devices/{id}` now run through `ConfigWriter::run_project` (as the
+single tag's routes do) and ask `references::drop_check`, which feeds `Subject::Tags` per device into the code D-513 uses
+(`named_by`, `interlock_readers`; there is no second scan). A write that would drop a tag that an alarm `tag`, a derived tag input,
+a column of a wide log group or an exact (not wildcard, not `group:`, not `device:`) `select` entry of a stream or log group names
+is **409** with `detail` as a list of `{loc, msg, type: "reference"}`, the wording and shape of D-513, and nothing written: the
+project file and the audit log are unchanged. Per route:
+
+- **Device delete:** every tag of the device is dropped. **Channel delete:** every tag of every device in it, the list in device
+  order. **`PUT`:** the tags of the old device that the new body leaves out; tags it keeps are no reason, whatever else changes.
+  A `PATCH` is merge-patched first, so one that replaces `tags` with a shorter list is the same case (the web UI's device editor
+  patches without `tags`, so it never meets this). A replacement that renames a tag is a drop of the old name.
+- **Interlocks.** When the device stays (`PUT`/`PATCH`), the interlock of a write grant on a tag that stays and reads an omitted
+  tag refuses too (`type: "write_grant"`), as for a single tag. When the whole device goes, its tags' interlocks go with it and
+  are no reason.
+- **References from inside the dropped set.** `delete_tags` already treats tags deleted together that read each other (a grant's
+  interlock on one reading the other) as no reason, because the reader goes too; the same is done here. What lives *outside*
+  the device and names its tags is not "inside": a derived tag (it is a project-level list, its output path is not a tag of the
+  device), an alarm or a stream that names two tags of the deleted device refuses for each of them, exactly as `delete_tags` of
+  those two tags does (a test checks both give the same list).
+- **What goes with the tags.** A tag's own `write` grant and a device's `writes` block go with the device or the omitted tag, and
+  the answer's warnings count them (`N write grant(s) went with the deleted tags`, as the tag delete says). A stream's template
+  or script that mentions a dropped tag's name is a warning, once per stream, nothing rewritten. `select` patterns, `group:` and
+  `device:` entries do not refuse and, as for a tag delete, get no warning when they now match nothing.
+- **Does anything change the id the tag paths are built from?** No. A tag path is `Channel/Device/Tag`. `update_device` answers
+  409 ("renaming a device or moving it to another channel is not implemented yet") for a changed `name` or `channel` and for a
+  body whose `id` differs, in `PUT` and in `PATCH`; `update_channel` answers 409 for a changed `name` and takes only `enabled`
+  otherwise. So no device or channel write moves a tag path without deleting it, and nothing needed a rename-with-rewrite. If
+  rename is ever offered, it must go through `follow_rename` for every tag (the same refusal for grants), and `drop_check` stays
+  as it is. Renaming a device with referenced tags is therefore not offered at all today.
+- **Other routes.** `import_merge` (project import and its staged apply) keeps a device's referenced tags and reports them as
+  `removed_by_import` (D-514), and needs nothing; CSV tag import and `tags:generate` never drop a tag; `PATCH /tags` cannot rename;
+  group delete and tag delete are D-482 and D-513. The remaining writers of `channels` are the create routes (add only) and
+  `update_channel` (`enabled` only). There is no project-level replace and no bulk device or channel delete route; the `.bak` file
+  and the audit entry hold the old device for a person to put back by hand.
+
+A device or channel that nothing names deletes exactly as before (same answer, same audit entry `device.delete` or
+`channel.delete`, same `files`). The successful answer keeps its shape. The only difference an unreferenced delete shows is the
+grants warning above, where there are grants.
+
+**Why.** D-514 found that a tag delete refused what a device delete did silently, so a user who wanted to delete a tag that an
+alarm names could do it by deleting and re-creating the device. The lead chose refusal for the reason D-482 and D-513 give: a
+reference is never left dangling and nothing is deleted on a guess about what the person meant for an alarm or a stream to do
+without its tag. A cascade would also delete a thing the person may not have looked at.
+
+**Not done.** No `force`, no `cascade=true`, no dry run (the refusal list is the preview, as for a tag). No rename of a device or
+a channel. A literal `group:Ch/Dev/Pump` or `device:Ch/Dev` entry naming a group or device that is deleted is treated as a pattern:
+it does not refuse and the answer does not warn that it now selects nothing (a tag delete gives no such warning either; a group
+delete does refuse a literal `group:` entry, D-482, because there the group is the thing deleted). The scan is on the project's JSON
+and does not read script files on disk. Interlocks are read within the device only, as the model has them.
+
+**Check.** `opencap-core/tests/bulk_references.rs` (10 tests: device delete refused by alarm, derived input, log column, exact
+select entry, each kind alone, patterns not counting; channel delete over two devices and two channels; `PUT` omitting a named
+tag refused, `PATCH` with a shorter list, a kept tag accepted, a replacement that renames a tag; the interlock of a staying tag
+and tags that read each other going together, the grants counted; a derived tag outside the device gives the same list as
+`delete_tags`; a shape-text warning once; the id cannot change by any device or channel write; the project file and the audit log
+byte-equal after every refusal; unreferenced delete and an audit entry); `opencap-api/tests/tag_groups.rs`
+(`a_device_or_channel_that_something_names_is_not_deleted_and_a_put_cannot_drop_a_named_tag`, over HTTP with `If-Match`);
+`openapi_drift`; `tests/ui/tag_groups.js` (the device and channel delete dialogs list the refusal in `#ws-wr-errors`, English and
+pseudo language, and a device nothing names is deleted).
+
+## D-516: the three narrow changes to what a driver may send stay (lead's decision)
+
+**Decision.** The lead reviewed the three narrow changes to what a driver may put on the wire and **keeps all of them**:
+
+- **BACnet/IP:** the SimpleACK of a ConfirmedCOVNotification, and no other SimpleACK (D-494, ADR-0016);
+- **ADS:** AddDeviceNotification (command 6, on-change mode only) and DeleteDeviceNotification (command 7), so that the allowed
+  command ids are exactly 1, 2, 4, 6 and 7 (D-497, D-498, ADR-0020 as amended);
+- **SNMP:** the Response to an authenticated InformRequest, and no other datagram that is not a read (D-500, D-501, ADR-0019 as
+  amended).
+
+**Why.** None of them can change a value in a device. Each is either the set-up of a subscription (a handle in the ADS router, a
+COV subscription) or the acknowledgement a protocol requires of a receiver (RFC 3416 section 4.2.7 for an inform; a BACnet device
+retries a confirmed notification until it is acknowledged). Each is limited at the driver's own guard (BACnet `check_read_only`,
+ADS `codec::Request` with five variants and `command_id`, SNMP `trap.rs` as the only file that may name an inform and send one
+datagram of one PDU type), and each has a test that **fails if anything else is sent** (`opencap-bacnet` `guard::tests`,
+`drivers/ads/tests/read_only.rs`, `drivers/snmp/tests/read_only.rs`, and the simulators' counters of what arrived).
+
+**What does not change.** opencap does not write to a PLC. The `Driver` trait has no write method and none is added. The `writes`
+feature (D-420, RFC 0002) is untouched and is still the only path that can send a write, from the grant the node's file holds.
+ADR-0008's rule is unchanged. A fourth exception would be a new decision with its own test change, as D-494, D-498 and D-501 were.
+
+**Not done.** No code was changed by this entry, nor were the drivers' guards or tests. The two ADRs that say "owner to confirm at
+merge" are left as they are: that line is about the choice of the `snmp2` crate and the codec, not about these amendments.
+
+**Check.** The tests named above; this entry records the lead's decision on the wording of D-494, D-497, D-498 and D-501 and
+ADR-0016, ADR-0019 and ADR-0020, none of which was left marked as pending (checked by reading them).

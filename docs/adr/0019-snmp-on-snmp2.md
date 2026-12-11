@@ -55,6 +55,8 @@ in clear text, and v3 has a user and two passphrases.
   reason to when the crate works against `snmpd`.
 
 ## Amendment (2026-12-10): notifications (D-500, D-501)
+The lead reviewed the one datagram this allows and keeps it (D-516).
+
 The driver can receive SNMPv1 traps, v2c traps and informs (`traps: true`), on the push path of ADR-0004. The receiving code is
 its own (`trap.rs`, a UDP listener and a strict BER walk of the envelope; `snmp2` only decodes the values, under a guard); nothing
 about the choice of `snmp2` changes, and no dependency was added but `chrono`, already in the workspace.

@@ -60,7 +60,7 @@ With an admin token you can create, change and delete channels, devices and tags
    driver reads. **Import tags from CSV…** (Edit menu or right-click on a device) reads a tag export from KEPServerEX or
    opencap (columns `Tag Name`, `Address`, `Data Type`; KEPServerEX type names such as `Word` and `Float` are converted)
    into the bulk list for you to check before **Create**; **Export tags to CSV** saves the selected device's tags.
-4. Edit with **Edit device** or **Edit tag**; delete with **Delete** or the Del key. A tag's name cannot be changed.
+4. Edit with **Edit device** or **Edit tag**; delete with **Delete** or the Del key. A tag's name cannot be changed. A tag, device or channel that an alarm, a derived tag, a stream or a log group still names is not deleted: the dialog lists what names it, and you change or delete that first.
 5. **Duplicate Device…** (Edit menu or right-click on a device) opens the New Device dialog filled in from the selected
    device, with all its tags, for the same channel or another one: change the name and host and press **Create**. The
    publishing settings are copied too, so give the copy its own SubDeviceId in the device editor (**Publishing**) before two devices publish under one id.

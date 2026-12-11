@@ -79,6 +79,8 @@ client.
 
 ## Amendment, 2026-12-10 (D-497, D-498): two notification commands are allowed
 
+The lead reviewed this change and keeps it (D-516).
+
 The text above is left as it was written. Decision 6 ("No notifications"), the "three requests only" of decision 2 and the
 three-layer gate of decision 3 are changed as follows.
 

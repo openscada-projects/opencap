@@ -193,8 +193,22 @@ look at what names the tag, by the same code as the group routes. A tag that not
 | a write grant on the tag, or an interlock of another grant that reads it | refused | the grant goes with its tag (the answer says so); an interlock reading it refuses |
 
 A refusal is 409 with `detail` as a list of `{loc, msg, type}` and nothing written. There is no `force`. Unlike a group
-rename, a single tag's rename does not refuse when a wildcard would stop matching it: the warning is the notice. **Device `PUT`,
-device delete and channel delete can still drop tags without this check** (open, D-514).
+rename, a single tag's rename does not refuse when a wildcard would stop matching it: the warning is the notice.
+
+#### Deleting a device or a channel, and replacing a device
+
+The same rule holds for the routes that drop many tags at once (D-515). `DELETE /api/v1/devices/{id}` is refused (409,
+`detail` lists each reference, nothing written) while an alarm `tag`, a derived tag input, a column of a wide log group or an
+exact `select` entry of a stream or log group names a tag of the device. `DELETE /api/v1/channels/{channel}` is refused for
+the tags of every device in it. `PUT` of a device (and a `PATCH` whose `tags` list replaces the tags) is refused when the new
+body leaves out a tag that something names, or that an interlock of a tag which stays reads; the tags the body keeps are no
+reason. There is no cascade and no `force`: change or delete the alarm, derived tag, stream or log group first, then the device.
+A `select` pattern (`Plant A/PLC1/*`, `group:`, `device:`) that merely reaches the tags does not refuse. The write grants of
+the deleted tags, and a device's own `writes`, go with them and the answer counts them. A device or channel that nothing names
+is deleted as before. Tags of the deleted device that read each other (an interlock) go together and are not a
+reason, as when several tags are deleted in one request. A device or channel cannot be renamed or moved (`PATCH`/`PUT` with
+another `name` or `channel`, or a channel `PATCH` with another `name`, answers 409), so no tag path changes under one of these
+routes; to rename a device, delete it and create it again, which needs nothing to name its tags.
 
 ### What a device write refuses
 
