@@ -151,6 +151,53 @@ data with `mosquitto_sub -h 127.0.0.1 -t '#' -v`. In the UI, **Output streams** 
 (and to HTTP and files) once those connections are defined in `node.yaml`
 ([Output streams](https://openscada-projects.github.io/opencap/configuration/streams/)).
 
+#### Start without the demo, with permanent secrets (Ubuntu)
+
+The demo config has two simulated devices. To start with your own project, let the engine write an empty one, and keep the
+secrets in a file so you don't export them in every terminal. The engine does not read a `.env` file by itself on Linux: you
+load the file into its environment (below), or systemd does it for the service.
+
+**1. Create an empty project** (add channels and devices later in the UI, **Project** tab; `init` refuses a folder that
+already has a configuration). Edit the `mqtt:` block of the new `node.yaml` as in step 3 above.
+
+```bash
+./target/release/opencap-engine init --config ~/opencap-config --instance plant-1
+```
+
+**2. Write the secrets once**, in a file outside the repository that only you can read:
+
+```bash
+install -m 0600 ../deploy/opencap.env.example ~/opencap-config/opencap.env      # a template with the names the engine knows
+echo "OPENCAP_API_TOKEN=$(openssl rand -hex 24)" >> ~/opencap-config/opencap.env
+nano ~/opencap-config/opencap.env                                                # set OPENCAP_MQTT_PASSWORD=...; delete the empty OPENCAP_API_TOKEN= line
+```
+
+The file holds one `KEY=value` per line, no `export`, no quotes, and is never committed (`node.yaml` stores only the
+*names* of these variables). Keep your token from this file: `grep OPENCAP_API_TOKEN ~/opencap-config/opencap.env`.
+
+**3. Run with the file loaded** (`set -a` exports every variable the file defines):
+
+```bash
+set -a; . ~/opencap-config/opencap.env; set +a
+./target/release/opencap-engine run --config ~/opencap-config
+```
+
+**4. For a service that starts on boot** (systemd), install the binary, copy the config to `/etc/opencap` and the secrets to
+`/etc/opencap/opencap.env`; the unit `deploy/opencapd.service` reads that file with `EnvironmentFile=`:
+
+```bash
+sudo install -m 0755 target/release/opencap-engine /usr/local/bin/opencap-engine
+sudo useradd --system --home /var/lib/opencap --shell /usr/sbin/nologin opencap
+sudo install -d -m 1775 -o root -g opencap /etc/opencap          # sticky: the UI may replace its config files, never opencap.env
+sudo install -m 0640 -o opencap -g opencap ~/opencap-config/node.yaml ~/opencap-config/project.json /etc/opencap/
+sudo install -m 0640 -o root -g opencap ~/opencap-config/opencap.env /etc/opencap/opencap.env
+sudo cp ../deploy/opencapd.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now opencapd
+journalctl -u opencapd -f -o cat                    # logs; after editing opencap.env use: sudo systemctl restart opencapd
+```
+
+More in [Install and run](https://openscada-projects.github.io/opencap/install/).
+
 ### Windows 10 or 11 (x64)
 
 1. Install the **Visual Studio Build Tools** (<https://visualstudio.microsoft.com/downloads/>, "Build Tools for Visual Studio")
