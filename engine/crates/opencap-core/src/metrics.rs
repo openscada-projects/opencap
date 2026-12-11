@@ -19,6 +19,15 @@ pub struct Metrics {
     pub poll_failed_reads: IntCounterVec,
     /// 0 = ok, 1 = offline, 2 = demoted
     pub device_state: IntGaugeVec,
+    /// Values a driver delivered between scans and the worker wrote to the tag store (D-460).
+    pub push_updates: IntCounterVec,
+    /// Pushed values dropped because the device's push queue was full (older values of a tag go first).
+    pub push_overflow: IntCounterVec,
+    /// Tags delivered by a live subscription right now (0 while the link is down or the device is polled).
+    pub push_subscribed_tags: IntGaugeVec,
+    /// Things a driver counts that are not a poll: `driver_events_total{driver, event}` (the SNMP trap listener: packets
+    /// accepted, dropped by reason, informs acknowledged; D-500). Series appear when the first event is counted.
+    pub driver_events: IntCounterVec,
     pub mqtt_published: IntCounter,
     pub saf_queue: IntGauge,
     pub saf_dropped: IntCounter,
@@ -107,6 +116,35 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     let device_state =
         IntGaugeVec::new(Opts::new("device_state", "Device state: 0 = ok, 1 = offline, 2 = demoted"), &["device"])
             .expect("metric");
+    let push_updates = IntCounterVec::new(
+        Opts::new(
+            "push_updates_total",
+            "Tag values a driver delivered between scans (subscriptions, unsolicited data) and the store took",
+        ),
+        &["device"],
+    )
+    .expect("metric");
+    let push_overflow = IntCounterVec::new(
+        Opts::new(
+            "push_overflow_total",
+            "Pushed tag values dropped because the device's push queue was full (older values of a tag first)",
+        ),
+        &["device"],
+    )
+    .expect("metric");
+    let push_subscribed_tags = IntGaugeVec::new(
+        Opts::new("push_subscribed_tags", "Tags delivered by a live subscription now (not polled)"),
+        &["device"],
+    )
+    .expect("metric");
+    let driver_events = IntCounterVec::new(
+        Opts::new(
+            "driver_events_total",
+            "Events a driver counts on its own (unsolicited data accepted or dropped, by reason)",
+        ),
+        &["driver", "event"],
+    )
+    .expect("metric");
     let mqtt_published =
         IntCounter::new("mqtt_published_total", "Messages acknowledged by the broker").expect("metric");
     let saf_queue = IntGauge::new("saf_queue_messages", "Messages waiting in store-and-forward").expect("metric");
@@ -211,6 +249,10 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     registry.register(Box::new(poll_overrun.clone())).expect("register");
     registry.register(Box::new(poll_failed_reads.clone())).expect("register");
     registry.register(Box::new(device_state.clone())).expect("register");
+    registry.register(Box::new(push_updates.clone())).expect("register");
+    registry.register(Box::new(push_overflow.clone())).expect("register");
+    registry.register(Box::new(push_subscribed_tags.clone())).expect("register");
+    registry.register(Box::new(driver_events.clone())).expect("register");
     registry.register(Box::new(mqtt_published.clone())).expect("register");
     registry.register(Box::new(saf_queue.clone())).expect("register");
     registry.register(Box::new(saf_dropped.clone())).expect("register");
@@ -221,6 +263,10 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         poll_overrun,
         poll_failed_reads,
         device_state,
+        push_updates,
+        push_overflow,
+        push_subscribed_tags,
+        driver_events,
         mqtt_published,
         saf_queue,
         saf_dropped,
@@ -249,12 +295,28 @@ pub struct DeviceCounts {
     pub error: IntCounter,
     pub failed_reads: IntCounter,
     pub overruns: IntCounter,
+    /// `push_updates_total{device}` and `push_overflow_total{device}`. They are made on the device's first
+    /// pushed value, so a device that is only polled adds no series to `/metrics`.
+    push: std::sync::OnceLock<(IntCounter, IntCounter)>,
+    device: String,
 }
 
 impl DeviceCounts {
+    /// The device's push counters: (values written, values dropped).
+    pub fn push(&self) -> &(IntCounter, IntCounter) {
+        self.push.get_or_init(|| {
+            (
+                METRICS.push_updates.with_label_values(&[&self.device]),
+                METRICS.push_overflow.with_label_values(&[&self.device]),
+            )
+        })
+    }
+
     fn new(device: &str) -> Self {
         let req = |result: &str| METRICS.poll_requests.with_label_values(&[device, result]);
         Self {
+            push: std::sync::OnceLock::new(),
+            device: device.to_string(),
             ok: req("ok"),
             timeout: req("timeout"),
             conn_error: req("conn_error"),

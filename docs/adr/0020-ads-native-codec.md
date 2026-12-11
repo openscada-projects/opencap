@@ -76,3 +76,33 @@ client.
 - pyads / AdsLib through FFI: a C++ library with a write API, and the C dependency ADR-0018 allows only when no Rust way works.
 - Symbol handles (ReadWrite 0xF003) and sum reads (ReadWrite 0xF080): one round trip for many variables, but ReadWrite is
   the command that can write; a Read of a place needs only the symbol table, and neighbours are merged into one Read.
+
+## Amendment, 2026-12-10 (D-497, D-498): two notification commands are allowed
+
+The lead reviewed this change and keeps it (D-516).
+
+The text above is left as it was written. Decision 6 ("No notifications"), the "three requests only" of decision 2 and the
+three-layer gate of decision 3 are changed as follows.
+
+- **Why this is reopened.** The push path (D-460 to D-463) lets a driver deliver changes between scans. For ADS the only
+  way to learn of a change between two scans is a device notification, and a TwinCAT's polled variable can change and
+  change back inside one scan period. Decision 6 gave "the engine polls by design" as a reason; D-460 ended that.
+- **What is allowed: exactly two more commands.** AddDeviceNotification (command 6) and DeleteDeviceNotification (7),
+  and only with the transmission mode "on change" (`ADSTRANS_SERVERONCHA`, 4). `codec::Request` now has five variants:
+  ReadDeviceInfo (1), Read (2), ReadState (4), AddDeviceNotification (6), DeleteDeviceNotification (7). Write (3),
+  WriteControl (5), ReadWrite (9) and any other command still have no variant, so the driver cannot send them. The
+  notification frames the PLC sends (command 8) are only received and parsed.
+- **The cost, stated plainly.** A notification is state in the PLC: a handle per notified place that the PLC keeps until it
+  is deleted or the connection ends. It does not change a variable or the PLC's mode, which is what the rule protects, but
+  it is not nothing: a controller has a limited number of handles, and a client that crashes leaves handles until the
+  router sees the connection close. The driver deletes its handles on a clean stop and when tags change, adds them again
+  after a reconnect, and treats "no more handles" as a reason to poll the rest (D-497).
+- **The gate, re-drawn.** (a) The enum, and the fuzz test now checks every frame is command 1, 2, 4, 6 or 7, that an Add
+  has 40 bytes of data with the on-change mode and zero reserved bytes, and a Delete 4. (b) `tests/read_only.rs` still fails
+  on the names of Write, WriteControl, ReadWrite, a symbol handle, a sum command and their index groups, and on a command
+  id of 3, 5, 8, 9 or 10 in `command_id`; the names of the two allowed commands are no longer forbidden. It checks that only
+  `codec.rs` and `conn.rs` call `encode_request` and that `write_all` is in `conn.rs` once. (c) The simulator counts every
+  command id that arrives; the push tests assert that nothing but 1, 2, 4, 6 and 7 appeared.
+- **Still not done.** The server-cycle transmission mode (it is not natural for a change-driven path); symbol handles and
+  sum commands (ReadWrite); anything else of the "Not independent" list above. The pyads test server accepts the two
+  requests but never sends a notification over TCP, so the stream frames are checked against ads-rs only (D-499).

@@ -90,7 +90,9 @@ async function main() {
         check((await page.locator("#ua-counters tr[data-id=sessions] .ua-max").innerText()).trim() === "7", "the running server keeps the old limit until the reload");
         check((await http(port, "POST", "/api/v1/reload", ADMIN)).status === 200, "reload");
         await waitFor(async () => (await page.locator("#ua-counters tr[data-id=sessions] .ua-max").innerText()).trim() === "12", "the new limit after the reload", 30000);
-        check((await page.innerText("#ua-running")).includes("Running"), "the server runs again after the reload");
+        // the new limit shows as soon as the new server is made; it is "Running" a moment later, when it listens
+        await waitFor(async () => (await page.innerText("#ua-running")).includes("Running"), "the server to run again after the reload", 30000);
+        check(true, "the server runs again after the reload");
       }
 
       // ---- security: read only

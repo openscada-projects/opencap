@@ -17,7 +17,8 @@
   var REFRESH_MS = 2000;
   var BACKLOG_ROWS = 50;
   // the column type of a wide table by data type (docs/spec/data-logger.md section 3)
-  var WIDE_TYPES = { bool: "bool", int16: "int", uint16: "int", int32: "int", uint32: "int", int64: "int", uint64: "numeric", float32: "float", float64: "float", string: "text" };
+  var WIDE_TYPES = { bool: "bool", int16: "int", uint16: "int", int32: "int", uint32: "int", int64: "int", uint64: "numeric", float32: "float", float64: "float", string: "text",
+                     int8: "int", uint8: "int", bcd16: "int", bcd32: "int", date: "time" };
 
   function pad(n) { return n < 10 ? "0" + n : String(n); }
   function localTime(iso) {

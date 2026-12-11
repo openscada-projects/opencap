@@ -117,6 +117,9 @@ async function scenario(pseudo) {
   await page.fill("input[name=wiz-host]", "127.0.0.1");
   await page.fill("input[name=wiz-port]", String(world.simPort));
   await page.waitForSelector("#ws-wzdlg input[name=wiz-drv-ams_net_id]");
+  for (const key of ["update_mode", "notify_cycle_ms", "notify_max_delay_ms", "notify_max_bytes", "keepalive_s", "notify_check_s"]) {
+    check((await page.locator(`[name=wiz-drv-${key}]`).count()) === 1, "the driver setting " + key + " is a form field");
+  }
   await page.fill("input[name=wiz-drv-ams_net_id]", "127.0.0.1.1.1");
   await page.locator("input[name=wiz-drv-ams_net_id]").blur();
   await page.fill("input[name=wiz-drv-ams_port]", "851");

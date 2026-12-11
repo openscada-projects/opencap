@@ -108,7 +108,15 @@ fn request_of(r: &Json) -> Request {
             offset: r["offset"].as_u64().unwrap() as u32,
             length: r["length"].as_u64().unwrap() as u32,
         },
-        other => panic!("command {other} is not a read"),
+        6 => Request::AddDeviceNotification {
+            group: r["group"].as_u64().unwrap() as u32,
+            offset: r["offset"].as_u64().unwrap() as u32,
+            length: r["length"].as_u64().unwrap() as u32,
+            max_delay_ms: r["max_delay_ms"].as_u64().unwrap() as u32,
+            cycle_ms: r["cycle_ms"].as_u64().unwrap() as u32,
+        },
+        7 => Request::DeleteDeviceNotification { handle: r["handle"].as_u64().unwrap() as u32 },
+        other => panic!("command {other} is not one this driver sends"),
     }
 }
 
@@ -150,6 +158,8 @@ fn the_decoder_reads_the_replies_of_the_pyads_server() {
             }
             Answer::State { ads, device } => json!({"state": {"ads": ads, "device": device}}),
             Answer::Read(d) => json!({"data": to_hex(&d)}),
+            Answer::Handle(h) => json!({"handle": h}),
+            Answer::Deleted => json!({"deleted": true}),
         }
     });
 }

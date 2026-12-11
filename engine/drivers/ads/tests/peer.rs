@@ -170,3 +170,81 @@ async fn a_peer_that_stays_silent_costs_the_connection_not_the_process() {
     d.close().await;
     assert!(peer.commands().iter().all(|c| [1, 2, 4].contains(c)));
 }
+
+/// Notifications against the peer (D-499). The pyads server accepts AddDeviceNotification and DeleteDeviceNotification
+/// (it registers a handle and answers), so what this checks, independently of the driver's own encoder and parser, is
+/// that a subscribing driver's Add and Delete are understood by someone else's server, that the handle it gets back is
+/// used for the Delete, and that nothing but 1, 2, 4, 6 and 7 is ever sent. The server delivers a notification only to a
+/// callback of its own process and never writes a DeviceNotification frame to the socket, so the stream is NOT tested
+/// here: `tests/oracle.rs` checks it against ads-rs, which is the only independent decoder.
+#[tokio::test]
+async fn the_peer_accepts_the_add_and_delete_of_a_subscribing_driver() {
+    use opencap_core::driver::{SubscribeGroup, SubscribeRequest};
+    use opencap_core::push::PushQueue;
+    let Some(peer) = start() else { return };
+    let tags = vec![
+        Tag::new("A", "0x4020:16", DType::Uint16),
+        Tag::new("B", "0x4020:32", DType::Float32),
+        Tag::new("C", "M:40", DType::Int32),
+    ];
+    let mut dev = device(peer.port, tags.clone());
+    dev.params.insert("update_mode".into(), json!("subscribe"));
+    let mut d = AdsDriver::new(&dev).unwrap();
+    d.connect().await.expect("connect");
+    let refs: Vec<&Tag> = tags.iter().collect();
+    let plan = d.plan(&refs);
+    assert!(plan.invalid.is_empty(), "{:?}", plan.invalid);
+    assert!(plan.blocks.iter().all(|b| b.subscribed()));
+    let q = PushQueue::new(64);
+    let request = SubscribeRequest { groups: vec![SubscribeGroup { rate_ms: 60_000, blocks: plan.blocks.clone() }] };
+    let answer = d.subscribe(&request, q.open()).await.expect("subscribe");
+    assert!(answer.refused.is_empty(), "the peer accepted every notification: {:?}", answer.refused);
+    // the first values come from the Read the subscription makes
+    let got: std::collections::HashMap<String, Option<Value>> =
+        q.take().into_iter().map(|u| (u.tag, u.value.value)).collect();
+    assert_eq!(got["A"], Some(Value::Int(1234)));
+    assert_eq!(got["B"], Some(Value::Float(1.5)));
+    assert_eq!(got["C"], Some(Value::Int(-70000)));
+    assert_eq!(d.identity().await["notifications"], 3);
+    d.close().await;
+    let seen = peer.commands();
+    let count = |c: u16| seen.iter().filter(|&&x| x == c).count();
+    assert_eq!(count(6), 3, "one AddDeviceNotification per place: {seen:?}");
+    assert_eq!(count(7), 3, "and one DeleteDeviceNotification each on a clean stop: {seen:?}");
+    assert!(
+        seen.iter().all(|c| [1, 2, 4, 6, 7].contains(c)),
+        "only reads and notification requests reached the peer: {seen:?}"
+    );
+}
+
+/// The date and time types (D-509): the peer holds a DT, a TOD and a TIME that pyads' own encoders wrote (`PLCTYPE_DT`,
+/// `PLCTYPE_TOD`, `PLCTYPE_TIME`). The driver reads the counts as the numbers pyads put there, and the four bytes of
+/// the DT are the instant `date_of` says. pyads has no epoch of its own (a DT is a DWORD to it), so what this settles is
+/// the width, the sign and the byte order of the three types; the epoch is in `tests/dates.rs`.
+#[tokio::test]
+async fn date_and_time_values_written_by_pyads_are_read_as_pyads_wrote_them() {
+    let Some(peer) = start() else { return };
+    let tags = vec![
+        Tag::new("DT", "0x4020:48", DType::Uint32),
+        Tag::new("TOD", "0x4020:64", DType::Int32),
+        Tag::new("TIME", "0x4020:80", DType::Uint32),
+    ];
+    let mut d = AdsDriver::new(&device(peer.port, tags.clone())).unwrap();
+    d.connect().await.expect("connect");
+    let v = read(&mut d, &tags).await;
+    let val = |n: &str| {
+        assert_eq!(v[n].quality, Quality::Good, "{n}: {:?}", v[n]);
+        v[n].value.clone().unwrap()
+    };
+    assert_eq!(val("DT"), Value::Int(1_794_824_100));
+    assert_eq!(val("TOD"), Value::Int(86_399_999), "the last millisecond of a day");
+    assert_eq!(val("TIME"), Value::Int(90_000), "milliseconds");
+    let Value::Int(secs) = val("DT") else { unreachable!() };
+    let utc = opencap_core::device_time::DeviceZone::Utc;
+    assert_eq!(
+        opencap_driver_ads::value::date_of(&u32::try_from(secs).unwrap().to_le_bytes(), &utc),
+        Ok(Value::Str("2026-11-16T10:15:00.000Z".into()))
+    );
+    d.close().await;
+    assert!(peer.commands().iter().all(|c| [1, 2, 4].contains(c)), "{:?}", peer.commands());
+}

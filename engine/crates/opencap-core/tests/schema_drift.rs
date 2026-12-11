@@ -134,3 +134,38 @@ fn what_the_rust_models_write_matches_the_frozen_schemas() {
     drift.dedup();
     assert!(drift.is_empty(), "the Rust models and schema/*.json disagree (edit both):\n{}", drift.join("\n"));
 }
+
+/// Every list of dtypes in the schemas is the list the Rust models accept (`DType::ALL`), in the same order: a dtype
+/// added to the code and not to a schema, or the other way round, is a drift (D-470).
+#[test]
+fn every_dtype_enum_in_the_schemas_is_the_models_list() {
+    fn walk(v: &Value, at: &str, found: &mut Vec<(String, Vec<String>)>) {
+        match v {
+            Value::Object(o) => {
+                if let Some(Value::Array(items)) = o.get("enum") {
+                    let names: Vec<String> = items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect();
+                    if names.iter().any(|n| n == "float64") && names.iter().any(|n| n == "uint16") {
+                        found.push((at.to_string(), names));
+                    }
+                }
+                for (k, child) in o {
+                    walk(child, &format!("{at}/{k}"), found);
+                }
+            }
+            Value::Array(a) => a.iter().enumerate().for_each(|(i, c)| walk(c, &format!("{at}/{i}"), found)),
+            _ => {}
+        }
+    }
+    let want: Vec<String> = opencap_core::config::DType::ALL.iter().map(|d| d.as_str().to_string()).collect();
+    let mut seen = 0;
+    for file in ["schema/devices.schema.json", "schema/project.schema.json"] {
+        let mut found = Vec::new();
+        walk(&read(&repo(file)), file, &mut found);
+        assert!(!found.is_empty(), "{file} has no dtype list");
+        for (at, names) in found {
+            assert_eq!(names, want, "{at}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 3, "{seen}");
+}

@@ -11,6 +11,13 @@
 //! integrity poll is made at connect, every `integrity_interval_s`, and when the outstation reports a restart or an
 //! event buffer overflow.
 //!
+//! With `update_mode: subscribe` (D-495) the device is on the engine's push path instead: every measurement the
+//! connection receives, solicited or not, reaches the tag store at once as one update per tag, with the
+//! outstation's event time, and several events of a point are several updates. The scan rate no longer matters to
+//! the event data: `event_poll_ms` sets how often the driver reads the event classes between scans
+//! ([`Driver::service`]), and the outstation's unsolicited responses (when `unsolicited` is on) come in as they are
+//! sent. Everything on the wire is still READ, CONFIRM and ENABLE_UNSOLICITED.
+//!
 //! Errors: TCP failures and a closed connection -> ConnectionLost; no response within `timeout_ms` or a response
 //! that cannot be decoded -> CommError (the second request in a row without a reply also closes the connection, so
 //! that a dead but open one is replaced); a tag whose point the outstation never reports -> `bad_config`.
@@ -20,6 +27,7 @@ pub mod browse;
 pub mod conn;
 pub mod params;
 pub mod station;
+pub mod subscribe;
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
@@ -32,7 +40,10 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use opencap_core::config::{DType, Device, Tag};
-use opencap_core::driver::{Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult};
+use opencap_core::driver::{
+    Block, BlockRef, BrowseRequest, BrowseResult, Driver, DriverError, Plan, ReadResult, SubscribeRequest, Subscribed,
+};
+use opencap_core::push::PushSink;
 use opencap_dnp3::app::{ReadItem, Request};
 use opencap_dnp3::response::Iin;
 
@@ -41,9 +52,14 @@ pub use params::{DeviceTime, DnpParams};
 pub use station::{quality_of, Notice, Station};
 
 use conn::{lock, ExchangeError, Session, Settings};
+use subscribe::Listener;
 
 /// Requests in a row without a reply after which the connection is given up.
 const SILENT_LIMIT: u32 = 2;
+
+/// A subscribed device with `event_poll_ms: 0` (unsolicited reports only) is still asked for its events this
+/// often, so that an outstation that went away without closing the connection is found.
+const QUIET_CHECK: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DnpTag {
@@ -57,6 +73,8 @@ pub struct DnpTag {
 pub struct DnpBlock {
     pub points: Vec<DnpTag>,
     tags: Vec<String>,
+    /// `update_mode: subscribe`: the tags are delivered by the push path.
+    subscribed: bool,
 }
 
 impl Block for DnpBlock {
@@ -66,7 +84,16 @@ impl Block for DnpBlock {
 
     fn describe(&self) -> String {
         let n = self.points.len();
-        format!("event poll, integrity poll when due ({n} point tag{})", if n == 1 { "" } else { "s" })
+        let s = if n == 1 { "" } else { "s" };
+        if self.subscribed {
+            format!("events pushed as they arrive, event polls between scans ({n} point tag{s})")
+        } else {
+            format!("event poll, integrity poll when due ({n} point tag{s})")
+        }
+    }
+
+    fn subscribed(&self) -> bool {
+        self.subscribed
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -76,6 +103,11 @@ impl Block for DnpBlock {
 
 /// Parse every address. Class polls return everything the outstation has, so one block serves all of them.
 pub fn plan_tags<'a>(tags: impl IntoIterator<Item = &'a Tag>) -> Plan {
+    plan_tags_with(tags, false)
+}
+
+/// [`plan_tags`] for a device that is polled (`subscribed` false) or subscribes (D-495).
+pub fn plan_tags_with<'a>(tags: impl IntoIterator<Item = &'a Tag>, subscribed: bool) -> Plan {
     let mut points = Vec::new();
     let mut invalid = BTreeMap::new();
     for tag in tags {
@@ -94,7 +126,7 @@ pub fn plan_tags<'a>(tags: impl IntoIterator<Item = &'a Tag>) -> Plan {
     } else {
         let mut tags: Vec<String> = points.iter().map(|p| p.name.clone()).collect();
         tags.sort();
-        vec![Arc::new(DnpBlock { points, tags }) as BlockRef]
+        vec![Arc::new(DnpBlock { points, tags, subscribed }) as BlockRef]
     };
     Plan { blocks, invalid }
 }
@@ -111,6 +143,19 @@ pub struct DnpDriver {
     last_integrity: Option<Instant>,
     /// The outstation refused the extra static analog variation.
     variation_refused: bool,
+    /// ENABLE_UNSOLICITED was answered without a refusal on this connection.
+    unsolicited_enabled: bool,
+    /// The subscription of this connection: its sink, when the next event poll is due, and the earliest time the
+    /// next request may go after one that failed.
+    push: Option<PushState>,
+    event_polls: u64,
+}
+
+#[derive(Debug)]
+struct PushState {
+    sink: PushSink,
+    next_event_poll: Instant,
+    hold_until: Option<Instant>,
 }
 
 impl DnpDriver {
@@ -125,6 +170,9 @@ impl DnpDriver {
             silent: 0,
             last_integrity: None,
             variation_refused: false,
+            unsolicited_enabled: false,
+            push: None,
+            event_polls: 0,
         })
     }
 
@@ -229,6 +277,11 @@ impl DnpDriver {
         if self.integrity_due() {
             return self.integrity_poll().await;
         }
+        self.event_poll().await
+    }
+
+    /// The event classes (or, with none selected, the static data) once.
+    async fn event_poll(&mut self) -> Result<(), DriverError> {
         let classes = self.params.event_classes.numbers();
         if classes.is_empty() {
             let mut items = vec![ReadItem::Class(0)];
@@ -243,22 +296,57 @@ impl DnpDriver {
         Ok(())
     }
 
-    async fn enable_unsolicited(&mut self) {
+    /// ENABLE_UNSOLICITED for the event classes, when the device asks for it. An outstation that refuses is polled.
+    /// `Err` only when the request got no usable answer.
+    async fn enable_unsolicited(&mut self) -> Result<(), DriverError> {
         let classes = self.params.event_classes;
         if !self.params.unsolicited || !classes.any() {
-            return;
+            lock(&self.station).need_unsolicited = false;
+            return Ok(());
         }
-        match self.exchange(Request::EnableUnsolicited(classes), "enable unsolicited").await {
-            Ok(iin) if iin.no_func_code() || iin.object_unknown() || iin.parameter_error() => {
-                warn!(device = %self.device.id, reason = "protocol_error",
-                      error = %format!("the outstation refuses unsolicited reporting (IIN {iin}); polling continues"),
-                      "dnp3.unsolicited_refused");
-            }
-            Ok(_) => info!(device = %self.device.id, "dnp3.unsolicited_enabled"),
-            Err(e) => {
-                warn!(device = %self.device.id, reason = "protocol_error", error = %e, "dnp3.unsolicited_refused");
+        let iin = self.exchange(Request::EnableUnsolicited(classes), "enable unsolicited").await?;
+        lock(&self.station).need_unsolicited = false;
+        if iin.no_func_code() || iin.object_unknown() || iin.parameter_error() {
+            self.unsolicited_enabled = false;
+            warn!(device = %self.device.id, reason = "protocol_error",
+                  error = %format!("the outstation refuses unsolicited reporting (IIN {iin}); polling continues"),
+                  "dnp3.unsolicited_refused");
+        } else {
+            self.unsolicited_enabled = true;
+            info!(device = %self.device.id, "dnp3.unsolicited_enabled");
+        }
+        Ok(())
+    }
+
+    fn event_period(&self) -> Duration {
+        match self.params.event_poll_ms {
+            0 => QUIET_CHECK,
+            ms => Duration::from_millis(u64::from(ms)),
+        }
+    }
+
+    fn unsolicited_wanted(&self) -> bool {
+        self.params.unsolicited && self.params.event_classes.any() && lock(&self.station).need_unsolicited
+    }
+
+    /// When the subscription next needs the wire: now for a flagged integrity poll or ENABLE_UNSOLICITED, else the
+    /// earlier of the next event poll and the next scheduled integrity poll, and never before a failed request's
+    /// pause is over.
+    fn next_due(&self) -> Duration {
+        let Some(push) = &self.push else { return QUIET_CHECK };
+        let now = Instant::now();
+        let mut at = push.next_event_poll;
+        if self.integrity_due() || self.unsolicited_wanted() {
+            at = now;
+        } else if self.params.integrity_interval_s > 0 {
+            if let Some(t) = self.last_integrity {
+                at = at.min(t + Duration::from_secs(u64::from(self.params.integrity_interval_s)));
             }
         }
+        if let Some(hold) = push.hold_until {
+            at = at.max(hold);
+        }
+        at.saturating_duration_since(now)
     }
 }
 
@@ -269,7 +357,7 @@ impl Driver for DnpDriver {
     }
 
     fn plan(&self, tags: &[&Tag]) -> Plan {
-        plan_tags(tags.iter().copied())
+        plan_tags_with(tags.iter().copied(), self.params.subscribe)
     }
 
     fn connected(&self) -> bool {
@@ -296,6 +384,7 @@ impl Driver for DnpDriver {
         lock(&self.station).reset();
         self.last_integrity = None;
         self.variation_refused = false;
+        self.unsolicited_enabled = false;
         self.silent = 0;
         let w = self.where_();
         let port = u16::try_from(self.device.port).unwrap_or(0);
@@ -314,7 +403,9 @@ impl Driver for DnpDriver {
             self.close().await;
             return Err(DriverError::ConnectionLost(format!("{w}: connect failed: {e}")));
         }
-        self.enable_unsolicited().await;
+        if let Err(e) = self.enable_unsolicited().await {
+            warn!(device = %self.device.id, reason = "protocol_error", error = %e, "dnp3.unsolicited_refused");
+        }
         self.fresh = Some(Instant::now());
         debug!(device = %self.device.id, points = lock(&self.station).len(), "dnp3 connect");
         Ok(())
@@ -325,6 +416,8 @@ impl Driver for DnpDriver {
             debug!(device = %self.device.id, "dnp3 close");
         }
         self.fresh = None;
+        self.push = None;
+        lock(&self.station).listener = None;
     }
 
     async fn read(&mut self, block: &dyn Block) -> ReadResult {
@@ -342,6 +435,107 @@ impl Driver for DnpDriver {
         let out: HashMap<_, _> =
             block.points.iter().map(|p| (p.name.clone(), station.read(&p.address, p.dtype))).collect();
         Ok(out)
+    }
+
+    /// `update_mode: subscribe` (D-495): from now on every measurement the connection receives is delivered to
+    /// `sink`, one update per tag of its point, in the order received and with the outstation's event time. The
+    /// values the integrity poll of the connect brought are delivered first, so every tag starts from the
+    /// outstation's current state; a point the outstation did not report is `bad_config`, as at a scan. Nothing is
+    /// sent here: the connect already made the integrity poll, and the service calls make the event polls.
+    async fn subscribe(&mut self, request: &SubscribeRequest, sink: PushSink) -> Result<Subscribed, DriverError> {
+        if !self.params.subscribe {
+            return Ok(Subscribed {
+                refused: request
+                    .tags()
+                    .map(|t| (t.clone(), "the device is polled (update_mode poll)".into()))
+                    .collect(),
+                ..Subscribed::default()
+            });
+        }
+        let Some(session) = self.live() else {
+            return Err(DriverError::ConnectionLost(format!("{}: not connected", self.where_())));
+        };
+        session.report_end_to(sink.clone());
+        let points: Vec<DnpTag> = request
+            .groups
+            .iter()
+            .flat_map(|g| g.blocks.iter())
+            .filter_map(|b| b.as_any().downcast_ref::<DnpBlock>())
+            .flat_map(|b| b.points.iter().cloned())
+            .collect();
+        {
+            // under the station's lock, so that a response that arrives meanwhile is delivered after the values
+            // it is newer than
+            let mut station = lock(&self.station);
+            let listener = Listener::new(sink.clone(), &points);
+            listener.initial(&station);
+            station.listener = Some(listener);
+        }
+        self.push = Some(PushState { sink, next_event_poll: Instant::now() + self.event_period(), hold_until: None });
+        // dead after two missed polls, the time a request may take and its repeat
+        let keepalive = self.event_period() * 2 + self.timeout() * (SILENT_LIMIT + 1);
+        Ok(Subscribed { refused: BTreeMap::new(), keepalive: Some(keepalive), service_in: Some(self.next_due()) })
+    }
+
+    /// The wire work of a subscription (D-495), at most two requests a call: the integrity poll when it is due
+    /// (the interval, a restart, an event buffer overflow), ENABLE_UNSOLICITED again after a restart, and the
+    /// event poll every `event_poll_ms`. A request that gets no answer is tried again one period later; the second
+    /// in a row ends the connection (`SILENT_LIMIT`), which is an error here and so a reconnect.
+    async fn service(&mut self) -> Result<Option<Duration>, DriverError> {
+        if self.push.is_none() {
+            return Ok(None);
+        }
+        if !self.params.unsolicited {
+            lock(&self.station).need_unsolicited = false;
+        }
+        for _ in 0..2 {
+            if self.live().is_none() {
+                return Err(DriverError::ConnectionLost(format!("{}: not connected", self.where_())));
+            }
+            let held = self.push.as_ref().and_then(|p| p.hold_until).is_some_and(|h| h > Instant::now());
+            if held {
+                break;
+            }
+            let started = Instant::now();
+            let done = if self.integrity_due() {
+                self.integrity_poll().await
+            } else if self.unsolicited_wanted() {
+                self.enable_unsolicited().await
+            } else if self.push.as_ref().is_some_and(|p| p.next_event_poll <= started) {
+                let r = self.event_poll().await;
+                if r.is_ok() {
+                    self.event_polls += 1;
+                }
+                let period = self.event_period();
+                if let Some(p) = self.push.as_mut() {
+                    p.next_event_poll = started + period;
+                }
+                r
+            } else {
+                break;
+            };
+            match done {
+                Ok(()) => {
+                    if let Some(p) = &self.push {
+                        p.sink.alive();
+                    }
+                }
+                Err(e) => {
+                    if self.live().is_none() {
+                        return Err(e);
+                    }
+                    // one lost request is not a lost device: say so, wait a period, try again
+                    warn!(device = %self.device.id, reason = "comm_error", error = %e, "dnp3.service_request_failed");
+                    let pause = self.event_period().max(Duration::from_millis(100));
+                    let pause = pause.min(Duration::from_secs(5));
+                    if let Some(p) = self.push.as_mut() {
+                        p.hold_until = Some(Instant::now() + pause);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(Some(self.next_due()))
     }
 
     /// The points of the last integrity poll (made now if one is due). READ only.
@@ -374,6 +568,11 @@ impl Driver for DnpDriver {
         out.insert("event_buffer_overflows".into(), Json::from(c.event_buffer_overflows));
         out.insert("restarts".into(), Json::from(c.restarts));
         out.insert("device_time_rejected".into(), Json::from(c.device_time_rejected));
+        out.insert("update_mode".into(), Json::from(if self.params.subscribe { "subscribe" } else { "poll" }));
+        out.insert("unsolicited_enabled".into(), Json::from(self.unsolicited_enabled));
+        // set by an overflow (IIN2.3) or a restart until the integrity poll that answers it is done
+        out.insert("integrity_pending".into(), Json::from(station.need_integrity));
+        out.insert("event_polls".into(), Json::from(self.event_polls));
         out
     }
 }

@@ -165,6 +165,91 @@ async fn symbols_are_resolved_and_read() {
     only_reads(&sim);
 }
 
+/// An array tag (D-472) reads the whole array variable in one Read and is a list of its shape; a tag whose shape is
+/// not the variable's own, or that is not on an array, is a configuration problem of that tag alone.
+#[tokio::test]
+async fn an_array_tag_reads_the_whole_array_variable() {
+    let sim = plc().await;
+    sim.add_symbol(SimSymbol::new("MAIN.aGrid", "ARRAY [0..1,1..3] OF REAL", G, 100, 24, ADST_BIGTYPE));
+    sim.add_type(SimType::array("ARRAY [0..1,1..3] OF REAL", "REAL", 24, &[(0, 2), (1, 3)]));
+    sim.add_symbol(SimSymbol::new("MAIN.aFlags", "ARRAY [0..3] OF BOOL", G, 130, 4, ADST_BIGTYPE));
+    sim.add_type(SimType::array("ARRAY [0..3] OF BOOL", "BOOL", 4, &[(0, 4)]));
+    sim.add_symbol(SimSymbol::new("MAIN.aPumps", "ARRAY [0..1] OF ST_Pump", G, 140, 24, ADST_BIGTYPE));
+    sim.add_type(SimType::array("ARRAY [0..1] OF ST_Pump", "ST_Pump", 24, &[(0, 2)]));
+    for (i, v) in [1.5f32, 2.5, 3.5, -1.0, 0.0, 8.25].iter().enumerate() {
+        sim.set_f32(G, 100 + 4 * i as u32, *v);
+    }
+    sim.set_memory(G, 130, &[1, 0, 0, 1]);
+    fn shaped(name: &str, address: &str, dtype: DType, dims: &[u32]) -> Tag {
+        Tag { array: Some(dims.to_vec()), ..Tag::new(name, address, dtype) }
+    }
+    let tags = vec![
+        shaped("Levels", "MAIN.aLevels", DType::Int16, &[3]),
+        shaped("LevelsWide", "main.alevels", DType::Float64, &[3]),
+        shaped("Grid", "MAIN.aGrid", DType::Float32, &[2, 3]),
+        shaped("Flags", "MAIN.aFlags", DType::Bool, &[4]),
+        tag("Level2", "MAIN.aLevels[2]", DType::Int16),
+        shaped("Short", "MAIN.aLevels", DType::Int16, &[2]),
+        shaped("Flat", "MAIN.aGrid", DType::Float32, &[6]),
+        shaped("Scalar", "MAIN.iNeg", DType::Int16, &[2]),
+        shaped("Pumps", "MAIN.aPumps", DType::Float32, &[2]),
+        shaped("TooSmall", "MAIN.aLevels", DType::Int8, &[3]),
+        tag("Whole", "MAIN.aLevels", DType::Int16),
+    ];
+    let mut d = connected(&sim, json!({}), tags.clone()).await;
+    let v = read_all(&mut d, &tags).await.unwrap();
+    let list = |v: Vec<Value>| Value::List(v);
+    assert_eq!(good(&v, "Levels"), list(vec![Value::Int(310), Value::Int(295), Value::Int(280)]));
+    assert_eq!(good(&v, "LevelsWide"), list(vec![Value::Float(310.0), Value::Float(295.0), Value::Float(280.0)]));
+    assert_eq!(
+        good(&v, "Grid"),
+        list(vec![
+            list(vec![Value::Float(1.5), Value::Float(2.5), Value::Float(3.5)]),
+            list(vec![Value::Float(-1.0), Value::Float(0.0), Value::Float(8.25)]),
+        ]),
+        "rows of columns, the last index fastest"
+    );
+    assert_eq!(
+        good(&v, "Flags"),
+        list(vec![Value::Bool(true), Value::Bool(false), Value::Bool(false), Value::Bool(true)])
+    );
+    assert_eq!(good(&v, "Level2"), Value::Int(295), "one element is still a single value");
+    // the tag declares the variable's own shape; anything else is that tag's configuration problem
+    for bad in ["Short", "Flat", "Scalar", "Pumps", "Whole"] {
+        assert_eq!((v[bad].quality, v[bad].value.clone()), (Quality::BadConfig, None), "{bad}");
+    }
+    assert_eq!((v["TooSmall"].quality, v["TooSmall"].value.clone()), (Quality::BadDecode, None), "310 is no int8");
+    // the tags on aLevels and its element share one Read of its six bytes; the grid and the flags, neighbours in
+    // memory, share another: an array is merged with what lies next to it like any other variable
+    sim.clear_log();
+    read_all(&mut d, &tags).await.unwrap();
+    let reads: Vec<(u32, u32)> =
+        sim.requests().iter().filter(|r| r.command == 2 && r.group == G).map(|r| (r.offset, r.length)).collect();
+    assert_eq!(reads, [(32, 6), (100, 34)]);
+    only_reads(&sim);
+
+    // what cannot be an array is said when planning
+    let refused = [
+        shaped("ByGroup", "0x4020:0", DType::Uint16, &[4]),
+        shaped("ByByte", "%MW10", DType::Uint16, &[4]),
+        shaped("Bit", "MAIN.nCounter.3", DType::Bool, &[4]),
+        shaped("Dates", "MAIN.aStamps", DType::Date, &[2]),
+        shaped("Cube", "MAIN.aLevels", DType::Int16, &[1, 1, 3]),
+    ];
+    let refs: Vec<&Tag> = refused.iter().collect();
+    let plan = d.plan(&refs);
+    for (name, why) in [
+        ("ByGroup", "by its symbol name"),
+        ("ByByte", "by its symbol name"),
+        ("Bit", "a bit is a single value"),
+        ("Dates", "an array of dates is not read"),
+        ("Cube", "one dimension [n] or two"),
+    ] {
+        assert!(plan.invalid.get(name).is_some_and(|m| m.contains(why)), "{name}: {:?}", plan.invalid.get(name));
+    }
+    assert!(plan.blocks.is_empty());
+}
+
 #[tokio::test]
 async fn neighbours_share_a_read() {
     let sim = plc().await;
@@ -373,6 +458,56 @@ async fn a_device_without_symbols_still_reads_by_index_group() {
     let e = d.browse(&BrowseRequest::default()).await.unwrap_err();
     assert!(matches!(e, DriverError::NotImplemented(_)) && e.to_string().contains("index group"), "{e:?}");
     only_reads(&sim);
+}
+
+/// D-470: SINT and USINT as int8 and uint8, DT and LDT as dates in the device's clock; BCD has no ADS form.
+#[tokio::test]
+async fn bytes_and_dates_are_read_and_bcd_is_refused_when_planning() {
+    let sim = plc().await;
+    sim.add_symbol(SimSymbol::new("GVL.nShort", "SINT", G, 100, 1, 16));
+    sim.add_symbol(SimSymbol::new("GVL.nByte", "USINT", G, 101, 1, ADST_UINT8));
+    // a DT is a compound type to some runtimes and a UDINT to others: both read
+    sim.add_symbol(SimSymbol::new("GVL.dtStart", "DATE_AND_TIME", G, 104, 4, ADST_BIGTYPE));
+    sim.add_symbol(SimSymbol::new("GVL.dtStop", "DT", G, 108, 4, ADST_UINT32));
+    sim.add_symbol(SimSymbol::new("GVL.ldtLast", "LDT", G, 112, 8, ADST_UINT64));
+    sim.set_memory(G, 100, &[0x80, 0xC8]);
+    sim.set_u32(G, 104, 1_794_824_100);
+    sim.set_u32(G, 108, 1_794_824_100);
+    sim.set_memory(G, 112, &(1_794_824_100u64 * 1_000_000_000 + 250_000_000).to_le_bytes());
+    let tags = vec![
+        tag("Short", "GVL.nShort", DType::Int8),
+        tag("Byte", "GVL.nByte", DType::Uint8),
+        tag("Wide", "MAIN.nCounter", DType::Uint8),
+        tag("Start", "GVL.dtStart", DType::Date),
+        tag("Stop", "GVL.dtStop", DType::Date),
+        tag("Last", "GVL.ldtLast", DType::Date),
+        tag("NotADate", "MAIN.nCounter", DType::Date),
+        tag("M8", "%MB16", DType::Uint8),
+    ];
+    let mut d = connected(&sim, json!({"device_timezone": "+01:00"}), tags.clone()).await;
+    sim.clear_log();
+    let v = read_all(&mut d, &tags).await.unwrap();
+    assert_eq!(good(&v, "Short"), Value::Int(-128));
+    assert_eq!(good(&v, "Byte"), Value::Int(200));
+    assert_eq!(v["Wide"].quality, Quality::BadDecode, "123456 does not fit 8 bits");
+    assert_eq!(good(&v, "Start"), Value::Str("2026-11-16T09:15:00.000Z".into()), "10:15 on the PLC's clock");
+    assert_eq!(good(&v, "Stop"), Value::Str("2026-11-16T09:15:00.000Z".into()));
+    assert_eq!(good(&v, "Last"), Value::Str("2026-11-16T09:15:00.250Z".into()));
+    assert_eq!(v["NotADate"].quality, Quality::BadConfig, "a UDINT is not a DT");
+    assert_eq!(good(&v, "M8"), Value::Int(0b0000_1010));
+    only_reads(&sim);
+
+    let refused = [
+        tag("b", "MAIN.nCounter", DType::Bcd16),
+        tag("l", "%MD0", DType::Bcd32),
+        tag("d", "%MD0", DType::Date),
+        tag("ok", "MAIN.nCounter", DType::Uint32),
+    ];
+    let refs: Vec<&Tag> = refused.iter().collect();
+    let plan = d.plan(&refs);
+    assert!(plan.invalid["b"].contains("not BCD") && plan.invalid["l"].contains("not BCD"), "{:?}", plan.invalid);
+    assert!(plan.invalid["d"].contains("by its symbol name"), "{:?}", plan.invalid);
+    assert_eq!(plan.invalid.len(), 3);
 }
 
 #[tokio::test]

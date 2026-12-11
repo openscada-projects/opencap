@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use opencap_core::push::PushSink;
 use opencap_core::value::now_utc;
 use opencap_dnp3::app::Request;
 use opencap_dnp3::link::{self, primary, secondary, Decoder, Frame};
@@ -64,7 +65,10 @@ pub struct Session {
     commands: mpsc::Sender<Command>,
     alive: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
+    on_end: EndSlot,
 }
+
+type EndSlot = Arc<Mutex<Option<PushSink>>>;
 
 impl Drop for Session {
     fn drop(&mut self) {
@@ -88,7 +92,9 @@ impl Session {
         let (read, write) = stream.into_split();
         let (tx, rx) = mpsc::channel(4);
         let alive = Arc::new(AtomicBool::new(true));
+        let on_end = Arc::new(Mutex::new(None));
         let link = Link {
+            on_end: on_end.clone(),
             settings,
             station,
             write,
@@ -107,7 +113,17 @@ impl Session {
             link.run(read, rx).await;
             flag.store(false, Ordering::SeqCst);
         });
-        Ok(Self { commands: tx, alive, task })
+        Ok(Self { commands: tx, alive, task, on_end })
+    }
+
+    /// Tell `sink` when this connection ends (a closed sink of an older connection ignores it).
+    pub fn report_end_to(&self, sink: PushSink) {
+        *self.on_end.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+        if !self.alive() {
+            if let Some(sink) = self.on_end.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                sink.lost("the connection ended");
+            }
+        }
     }
 
     pub fn alive(&self) -> bool {
@@ -134,6 +150,7 @@ struct Pending {
 }
 
 struct Link {
+    on_end: EndSlot,
     settings: Settings,
     station: Arc<Mutex<Station>>,
     write: OwnedWriteHalf,
@@ -180,6 +197,10 @@ impl Link {
         };
         debug!(device = %self.settings.device, reason = %why, "dnp3.connection_ended");
         self.finish(Err(ExchangeError::Lost(why.clone())));
+        // a subscribing device's worker looks after the connection at once instead of at the next scan
+        if let Some(sink) = self.on_end.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            sink.lost(format!("the connection ended: {why}"));
+        }
         // answer whatever is already waiting, then refuse the rest by closing the channel
         commands.close();
         while let Some(command) = commands.recv().await {
@@ -321,8 +342,10 @@ impl Link {
     }
 
     async fn unsolicited(&mut self, fragment: Vec<u8>, response: Response) -> Result<(), String> {
-        // a retransmission (our confirm was late or lost) is confirmed again but not applied again
-        if self.last_unsolicited.as_deref() != Some(&fragment[..]) {
+        // A retransmission (our confirm was late or lost) is confirmed again but not applied again. A response
+        // without objects is the outstation's start-up message and is always taken in: a second restart sends the
+        // same bytes as the first, and IIN1.7 (which we never clear) cannot tell them apart.
+        if response.measurements.is_empty() || self.last_unsolicited.as_deref() != Some(&fragment[..]) {
             self.apply(&response);
             self.last_unsolicited = Some(fragment);
         }
@@ -343,6 +366,9 @@ impl Link {
                           "dnp3.event_buffer_overflow");
                 }
                 Notice::DeviceRestart => info!(device = %device, "dnp3.device_restart"),
+                Notice::UnsolicitedStartup => {
+                    info!(device = %device, "dnp3.outstation_startup: unsolicited reporting is asked for again");
+                }
                 Notice::NeedTime => {
                     info!(device = %device, "dnp3.need_time: the outstation's clock is not set; opencap does not set it");
                 }

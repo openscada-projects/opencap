@@ -10,6 +10,10 @@
 //! 4xxxxx.lllH     string of lll bytes (1..250), first char in the high byte
 //! 4xxxxx.lllL     same, first char in the low byte
 //! ```
+//!
+//! `bcd16` is one register read as four packed BCD digits and `bcd32` two registers read as eight (KEPServerEX BCD and
+//! LBCD, D-470). A register is 16 bits, so `int8` and `uint8` have no address, and Modbus has no date type: the three
+//! are refused here with the reason.
 
 use std::cmp::Ordering;
 use std::sync::LazyLock;
@@ -22,13 +26,24 @@ use super::params::{ModbusParams, BITS_PER_REGISTER};
 
 pub const LAST_ADDRESS: u32 = 0xFFFF;
 pub const MAX_STRING_LEN: u32 = 250;
-pub const DTYPES: [&str; 10] =
-    ["int16", "uint16", "int32", "uint32", "float32", "int64", "uint64", "float64", "bool", "string"];
+pub const DTYPES: [&str; 12] =
+    ["int16", "uint16", "int32", "uint32", "float32", "int64", "uint64", "float64", "bool", "string", "bcd16", "bcd32"];
+
+/// Why a dtype that exists has no Modbus address, `None` for the ones in [`DTYPES`] and for a name that is no dtype.
+fn not_a_modbus_dtype(dtype: &str) -> Option<&'static str> {
+    match dtype {
+        "int8" | "uint8" => Some(
+            "a Modbus register is 16 bits, so there is no 8-bit read: use int16 or uint16 (or bool with a .bit suffix)",
+        ),
+        "date" => Some("Modbus has no date type: read the registers as numbers"),
+        _ => None,
+    }
+}
 
 pub fn regs_per_dtype(dtype: &str) -> u32 {
     match dtype {
-        "int16" | "uint16" => 1,
-        "int32" | "uint32" | "float32" => 2,
+        "int16" | "uint16" | "bcd16" => 1,
+        "int32" | "uint32" | "float32" | "bcd32" => 2,
         "int64" | "uint64" | "float64" => 4,
         _ => 0,
     }
@@ -159,7 +174,10 @@ pub fn parse_address(address: &str, dtype: &str, p: &ModbusParams) -> Result<Mod
         }
     };
     let Some(dtype_c) = canonical_dtype(dtype) else {
-        return Err(bad(format!("unknown dtype {}", py_repr_str(dtype))));
+        return Err(bad(match not_a_modbus_dtype(dtype) {
+            Some(why) => why.to_string(),
+            None => format!("unknown dtype {}", py_repr_str(dtype)),
+        }));
     };
 
     let reference: u32 = digits[1..].parse().expect("ascii digits");

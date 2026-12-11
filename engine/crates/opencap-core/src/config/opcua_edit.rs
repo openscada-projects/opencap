@@ -147,6 +147,7 @@ impl ConfigWriter {
                 warnings: Vec::new(),
                 data: Json::Null,
                 comments_lost: Vec::new(),
+                references_updated: Vec::new(),
             });
         }
         let comments_lost =
@@ -179,6 +180,7 @@ impl ConfigWriter {
             warnings: vec!["applies at the next reload (POST /api/v1/reload)".into()],
             data: Json::Null,
             comments_lost,
+            references_updated: Vec::new(),
         })
     }
 }

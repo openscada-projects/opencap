@@ -34,7 +34,17 @@ pub struct DnpParams {
     /// 0: the outstation's default static analog variation; 1..6: also ask for g30 in this variation.
     pub analog_variation: u8,
     pub device_time: DeviceTime,
+    /// `update_mode: subscribe` (D-495): events are delivered between scans (event polls of their own, and the
+    /// outstation's unsolicited responses when `unsolicited` is on), every one of them with its own time.
+    pub subscribe: bool,
+    /// Milliseconds between event polls (a class 1/2/3 read) of a subscribed device; 0 = none (unsolicited only).
+    pub event_poll_ms: u32,
 }
+
+/// Default of `event_poll_ms`, and its limits.
+pub const EVENT_POLL_DEFAULT_MS: i64 = 1000;
+pub const EVENT_POLL_MIN_MS: i64 = 50;
+pub const EVENT_POLL_MAX_MS: i64 = 3_600_000;
 
 fn get<'a>(p: &'a Map<String, Json>, key: &str) -> Option<&'a Json> {
     p.get(key).filter(|v| !v.is_null())
@@ -78,19 +88,42 @@ impl DnpParams {
                 _ => return Err(format!("dnp3 param device_time={}: must be auto, always or never", py_repr_json(v))),
             },
         };
+        let subscribe = match get(p, "update_mode") {
+            None => false,
+            Some(v) => match v.as_str().map(str::to_lowercase).as_deref() {
+                Some("poll") => false,
+                Some("subscribe") => true,
+                _ => return Err(format!("dnp3 param update_mode={}: must be poll or subscribe", py_repr_json(v))),
+            },
+        };
+        let unsolicited = boolean(p, "unsolicited", false)?;
+        let event_poll_ms = match get(p, "event_poll_ms").and_then(Json::as_i64) {
+            Some(0) => 0,
+            _ => int(p, "event_poll_ms", EVENT_POLL_MIN_MS, EVENT_POLL_MAX_MS, EVENT_POLL_DEFAULT_MS)? as u32,
+        };
+        let event_classes = Classes {
+            c1: boolean(p, "class1_events", true)?,
+            c2: boolean(p, "class2_events", true)?,
+            c3: boolean(p, "class3_events", true)?,
+        };
+        if subscribe && event_poll_ms == 0 && !(unsolicited && event_classes.any()) {
+            return Err(
+                "dnp3: update_mode subscribe with event_poll_ms 0 needs unsolicited: true and at least one of \
+                 class1_events, class2_events, class3_events: nothing else would ever report an event"
+                    .into(),
+            );
+        }
         Ok(Self {
             master_address,
             outstation_address,
             integrity_interval_s: int(p, "integrity_interval_s", 0, 2_592_000, 3600)? as u32,
-            event_classes: Classes {
-                c1: boolean(p, "class1_events", true)?,
-                c2: boolean(p, "class2_events", true)?,
-                c3: boolean(p, "class3_events", true)?,
-            },
-            unsolicited: boolean(p, "unsolicited", false)?,
+            event_classes,
+            unsolicited,
             analog_variation: int(p, "analog_variation", *ANALOG_VARIATIONS.start(), *ANALOG_VARIATIONS.end(), 0)?
                 as u8,
             device_time,
+            subscribe,
+            event_poll_ms,
         })
     }
 }

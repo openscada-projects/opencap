@@ -169,6 +169,9 @@ async fn events_bring_the_device_time_are_confirmed_and_are_not_sent_twice() {
             ("ai", "AI:1", DType::Float64),
             ("when", "AI:1.TIME", DType::String),
             ("when_ms", "1.0.0.Timestamp", DType::Int64),
+            ("when_date", "AI:1.TIME", DType::Date),
+            ("ai_i8", "AI:1", DType::Int8),
+            ("bi_u8", "BI:0", DType::Uint8),
         ],
     );
     let first = read(&mut d, &block).await;
@@ -182,6 +185,9 @@ async fn events_bring_the_device_time_are_confirmed_and_are_not_sent_twice() {
     assert_eq!((v["ai"].value.clone(), v["ai"].source_ts), (Some(Value::Float(14.5)), Some(t(T0_MS + 2))));
     assert_eq!(v["when"].value, Some(Value::Str("2026-01-02T03:04:05.680Z".into())));
     assert_eq!(v["when_ms"].value, Some(Value::Int(T0_MS as i64)));
+    assert_eq!(v["when_date"].value, Some(Value::Str("2026-01-02T03:04:05.680Z".into())), "a date tag (D-470)");
+    assert_eq!(v["ai_i8"].quality, Quality::BadDecode, "14.5 is not a whole number");
+    assert_eq!(v["bi_u8"].value, Some(Value::Int(0)));
     wait_for("the events are confirmed", || o.pending_events() == 0).await;
     let seen = o.seen();
     assert_eq!(seen.reads[1], vec![(60, 2), (60, 3), (60, 4)], "an event poll");
@@ -575,4 +581,27 @@ async fn a_point_that_appears_later_leaves_bad_config() {
     o.change(Type::Analog, 9, 2.0, ONLINE, T0_MS);
     let v = read_until(&mut d, &block, "the event brings the point", |v| v["late"].quality == Quality::Good).await;
     assert_eq!(v["late"].value, Some(Value::Float(2.0)));
+}
+
+/// D-470: 8-bit integers fit or are a decode error, a date reads only a point's time, BCD has no DNP3 form.
+#[test]
+fn the_dtypes_of_d470_are_read_or_refused_when_planning() {
+    use opencap_dnp3::response::PointValue;
+    use opencap_driver_dnp3::parse_address;
+    use opencap_driver_dnp3::station::convert;
+    assert_eq!(convert(PointValue::Int(-128), DType::Int8), Some(Value::Int(-128)));
+    assert_eq!(convert(PointValue::Int(255), DType::Uint8), Some(Value::Int(255)));
+    assert_eq!(convert(PointValue::Int(128), DType::Int8), None);
+    assert_eq!(convert(PointValue::Int(256), DType::Uint8), None);
+    assert_eq!(convert(PointValue::Float(7.0), DType::Uint8), Some(Value::Int(7)));
+    assert!(parse_address("AI:1", DType::Int8).is_ok() && parse_address("AI:1.TIME", DType::Date).is_ok());
+    for (address, dtype, why) in [
+        ("AI:1", DType::Bcd16, "not BCD"),
+        ("AI:1", DType::Bcd32, "not BCD"),
+        ("AI:1", DType::Date, "add .TIME"),
+        ("AI:1.TIME", DType::Uint8, "does not fit"),
+    ] {
+        let e = parse_address(address, dtype).unwrap_err();
+        assert!(e.message.contains(why), "{address} as {dtype:?}: {}", e.message);
+    }
 }

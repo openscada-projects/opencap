@@ -31,7 +31,7 @@ is read-only. Bind the API to localhost or a VPN address only.
 *Double-click a tag, or press Enter or F2, for its properties.*
 
 
-- **Left, the project tree:** Connectivity (channels, devices, and tags grouped by their dotted names), `_System`
+- **Left, the project tree:** Connectivity (channels, devices, and tags in their [tag groups](#tag-groups)), `_System`
   ([system tags](system-tags.md)), Aliases, Advanced Tags and Event Log. Arrow keys move; Right and Left expand and
   collapse. The filter box searches channels, devices and tags.
 - **Right, a table for the selected node:** channels, devices, or the tags of a device (name, address, data type, scan rate,
@@ -60,10 +60,47 @@ With an admin token you can create, change and delete channels, devices and tags
    driver reads. **Import tags from CSV…** (Edit menu or right-click on a device) reads a tag export from KEPServerEX or
    opencap (columns `Tag Name`, `Address`, `Data Type`; KEPServerEX type names such as `Word` and `Float` are converted)
    into the bulk list for you to check before **Create**; **Export tags to CSV** saves the selected device's tags.
-4. Edit with **Edit device** or **Edit tag**; delete with **Delete** or the Del key. A tag's name cannot be changed.
+4. Edit with **Edit device** or **Edit tag**; delete with **Delete** or the Del key. A tag's name cannot be changed. A tag, device or channel that an alarm, a derived tag, a stream or a log group still names is not deleted: the dialog lists what names it, and you change or delete that first.
 5. **Duplicate Device…** (Edit menu or right-click on a device) opens the New Device dialog filled in from the selected
    device, with all its tags, for the same channel or another one: change the name and host and press **Create**. The
    publishing settings are copied too, so give the copy its own SubDeviceId in the device editor (**Publishing**) before two devices publish under one id.
+
+### Tag groups
+
+The tree shows the tags of a device in groups: `Pump.Motor.Speed` is the tag `Speed` in the group `Motor` of the group `Pump`.
+A group comes from the dotted names of its tags or from a group object of the project (see
+[Tag groups](configuration/index.md#tag-groups)), so a group with no tags shows too, with `0` next to it. The number next to a
+group counts the tags in it and below it; its description is the tooltip. While the filter box has text the tags are listed
+flat, by their full names.
+
+Right-click a group (admin token):
+
+- **New Tag** opens the tag dialog with the group's name filled in (`Pump.Motor.`).
+- **New Tag Group…** makes a group in it; the same item on a device (or in the Edit menu) makes one directly under the device.
+  Give a name, the parent group (empty for the device level) and, if you want, a description.
+- **Rename or move…** changes the name or the parent. All tags of the group get their new names in one change. Alarms,
+  derived tags, log group columns and selections that name them follow; the dialog then lists what followed and any
+  warning. When something cannot follow (a tag with a write grant, a selection that would stop matching), nothing is
+  changed and the dialog lists what stands in the way.
+- **Properties** shows the group's path and counts and edits its description, its **Enabled** switch and its scan rate
+  (read-only without an admin token). A group that is not enabled stops the tags in and below it from being read, exactly as
+  if each had its own Enabled off: the tree dims the group and its tags and says "disabled" (or "disabled by" the group
+  above), and the tag table dims them. A scan rate on a group is the rate of the tags in and below it that have none of their
+  own; the group row shows it, and the tag table's scan column shows the **rate in effect** with the group it comes from (the
+  tooltip says whether it is the tag's own, a group's or the device's). The engine refuses to switch off a group that a
+  derived tag reads, and says which.
+- **Delete** asks first. A group with tags or groups in it is deleted only after you tick **Also delete the tags and groups in
+  it**; a group that an alarm, a derived tag, a log group or a selection names is not deleted, and the dialog lists them.
+
+**Rename tag…** (right-click a tag) renames one tag. What names it (alarms, derived tags, log group columns, exact stream
+and log selections) follows in the same change and the dialog lists it; a selection pattern is not rewritten and a warning
+says when the new name enters or leaves one. A tag with a write grant, or one that an interlock reads, is not renamed: the
+dialog lists why. **Delete** of a tag (or of the tags you ticked) is refused, with the list, while an alarm, a derived tag, a
+log group or a stream names it. The dialogs cannot show what will follow before you press the button: the engine has no dry
+run for them, so the list appears with the answer.
+
+As with every edit here, the engine keeps polling the old names until **Reload**. An OPC UA client or a SCADA that addresses
+the tags by name must be given the new names: nothing forwards the old ones.
 
 **Wizards.** **New Channel…** and **New Device…** (the toolbar, the File and Edit menus, right-click) are wizards in the style of
 KEPServerEX: pages for the channel, the device's name, its driver, communications (address, port and the driver's settings), scan

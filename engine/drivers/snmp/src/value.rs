@@ -10,7 +10,8 @@
 //! - `noSuchObject`, `noSuchInstance` and `endOfMibView` are `bad_config` (the agent does not have the object);
 //! - an Opaque that holds a float or a double (net-snmp's `9f78` and `9f79` forms) is that number.
 
-use opencap_core::value::{Quality, Value};
+use chrono::{DateTime, Utc};
+use opencap_core::value::{Quality, TagValue, Value};
 
 use crate::names;
 
@@ -151,6 +152,29 @@ fn fits(n: i128, lo: i128, hi: i128, dtype: &str, raw: &Raw) -> Result<Value, Re
     }
 }
 
+/// Why a dtype has no SNMP reading at all (D-470), found when the tags are planned.
+pub fn no_snmp_form(dtype: &str) -> Option<&'static str> {
+    match dtype {
+        "bcd16" | "bcd32" => Some("SNMP numbers are binary, not BCD: use an integer dtype"),
+        "date" => Some(
+            "an SNMP DateAndTime is an octet string whose form depends on the agent: read it with dtype string (TimeTicks reads as uint32)",
+        ),
+        _ => None,
+    }
+}
+
+/// The tag value a GET reply and a notification both give for `raw` read as `dtype`, stamped `ts`: good, or the quality
+/// [`decode`] gives it (D-362, D-500).
+pub fn to_tag_value(raw: &Raw, dtype: &str, ts: DateTime<Utc>) -> TagValue {
+    match decode(raw, dtype) {
+        Ok(v) => TagValue::good(v, ts),
+        Err(r) => {
+            tracing::debug!(reason = %r.reason, quality = r.quality.as_str(), "snmp decode");
+            TagValue::bad(r.quality, Some(ts))
+        }
+    }
+}
+
 /// The tag value of `raw` read as `dtype`.
 pub fn decode(raw: &Raw, dtype: &str) -> Result<Value, Rejected> {
     if raw.is_missing() {
@@ -176,6 +200,8 @@ pub fn decode(raw: &Raw, dtype: &str) -> Result<Value, Rejected> {
             1 => Ok(Value::Bool(true)),
             other => Err(rejected(Quality::BadDecode, format!("{other} is not 0, 1 or 2 for bool"))),
         },
+        "int8" => fits(int(n, dtype)?, i8::MIN.into(), i8::MAX.into(), dtype, raw),
+        "uint8" => fits(int(n, dtype)?, 0, u8::MAX.into(), dtype, raw),
         "int16" => fits(int(n, dtype)?, i16::MIN.into(), i16::MAX.into(), dtype, raw),
         "uint16" => fits(int(n, dtype)?, 0, u16::MAX.into(), dtype, raw),
         "int32" => fits(int(n, dtype)?, i32::MIN.into(), i32::MAX.into(), dtype, raw),

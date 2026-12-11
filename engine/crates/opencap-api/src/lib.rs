@@ -1076,6 +1076,10 @@ async fn v1_device_get(
     principal: Option<axum::Extension<Principal>>,
     caller: Option<axum::Extension<Caller>>,
 ) -> Response {
+    // tag groups (TAG-15) first: a group may be named like one of the suffixes below
+    if let Some((id, group)) = config_api::group_route(&path) {
+        return config_api::groups_read(&st.config, &id, group.as_deref(), &q);
+    }
     if let Some(id) = path.strip_suffix("/status") {
         return match st.view.device_detail(id) {
             Some(v) => Json(v).into_response(),
@@ -1175,6 +1179,12 @@ async fn v1_device_post(
     Query(q): Query<HashMap<String, String>>,
     body: axum::body::Bytes,
 ) -> Response {
+    // tag groups (TAG-15) first, as in the GET: `POST …/groups` makes one, a group itself takes no POST
+    match config_api::group_route(&path) {
+        Some((id, None)) => return config_api::groups_create(w, audit, principal, caller, headers, id, body).await,
+        Some((_, Some(_))) => return detail(StatusCode::METHOD_NOT_ALLOWED, "a tag group takes GET, PATCH, DELETE"),
+        None => {}
+    }
     if let Some(id) = path.strip_suffix("/tags") {
         return config_api::tags_create(w, audit, principal, caller, headers, id.to_string(), body).await;
     }

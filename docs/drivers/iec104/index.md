@@ -106,6 +106,10 @@ repeated autumn hour it is. A time tag with its IV bit, or an implausible one, i
 `use_device_time: false` always uses the arrival time. The engine counts a tag's staleness from the read, not from the
 station's time (`stale_by_read_time`).
 
+The types of D-470: `int8` and `uint8` are integer types like the others (a value outside the range is `bad_decode`). A
+`date` tag reads a point's `.TIME` (`1.1001.TIME`), the station's time tag as an instant in UTC. `bcd16` and `bcd32` are
+refused when the tags are planned: the values of IEC 104 are binary.
+
 ## Parameters
 
 | key | type | default | meaning |
@@ -171,3 +175,10 @@ The host, the port and the common address are read by the suffix of their proper
   commands echoed by a station); they are counted and ignored.
 - Tested against the simulator and lib60870-C only; a real device may differ in its time zone, in how it terminates an
   interrogation, in the quality bits it sets and in the object addresses it exposes.
+
+## Array tags: none (D-507)
+
+An IEC 60870-5-104 point is one information object with its own address, delivered by interrogation or
+spontaneously. There is no array of information objects: make one tag per information object address. That costs no
+extra request, because an interrogation returns every point of the station.
+A tag with `array` on this driver is refused when the project loads, with this advice in the message.

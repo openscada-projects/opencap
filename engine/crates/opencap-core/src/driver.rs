@@ -14,6 +14,10 @@
 //!   the block. Tags -> `bad_config`, block skipped until reload.
 //! - [`DriverError::NotImplemented`]: the driver I/O does not exist (device not polled).
 //! - [`DriverError::Other`]: anything else (counted as `error`, retried).
+//!
+//! Values between scans (D-460): a driver may also deliver values when the device sends them, through
+//! the [`PushSink`] it gets in [`Driver::subscribe`]. Subscribing is a read-side service; the sink only takes
+//! values in, so this adds no way to send a value to a device either.
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
@@ -25,6 +29,7 @@ use async_trait::async_trait;
 use serde_json::{Map, Value as Json};
 
 use crate::config::{Device, Tag};
+pub use crate::push::{PushSink, PushUpdate};
 use crate::value::TagValue;
 
 /// One wire request. Drivers implement this for their own block types.
@@ -36,6 +41,13 @@ pub trait Block: Debug + Send + Sync + 'static {
     /// Estimated request/reply round trips this block costs.
     fn wire_requests(&self) -> usize {
         1
+    }
+    /// True when the driver delivers this block's tags by subscription ([`Driver::subscribe`]) instead of
+    /// being polled. Such a block must still be readable with [`Driver::read`]: the worker reads it when no
+    /// subscription is running (`read_once` on a device that is not polled). Part of the pure plan, so
+    /// `check` can say which tags will be subscribed without opening a socket.
+    fn subscribed(&self) -> bool {
+        false
     }
     fn as_any(&self) -> &dyn Any;
 }
@@ -237,6 +249,47 @@ impl BrowseSink {
 
 pub type ReadResult = Result<HashMap<String, TagValue>, DriverError>;
 
+/// The subscribed blocks of one rate group ([`Block::subscribed`]).
+#[derive(Debug, Clone)]
+pub struct SubscribeGroup {
+    /// The group's scan rate: how often the tags would be read if they were polled (a driver uses it as the
+    /// sampling interval).
+    pub rate_ms: i64,
+    pub blocks: Vec<BlockRef>,
+}
+
+/// What the worker asks a driver to subscribe to after a connect: every block of the device's plan that says
+/// [`Block::subscribed`], by rate group. Empty for a driver that only [`Driver::pushes`].
+#[derive(Debug, Clone, Default)]
+pub struct SubscribeRequest {
+    pub groups: Vec<SubscribeGroup>,
+}
+
+impl SubscribeRequest {
+    pub fn tags(&self) -> impl Iterator<Item = &String> {
+        self.groups.iter().flat_map(|g| g.blocks.iter().flat_map(|b| b.tags().iter()))
+    }
+}
+
+/// What a driver answers to [`Driver::subscribe`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Subscribed {
+    /// Tags of the request the device will not report by subscription, with the reason (the server refused
+    /// the monitored item, the object has no COV support). The worker polls them at their scan rate instead
+    /// and reports them. Every other tag of the request is delivered through the sink from now on.
+    pub refused: BTreeMap<String, String>,
+    /// The longest silence of a live subscription: the driver calls [`PushSink::alive`] (or pushes) at
+    /// least this often while the subscription works. After a longer silence the worker treats the
+    /// subscription as dead and connects again. `None` = the driver has no keep-alive; the worker then
+    /// relies on [`Driver::connected`] and [`PushSink::lost`].
+    pub keepalive: Option<Duration>,
+    /// When the subscription next needs the wire for work of its own (renewing a lifetime, a check poll): the
+    /// worker then calls [`Driver::service`] under the channel's wire lock, between scans and never overlapping
+    /// one (D-492). `None` = this subscription needs none, and `service` is never called; a driver that does not
+    /// say pays nothing.
+    pub service_in: Option<Duration>,
+}
+
 #[async_trait]
 pub trait Driver: Send {
     fn name(&self) -> &'static str;
@@ -296,6 +349,56 @@ pub trait Driver: Send {
             out.push(self.read(*b).await);
         }
         out
+    }
+
+    /// True when this driver delivers values between scans without a subscribed block (unsolicited data:
+    /// SNMP traps, DNP3 unsolicited responses, several events of a point in one reply). Its tags are still
+    /// polled; the worker calls [`Driver::subscribe`] with an empty request so the driver gets its sink.
+    fn pushes(&self) -> bool {
+        false
+    }
+
+    /// Start delivering values between scans. Called by the worker after every successful `connect()` of a
+    /// device it polls, when the plan has blocks that say [`Block::subscribed`] or the driver says
+    /// [`Driver::pushes`]; never for any other driver. It runs under the channel's wire lock like every
+    /// request the engine sends, within the connect budget plus one request budget per subscribed block.
+    ///
+    /// The driver subscribes to the tags of `request` (a read-side service only: OPC UA monitored items,
+    /// BACnet SubscribeCOV, ADS AddDeviceNotification) and keeps `sink`. From then on it hands every value the
+    /// device reports to [`PushSink::push`], from whatever task receives it, without waiting for a scan. It
+    /// must deliver the current value of every tag it accepted soon after this call: protocols send an
+    /// initial notification, and a driver whose protocol does not reads once and pushes. `close()` ends the
+    /// subscription and every task that feeds the sink.
+    ///
+    /// `Ok`: see [`Subscribed`]. `Err(ConnectionLost | Comm | Other)`: the connection is not usable, the
+    /// worker closes it and connects again with backoff. `Err(NotImplemented)`: every tag is polled.
+    /// The default is "no push": nothing is subscribed and the sink is dropped.
+    async fn subscribe(&mut self, request: &SubscribeRequest, sink: PushSink) -> Result<Subscribed, DriverError> {
+        let _ = sink;
+        Ok(Subscribed {
+            refused: request.tags().map(|t| (t.clone(), "the driver has no subscriptions".to_string())).collect(),
+            keepalive: None,
+            service_in: None,
+        })
+    }
+
+    /// Wire work a live subscription needs between scans: BACnet COV renewals and the check read of an object
+    /// that has been quiet, a DNP3 integrity or event poll, an ADS notification that has to be added again.
+    /// Called by the worker when the time the driver asked for ([`Subscribed::service_in`], then the answer of
+    /// the last call) has come, never before a `subscribe` of this connection and never after it ended. It runs
+    /// in the device's poll task, so it never overlaps a scan of the device, and under the channel's wire lock,
+    /// so it never overlaps a request of another device of the channel (D-015); the worker alternates it with
+    /// due scans, so neither starves the other. Bounded by the same budget as `subscribe`; do a bounded amount
+    /// of work per call and ask to be called again at once for the rest.
+    ///
+    /// It is a read-side call like `read`: it has the means the driver has, and the trait has no write. Values
+    /// found go to the sink ([`PushSink::push`]), and a successful call is a sign of life ([`PushSink::alive`]).
+    ///
+    /// `Ok(Some(d))`: call again in `d` (at least 10 ms). `Ok(None)`: nothing more is due until the next
+    /// `subscribe`. `Err`: the subscription is not usable: the worker closes the connection and connects and
+    /// subscribes again, with the usual backoff, as after a lost connection on a read.
+    async fn service(&mut self) -> Result<Option<Duration>, DriverError> {
+        Ok(None)
     }
 
     /// The write capability of this driver (RFC 0002 §10), only in a build with the `writes` feature. `None` = the

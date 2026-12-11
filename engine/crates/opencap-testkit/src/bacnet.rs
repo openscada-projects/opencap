@@ -1,6 +1,7 @@
 //! A BACnet/IP device on a loopback UDP port: Who-Is/I-Am, ReadProperty, ReadPropertyMultiple (per-property
-//! errors), SubscribeCOV with notifications, segmented replies, and, when asked, a BBMD or a router in front of
-//! the device. Every confirmed service that is not one of the three reads is counted and rejected, so a test can
+//! errors), SubscribeCOV with notifications (unconfirmed, or confirmed and then counted when acknowledged, sent at
+//! any time by `set`/`notify`, refused per object, cut short by a lifetime cap, forgotten by `restart`),
+//! segmented replies, and, when asked, a BBMD or a router in front of the device. Every confirmed service that is not one of the three reads is counted and rejected, so a test can
 //! show that none was sent.
 //!
 //! It frames its answers itself and shares only the value encoding with the codec under test, so the driver is
@@ -62,6 +63,13 @@ pub struct Faults {
     pub whole_error_for_unknown_object: bool,
     /// SubscribeCOV is answered with an error.
     pub refuse_cov: bool,
+    /// SubscribeCOV of these objects is answered with an error.
+    pub refuse_cov_for: Vec<ObjectId>,
+    /// Notifications are sent as ConfirmedCOVNotification (whatever the subscriber asked for, as some devices
+    /// do); an acknowledgement is counted in `Counters::cov_acks`.
+    pub confirmed_notifications: bool,
+    /// A subscription ends after this long at most, whatever lifetime was asked for (a device that grants less).
+    pub lifetime_cap: Option<Duration>,
     /// Subscriptions are accepted but nothing is ever notified.
     pub never_notify: bool,
     /// Foreign device registration is refused.
@@ -86,6 +94,11 @@ pub struct Counters {
     pub negative_acks: usize,
     pub registrations: usize,
     pub notifications: usize,
+    /// SimpleACKs of confirmed COV notifications that came back
+    pub cov_acks: usize,
+    /// the most requests that waited for their answer at once (counted only while `Faults::delay` is set: every
+    /// answer then waits, so a client that sends a second request before the first is answered shows 2)
+    pub max_outstanding: usize,
     /// the most property references one ReadPropertyMultiple named
     pub largest_batch: usize,
     /// the longest request APDU
@@ -115,6 +128,12 @@ struct State {
     subscriptions: Vec<Subscription>,
     transfers: HashMap<(SocketAddrV4, u8), Transfer>,
     foreign: Vec<SocketAddrV4>,
+    /// requests waiting for their delayed answer now
+    outstanding: usize,
+    /// invoke id of the next confirmed notification
+    notice_invoke: u8,
+    /// the invoke ids of confirmed notifications sent and not yet acknowledged
+    unacked: Vec<u8>,
 }
 
 pub struct BacnetSim {
@@ -160,6 +179,11 @@ impl State {
 
     fn datagram(&self, apdu: &[u8]) -> Vec<u8> {
         bvlc::frame(function::ORIGINAL_UNICAST, &npdu::encode(None, self.source().as_ref(), false, apdu))
+    }
+
+    /// A datagram that wants an answer (a confirmed request of the device's own).
+    fn datagram_expecting_reply(&self, apdu: &[u8]) -> Vec<u8> {
+        bvlc::frame(function::ORIGINAL_UNICAST, &npdu::encode(None, self.source().as_ref(), true, apdu))
     }
 
     fn resolve(&self, object: ObjectId) -> ObjectId {
@@ -272,7 +296,7 @@ impl State {
         self.segment((from, invoke), 0).into_iter().collect()
     }
 
-    fn notification(&self, s: &Subscription) -> Option<Vec<u8>> {
+    fn notification(&mut self, s: &Subscription) -> Option<Vec<u8>> {
         let object = self.objects.get(&s.object)?;
         let values = [property::PRESENT_VALUE, property::STATUS_FLAGS]
             .into_iter()
@@ -288,7 +312,30 @@ impl State {
             remaining: s.until.saturating_duration_since(Instant::now()).as_secs().min(u64::from(s.lifetime)) as u32,
             values,
         };
+        if self.faults.confirmed_notifications {
+            self.notice_invoke = self.notice_invoke.wrapping_add(1);
+            let invoke = self.notice_invoke;
+            self.unacked.push(invoke);
+            let mut pdu = vec![apdu::pdu::CONFIRMED_REQUEST << 4, apdu::apdu_size_code(1476), invoke];
+            pdu.push(confirmed::CONFIRMED_COV_NOTIFICATION);
+            pdu.extend_from_slice(&n.encode());
+            return Some(self.datagram_expecting_reply(&pdu));
+        }
         Some(self.datagram(&apdu::unconfirmed(service::unconfirmed::COV_NOTIFICATION, &n.encode())))
+    }
+
+    /// A notification of `object` for each live subscription of it (none while the device is mute or never
+    /// notifies).
+    fn notifications_of(&mut self, object: ObjectId) -> Vec<(SocketAddrV4, Vec<u8>)> {
+        if self.faults.never_notify || self.faults.mute {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        let live: Vec<Subscription> =
+            self.subscriptions.iter().filter(|x| x.object == object && x.until > now).cloned().collect();
+        let out: Vec<_> = live.iter().filter_map(|x| self.notification(x).map(|d| (x.to, d))).collect();
+        self.counters.notifications += out.len();
+        out
     }
 
     /// What to send back for one confirmed request.
@@ -380,12 +427,14 @@ impl State {
                 let refused = if !self.objects.contains_key(&object) {
                     Some((error_class::OBJECT, error_code::UNKNOWN_OBJECT))
                 } else {
-                    self.faults.refuse_cov.then_some((error_class::SERVICES, error_code::COV_SUBSCRIPTION_FAILED))
+                    (self.faults.refuse_cov || self.faults.refuse_cov_for.contains(&object))
+                        .then_some((error_class::SERVICES, error_code::COV_SUBSCRIPTION_FAILED))
                 };
                 if let Some((class, code)) = refused {
                     return vec![self.datagram(&Self::error_pdu(invoke, service, class, code))];
                 }
-                let until = Instant::now() + Duration::from_secs(u64::from(lifetime));
+                let granted = Duration::from_secs(u64::from(lifetime));
+                let until = Instant::now() + self.faults.lifetime_cap.map_or(granted, |cap| cap.min(granted));
                 let subscription = Subscription { to: from, process, object, until, lifetime };
                 let mut out = vec![self.datagram(&Self::simple_ack(invoke, service))];
                 if !self.faults.never_notify {
@@ -477,6 +526,13 @@ impl State {
             }
             _ if self.faults.mute => return vec![],
             Apdu::ConfirmedRequest { .. } => self.confirmed(from, &parsed, network.apdu.len()),
+            Apdu::SimpleAck { invoke, service } if *service == confirmed::CONFIRMED_COV_NOTIFICATION => {
+                if let Some(at) = self.unacked.iter().position(|i| i == invoke) {
+                    self.unacked.remove(at);
+                    self.counters.cov_acks += 1;
+                }
+                vec![]
+            }
             Apdu::SegmentAck { negative, invoke, sequence, window, .. } => {
                 self.segment_ack(from, *invoke, *sequence, *window, *negative)
             }
@@ -500,6 +556,9 @@ impl BacnetSim {
             subscriptions: Vec::new(),
             transfers: HashMap::new(),
             foreign: Vec::new(),
+            outstanding: 0,
+            notice_invoke: 0,
+            unacked: Vec::new(),
         }));
         let (s, st) = (socket.clone(), state.clone());
         let task = tokio::spawn(async move {
@@ -511,13 +570,31 @@ impl BacnetSim {
                 };
                 let (replies, delay) = {
                     let mut state = lock(&st);
-                    (state.handle(from, &buffer[..n], own), state.faults.delay)
+                    let replies = state.handle(from, &buffer[..n], own);
+                    let delay = state.faults.delay;
+                    if delay.is_some() && !replies.is_empty() {
+                        state.outstanding += 1;
+                        state.counters.max_outstanding = state.counters.max_outstanding.max(state.outstanding);
+                    }
+                    (replies, delay)
                 };
-                if let Some(d) = delay {
-                    tokio::time::sleep(d).await;
-                }
-                for (to, reply) in replies {
-                    let _ = s.send_to(&reply, to).await;
+                match delay {
+                    // each answer waits on its own, so a request sent before the last one was answered is seen
+                    Some(d) if !replies.is_empty() => {
+                        let (s, st) = (s.clone(), st.clone());
+                        tokio::spawn(async move {
+                            tokio::time::sleep(d).await;
+                            for (to, reply) in replies {
+                                let _ = s.send_to(&reply, to).await;
+                            }
+                            lock(&st).outstanding -= 1;
+                        });
+                    }
+                    _ => {
+                        for (to, reply) in replies {
+                            let _ = s.send_to(&reply, to).await;
+                        }
+                    }
                 }
             }
         });
@@ -548,6 +625,7 @@ impl BacnetSim {
         s.subscriptions.clear();
         s.transfers.clear();
         s.foreign.clear();
+        s.unacked.clear();
     }
 
     pub fn add(&self, object: ObjectId, properties: impl IntoIterator<Item = (u32, Prop)>) {
@@ -596,20 +674,21 @@ impl BacnetSim {
             let mut s = lock(&self.state);
             s.objects.entry(object).or_default().insert(id, value);
             let notified = matches!(id, property::PRESENT_VALUE | property::STATUS_FLAGS);
-            if !notified || s.faults.never_notify || s.faults.mute {
+            if !notified {
                 Vec::new()
             } else {
-                let now = Instant::now();
-                let out: Vec<_> = s
-                    .subscriptions
-                    .iter()
-                    .filter(|x| x.object == object && x.until > now)
-                    .filter_map(|x| s.notification(x).map(|d| (x.to, d)))
-                    .collect();
-                s.counters.notifications += out.len();
-                out
+                s.notifications_of(object)
             }
         };
+        for (to, datagram) in send {
+            let _ = self.socket.try_send_to(&datagram, SocketAddr::V4(to));
+        }
+    }
+
+    /// Send every subscriber of `object` a notification of its present state although nothing changed (a device
+    /// may do that at any time).
+    pub fn notify(&self, object: ObjectId) {
+        let send = lock(&self.state).notifications_of(object);
         for (to, datagram) in send {
             let _ = self.socket.try_send_to(&datagram, SocketAddr::V4(to));
         }

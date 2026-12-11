@@ -12,6 +12,21 @@
   The peers are a Rust outstation in `opencap-testkit` and opendnp3 3.1.2 built from source in CI (D-321). The
   second, unrelated implementation is a recorded gap.
 
+## Amendment (2026-12-10, D-495, D-496): events on the push path
+- The SOE gap named under Consequences is closed for devices that ask: `update_mode: subscribe` delivers every
+  event of a point, in order, with the outstation's time, through the engine's push path (ADR-0004 amendment),
+  with event polls of their own (`event_poll_ms`) and the outstation's unsolicited responses taken in as they arrive.
+  `update_mode: poll` is the default and unchanged.
+- **The send guard is not widened.** §2 stands as amended: the framing API builds READ, CONFIRM and
+  ENABLE_UNSOLICITED only; ENABLE_UNSOLICITED is still sent only when `unsolicited` is on (now also again after the
+  outstation restarted). DISABLE_UNSOLICITED, every WRITE (so no clearing of IIN1.7 and no time synchronisation),
+  controls, freezes and restarts are still impossible to build.
+- The CONFIRM of an unsolicited response is sent from the connection's receive task at once, not under the channel's
+  wire lock (a reply with the outstation's timeout running; see D-496).
+- An unsolicited response without objects (the start-up message) counts as a restart: the master confirms it, asks
+  for unsolicited reporting again and makes an integrity poll, because IIN1.7, which is never cleared, cannot show
+  a second restart.
+
 ## Context
 opencap needs DNP3 twice:
 
@@ -61,7 +76,7 @@ A 385-line prototype master read static data, time-tagged events and flags from 
 - One code base for master and outstation, the same on every platform the engine builds for, with
   no C++ toolchain.
 - SOE fidelity (every event, not only the latest) needs the Rust `subscribe` path (#46); until
-  then events between two reads are coalesced.
+  then events between two reads are coalesced. *(Built: see the amendment of 2026-12-10 above.)*
 
 ## Alternatives considered
 - **FFI to opendnp3:** licence-compatible, but it means maintaining an end-of-life C++ code base

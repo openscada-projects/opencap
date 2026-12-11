@@ -346,7 +346,7 @@ Read the output before you post it anywhere public.
 
 - **Early release (1.0.1).** No driver has been validated on field equipment yet; the [roadmap](roadmap.md) lists each driver's status. S7, MELSEC, FINS, DNP3, BACnet/IP, SNMP, IEC 104, ADS and OPC UA are simulator-tested only, so check them on a bench first.
 - **opencap reads, it does not write.** There is no way to write a value to a PLC. When writes arrive they will be off by default and every write will be recorded in an audit log.
-- **OPC UA client:** polled reads only, no subscriptions. Security policy `None` is the tested path; secure policies are untested against a real PLC.
+- **OPC UA client:** polled reads by default; subscriptions with `update_mode: subscribe`, tested against opencap's own server (policy `None`, and `Basic256Sha256` and the Aes policies with a user name) and against open62541, an independent server. Nothing is tested against a real PLC or a commercial server; secured sessions to your PLC are yours to try first on a test device.
 - **OPC UA server** (for SCADA clients) is off by default and read-only; see [OPC UA server](northbound/opcua-server/index.md).
 - **Serial lines:** give `modbus_rtu` and `ab_df1` devices `transport: tcp` (a serial-over-TCP gateway) or `transport: serial` (a local port) in their `params`. See [Serial lines](drivers/serial/index.md).
 - **Web UI:** you can add, edit and delete channels, devices and tags. A device's publish settings are part of the device. The project file is described in [Configuration](configuration/index.md).

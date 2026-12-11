@@ -1,4 +1,9 @@
 //! StatusCode -> quality and Variant -> tag value (Python `status_quality`, `decode_value`).
+//!
+//! An array tag (D-472) reads a node whose value is an array: every element is decoded like a single value of the
+//! tag's dtype, and the node's shape must be the tag's (`[n]`, or `[rows, cols]` with the node's ArrayDimensions).
+//! The polled Read and a monitored item's notification both come through [`data_value_to_tag`], so a value means
+//! the same whichever way it arrived.
 
 use opcua::types::{DataValue, StatusCode, Variant};
 
@@ -53,8 +58,104 @@ fn integer(v: &Variant) -> Option<i128> {
     })
 }
 
+/// Why a dtype has no OPC UA reading at all (D-470), found when the tags are planned.
+pub fn no_opcua_form(dtype: DType) -> Option<&'static str> {
+    match dtype {
+        DType::Bcd16 | DType::Bcd32 => Some(
+            "an OPC UA server says the type of every value and none of them is BCD: use the node's own integer type (uint16, uint32)",
+        ),
+        _ => None,
+    }
+}
+
+/// How a tag reads its node: one value of its dtype, or (an array tag) an array of them in a shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    pub dtype: DType,
+    /// The shape of an array tag, `[n]` or `[rows, cols]`; `None` for a single value.
+    pub dims: Option<Vec<u32>>,
+}
+
+impl From<DType> for Reading {
+    fn from(dtype: DType) -> Self {
+        Self { dtype, dims: None }
+    }
+}
+
+/// The most elements of one array value: the OPC UA stack refuses to decode a longer array, and with it the whole
+/// response that carries it.
+pub const MAX_ARRAY_ELEMENTS: u64 = 1000;
+
+/// Why an array tag of `dims` is not read at all, found when the tags are planned.
+pub fn array_refusal(dims: &[u32]) -> Option<String> {
+    let n = dims.iter().fold(1u64, |a, d| a.saturating_mul(u64::from(*d)));
+    (n > MAX_ARRAY_ELEMENTS).then(|| {
+        format!(
+            "array {}: {n} elements, and this driver reads at most {MAX_ARRAY_ELEMENTS} in one value",
+            dims_text(dims)
+        )
+    })
+}
+
+fn dims_text(dims: &[u32]) -> String {
+    dims.iter().map(|d| format!("[{d}]")).collect()
+}
+
+/// An array Variant as an array tag of `dims`: a list of the elements, or a list of rows. A ByteString is the
+/// array of its bytes (servers send a Byte array that way). `Err` is the decode failure (bad_decode).
+pub fn decode_array(dtype: DType, dims: &[u32], v: &Variant) -> Result<Value, String> {
+    let bytes: Vec<Variant>;
+    let (elements, shape): (&[Variant], Vec<u32>) = match v {
+        Variant::Array(a) => {
+            let shape = match a.dimensions.as_deref() {
+                Some(d) if d.len() > 1 => d.to_vec(),
+                _ => vec![a.values.len() as u32],
+            };
+            (&a.values, shape)
+        }
+        Variant::ByteString(b) => {
+            bytes = b.value.as_deref().unwrap_or_default().iter().map(|x| Variant::Byte(*x)).collect();
+            (&bytes, vec![bytes.len() as u32])
+        }
+        Variant::Empty => return Err("cannot read an empty value as an array".into()),
+        _ => return Err(format!("the node holds a single value and the tag says array {}", dims_text(dims))),
+    };
+    if shape != dims {
+        return Err(format!(
+            "the node holds an array {} and the tag says array {}",
+            dims_text(&shape),
+            dims_text(dims)
+        ));
+    }
+    let flat = elements
+        .iter()
+        .enumerate()
+        .map(|(i, e)| decode_value(dtype, e).map_err(|why| format!("element {i}: {why}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match dims {
+        [_, cols] => Value::List(flat.chunks((*cols).max(1) as usize).map(|row| Value::List(row.to_vec())).collect()),
+        _ => Value::List(flat),
+    })
+}
+
 /// A Variant as the tag's dtype. `Err` is the decode failure (bad_decode).
 pub fn decode_value(dtype: DType, v: &Variant) -> Result<Value, String> {
+    if dtype == DType::Date {
+        // a DateTime, or a string that is one (ISO 8601); a number is not a date
+        return match v {
+            Variant::DateTime(t) => Ok(opencap_core::dtypes::date_value(t.as_chrono())),
+            Variant::String(s) => s
+                .value()
+                .as_deref()
+                .and_then(opencap_core::dtypes::parse_date)
+                .map(opencap_core::dtypes::date_value)
+                .ok_or_else(|| "the string is not an ISO 8601 date and time".to_string()),
+            other => Err(format!("cannot read {} as a date: the node is not a DateTime", variant_name(other))),
+        };
+    }
+    if let Some(why) = no_opcua_form(dtype) {
+        return Err(why.to_string());
+    }
     if dtype == DType::String {
         return match v {
             Variant::String(s) => Ok(Value::Str(s.value().clone().unwrap_or_default())),
@@ -90,6 +191,8 @@ pub fn decode_value(dtype: DType, v: &Variant) -> Result<Value, String> {
                 None => return Err(format!("{f} as {}", dtype.as_str())),
             };
             let (lo, hi): (i128, i128) = match dtype {
+                DType::Int8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
+                DType::Uint8 => (0, i128::from(u8::MAX)),
                 DType::Int16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
                 DType::Uint16 => (0, i128::from(u16::MAX)),
                 DType::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
@@ -113,15 +216,19 @@ fn variant_name(v: &Variant) -> &'static str {
     }
 }
 
-/// One node's DataValue as a tag's store entry.
-pub fn data_value_to_tag(dv: &DataValue, dtype: DType) -> TagValue {
+/// One node's DataValue as a tag's store entry: what a Read returned, or what a monitored item was notified of.
+pub fn data_value_to_tag(dv: &DataValue, reading: &Reading) -> TagValue {
     let status = dv.status.unwrap_or(StatusCode::Good);
     let ts = dv.source_timestamp.or(dv.server_timestamp).map(|t| t.as_chrono());
     let quality = status_quality(status);
     if quality != Quality::Good {
         return TagValue::bad(quality, ts);
     }
-    match dv.value.as_ref().map(|v| decode_value(dtype, v)) {
+    let decoded = dv.value.as_ref().map(|v| match &reading.dims {
+        Some(dims) => decode_array(reading.dtype, dims, v),
+        None => decode_value(reading.dtype, v),
+    });
+    match decoded {
         Some(Ok(v)) => TagValue::new(Some(v), Quality::Good, ts),
         _ => TagValue::bad(Quality::BadDecode, ts),
     }
@@ -139,6 +246,99 @@ mod tests {
         assert_eq!(status_quality(StatusCode::BadUserAccessDenied), Quality::BadConfig);
         assert_eq!(status_quality(StatusCode::BadCommunicationError), Quality::BadComm);
         assert_eq!(status_quality(StatusCode::BadNoCommunication), Quality::BadComm);
+    }
+
+    #[test]
+    fn the_dtypes_of_d470() {
+        use chrono::TimeZone;
+        assert_eq!(decode_value(DType::Int8, &Variant::from(-128i8)), Ok(Value::Int(-128)));
+        assert_eq!(decode_value(DType::Uint8, &Variant::from(255u8)), Ok(Value::Int(255)));
+        assert_eq!(decode_value(DType::Int8, &Variant::from(200u8)), Err("200 out of range for int8".into()));
+        assert_eq!(decode_value(DType::Uint8, &Variant::from(256i32)), Err("256 out of range for uint8".into()));
+        let t = chrono::Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 0).unwrap();
+        let ua = opcua::types::DateTime::from(t);
+        assert_eq!(decode_value(DType::Date, &Variant::from(ua)), Ok(Value::Str("2026-11-16T10:15:00.000Z".into())));
+        assert_eq!(
+            decode_value(DType::Date, &Variant::from("2026-11-16T11:15:00+01:00")),
+            Ok(Value::Str("2026-11-16T10:15:00.000Z".into()))
+        );
+        assert!(decode_value(DType::Date, &Variant::from("tomorrow")).is_err());
+        assert!(decode_value(DType::Date, &Variant::from(5i32)).unwrap_err().contains("not a DateTime"));
+        assert!(decode_value(DType::Bcd16, &Variant::from(0x1234u16)).is_err(), "never a silently wrong number");
+        assert!(no_opcua_form(DType::Bcd32).is_some() && no_opcua_form(DType::Date).is_none());
+    }
+
+    #[test]
+    fn an_array_tag_reads_an_array_of_its_shape() {
+        use opcua::types::{Array, ByteString, VariantScalarTypeId};
+        let ints = |v: &[i64]| Value::List(v.iter().map(|i| Value::Int(*i)).collect());
+        let int16s = |v: &[i16]| {
+            Variant::from(
+                Array::new(VariantScalarTypeId::Int16, v.iter().map(|x| Variant::from(*x)).collect::<Vec<_>>())
+                    .unwrap(),
+            )
+        };
+        let six = int16s(&[1, -2, 3, 4, 5, 6]);
+        assert_eq!(decode_array(DType::Int16, &[6], &six), Ok(ints(&[1, -2, 3, 4, 5, 6])));
+        assert_eq!(
+            decode_array(DType::Float64, &[6], &six),
+            Ok(Value::List([1.0, -2.0, 3.0, 4.0, 5.0, 6.0].map(Value::Float).to_vec())),
+            "each element is read as the tag's dtype, like a single value"
+        );
+        // the shape is the node's: a flat array is not rows, more or fewer elements are not the tag's array
+        for dims in [&[5][..], &[7], &[2, 3]] {
+            let why = decode_array(DType::Int16, dims, &six).unwrap_err();
+            assert!(why.contains("the node holds an array [6]"), "{dims:?}: {why}");
+        }
+        let grid = Variant::from(
+            Array::new_multi(
+                VariantScalarTypeId::Double,
+                [1.5f64, 2.5, 3.5, -1.0, 0.0, 8.25].map(Variant::from).to_vec(),
+                vec![2, 3],
+            )
+            .unwrap(),
+        );
+        let row = |v: &[f64]| Value::List(v.iter().map(|f| Value::Float(*f)).collect());
+        assert_eq!(
+            decode_array(DType::Float64, &[2, 3], &grid),
+            Ok(Value::List(vec![row(&[1.5, 2.5, 3.5]), row(&[-1.0, 0.0, 8.25])]))
+        );
+        assert!(decode_array(DType::Float64, &[6], &grid).unwrap_err().contains("an array [2][3]"));
+        assert!(decode_array(DType::Float64, &[3, 2], &grid).unwrap_err().contains("an array [2][3]"));
+        // one element that does not fit the dtype fails the tag and says which
+        let why = decode_array(DType::Uint16, &[6], &six).unwrap_err();
+        assert_eq!(why, "element 1: -2 out of range for uint16");
+        // a ByteString is the array of its bytes
+        let bytes = Variant::from(ByteString::from(vec![0u8, 127, 255]));
+        assert_eq!(decode_array(DType::Uint8, &[3], &bytes), Ok(ints(&[0, 127, 255])));
+        assert!(decode_array(DType::Int8, &[3], &bytes).unwrap_err().contains("element 2: 255 out of range"));
+        // a single value is not an array, an array is not a single value
+        assert!(decode_array(DType::Int16, &[1], &Variant::from(5i16)).unwrap_err().contains("a single value"));
+        assert!(decode_array(DType::Int16, &[1], &Variant::Empty).is_err());
+        assert!(decode_value(DType::Int16, &six).unwrap_err().contains("an array"));
+
+        // through the one door both paths use: the shape decides how the value is read
+        let dv = DataValue::new_now(six.clone());
+        let array = Reading { dtype: DType::Int16, dims: Some(vec![6]) };
+        assert_eq!(data_value_to_tag(&dv, &array).value, Some(ints(&[1, -2, 3, 4, 5, 6])));
+        let single = data_value_to_tag(&dv, &Reading::from(DType::Int16));
+        assert_eq!((single.quality, single.value), (Quality::BadDecode, None));
+        let wrong = data_value_to_tag(&dv, &Reading { dtype: DType::Int16, dims: Some(vec![4]) });
+        assert_eq!((wrong.quality, wrong.value), (Quality::BadDecode, None));
+        // an array of dates
+        use chrono::TimeZone;
+        let t = chrono::Utc.with_ymd_and_hms(2026, 11, 16, 10, 15, 0).unwrap();
+        let stamps = Variant::from(
+            Array::new(
+                VariantScalarTypeId::DateTime,
+                vec![Variant::from(opcua::types::DateTime::from(t)), Variant::from(opcua::types::DateTime::from(t))],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            decode_array(DType::Date, &[2], &stamps),
+            Ok(Value::List(vec![Value::Str("2026-11-16T10:15:00.000Z".into()); 2]))
+        );
     }
 
     #[test]

@@ -43,7 +43,7 @@ designed as an open alternative to KEPServerEX.
 | `snmp` | SNMP v1, v2c, v3 (GET, GETNEXT, walk; read-only) | switches, UPSs, meters, any SNMP agent | simulator and net-snmp `snmpd` only, **field-untested** |
 | `iec104` | IEC 60870-5-104 controlling station over TCP (interrogation, spontaneous values, quality and time tags; read-only) | RTUs, substation gateways, protection relays | simulator and lib60870-C only, **field-untested**; no redundancy groups or TLS |
 | `ads` | Beckhoff ADS / TwinCAT (reads by symbol or index group; read-only) | TwinCAT 2 and 3 PLCs, CX controllers | simulator, pyads test server and ads-rs only, **field-untested**; symbol upload not checked against an independent server |
-| `opcua_client` | OPC UA, polled reads | any OPC UA server | simulator only, **field-untested**; no subscriptions yet, secure policies untested |
+| `opcua_client` | OPC UA, polled reads or subscriptions | any OPC UA server | simulator only, **field-untested**; subscriptions tested against opencap's own server only, secure policies untested |
 | `simulator` | none (computed values) | demos and testing | built in |
 
 Parameters and address syntax for each driver are in the [driver pages](https://openscada-projects.github.io/opencap/drivers/).
@@ -106,7 +106,7 @@ From the team behind [OpenEMST](https://openemst.com/open-source/):
 Planned, in no fixed order (the full page, with every driver and feature, is the
 [roadmap](https://openscada-projects.github.io/opencap/roadmap/); the engineering version is [ROADMAP.md](ROADMAP.md)):
 
-- **Drivers:** field checks of the built drivers first; generic EtherNet/IP; OPC UA client subscriptions; an OPC DA client on Windows.
+- **Drivers:** field checks of the built drivers first (with `opencap-engine field-check`, [how](docs/commissioning/field-check.md)); generic EtherNet/IP; OPC UA client subscriptions; an OPC DA client on Windows.
 - **Configuration:** edit the device map and overrides in the web UI.
 - **Servers for SCADA:** Modbus TCP, DNP3 and IEC 104 servers; an OPC DA bridge on Windows.
 - **Data features:** time-window aggregates for derived tags; more import coverage.

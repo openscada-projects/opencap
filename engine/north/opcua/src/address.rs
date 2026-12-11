@@ -15,6 +15,8 @@ pub struct FolderPlan {
     pub path: String,
     pub name: String,
     pub parent: String,
+    /// the description of the tag group object of this path, if the device has one (TAG-15)
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +33,8 @@ pub struct VarPlan {
     /// `(low, high)` of the engineering range of a scaled tag, sorted (`eng_lo` may be above `eng_hi`)
     pub eu_range: Option<(f64, f64)>,
     pub units: Option<String>,
+    /// `[n]` or `[rows, cols]` of an array tag (D-471): the variable's ValueRank and ArrayDimensions
+    pub dims: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -80,6 +84,7 @@ pub fn plan_device(dev: &Device) -> DevicePlan {
                     path: group.clone(),
                     name: (*part).to_string(),
                     parent: parent.clone(),
+                    description: group_description(dev, &group[base.len() + 1..]),
                 });
             }
             parent = group.clone();
@@ -95,9 +100,37 @@ pub fn plan_device(dev: &Device) -> DevicePlan {
             analog: tag.scale.is_some(),
             eu_range: tag.scale.as_ref().map(|s| (s.eng_lo.min(s.eng_hi), s.eng_lo.max(s.eng_hi))),
             units: tag.scale.as_ref().and_then(|s| s.units.clone()).filter(|u| !u.is_empty()),
+            dims: opencap_core::config::arrays::tag_dims(&dev.driver, tag).ok().flatten(),
         });
     }
+    // TAG-15: a tag group object has a folder also while no enabled tag is in it (an empty group is browsable). The
+    // NodeIds of the tags above are not affected: a folder is only added, under the path its tags would give it.
+    for object in &dev.groups {
+        let parts: Vec<&str> = object.path.split('.').collect();
+        let mut parent = base.clone();
+        for k in 0..parts.len() {
+            let rel = parts[..=k].join(".");
+            let path = format!("{base}.{rel}");
+            if variables.contains(&path) {
+                break; // a tag of that name has the node (the load refuses such a file; nothing is replaced here)
+            }
+            if folders.insert(path.clone()) {
+                plan.folders.push(FolderPlan {
+                    path: path.clone(),
+                    name: parts[k].to_string(),
+                    parent: parent.clone(),
+                    description: group_description(dev, &rel),
+                });
+            }
+            parent = path;
+        }
+    }
     plan
+}
+
+/// The description of the device's tag group object of the path `rel` (`Pump.Motor`), if it has one.
+fn group_description(dev: &Device, rel: &str) -> Option<String> {
+    dev.groups.iter().find(|g| g.path == rel).and_then(|g| g.description.clone()).filter(|d| !d.is_empty())
 }
 
 #[cfg(test)]
@@ -116,5 +149,55 @@ mod tests {
         let (l, r) = (by("Level"), by("Raw"));
         assert_eq!((l.analog, l.eu_range, l.units.as_deref()), (true, Some((0.0, 100.0)), Some("%")));
         assert_eq!((r.analog, r.eu_range, r.units), (false, None, None));
+    }
+
+    /// TAG-15: a group object gives its folder a description and makes an empty group a folder; the NodeIds a device
+    /// had without group objects are the ones it has with them.
+    #[test]
+    fn group_objects_describe_their_folders_and_add_the_empty_ones() {
+        use opencap_core::config::TagGroup;
+        let tags =
+            || vec![Tag::new("Pump.Motor.Speed", "40001", DType::Uint16), Tag::new("Level", "40002", DType::Uint16)];
+        let plain = Device::new("S/P", "S", "P", "modbus_tcp", "192.0.2.1", 502, tags());
+        let mut dev = plain.clone();
+        let group =
+            |path: &str, d: Option<&str>| TagGroup { description: d.map(str::to_string), ..TagGroup::new(path) };
+        dev.groups = vec![
+            group("Pump", Some("Feed pump")),
+            group("Spare.One", None),
+            group("Empty", Some("nothing yet")),
+            group("Pump.Motor", Some("")),
+        ];
+        let (before, after) = (plan_device(&plain), plan_device(&dev));
+        assert_eq!(before.vars, after.vars, "the tags' NodeIds do not change");
+        assert!(before.folders.iter().all(|f| f.description.is_none()));
+        let folders: Vec<(&str, &str, Option<&str>)> =
+            after.folders.iter().map(|f| (f.path.as_str(), f.parent.as_str(), f.description.as_deref())).collect();
+        assert_eq!(
+            folders,
+            [
+                ("S.P.Pump", "S.P", Some("Feed pump")),
+                ("S.P.Pump.Motor", "S.P.Pump", None),
+                ("S.P.Spare", "S.P", None),
+                ("S.P.Spare.One", "S.P.Spare", None),
+                ("S.P.Empty", "S.P", Some("nothing yet")),
+            ]
+        );
+        assert_eq!(
+            &after.folders[..2].iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            &before.folders.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        );
+        assert!(after.skipped.is_empty());
+    }
+
+    #[test]
+    fn an_array_tag_carries_its_shape_from_the_field_or_the_address() {
+        let field = Tag { array: Some(vec![2, 3]), ..Tag::new("Grid", "40001", DType::Int16) };
+        let suffix = Tag::new("Row", "40010[4]", DType::Float32);
+        let single = Tag::new("One", "40020", DType::Int16);
+        let dev = Device::new("S/P", "S", "P", "modbus_tcp", "192.0.2.1", 502, vec![field, suffix, single]);
+        let plan = plan_device(&dev);
+        let dims = |n: &str| plan.vars.iter().find(|v| v.tag == n).unwrap().dims.clone();
+        assert_eq!((dims("Grid"), dims("Row"), dims("One")), (Some(vec![2, 3]), Some(vec![4]), None));
     }
 }

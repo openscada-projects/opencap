@@ -1170,11 +1170,22 @@ impl Poller {
 
     fn device_status_json(w: &ChannelWorker, id: &str) -> Value {
         match w.device_status(id) {
-            Some(s) => json!({
-                "state": s.state.as_str(), "last_good": s.last_good, "errors": s.errors,
-                "cycle_ms": s.cycle_ms, "last_error": s.last_error, "last_reason": s.last_reason,
-                "connected": s.connected,
-            }),
+            Some(s) => {
+                let mut out = json!({
+                    "state": s.state.as_str(), "last_good": s.last_good, "errors": s.errors,
+                    "cycle_ms": s.cycle_ms, "last_error": s.last_error, "last_reason": s.last_reason,
+                    "connected": s.connected,
+                });
+                // only for a device with subscribed tags (D-460): a polled device's status is as it was
+                if let Some(p) = &s.push {
+                    out["push"] = json!({
+                        "live": p.live, "subscribed_tags": p.subscribed_tags, "refused": p.refused,
+                        "updates": p.updates, "overflow": p.overflow, "queued": p.queued,
+                        "queue_capacity": p.queue_capacity,
+                    });
+                }
+                out
+            }
             None => json!({"state": "offline"}),
         }
     }

@@ -6,7 +6,11 @@
 //! DB<n>,DBX<byte>.<bit> / DBB / DBW / DBD         Step 7 form after the comma
 //! DB<n>.DBX<byte>.<bit> / DBB / DBW / DBD         Siemens-native form
 //! T<n> (S5TIME -> milliseconds),  C<n> / Z<n> (BCD counter value)
+//! DB<n>,DT<byte> (DATE_AND_TIME)  DB<n>,DATE<byte>  DB<n>,DTL<byte>      dtype date (D-470)
 //! ```
+//!
+//! The dtypes of D-470: `int8` / `uint8` read a byte (B, BYTE, C, CHAR), `bcd16` a word and `bcd32` a double word as
+//! packed BCD (KEPServerEX BCD and LBCD), `date` one of the three date types.
 
 use std::sync::OnceLock;
 
@@ -37,6 +41,12 @@ pub enum Kind {
     RawString,
     Timer,
     Counter,
+    /// DATE_AND_TIME: 8 bytes of BCD.
+    Dt,
+    /// DATE: days since 1990-01-01 in 16 bits.
+    Date,
+    /// DTL: 12 bytes, binary fields with nanoseconds.
+    Dtl,
 }
 
 impl Kind {
@@ -53,6 +63,9 @@ impl Kind {
             Kind::RawString => "rawstring",
             Kind::Timer => "timer",
             Kind::Counter => "counter",
+            Kind::Dt => "dt",
+            Kind::Date => "date",
+            Kind::Dtl => "dtl",
         }
     }
 }
@@ -194,20 +207,20 @@ fn s7_type(name: &str) -> Option<(Kind, u128)> {
         "LREAL" => (Kind::Lreal, 8),
         "LINT" | "LWORD" => (Kind::Lword, 8),
         "STRING" => (Kind::String, 0),
+        "DT" => (Kind::Dt, 8),
+        "DATE" => (Kind::Date, 2),
+        "DTL" => (Kind::Dtl, 12),
         _ => return None,
     })
 }
 
 fn unsupported_type(name: &str) -> Option<&'static str> {
     Some(match name {
-        "DT" => "DATE_AND_TIME",
-        "DATE" => "DATE",
         "T" | "TIME" => "TIME",
         "TOD" => "TIME_OF_DAY",
         "S5TIME" => "S5TIME",
         "HEXSTRING" => "HEXSTRING",
         "WSTRING" => "WSTRING",
-        "DTL" => "DTL",
         _ => return None,
     })
 }
@@ -427,8 +440,25 @@ fn parse_rest(
             str_len = Some(len);
             kind = Kind::RawString;
             size = len;
+        } else if matches!(kind, Kind::Dt | Kind::Date | Kind::Dtl) {
+            return Err(bad(&format!("{tname} holds a date: use dtype date")));
         } else {
             return Err(bad("a string needs STRING<byte>.<len> (S7 string) or B<byte>.<len> (raw string)"));
+        }
+    } else if dtype == DType::Date || matches!(kind, Kind::Dt | Kind::Date | Kind::Dtl) {
+        if dtype != DType::Date {
+            return Err(bad(&format!("{tname} holds a date: use dtype date")));
+        }
+        if !matches!(kind, Kind::Dt | Kind::Date | Kind::Dtl) {
+            return Err(bad(
+                "a date needs DT<byte> (DATE_AND_TIME), DATE<byte> or DTL<byte>, e.g. DB1,DT0; TIME, TOD and S5TIME are durations and times of day, not dates",
+            ));
+        }
+        if suffix.is_some() {
+            return Err(bad("a date address takes no .n suffix"));
+        }
+        if !dims.is_empty() {
+            return Err(bad("arrays of dates are not supported"));
         }
     } else {
         if kind == Kind::Bit {
@@ -442,13 +472,25 @@ fn parse_rest(
         }
         let (allowed, reason): (&[DType], &str) = match kind {
             Kind::Byte => (
-                &[DType::Int16, DType::Uint16, DType::Int32, DType::Uint32, DType::Int64, DType::Uint64],
-                "B/BYTE/C/CHAR is an 8-bit value: use an integer dtype (Kepware Byte/Char)",
+                &[
+                    DType::Int8,
+                    DType::Uint8,
+                    DType::Int16,
+                    DType::Uint16,
+                    DType::Int32,
+                    DType::Uint32,
+                    DType::Int64,
+                    DType::Uint64,
+                ],
+                "B/BYTE/C/CHAR is an 8-bit value: use int8 or uint8 (Kepware Char/Byte) or a wider integer dtype",
             ),
-            Kind::Word => (&[DType::Int16, DType::Uint16], "W/WORD/I/INT is a 16-bit value: use dtype int16 or uint16"),
+            Kind::Word => (
+                &[DType::Int16, DType::Uint16, DType::Bcd16],
+                "W/WORD/I/INT is a 16-bit value: use dtype int16, uint16 or bcd16",
+            ),
             Kind::Dword => (
-                &[DType::Int32, DType::Uint32, DType::Float32],
-                "D/DWORD/DI/DINT is a 32-bit value: use dtype int32, uint32 or float32",
+                &[DType::Int32, DType::Uint32, DType::Float32, DType::Bcd32],
+                "D/DWORD/DI/DINT is a 32-bit value: use dtype int32, uint32, float32 or bcd32",
             ),
             Kind::Real => (&[DType::Float32], "REAL holds a float: use dtype float32"),
             Kind::Lreal => (&[DType::Float64], "LREAL holds a 64-bit float: use dtype float64"),
@@ -505,12 +547,46 @@ mod tests {
         assert!(err("PIW0", DType::Uint16).contains("peripheral"));
         assert!(err("DB1.W0", DType::Uint16).contains("Siemens form needs DBX/DBB/DBW/DBD"));
         assert!(err("DBW0", DType::Uint16).contains("not an S7 address"));
-        assert!(err("MW10", DType::Float32).contains("use dtype int16 or uint16"));
+        assert!(err("MW10", DType::Float32).contains("use dtype int16, uint16 or bcd16"));
         assert!(err("M10.8", DType::Bool).contains("bit 8 out of range 0..7; use byte 11 bit 0"));
         assert!(err("T0", DType::Uint16).contains("timer reads as milliseconds"));
-        assert!(err("DB1,DT0", DType::Uint16).contains("DATE_AND_TIME"));
+        assert!(err("DB1,TOD0", DType::Uint32).contains("TIME_OF_DAY"));
         assert!(err("MB65535[2]", DType::Uint16).contains("past the end of the address space (65535)"));
         assert_eq!(err("", DType::Uint16), "s7 address '' (uint16): empty address");
+    }
+
+    #[test]
+    fn the_dtypes_of_d470() {
+        // 8-bit: a byte, signed or not
+        for a in ["MB10", "DB1,B4", "DB1,BYTE4", "DB1,C4", "DB1,CHAR4", "DB1.DBB4", "IB0"] {
+            assert_eq!((ok(a, DType::Int8).kind, ok(a, DType::Uint8).size), (Kind::Byte, 1), "{a}");
+        }
+        assert_eq!(ok("DB1,B4[3]", DType::Uint8).count, 3);
+        for d in [DType::Int8, DType::Uint8] {
+            assert!(err("MW10", d).contains("16-bit value"), "{}", d.as_str());
+            assert!(err("DB1,REAL0", d).contains("REAL holds a float"));
+        }
+        // BCD: a word, LBCD: a double word
+        assert_eq!(ok("MW10", DType::Bcd16).kind, Kind::Word);
+        assert_eq!(ok("DB1,W2", DType::Bcd16).size, 2);
+        assert_eq!(ok("DB1,D4", DType::Bcd32).kind, Kind::Dword);
+        assert_eq!(ok("DB1.DBD4", DType::Bcd32).size, 4);
+        assert!(err("DB1,D4", DType::Bcd16).contains("32-bit value"));
+        assert!(err("MW10", DType::Bcd32).contains("16-bit value"));
+        assert!(err("MB10", DType::Bcd16).contains("8-bit value"));
+        assert!(err("M10.3", DType::Bcd16).contains("needs dtype bool"));
+        // dates
+        assert_eq!((ok("DB1,DT0", DType::Date).kind, ok("DB1,DT0", DType::Date).size), (Kind::Dt, 8));
+        assert_eq!((ok("DB1,DATE8", DType::Date).kind, ok("DB1,DATE8", DType::Date).size), (Kind::Date, 2));
+        assert_eq!((ok("DB1,DTL10", DType::Date).kind, ok("DB1,DTL10", DType::Date).size), (Kind::Dtl, 12));
+        assert_eq!(ok("MDT20", DType::Date).area, Area::M);
+        assert!(err("DB1,DT0", DType::Uint16).contains("DT holds a date: use dtype date"));
+        assert!(err("DB1,D0", DType::Date).contains("a date needs DT<byte>"));
+        assert!(err("DB1,DT0[2]", DType::Date).contains("arrays of dates"));
+        assert!(err("DB1,DT0.3", DType::Date).contains("no .n suffix"));
+        assert!(err("DB1,DT65530", DType::Date).contains("past the end"));
+        assert!(err("T0", DType::Date).contains("timer reads as milliseconds"));
+        assert!(err("C0", DType::Bcd16).contains("use dtype uint16 or int16"));
     }
 
     #[test]

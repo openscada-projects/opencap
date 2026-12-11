@@ -53,3 +53,19 @@ in clear text, and v3 has a user and two passphrases.
   crate works.
 - A native codec: more code to keep correct (v3 key localisation, USM, privacy) than the crate, and no
   reason to when the crate works against `snmpd`.
+
+## Amendment (2026-12-10): notifications (D-500, D-501)
+The lead reviewed the one datagram this allows and keeps it (D-516).
+
+The driver can receive SNMPv1 traps, v2c traps and informs (`traps: true`), on the push path of ADR-0004. The receiving code is
+its own (`trap.rs`, a UDP listener and a strict BER walk of the envelope; `snmp2` only decodes the values, under a guard); nothing
+about the choice of `snmp2` changes, and no dependency was added but `chrono`, already in the workspace.
+
+**The read-only gate is widened by exactly one datagram.** Point 2 above said that no source file of the driver may name an
+InformRequest or a trap. Receiving them needs the names, and an inform must be acknowledged (RFC 3416 section 4.2.7). Now: `trap.rs`
+alone may name `Trap`, `InformRequest` and `MSG_INFORM`; it sends exactly one kind of datagram, the Response to an inform that
+passed every check, made by changing the PDU type byte of the received bytes to Response (same request id and bindings, no
+longer); `tests/read_only.rs` counts the places that can send (none elsewhere, one there), lists the PDU types the file may name
+(0xa2, 0xa4, 0xa6, 0xa7; never SET) and still fails on any SET. The request side (`conn.rs`: `get_many`, `getbulk`, `getnext`, `init`)
+is unchanged. SNMPv3 notifications are not supported and `traps` with version 3 is refused: `snmp2` has no receiving side of USM, and
+writing one is a decision of its own.

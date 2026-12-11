@@ -19,6 +19,9 @@ pub enum Atomic {
     Int,
     Dint,
     Real,
+    Sint,
+    Usint,
+    Lint,
 }
 
 impl Atomic {
@@ -28,16 +31,24 @@ impl Atomic {
             Atomic::Int => 0xC3,
             Atomic::Dint => 0xC4,
             Atomic::Real => 0xCA,
+            Atomic::Sint => 0xC2,
+            Atomic::Usint => 0xC6,
+            Atomic::Lint => 0xC5,
         }
     }
     fn size(self) -> usize {
         match self {
-            Atomic::Bool => 1,
+            Atomic::Bool | Atomic::Sint | Atomic::Usint => 1,
             Atomic::Int => 2,
             Atomic::Dint | Atomic::Real => 4,
+            Atomic::Lint => 8,
         }
     }
 }
+
+/// The most data bytes one read reply carries. A longer value is answered in parts with general status 0x06, as a
+/// controller does when a value does not fit its connection; the rest is asked for with Read Tag Fragmented.
+pub const REPLY_DATA_MAX: usize = 1000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LogixBehaviour {
@@ -56,9 +67,36 @@ pub enum LogixBehaviour {
 struct Tag {
     instance: u32,
     kind: Atomic,
-    /// Elements of a one-dimensional array; 0 = a scalar.
+    /// Elements of an array (all dimensions); 0 = a scalar.
     elements: u32,
+    /// The size of each dimension of an array, the first dimension varying slowest (up to three; empty for a scalar).
+    dims: Vec<u32>,
     bytes: Vec<u8>,
+}
+
+impl Tag {
+    /// The linear element an element path of `indexes` names: `None` when the path has not one index per dimension or an
+    /// index is outside its dimension. The LAST index varies fastest, the order in which a Logix controller keeps a
+    /// multi-dimensional array in memory (D-509: one-dimensional here; for two and three dimensions the order is the
+    /// controller's by CIP, libplctag's `ab_server` computes `i0 * d1 + i1`, and no independent server serves one).
+    fn linear(&self, indexes: &[usize]) -> Option<usize> {
+        if indexes.len() != self.dims.len() {
+            return None;
+        }
+        let mut at = 0usize;
+        for (i, d) in indexes.iter().zip(&self.dims) {
+            if *i >= *d as usize {
+                return None;
+            }
+            at = at * *d as usize + i;
+        }
+        Some(at)
+    }
+
+    /// The type word of the symbol upload: the CIP type code, and bits 13 and 14 the number of dimensions.
+    fn type_word(&self) -> u16 {
+        u16::from(self.kind.code()) | ((self.dims.len() as u16) << 13)
+    }
 }
 
 #[derive(Default)]
@@ -79,7 +117,8 @@ impl LogixSim {
     }
 
     /// `tags` are scalars; a name `Program:Main.Count` lives in the program scope `Program:Main`. `arrays` are
-    /// one-dimensional (`name`, type, elements); an element reads as `Name[i]`.
+    /// one-dimensional (`name`, type, elements); an element reads as `Name[i]`, and a read of `Name` or `Name[i]` with
+    /// an element count gives that many elements from there.
     pub async fn start_full(tags: &[(&str, Atomic)], arrays: &[(&str, Atomic, u32)]) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
@@ -87,7 +126,7 @@ impl LogixSim {
         for (i, (name, kind)) in tags.iter().enumerate() {
             st.tags.insert(
                 (*name).to_string(),
-                Tag { instance: i as u32 + 1, kind: *kind, elements: 0, bytes: vec![0; kind.size()] },
+                Tag { instance: i as u32 + 1, kind: *kind, elements: 0, dims: Vec::new(), bytes: vec![0; kind.size()] },
             );
         }
         for (i, (name, kind, n)) in arrays.iter().enumerate() {
@@ -97,6 +136,7 @@ impl LogixSim {
                     instance: (tags.len() + i) as u32 + 1,
                     kind: *kind,
                     elements: *n,
+                    dims: vec![*n],
                     bytes: vec![0; kind.size() * *n as usize],
                 },
             );
@@ -115,6 +155,21 @@ impl LogixSim {
 
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Add an array of up to three dimensions (`dims`, the first varying slowest), zeroed: `Grid[r,c]` is element
+    /// `r * dims[1] + c` of the bytes `set_elements` stores, and a read of `Grid` with a count gives that many elements in
+    /// that order. The symbol upload reports the dimensions as a controller does.
+    pub fn add_grid(&self, name: &str, kind: Atomic, dims: &[u32]) {
+        assert!((1..=3).contains(&dims.len()) && dims.iter().all(|d| *d > 0), "one to three dimensions, none empty");
+        let elements: u32 = dims.iter().product();
+        self.with(|s| {
+            let instance = s.tags.values().map(|t| t.instance).max().unwrap_or(0) + 1;
+            s.tags.insert(
+                name.to_string(),
+                Tag { instance, kind, elements, dims: dims.to_vec(), bytes: vec![0; kind.size() * elements as usize] },
+            );
+        });
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
@@ -153,6 +208,23 @@ impl LogixSim {
     }
     pub fn real(&self, name: &str) -> f32 {
         self.bytes(name).try_into().map(f32::from_le_bytes).unwrap_or(0.0)
+    }
+    /// The one byte of a SINT or USINT.
+    pub fn set_byte(&self, name: &str, v: u8) {
+        self.set_bytes(name, vec![v]);
+    }
+    pub fn set_lint(&self, name: &str, v: i64) {
+        self.set_bytes(name, v.to_le_bytes().to_vec());
+    }
+    /// The elements of an array, as their little-endian bytes one after another (the array keeps its size: missing
+    /// elements are zero, extra ones are dropped).
+    pub fn set_elements(&self, name: &str, bytes: &[u8]) {
+        self.with(|s| {
+            if let Some(t) = s.tags.get_mut(name) {
+                let size = t.bytes.len();
+                t.bytes = bytes.iter().copied().chain(std::iter::repeat(0)).take(size).collect();
+            }
+        });
     }
     pub fn set_bool(&self, name: &str, v: bool) {
         self.set_bytes(name, vec![if v { 0xFF } else { 0 }]);
@@ -299,7 +371,7 @@ fn connection_manager(req: &[u8], ot_id: &mut u32) -> Vec<u8> {
 
 /// The symbolic name of a request path (`0x91 len name [pad]` segments joined by dots, `Program:Main.Count`), the
 /// index of the array element it names (a `0x28 index` member segment after the names) and the bytes after the path.
-fn symbolic(req: &[u8]) -> Option<(String, Option<usize>, &[u8])> {
+fn symbolic(req: &[u8]) -> Option<(String, Vec<usize>, &[u8])> {
     let path_len = usize::from(*req.get(1)?) * 2;
     let path = req.get(2..2 + path_len)?;
     let rest = req.get(2 + path_len..)?;
@@ -312,7 +384,25 @@ fn symbolic(req: &[u8]) -> Option<(String, Option<usize>, &[u8])> {
     if names.is_empty() {
         return None;
     }
-    let element = (path.get(at) == Some(&0x28)).then(|| path.get(at + 1).map(|i| usize::from(*i))).flatten();
+    // one member segment per dimension: 0x28 index, 0x29 pad lo hi, 0x2A pad four bytes
+    let mut element = Vec::new();
+    loop {
+        match path.get(at..) {
+            Some([0x28, i, ..]) => {
+                element.push(usize::from(*i));
+                at += 2;
+            }
+            Some([0x29, _, lo, hi, ..]) => {
+                element.push(usize::from(u16::from_le_bytes([*lo, *hi])));
+                at += 4;
+            }
+            Some([0x2A, _, a, b, c, d, ..]) => {
+                element.push(u32::from_le_bytes([*a, *b, *c, *d]) as usize);
+                at += 6;
+            }
+            _ => break,
+        }
+    }
     Some((names.join("."), element, rest))
 }
 
@@ -339,14 +429,15 @@ fn cip_request(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
                 _ => 0,
             };
             let mut out = status_reply(service, 0);
-            let mut entry = |instance: u32, name: &str, type_word: u16, dim: u32| {
+            let mut entry = |instance: u32, name: &str, type_word: u16, dims: &[u32]| {
                 out.extend(instance.to_le_bytes());
                 out.extend((name.len() as u16).to_le_bytes());
                 out.extend(name.as_bytes());
                 out.extend(type_word.to_le_bytes());
                 out.extend([0; 12]); // symbol address, object address, software control
-                out.extend(dim.to_le_bytes());
-                out.extend([0; 8]);
+                for i in 0..3 {
+                    out.extend(dims.get(i).copied().unwrap_or(0).to_le_bytes());
+                }
                 out.push(0); // External Access: read/write
             };
             match &scope {
@@ -357,25 +448,23 @@ fn cip_request(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
                     for (i, p) in programs.iter().enumerate() {
                         let instance = 1000 + i as u32;
                         if instance >= from {
-                            entry(instance, &format!("Program:{p}"), 0x0068, 0);
+                            entry(instance, &format!("Program:{p}"), 0x0068, &[]);
                         }
                     }
                     for (name, t) in s.tags.iter().filter(|(n, t)| !n.starts_with("Program:") && t.instance >= from) {
-                        let word = u16::from(t.kind.code()) | if t.elements > 0 { 1 << 13 } else { 0 };
-                        entry(t.instance, name, word, t.elements);
+                        entry(t.instance, name, t.type_word(), &t.dims);
                     }
                 }
                 Some(scope) => {
                     let prefix = format!("{scope}.");
                     for (name, t) in s.tags.iter().filter(|(n, t)| n.starts_with(&prefix) && t.instance >= from) {
-                        let word = u16::from(t.kind.code()) | if t.elements > 0 { 1 << 13 } else { 0 };
-                        entry(t.instance, &name[prefix.len()..], word, t.elements);
+                        entry(t.instance, &name[prefix.len()..], t.type_word(), &t.dims);
                     }
                 }
             }
             Some(out)
         }
-        0x4C => Some(read_tag(s, req)),
+        0x4C | 0x52 => Some(read_tag(s, req)),
         0x0A => {
             let path_len = usize::from(*req.get(1)?) * 2;
             let data = req.get(2 + path_len..)?;
@@ -408,16 +497,40 @@ fn cip_request(s: &mut State, req: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Read Tag (0x4C) and Read Tag Fragmented (0x52): the element count of the request from the element in the path
+/// (the first without one), from the byte offset of a fragmented read, at most [`REPLY_DATA_MAX`] bytes a reply.
 fn read_tag(s: &State, req: &[u8]) -> Vec<u8> {
-    let Some((name, element, _)) = symbolic(req) else { return status_reply(0x4C, 0x04) };
-    let Some(t) = s.tags.get(&name) else { return status_reply(0x4C, 0x05) };
-    let mut r = status_reply(0x4C, 0);
-    r.extend([t.kind.code(), 0]);
-    match (t.elements, element) {
-        (0, _) => r.extend(&t.bytes),
-        (n, Some(i)) if (i as u32) < n => r.extend(&t.bytes[i * t.kind.size()..(i + 1) * t.kind.size()]),
-        (_, _) => return status_reply(0x4C, 0x05),
+    let service = match req.first() {
+        Some(0x52) => 0x52,
+        _ => 0x4C,
+    };
+    let Some((name, element, rest)) = symbolic(req) else { return status_reply(service, 0x04) };
+    let Some(t) = s.tags.get(&name) else { return status_reply(service, 0x05) };
+    let count = rest.get(..2).map_or(1, |b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+    let offset = match (service, rest.get(2..6)) {
+        (0x52, Some(b)) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize,
+        _ => 0,
+    };
+    let size = t.kind.size();
+    let (start, held) = match (t.elements, element.is_empty()) {
+        (0, _) => (0, 1),
+        (n, true) => (0, n as usize),
+        (n, false) => match t.linear(&element) {
+            Some(i) => (i, n as usize),
+            None => return status_reply(service, 0x05),
+        },
+    };
+    // more elements than there are from the start: general status 0xFF, extended 0x2105, as a controller says it
+    if count == 0 || start + count > held {
+        return vec![service | 0x80, 0, 0xFF, 1, 0x05, 0x21];
     }
+    let Some(data) = t.bytes[start * size..(start + count) * size].get(offset..) else {
+        return vec![service | 0x80, 0, 0xFF, 1, 0x05, 0x21];
+    };
+    let part = &data[..data.len().min(REPLY_DATA_MAX)];
+    let mut r = status_reply(service, if part.len() < data.len() { 0x06 } else { 0 });
+    r.extend([t.kind.code(), 0]);
+    r.extend(part);
     r
 }
 

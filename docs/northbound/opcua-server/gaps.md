@@ -20,7 +20,7 @@ async-opcua 0.19 (MPL-2.0, already a dependency); no other stack was considered 
 | OPC UA Alarms and Conditions | The stack has no cheap support for conditions; half a build would be worse than none. The alarm MQTT and state paths stay. | A feature row of its own. |
 | X.509 user tokens (`x509_users: true`) | The setting is accepted, but the user token is not served; the server logs a warning at start and the status page shows the setting. | A follow-up of IF-07. |
 | `_System` nodes per device and the `_OpcClientNames` style diagnostics | Not built; the same values are available as system tags and on `/metrics`. | IF-18. |
-| Arrays and structures | The tag types (`DType`) have no arrays or structures, so there is nothing to serve; `ArrayDimensions` is not set. | When the tag model gets arrays. |
+| Structures; IndexRange per dimension | Array tags are served as arrays (D-471): `ValueRank` 1 or 2, `ArrayDimensions`, the element type as `DataType`, and one element or a slice of a one-dimensional array by `IndexRange` on a read or a monitored item. Not done: structures (the tag types have none), and an `IndexRange` with a range per dimension (`0,1:2`) on a two-dimensional array, which the stack applies to the elements in row order instead of per dimension. | A structured tag type; upstream for the matrix range. |
 | A minimum session timeout | The stack has a maximum (`max_session_timeout_s`) and no minimum hook. | Upstream. |
 | Counting refused sessions and subscriptions | The stack refuses them with the right code but does not count; only refused items and refused logins are counted. | Upstream, or a hook in the session manager. |
 | A separate retransmit queue limit | async-opcua derives it from the publish requests (twice the count); `max_queued_notifications` bounds what is queued while a client is slow. | Upstream. |
@@ -38,3 +38,4 @@ async-opcua 0.19 (MPL-2.0, already a dependency); no other stack was considered 
 5. A certificate placed by hand in `trusted/` under any name was not trusted: the stack looks for `CN=<name> [<thumbprint>].der`. They are now renamed, and the file name the page writes is the one the stack reads.
 6. The stack's defaults decode at most 1000 array elements and 5 chunks of 64 KiB, so a CreateMonitoredItems or Read of about 600 nodes was refused with "Array length exceeds decoding limit". Raised (D-397).
 7. Refused logins were invisible: now counted (`opcua_auth_failures_total`) and logged without the password.
+8. A monitored item with a sampling interval above 0 did not report a change that came inside the interval of the last reported one until the node changed again (D-462); the node manager now gives such an item the value a second time when the interval has run out (D-490).

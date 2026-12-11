@@ -157,7 +157,8 @@ RT-12 (pending indicator).
 **Data shown.**
 - Channels: name, enabled, driver summary (#103), device count, tag count (#103).
 - Devices: name, driver, state dot (ok, offline, demoted, not polled), tag count.
-- Groups: the dotted prefix of tag names (`LTI002.Pv` → group `LTI002`), with tag count.
+- Groups: the dotted prefix of tag names (`LTI002.Pv` → group `LTI002`) and the device's group objects (an empty group
+  shows too; TAG-15, D-480), with tag count and the description as the tooltip.
 - Tags: name, dtype, enabled. Clicking a tag opens the tag table filtered to it.
 - Totals at the top: channels, devices, tags, devices excluded by the last import.
 
@@ -173,7 +174,9 @@ the selected row, not a right-click menu (keyboard and touch).
 - ✓ `POST/PATCH/DELETE` on channels and devices.
 - ✗ `GET /api/v1/browse?path=&depth=1&include_system=` (one level at a time, for 250k-tag projects;
   UI-08, #139). Until it exists, the tree loads the device's tags only when the device is opened.
-- ✗ Group routes `GET /devices/{id}/groups`, `PATCH/DELETE …/groups/{path}` (API-24, #117).
+- ✓ Group routes `GET/POST /devices/{id}/groups`, `GET/PATCH/DELETE …/groups/{path}` (API-24, D-482); the tree's group
+  menu uses them (New Tag, New Tag Group, Rename or move, Properties with the group's Enabled switch and scan rate, Delete; D-486,
+  D-511, D-512). A tag's menu has Rename tag…, and a tag delete lists what refuses it (D-513); a device or channel delete lists what refuses it the same way (D-515).
 - ✗ `tags` and `tags_enabled` on channels, `description` and `drivers` on channels (#103).
 
 **Roles.** viewer (browse); engineer (add, rename, delete).
@@ -353,6 +356,9 @@ are paged (100 rows) with a filter and sortable columns.
   group for all selected rows in one change, or delete them (one confirmation, one audit entry).
 - **Add a tag** (done), with **address help** beside the address field: the driver's syntax forms
   and examples, and a debounced "check address" that plans the draft tag without saving (#139).
+- **Array** (D-471): the tag dialog has an Array field (`4`, or `2 x 3` for rows and columns; empty is a single
+  value) when the device's driver reads arrays; the tag table shows the shape with the data type (`int16[4]`) and
+  the value as a list. Test `tests/ui/tag_types_arrays.js`, which also checks the type picker for the types of D-470.
 - **Scaling form** (UI-12): type (none, linear, square root), raw and engineering ranges, clamps,
   negate, units, scaled dtype (#115), and a preview of three raw values computed with the engine's
   arithmetic. An empty form removes `scale`.

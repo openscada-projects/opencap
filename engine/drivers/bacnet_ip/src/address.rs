@@ -77,7 +77,7 @@ fn digits(s: &str) -> Option<u64> {
     (!s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
 }
 
-const INTEGERS: [&str; 6] = ["int16", "uint16", "int32", "uint32", "int64", "uint64"];
+const INTEGERS: [&str; 8] = ["int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"];
 const FLOATS: [&str; 2] = ["float32", "float64"];
 
 /// Which dtypes can hold what the property is, as far as the address alone says.
@@ -87,6 +87,14 @@ fn dtype_fits(a: &BacnetAddress, dtype: &str) -> Result<(), &'static str> {
     let numeric = integer || FLOATS.contains(&dtype);
     let t = a.object.object_type;
     let fits = |ok: bool, why: &'static str| ok.then_some(()).ok_or(why);
+    // the dtypes no BACnet value reads as (D-470)
+    match dtype {
+        "bcd16" | "bcd32" => return Err("BACnet numbers are binary, not BCD: use an integer or float dtype"),
+        "date" => {
+            return Err("a BACnet Date and a Time are separate values without a time zone: read them with dtype string")
+        }
+        _ => {}
+    }
     match a.property {
         p::PRESENT_VALUE | p::RELINQUISH_DEFAULT | p::PRIORITY_ARRAY if names::is_point(t) => fits(
             dtype != "bool" || names::is_binary(t),
@@ -108,6 +116,29 @@ fn dtype_fits(a: &BacnetAddress, dtype: &str) -> Result<(), &'static str> {
             fits(dtype == "string" || numeric, "this property is a number or a name: use a numeric dtype or string")
         }
         _ => Ok(()),
+    }
+}
+
+/// What an array tag (D-506) may name: a property that is a BACnet array or list, read whole. `Err` says why not.
+pub fn check_array_address(a: &BacnetAddress, dtype: &str) -> Result<(), String> {
+    use property as p;
+    if a.index.is_some() {
+        return Err(
+            "an array tag reads the whole property: leave out the index [n] (one element is a tag of its own)".into()
+        );
+    }
+    if a.cov {
+        return Err("an array tag is polled: COV notifies the present value and the status flags only".into());
+    }
+    match a.property {
+        p::PRIORITY_ARRAY | p::STATE_TEXT => Ok(()),
+        p::OBJECT_LIST if dtype == "string" => Ok(()),
+        p::OBJECT_LIST => Err("the ObjectList holds object identifiers: use dtype string".into()),
+        other => Err(format!(
+            "{} is not a BACnet array or list opencap reads as an array tag (PriorityArray, StateText and ObjectList \
+             are); use one tag per value",
+            names::property_name(other).map_or_else(|| other.to_string(), str::to_string)
+        )),
     }
 }
 

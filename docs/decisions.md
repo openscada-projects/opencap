@@ -3479,7 +3479,7 @@ The banner "Configuration editing is off" is hidden on the pages that edit throu
 
 **Why.** Network gear and meters are reached through SNMP, and sites that forbid community strings need v3. One crate covers both.
 
-**Not done.** MIB files; traps and informs; SNMP over TCP or TLS.
+**Not done.** MIB files; traps and informs (v1 and v2c traps and informs: built in D-500; v3 notifications not); SNMP over TCP or TLS.
 
 ## D-361: SNMP addresses: numeric OIDs, a small name table, `next:`; no write forms
 
@@ -4061,3 +4061,1221 @@ the SQLite3 driver: typed rows, once after a retry, a refused row rolled back, a
 with quotes, no variable, no driver, no file), `tests/odbc_pg.rs` (PostgreSQL through `psqlodbc`: DSN with login from the environment,
 2500 rows in arrays of 500, NULLs, a time in UTC, `schema.table`, a refused row, a stopped and restarted server, a connection string,
 one row a statement, two writers' positions), `opencap-core` config tests and the conformance fixtures `node_logger_odbc*.json`.
+
+
+## D-450: `opencap-engine field-check`: the first run of a driver against a real device, as fixed steps with a verdict each
+
+**Decision.** A CLI subcommand, `opencap-engine field-check "<channel>/<device>" [--config DIR] [--expect FILE] [--cycles N]
+[--interval-ms MS] [--report OUT.md] [--json OUT.json] [--redact-names | --no-redact]` (`engine/crates/opencap-engine/src/fieldcheck.rs`
+and `fieldcheck/`; docs/commissioning/field-check.md). Seven steps, always in this order, each `pass`, `warning`, `fail` or `skipped`
+with a reason: `config` (the configuration loads, the device is in it, the driver's read plan, `bad_config` tags, the cycle time `check`
+estimates), `connect` (timed), `identity`, `read` (N cycles: min, average, p95 and max against the estimate and the fastest scan rate, a
+quality tally per tag, tags never good, tags that flapped), `expect` (D-452), `reconnect` (close, connect, read again) and `browse`
+(a first-level listing where the driver has a browse service). What fails: a configuration that does not load or has no plan for the
+device; a refused connect (every later step is then skipped); a planned tag that was not good in every cycle; an expected value that
+does not match or could not be compared; a tag that was good and is not after the reconnect; a browse the device does not answer. What
+only warns: tags the driver rejects (`bad_config`), an estimated or measured load above 100 %, a cycle longer than the fastest scan
+rate, an identity request that times out, an empty listing. Exit code 0 when no step failed, 1 when one did, 2 when the check could not
+run or a report file could not be written (a bad expected-values file, `--cycles` out of range; also what clap returns for a bad option).
+`--cycles` defaults to 10 (1 to 100000); cycles are paced at the device's fastest scan rate, at most 1 s apart, unless `--interval-ms`
+says otherwise; three cycles in a row without a good tag end the read step.
+
+**Why.** Every driver is proven against simulators only, and "compare one `read` with a value you know" was the whole field procedure.
+A fixed sequence makes two people's checks comparable and gives a report a maintainer can review. A flapping tag fails the step because
+a tag that is good in 7 cycles of 10 is the finding a first run exists to make; a rejected tag only warns because `check` already
+reports it before anything is on the wire and the rest of the device can still be validated. Exit 2 is kept apart from 1 so a script can
+tell "the device failed" from "the check did not run".
+
+**Not done.** No API route and no UI page (CLI only, as asked). No check of data that arrives without a read (COV, spontaneous values,
+events), of several devices on one channel, or of a link that drops under the connection (D-451). No step writes; none will.
+
+**Check.** `tests/field_check.rs` runs the binary: `a_simulator_device_passes_and_the_json_report_has_its_shape`,
+`a_modbus_device_passes_and_only_read_requests_go_on_the_wire` (testkit Modbus slave behind `CountingProxy`),
+`an_unreachable_device_fails_at_the_connect_step_and_says_why`, `tags_that_are_never_good_or_flap_fail_the_read_step`,
+`a_tag_the_driver_rejects_is_a_warning_and_a_device_without_tags_cannot_pass`,
+`a_check_that_cannot_run_exits_2_and_a_configuration_that_does_not_hold_the_device_fails`; `fieldcheck::stats::tests`.
+
+
+## D-451: the field check is built from the parts `check`, `identity`, `read` and `browse` use, with no change to core; it is read-only
+
+**Decision.** Nothing was added to `opencap-core`: no new public function, no change to `driver.rs`, `worker.rs` or `config/models.rs`,
+and no new dependency. The connect and identity steps use one driver from the factory, as `cmd_identity` does (`connect` under the
+driver's `connect_timeout` or the worker's safety timeout, `identity`, `close`). The read cycles go through a `ChannelWorker` for the
+one device and its `read_once`, as `cmd_read` does, so retries, scaling and quality are the engine's and not a second implementation.
+The reconnect step stops that worker (which closes the connection), builds a new one and reads once; the browse probe is the new worker's
+`browse` with depth 1 and a limit of 200, and `BrowseError::Unsupported` is a skipped step. The first cycle also opens the worker's
+connection, so with more than one cycle it is reported on its own and the statistics are over the cycles after it; the percentile is
+nearest-rank. The round trip per wire request is the average cycle divided by the plan's `wire_requests()`, and the "measured load" is
+the plan's own `est_load` at that round trip. Values are compared as JSON (`Value::to_json`) and data types by name (`DType::as_str`),
+so a new value or data type variant does not break this module. The command sets up no logging: the steps are the output, and a log line
+of a driver or a library (async-opcua logs the address it could not reach) would put on the console what the report has redacted.
+Read-only: the module names neither the driver's write capability nor the worker's write method.
+
+**Why.** Three other lanes are changing the driver trait, the worker and the config models at the same time; a field check that needed
+a hook in any of them would have been a merge problem and a second read path would have been a correctness problem. Timing the connect
+on a raw driver costs one extra connect and close, which is also a useful first reconnect.
+
+**Not done.** The worker's own reconnect after a lost connection (backoff, demotion, resume) is not exercised: that needs the link to
+drop under it, which a read-only tool cannot cause; the docs name it as a manual step. A driver's connect is timed as the driver
+implements it, so a lazy `connect` (a UDP driver) shows its real cost in the first cycle instead. If a later change gives the worker a
+timed connect or a per-request timing, the raw-driver step can go.
+
+**Check.** `fieldcheck::tests::the_source_never_names_the_write_path` (the module's sources are searched for the write capability, the
+write method, the write frame type and the `writes` module); on the wire, `CountingProxy::non_read_frames()` is empty after a passing
+run and after a run with the neighbour probes of D-452 (`tests/field_check.rs`); the same file checks that nothing is logged to the
+console.
+
+
+## D-452: expected values are a CSV file, a number matches at the precision it was written with, and hints come only from what was read
+
+**Decision.** `--expect FILE` is CSV: `tag,expected[,tolerance]`, an optional header, `#` comments, double quotes for a value with a
+comma, a UTF-8 byte order mark ignored; a semicolon-separated file, a duplicate tag, an empty value or a tolerance on a text are refused
+with the line number before anything runs (exit 2). A tolerance is absolute (`5`) or a share of the expected value (`1%`). Without one,
+a number matches within half a unit of the last decimal it was written with (`42.5` is 42.45 to 42.55), and two integers must be equal.
+Booleans accept `true`/`false`/`1`/`0`/`on`/`off`; strings must be equal; arrays are written in brackets and compared element by
+element. Every good read of the tag is compared, and the report says in how many it matched; the first mismatching value is shown. A tag
+of the file that is unknown, disabled, rejected by the driver or never good fails the step. A mismatch prints both values and the hints
+that can be computed from the value read: the same bits in each other word and byte order (16, 32, 64 bits), the same bits as another
+data type of the same width, a factor of 10, 100 or 1000, a string that differs only in case or outer spaces. Two hints need more than
+the value: (a) a float that reads exactly 0 on a driver with `nonnormal_float` (`modbus_tcp`, `modbus_rtu`, `s7`, `melsec_mc`), when
+the expected value in another word order is a denormal or not-a-number float, which those drivers report as 0 by default (42.5 with its
+words swapped is one); (b) for a mismatching tag of a Modbus driver with a plain 5- or 6-digit address, the references one below and one
+above are read once, through the same read path, and the hint appears only if one of them holds the expected value; the step lists the
+references it read.
+
+**Why.** CSV is what an operator writes on a laptop next to a panel and what a spreadsheet saves; JSON would add nothing but brackets.
+Matching at the written precision is what a display means: an operator who reads `42.5` has not seen `42.50000`. Hints are limited to
+what can be computed, because a guessed cause in a report that others read as evidence is worse than none: no bit-level hint for a tag
+with a `scale` (its raw bits are gone), no denormal offered as the explanation of an expected 0, nothing when no rule fits. The Modbus
+neighbour read was chosen over a guess because "off by one" (`zero_based`) is the commonest Modbus fault and one read settles it.
+
+**Not done.** No JSON form of the file. No BCD hint, no hint across widths (a 16-bit tag that should be 32-bit), no neighbour probe for
+other drivers or for addresses with a bit, length or array suffix. No "expected to change" or "expected to stay" check over time.
+
+**Check.** `fieldcheck::expect::tests` (the file and its refusals, numbers as written, precision and tolerance, booleans, strings and
+arrays, each hint and `no_hint_is_made_up`, `modbus_neighbours_of_a_plain_address_only`,
+`a_float_that_reads_zero_can_be_a_denormal_the_driver_zeroed`); `tests/field_check.rs`
+`a_value_that_does_not_match_fails_with_both_values_and_a_hint` (a Modbus slave with a word-swapped float, a zeroed denormal and a value
+one register further on).
+
+
+## D-453: a field-check report is redacted by default; names stay unless `--redact-names`
+
+**Decision.** The console output and both report files are redacted unless `--no-redact` is given. Replaced: the device's `host`
+(`[host]`), IPv4 and IPv6 addresses and AMS NetIds in any message (`[ip]`), MAC addresses (`[mac]`), the path of the config directory
+(`[config-dir]`); in `params`, the value of every key that holds a credential or names an environment variable (`*_env`, password,
+token, community, user, private key), every text under a key that holds an address (endpoint, uri, net id, mac, bbmd, server, gateway),
+and any other text that looks like an address, a URL or a path; the value of every environment variable a param names and every text
+replaced in `params`, wherever a later message repeats it; in the identity, serial numbers, addresses and the names a site sets (S7
+station and module names, a BACnet object name, SNMP name, location and contact). Kept: channel, device and tag names, tag addresses
+and data types, numbers and plain words in `params`, vendor, model and firmware, and the values read for the tags of the expected-values
+file (the report holds no other value). `--redact-names` also replaces the channel, device and tag names (`channel-1/device-1`,
+`tag-0001` in configuration order). Each foreign text is redacted once, where it enters the report, and the Markdown is rendered from
+the redacted structure. An OID or a dotted version is not taken for an address (four dotted numbers of at most 255 are; six are only when
+the first is 3 or more). The loader's warnings are counted, not quoted, because they can name other devices of the site. The report's
+header and its `redaction` block list what was and was not replaced.
+
+**Why.** The repository is public and CONTRIBUTING rule 2 forbids real site data, so a report that is safe only when the reporter
+remembers to clean it would not be posted or would leak. Names stay by default because the task said so and because a report without tag
+names is hard to act on; CONTRIBUTING already asks for invented names in anything posted, hence the flag for sites whose names give them
+away. Redacting once at entry avoids a second pass that would mangle its own placeholders.
+
+**Not done.** A host name inside free text that the device sends is recognised only when it is the device's `host` or an IP address. Tag
+addresses are never changed (an OPC UA NodeId or an ADS symbol can carry a name). Under `--redact-names`, names shorter than three
+characters or made of digits are not searched for inside messages. The names of the report files are printed as given. The lead may
+prefer `--redact-names` as the default: it is one line in `main.rs`.
+
+**Check.** `fieldcheck::redact::tests` (addresses in free text, OIDs and versions kept, params by key and by look, the environment
+variable's value, the identity, names and aliases, `no_redact_changes_nothing`); `tests/field_check.rs`
+`a_report_is_redacted_unless_no_redact_is_given` (an OPC UA client with a user from the environment on a host name: neither the host,
+the endpoint, the variable names, their values nor a log line is in the console output or either file; `--redact-names`; `--no-redact`)
+and `an_unreachable_device_fails_at_the_connect_step_and_says_why` (the same reason with and without the address).
+
+
+## D-454: the field report format, the field validation table and how a row gets filled
+
+**Decision.** One JSON structure (`"report": "opencap-field-check"`, `"format": 1`) holds the engine (version, kind, OS, architecture,
+Rust version, drivers built, whether the write path is built, config revision), the device (id, driver, port, rates, timeout, retries,
+redacted `params`), the identity, every step (`step`, `verdict`, `summary`, `details`, `data`), the cycle times, the expected-value rows
+and every enabled tag (reads, good reads, a count per quality, a state). `--json` writes it; `--report` renders it as Markdown (at most 60
+tag rows, the ones with a problem first) to paste into an issue. docs/drivers/field-validation.md is the matrix (driver, device model,
+firmware, engine version, date, result, report): all 14 drivers start as "not yet validated", a row is added by a maintainer after
+reviewing a **Field report** issue (`.github/ISSUE_TEMPLATE/field-report.md`), a failed check gets a row too, and a row is one device
+model on one firmware with one engine version. docs/commissioning/field-check.md has, per driver, what the repository itself says is not
+confirmed on real equipment, each with its source (driver page or decision number). The roadmap pages and the README got pointers to the
+tool and the table only.
+
+**Why.** A report and its rendering from one structure cannot disagree. The matrix replaces scattered "field check still to do" notes
+with one place that can be audited against issues, and recording failures keeps the table honest. The per-driver list cites instead of
+asserting: this change adds no protocol fact.
+
+**Not done.** No driver is claimed to be validated; no status in ROADMAP.md, docs/roadmap.md or README.md was changed. The ten ROADMAP
+rows that say "field check still to do" or "field check open" were left as they are (one pointer in the page's introduction covers them,
+which keeps the rows free for the lanes that own them). No schema file for the report, no upload service, no automatic check of a
+submitted report.
+
+**Check.** `fieldcheck::report::tests` (console lines, the Markdown sections, cells with a pipe, a report without a device, the 60-row
+cap); the JSON keys and their order in `a_simulator_device_passes_and_the_json_report_has_its_shape`; `mkdocs build --strict` with the
+two new pages in the nav.
+## D-460: a push path in the core: a driver can deliver values between scans (ADR-0004 amended)
+
+**Decision.** The `Driver` trait gains two methods and `Block` one, each with a default that leaves a polled driver exactly as it was (no queue, no task, no extra call):
+
+- `Block::subscribed()` (false): the driver will have this block's tags delivered by subscription. It is part of the plan, which stays pure, so `opencap-engine check` and `GET /devices/{id}/plan` say which tags are subscribed without a connection. A flag on the block and not a field of `Plan`, because a dozen drivers build `Plan { blocks, invalid }` literally.
+- `Driver::subscribe(&SubscribeRequest, PushSink) -> Subscribed`: called by the worker under the channel's wire lock after every successful connect of a device that has subscribed blocks or whose driver says `pushes()`. The request names the subscribed blocks per rate group with the group's rate. The answer names the tags the device refused, each with a reason, and the longest silence of a healthy subscription (`keepalive`). The default refuses every tag.
+- `Driver::pushes()` (false): for a driver that receives values without subscribing to particular tags; it gets a sink although its plan has no subscribed block.
+
+There is still no write method and none of the three can send a value to a device (ADR-0008); the trait guard `no_write_in_driver_trait.rs` passes unchanged. `PushSink` (`push`, `push_all`, `alive`, `lost`, `is_open`) only takes values in, never blocks and can be used from any task.
+
+**The path of a value.** Sink, then a bounded queue per device (`push.rs`), then the pump (one task per such device), then the same `finish()` as a polled value (scaling, quality rules, `source_ts`: the device's, else the arrival time), then `DeviceWriter::update`. So system tags, `server_ts`, the change bus, the stale rule and the device status behave as for polled values. Each value of a tag is a store update of its own, in arrival order, so the data logger and the streams see every change. Values of different tags that arrived together share one store write; a second value of the same tag starts a new write. That is deliberate: the bus holds 4,096 batches (D-066), and one batch per value would make a north agent lag and lose changes under exactly the load this path is for.
+
+**Bounded memory.** The queue holds `capacity` values in order: four per tag of the device, at least 1,024, and from 65,536 up at least one per tag (`WorkerOptions.push_queue` overrides, for tests). When it is full, a value waits in an overflow slot of its tag; a later value of that tag replaces it, and the replaced one is the value that is lost and counted (`push_overflow_total{device}`, a `device.push_overflow` warning at most every 10 s). So the store always ends at the newest value of every tag and only intermediate values can be lost, and memory is at most twice the capacity. Rejected: dropping the newest (the store would end at an old value until the next change), blocking the driver (a protocol stack's callback must not block, and it would stall keep-alives), and a read to resynchronise (extra wire traffic, and a trap source cannot be read).
+
+**Staleness.** A subscribed tag is as fresh as its subscription. While the sink showed a sign of life (`alive` or any push) within the driver's `keepalive`, housekeeping counts each tag the live subscription delivers as read now, so an unchanged value is not stale (the rule of D-326, applied to a subscription); a device on the push path counts staleness from the read like `stale_by_read_time` drivers. A tag the device accepted but never reported stays `stale`.
+
+**Link loss and recovery.** Before each cycle of a rate group the worker looks at the subscription: the connection closed (`connected()`), the driver reported it lost (`PushSink::lost`), or it was silent for longer than `keepalive`. Then it drops the connection and connects again at once, which subscribes again; if that fails the group's subscribed tags are `bad_comm` and the cycle counts as failed, like a block that could not be read, and the usual backoff and demotion apply. `lost` wakes the poll loop, so the first attempt does not wait for the next scan; later attempts come at the group's rate. A failed `subscribe` is a failed connect (the connection is closed and retried); `NotImplemented` means "poll everything". The driver must deliver the current value of every accepted tag soon after `subscribe` (an OPC UA server and a BACnet device do); that is what brings the tags back after a reconnect.
+
+**Refused tags** are planned again with `Driver::plan` and polled at their rate as ordinary blocks; the device status lists them with the device's reason and `device.subscribe_refused` is logged once per distinct refusal.
+
+**The wire rule.** "One request on the wire per channel" (D-015) is about what the engine sends. `subscribe` holds the wire lock like `connect` and `read`. Receiving holds nothing, and the pump takes neither the device's state lock nor the wire lock: the store write needs only immutable runner data. A scan therefore never delays a pushed value and a push never delays a scan; neither can starve the other and there is no lock order to get wrong. A cycle takes the queue itself just before it writes, so "pushed during the read, then the read's value" is the order on the bus. Each connection has its own sink: closing a connection first writes what the sink already took and then closes it, so a late notification of an abandoned session can never follow a `bad_comm` or mix with the next session. Demotion closes the connection and with it the subscription; the probe connects and subscribes again. `read_once()` on a device without a poll loop (the CLI's `read`) does not subscribe and reads the subscribed blocks; with a live subscription it reads only the polled blocks. Browse is unchanged.
+
+**Observability.** `/metrics`: `push_updates_total{device}`, `push_overflow_total{device}`, `push_subscribed_tags{device}`, created only for devices on the push path. Device status (`GET /devices/{id}` and `/status`): a `push` object (`live`, `subscribed_tags`, `refused`, `updates`, `overflow`, `queued`, `queue_capacity`), absent for a polled device. `_ActiveTagCount` counts tags delivered by a live subscription as acquired. `check`: `subscribed: N tags delivered by subscription, M polled` under the device, `[1000ms subscribed]` on a block with `-v`, a `subscribed tags:` total; the JSON report has `subscribed_tags` per device and group and `"delivery"` per block. A subscribed block counts no request per scan.
+
+**How the other protocols would use it** (not built here; their crates are not touched):
+
+- *ADS device notifications:* `plan()` marks the symbols to be notified as subscribed blocks; `subscribe` adds one notification per symbol and answers the ones the router refuses as refused; the AMS receive task pushes each sample with the PLC's own time stamp; `lost` when the route or the socket goes. Adding a notification creates state in the PLC; that was a decision for the ADS driver, not for this path. *Built in D-497 (2026-12-10), with the read-only rule widened to exactly two commands in D-498; it is addressed by place, not by symbol.*
+- *DNP3 events:* `pushes()` is true and nothing is subscribed, so points stay polled. When a reply (or an unsolicited response) carries several events of one point, the driver pushes each with the outstation's time, in order, instead of keeping only the last; the test `events_a_driver_pushes_during_a_read_come_before_the_value_of_that_read` is this case. *Built in D-495 (2026-12-10) the other way round: `update_mode: subscribe` makes the blocks subscribed (no scan reads them), `pushes()` stays false.*
+- *SNMP traps:* *Built in D-500 (2026-12-10) as sketched here, with `traps: true` as the switch (the tags stay polled), the read-only rule widened to the Response of an inform in D-501, and no SNMPv3.* `pushes()` is true; `subscribe` registers the device's address with a UDP trap listener that the driver crate owns (one socket for all devices, separate from the request socket) and the listener pushes the varbinds it can map to tags. No `keepalive`: the tags stay polled, so staleness and link loss still come from the polls and a trap only brings a value sooner.
+- *BACnet COV:* built in D-493 on the periodic-work call of D-492 (the answer to D-463).
+
+**Not done.** (1) No call for periodic wire work of a subscription under the wire lock: renewing a BACnet COV lifetime, or confirming a DNP3 unsolicited response on a shared serial line, needs one (OPC UA does not: its Publish requests are the stack's own traffic on the device's own session). *Built in D-492 (2026-12-10).* (2) The plugin protocol has no subscribe call. (3) No system tags for the push counters and nothing in the web UI yet; the API carries the numbers. (4) After the first attempt, a reconnect waits for the group's scan period, as for a polled device.
+
+**Check.** `opencap-core/tests/push.rs` with a fake driver that subscribes and pushes on command (18 tests): order and per-value timestamps with scaling, arrival time when the device gave none, a quiet live subscription that is not stale and a silent one that is made again, link loss and recovery, a subscription reported lost, overflow (counted, newest kept, `/metrics`), a push during a slow scan in both directions, events pushed during a read, refused tags polled, a driver without `subscribe`, a failed `subscribe`, the wire probe at 1 across connect, subscribe and read on a shared channel, `read_once`, stop and reload with a live subscription (no task left, old sink closed), the plan JSON, and a polled device that has none of it. `push.rs` unit tests for the queue. The existing `tests/worker.rs` passes unchanged.
+
+## D-461: `opcua_client` subscribes with `update_mode: subscribe`; polled stays the default
+
+**Decision.** A device param `update_mode` (`poll`, the default, or `subscribe`; KEPServerEX's `exception` is read as `subscribe`) makes every block subscribed (D-460). `subscribe()` creates one subscription for the device, or several of `max_items_per_subscription` items, and one monitored item per node of a rate group (tags on the same node share it):
+
+- **Publishing interval:** `publishing_interval_ms`, else the device's fastest scan rate, at most 5,000 ms: a slow device still hears of a change, and of a dead subscription, within seconds.
+- **Sampling interval:** `sampling_interval_ms`, else the tag's effective scan rate (0 and -1 keep their OPC UA meanings). The scan rate is how often the operator asked for the tag; sampling faster is one param away.
+- **Queue size:** `queue_size`, else one more than the samples of a publishing interval (2 to 1,000; 10 for sampling interval 0), with **discard oldest**. More than 1 so that the changes between two publishes all arrive, which is the point of the push path; discard oldest so that an overflowing item still ends at the newest value, the same rule as the engine's own queue. KEPServerEX's default queue of 1 would discard exactly those changes.
+- **Keep-alive and lifetime:** a keep-alive after about `keepalive_ms` (5,000) of no changes; lifetime count three times the keep-alive count, the smallest OPC UA allows, so a subscription the engine abandoned frees its monitored items quickly (servers cap them). `close()` also closes the session with DeleteSubscriptions, bounded to 2 s. The driver answers `keepalive` = two keep-alive periods as the server revised them plus the device timeout; every publish response, data or keep-alive, is the sign of life.
+- **At most 1,000 values per publish response,** and a 16 MiB message limit for a subscribing session: async-opcua decodes an array of at most 1,000 elements and drops a larger response without an error (found with 3,000 items: the subscription looked alive and delivered nothing).
+- **Refusals:** a monitored item the server answers with a bad status is refused with that status and polled (D-460). A whole request refused with `BadServiceUnsupported`, `BadNotSupported`, `BadNotImplemented`, `BadTooManySubscriptions`, `BadTooManyMonitoredItems` or `BadUserAccessDenied` refuses its tags the same way; any other failure of a request is a failed connect and is tried again.
+- **A dead subscription is noticed** four ways: the session's event loop ends (reported at once through the sink), the server sends a StatusChangeNotification, the keep-alive is overdue, or a data message's sequence number does not follow the previous one (a lost message; keep-alive numbers are not checked because servers differ there). In each case the worker connects again and `subscribe()` runs on the new session; the server's initial notifications bring every value back.
+
+**Why polled stays the default.** Existing projects must behave as before, including those imported from KEPServerEX, which already carry `publishing_interval_ms` and `sampling_interval_ms`; a polled device does not check the subscription params (as before), a subscribing one does. Subscriptions depend on server limits a site has to know (items per subscription, minimum intervals), and this path has not seen a server other than our own yet.
+
+**Why this does not break the wire rule.** A device has its own session; the stack parks Publish requests on it as it already sends session keep-alives in polled mode. The requests the engine decides to send (connect, CreateSubscription, CreateMonitoredItems, Read, Browse) are all made under the worker's wire lock.
+
+**Not done.** The KEPServerEX import does not map the update mode (its default is Exception; mapping it would turn every imported device into a subscribing one). No deadband or other filter. No TransferSubscriptions or Republish: a gap resubscribes. One session per device. No UI for the push status. Tested against our own OPC UA server only, with security policy None; no third-party server and no field check. *Update 2026-12-10: secured sessions against our own server are tested in D-503 and an independent server, open62541, in D-504; still no field check and no commercial server.*
+
+**Check.** `opcua_client/tests/subscriptions.rs` against `opencap-north-opcua` on port 0: a change inside a 60 s scan period with the server's timestamp; five changes between two scans, in order, each with its own time; the defaults on a slow tag; a refused node (`BadNodeIdUnknown`) and a capped server (`BadTooManyMonitoredItems`) polled and reported; a server that caps a subscription, served by two subscriptions; a stopped and restarted server; a quiet subscription that stays good by keep-alives alone for several times its limit, and no task left after stop; 3,000 items; the driver alone with a push queue (keep-alive value, initial values, lost session); the plan and the params. Unit tests in `subscribe.rs` for the intervals, the queue size, the notification handler and the sequence check. `tests/read_only.rs` still passes: no write, call or node-management service is named. `check::report_tests::subscribed_tags_are_told_from_polled_ones_without_a_connection`.
+
+## D-462: found: the OPC UA server holds back a change that arrives inside a monitored item's sampling interval
+
+**Found while testing D-461,** in the server opencap serves (async-opcua-server 0.19, `engine/north/opcua`), not in the client driver. A monitored item with a sampling interval above 0 that is given a second change sooner than that interval after the last reported one keeps it as a "skipped" value for the next sample. The subscription visits an item on a tick only when the item was notified since the last tick (`notified_monitored_items` is drained), so the held value is looked at once, found too early, and not looked at again until the node changes again. A client then sees the last change of a burst late, or not until the next change. Reproduced: scan and sampling 500 ms, a first change arrives in 0.2 s, a second written right after it had not arrived after 20 s. Sampling interval 0 is not affected.
+
+**Decision.** Not fixed here: it is the north server's lane and the code is the stack's. The subscription tests that make several changes ask for sampling interval 0; the others give the server values that last changed an hour ago, so one change is always a new sample. The driver page says to use `sampling_interval_ms: 0` when the server is another opencap.
+
+**To do (north server).** Either tick items that hold a skipped value until it is delivered, or have the north server pass changes to the stack without the sampling hold-back; and a test with a third-party client.
+
+**Fixed in D-490 (2026-12-10).** The mechanism is written down there with the stack's function names; the node manager now hands a held value to its item a second time one interval later. The workarounds named above are gone (the sentence on the driver page, the back-dated initial values in `opcua_client/tests/subscriptions.rs` and `arrays.rs`), apart from the one test whose 60 s scan really means a 60 s sampling interval. The test with a third-party client is still not done.
+
+## D-463: BACnet COV stays inside the driver for now
+
+**Decision.** `bacnet_ip` keeps D-303: a COV block subscribes at its read and serves the latest notification, so a change is published at the next scan. It was not moved to the push path in this change.
+
+**Why.** The brief made it optional after the core path and OPC UA, and the move is not only wiring. A COV subscription has a lifetime that the driver renews with a request, and silent death is found by a periodic read (`cov_poll`); both are wire work between scans that must take the channel's wire lock, and the push path has no call for that yet (D-460, not done 1). The shape it would take: COV blocks answer `subscribed()`, `subscribe()` sends SubscribeCOV per object and refuses the objects whose device refuses it, the receive task pushes each notification with its arrival time, and a new worker call under the wire lock renews and checks.
+
+**Check.** The driver and its tests are unchanged.
+
+**Done in D-493 (2026-12-10).** The call this entry asked for is `Driver::service` (D-492); `bacnet_ip` now delivers COV notifications through the push path as sketched above. The one part of the sketch that changed: the periodic read of a quiet object (`cov_poll`) is wire work of the same call and is not a block of its own, and a tag on a property a notification does not carry is refused and polled instead of being read at every scan.
+
+## D-470: Char, Byte, BCD, LBCD and Date become real tag data types (`int8`, `uint8`, `bcd16`, `bcd32`, `date`)
+
+**Decision.** `DType` gains five scalars, appended after the ten older ones so nothing that exists changes: `int8` and `uint8`
+(KEPServerEX Char and Byte), `bcd16` (BCD, 0 to 9999), `bcd32` (LBCD, 0 to 99999999) and `date` (Date). The names follow the ones
+there already were: a width suffix, and `bcd16`/`bcd32` are the names the Omron FINS address vectors and TAG-04 already used. The
+checklist rows that say `bcd`/`lbcd` mean these two.
+
+*What a value is.* No new `Value` variant. A BCD tag's value is the decoded number (`Value::Int`), exactly as if the PLC had stored it
+in binary; a word with a digit above 9 is a decode error (`bad_decode`), never a value, in every driver. A `date` tag's value is
+`Value::Str` holding the instant in UTC as ISO 8601 with milliseconds and `Z` (`2026-11-16T10:15:00.000Z`, the form `iso_utc` already
+gives every timestamp in the product). The alternatives were a `Value::Time` variant, which touches every `match` on `Value` in the
+store, the API, five north crates and the scripting engine for a type most projects have a handful of, and `Value::Int` of epoch
+milliseconds, which makes a date indistinguishable from a counter in JSON and in a database. Text that every consumer already carries
+was the cheapest correct choice, and the consumers that have a time type of their own convert at their edge:
+
+| consumer | a `date` tag | `int8` / `uint8` | `bcd16` / `bcd32` |
+|---|---|---|---|
+| API, MQTT JSON payloads, derived tag inputs | the ISO 8601 text | number | number |
+| OPC UA server | `DateTime` | `SByte` / `Byte` | `UInt16` / `UInt32` |
+| Sparkplug B | `DateTime` (ms since 1970; before 1970 is refused) | `Int8` / `UInt8` | `UInt16` / `UInt32` |
+| data logger, wide layout | a timestamp column | integer column | integer column |
+| alarms | text: a digital alarm on a text state only | number: any alarm | number: any alarm |
+| derived tag output | refused at load | allowed | refused at load |
+| writes | refused at load and in `validate` | refused | refused |
+
+A device's local time (S7 `DT`/`DTL`, ADS `DT`) is converted with the device's `params.device_timezone` (DEV-13), UTC when it is not
+set. Sparkplug refuses a scaled `date` as it refuses a scaled string; a `scale` on a BCD tag works as on any number.
+
+*Who reads what.* Each driver reads a type where its protocol has a natural form and refuses it in `plan()` with a reason that says
+what to use instead; `docs/drivers/index.md` has the table. In short: 8-bit where the device has bytes or says the type of each value
+(S7, Logix, ADS, OPC UA, and range-checked in BACnet, SNMP, DNP3, IEC 104); BCD in the word-based protocols (Modbus, S7, Logix, PCCC and
+DF1, MELSEC, FINS); date where there is a time type (S7 `DT`/`DTL`/`DATE`, Logix LINT microseconds, ADS `DT`/`LDT` by symbol, an OPC UA
+DateTime, the `.TIME` attribute of a DNP3 or IEC 104 point). The simulator has all five. `catalogue.json` lists them per driver, so the
+UI's type picker offers only what the device's driver reads.
+
+*The importers.* Char, Byte, BCD, LBCD and Date now map to the real type when the target driver reads it
+(`config/dtype_support.rs::driver_reads`). Where it does not, Char and Byte still widen to the 16-bit type and BCD, LBCD and Date are
+imported with their real dtype and `enabled: false`; the report keeps a line for both, now naming the driver. The tag CSV writes the five
+types back under the KEPServerEX names.
+
+**Why.** A site that moves from KEPServerEX has tags of these types, and until now each became a wrong-width number, a disabled tag or
+a report line. FR-2 and TAG-04 list them.
+
+**Not done.** *Update 2026-12-10, see D-509:* the Logix `date` (a LINT of microseconds since 1970 UTC) and the ADS 32-bit date and time types now have independent evidence from other implementations (what it proves and what it does not is in D-509); the 64-bit ADS dates and the behaviour on a real controller are still unchecked. No write encodings (a new type is refused for writes, as the task said). No BCD for OPC UA, ADS, BACnet, SNMP, DNP3 or
+IEC 104: those protocols say the type of a value and none of them is BCD. No `date` for Modbus, PCCC, MELSEC or FINS (no time type; a
+site that packs a time into registers reads the registers), none for BACnet (Date and Time are separate values without a zone) or SNMP
+(DateAndTime's form depends on the agent). S7 `TOD`, `TIME`, `S5TIME` and `LDT` are not dates and stay as they were. Signed BCD stays
+the FINS `D` suffix on an integer tag; `bcd16`/`bcd32` are unsigned everywhere. The Logix `date` (LINT microseconds since 1970 UTC, the
+wall-clock form) and the ADS `DT` are from the vendors' documentation and were not read from a real controller: check on site. The
+OPC UA client refuses BCD with a four-line check in `plan_tags`, the one edit to that crate outside `values.rs`.
+
+**Check.** `opencap-drivers/tests/dtype_matrix.rs` plans a tag of each type with every driver and fails when the planner,
+`catalogue.json` and `driver_reads` disagree, or when a refusal has no usable reason. Per driver: `modbus_tcp/tests/modbus_bcd.rs`,
+`s7` (`the_dtypes_of_d470`, `the_three_date_types`, `tests/client.rs`), `ab_logix/tests/dtypes.rs` against the simulator,
+`ab_pccc/src/decode.rs`, `melsec_mc` (`bcd_words_and_a_digit_that_is_not_one`), `omron_fins/tests/plan_decode.rs`, `ads/tests/sim.rs`,
+`bacnet_ip/tests/plan.rs`, `snmp/tests/sim.rs`, `dnp3/tests/outstation.rs`, `iec104/tests/sim.rs`, `opcua_client/src/values.rs`,
+`simulator/tests/driver.rs`. Consumers: `north/opcua/src/values.rs`, `north/sparkplug/src/datatype.rs`, `north/datalogger/src/group.rs`,
+`config/alarms.rs`, `config/derived.rs`, `config/grants.rs`, `writes/validate.rs`. Importers: `tests/kep_csv.rs`
+(`the_types_of_d470_follow_the_target_driver`), `tests/kep_import.rs` and the golden `kep_import/project_sample.expected.json`. Vectors:
+`modbus/decode/bcd.json`; the S7 and PCCC `plan/rejected.json` messages. Drift: `schema_drift.rs` and `openapi_drift.rs` now compare
+every dtype list in the contract files with `DType::ALL`.
+
+## D-471: an array is part of the tag (`array: [n]` or `[rows, cols]`), and the OPC UA server serves it as one
+
+**Decision.** A tag has an optional field `array`: `[n]` for n elements of its `dtype`, `[rows, cols]` for two dimensions. It is an
+explicit field of the tag, not something derived from a driver's plan, because the things that must know the shape run without a
+driver: loading and `check`, the API's validation, the UI's dialog, and the north side (the OPC UA server builds its address space
+from the project, before any device answers). The address suffix the word-based drivers have always had (`400001[4]`,
+`DB1,INT0[2][3]` in Modbus TCP and RTU, S7, MELSEC MC and Omron FINS) keeps working and means exactly the same, so a project written
+before the field existed is an array project without an edit. One function, `config::arrays::tag_dims(driver, tag)`, answers "is this
+tag an array, and of what shape" from either source; a tag that gives both must give the same shape, and one that differs does not
+load. For those five drivers `Driver::plan` appends the field's shape to the address before the driver's own planner sees it, so the
+field and the suffix are the same request on the wire and no address parser changed. The value of an array tag is what it was:
+`Value::List`, a list of rows for two dimensions, with one quality and one timestamp for the tag.
+
+Which drivers read arrays is said in three places that a test holds together (`opencap-drivers/tests/array_matrix.rs`): the planners,
+`arrays` in the driver catalogue (`GET /api/v1/drivers`, what the UI's tag dialog reads) and `driver_reads_arrays` in the core. A tag
+with `array` on any other driver is a load error that names the tag and lists the drivers that read arrays; an explicit shape has at
+most 10 000 elements.
+
+What each consumer does with an array tag:
+
+| consumer | an array tag |
+|---|---|
+| API, MQTT JSON payloads, UI | the JSON list, as before; the tag table shows the shape with the data type (`int16[4]`) |
+| `check` and `GET /project/validate` | a line per device (`arrays: 2 tags holding 10 values`), `array_tags` in the device's plan JSON |
+| OPC UA server | an array variable: `ValueRank` 1 or 2, `ArrayDimensions`, the element type as `DataType`; a scaled array is `Double`; a value that is not the declared shape is `BadDataEncodingInvalid` with the declared shape, never a shorter array |
+| Sparkplug B | born with the array datatype of the element type; two dimensions row by row (a Sparkplug array has one) |
+| data logger, wide layout | one `text` column holding the JSON list (a column per element would change the table when the length does); narrow rows already carried the JSON |
+| scaling | element by element, as before |
+| alarms | refused: the alarm is reported as a problem at load ("... is an array [4]: this needs a tag with a single value") and does not run |
+| derived tags | an array tag as an input is a load error with the same sentence |
+| write grants | refused at load: an array tag is read-only, whether the shape is in the field or in the address |
+| simulator | reads arrays from the field; the elements differ by a documented rule, so tests and demos have an array source without a device |
+
+*Element addressing over OPC UA.* A client of KEPServerEX's OPC UA server reads part of an array tag with the `IndexRange` of the Read
+or of the monitored item; KEPServerEX has no element NodeIds of its own. The stack (async-opcua 0.19) applies an `IndexRange` on Read
+correctly, so that came for free. On monitored items it did not: the stack samples a value with the item's range and the item then
+applies the range again, so `1:2` reported the third element alone, and a later index a `BadIndexRangeNoData`. Found by the test for
+it. The server now gives a monitored item the whole value, at creation and on every change (`north/opcua/src/manager.rs`,
+`set_values`), and the item slices it once.
+
+**Why.** The gaps list said the server could not serve arrays because the tag model had none; the model had them, but only inside five
+address parsers, so the server sent `BadDataEncodingInvalid` for every Modbus or S7 array tag. Making the shape a property of the tag
+closes that for the existing projects and gives the drivers without an address suffix (Logix, ADS, OPC UA) a place to say it.
+
+**Not done.** *Update 2026-12-10, see D-509:* the order of a two-dimensional array (last index fastest) was checked against `ab_server`'s own addressing and the element path against pycomm3; it is still not read from a real controller (`docs/commissioning/field-check.md` has the recipe). An `IndexRange` with a range per dimension (`0,1:2`) on a two-dimensional array: the stack applies it to the elements in
+row order instead of per dimension, and that is left as it is (gaps.md). Structures. The KEPServerEX importers still refuse the array
+data types (`Word Array` and the type codes from 20): a tag's shape is in its KEPServerEX address, whose array syntax differs per
+driver, and that mapping was not built (built 2026-12-10, D-508). An array tag as a derived tag's input or output. BACnet list values are not array tags (they are for three properties since 2026-12-10, D-506). The
+acceptance of IFIX-06 as one end-to-end run that compares the OPC UA array with the MQTT payload's list (each is tested on its own).
+
+**Check.** `config/arrays.rs` (unit tests), `config/models.rs` (`an_array_tag_is_part_of_the_tag_model_and_checked_at_load`),
+`config/alarms.rs`, `config/derived.rs` (`an_array_tag_is_not_an_input`), `config/grants.rs` (`an_array_tag_takes_no_write_grant`);
+`opencap-drivers/tests/array_matrix.rs`; `drivers/simulator/tests/driver.rs` (`an_array_tag_is_a_list_of_its_shape`);
+`north/opcua/src/values.rs`, `address.rs` and `north/opcua/tests/arrays.rs` (ValueRank, ArrayDimensions, DataType, typed values, the
+wrong shape, `IndexRange` on a read and on a monitored item); `north/sparkplug/src/node.rs` and `datatype.rs`;
+`north/datalogger/src/group.rs` (`an_array_tag_is_one_text_column_holding_the_json_list`); `opencap-engine/src/check.rs`
+(`array_tags_are_counted_and_a_bad_shape_fails_the_check`); the fixtures `tests/conformance/config/valid/*_array_tags.json` and
+`invalid/devices_array_*.json` with `schema_drift.rs`; `openapi_drift.rs` (`a_tag_of_the_contract_has_the_keys_of_the_model`);
+`tests/ui/tag_types_arrays.js` (the dialog, the table, the API's refusal, against a real engine).
+
+## D-472: Allen-Bradley Logix, Beckhoff ADS and the OPC UA client read array tags
+
+**Decision.** Three more drivers read a tag that has `array` (D-471). None of them has an array suffix in its address (a bracket in a
+Logix or ADS address is an element, in an OPC UA NodeId it is part of the id), so the shape comes from the field alone, and each driver
+reads the array the way its protocol does it in one request:
+
+| driver | an array tag reads | the shape |
+|---|---|---|
+| Allen-Bradley Logix (`ab_logix`) | one Read Tag of the tag's name with the element count of the shape (CIP has had that count in every Read Tag; the driver always sent 1). The address is where the read starts: `Recipe` with `array: [8]` is elements 0 to 7, `Recipe[4]` with `array: [4]` elements 4 to 7. A value longer than the connection is read in parts with Read Tag Fragmented, as a long string already was. | the tag's own: any count the controller's array holds from the start element. Two dimensions are `rows * cols` elements in the controller's order, the last index fastest. |
+| Beckhoff ADS (`ads`) | one Read of the whole array variable, found by its symbol name; the symbol and data type tables say where it is, how many elements it has and what type they are. It is merged with its neighbours in memory like any other variable. | the variable's own shape, exactly: the element count of each dimension (`ARRAY [1..3] OF INT` is `[3]`, `ARRAY [0..1,1..3] OF REAL` is `[2, 3]`). Anything else is `bad_config` for that tag, and the reason names the variable's shape. |
+| OPC UA client (`opcua_client`) | the node, as before: the value is an array Variant, or a ByteString for bytes. The polled Read and a monitored item's notification (`update_mode: subscribe`, D-461) go through the same decoder. | the node's own shape, exactly: the length, or the node's ArrayDimensions for two dimensions. Anything else is `bad_decode`. |
+
+Every element is decoded with the rules of a single value of the tag's dtype (the 8-bit, BCD and date types of D-470 included, where the
+driver has them), and one element that does not decode fails the tag: an array has one quality.
+
+What is refused, when the tags are planned unless it says otherwise:
+
+- Logix: an array on a bit address; an array of `string`; an array of `bool` (a BOOL array is 32-bit words in the controller: read it
+  as a `uint32` array, or address one bit). When the controller answers: an array of structures, and a count past the end of the
+  controller's array (`bad_config`, the controller's own status). A name that the uploaded tag list shows is not an array is not asked
+  for more than one element at all (`bad_config`, logged once).
+- ADS: an array at an index group, an offset or an absolute address (only the symbol table knows an array's elements), on a bit, or of
+  `date`. When the table is read: a variable that is not an array, another shape, elements that are structures, an array larger than
+  `params.max_read_bytes`.
+- OPC UA: an array of more than 1000 elements (the stack, async-opcua 0.19, refuses to decode a longer array and drops the whole
+  response that carries it, so the tag is refused before it can cost its neighbours their values); `bcd16` and `bcd32` stay refused
+  as for a single value.
+
+Tags of one Logix name share one read, as before, now of the most elements any of them asks for: a single-value tag on the same name
+takes the first element, an array tag its first n. If that count is more than the controller's array holds, every tag on the name is
+`bad_config`, the shorter ones included.
+
+The three sources of "who reads arrays" moved together (`FIELD_DRIVERS` in `config/arrays.rs`, `arrays` in the driver catalogue, the
+planners; `array_matrix.rs` holds them to each other), so `check`, the API, the tag dialog of the UI and the OPC UA server serve these
+tags with no further change.
+
+**Why.** These are the protocols in which an array is one natural request and the decode code was already there: CIP Read Tag has an
+element count, an ADS array variable is one run of bytes whose element type the data type table gives, and an OPC UA server sends the
+array as one value. PCCC, DF1, DNP3, IEC 104, SNMP and BACnet have no such thing as a typed array of one tag, or need a planner of
+their own for it, and stay single-value drivers.
+
+**Not done.** *Update 2026-12-10, see D-509:* the two-dimensional order and the date types have independent evidence now, limited as D-509 says; "nothing ran against a real controller" is still true. Nothing here has run against a real controller, PLC or third-party server: Logix arrays are proven against the testkit's
+ControlLogix simulator (extended to answer an element count, to answer a long value in parts and Read Tag Fragmented), ADS arrays
+against the testkit's ADS device, OPC UA arrays against opencap's own OPC UA server. In particular the element order of a
+two-dimensional Logix array read from its first element is taken from the CIP specification and libplctag's behaviour, not from a
+controller. Logix: arrays of structures, of strings and of BOOL; a Micro800 has not been looked at separately (it shares the code).
+ADS: a part of an array (a tag shorter than the variable), arrays of dates, arrays by index group. OPC UA client: the browse still lists
+an array variable as not selectable, because a browse result has no shape to hand to the tag: an array tag is added by hand. PCCC and
+DF1 (`N7:0` with a length: done 2026-12-10, D-505), BACnet (D-506); DNP3, IEC 104 and SNMP have none and say why (D-507). The KEPServerEX importers read the array data types since D-508. `engine/drivers/opcua_client/src/lib.rs` and `subscribe.rs` changed by the few lines that carry a tag's shape to the decoder
+(the tags of an item are `(name, Reading)` instead of `(name, DType)`); the Read, the subscription and the push path are as D-460 to
+D-463 left them.
+
+**Check.** `drivers/ab_logix/tests/arrays.rs` (one read per name with the element count, a start element, two dimensions, BCD and date
+elements, a count past the end, a name that is not an array, a long array in parts with an element index above 255, the planner's
+refusals; reads only on the wire), `drivers/ab_logix/src/decode.rs` and `conn.rs` (unit tests); `drivers/ads/tests/sim.rs`
+(`an_array_tag_reads_the_whole_array_variable`), `drivers/ads/src/value.rs` (`an_array_is_its_elements_in_the_shape_of_the_tag`);
+`drivers/opcua_client/src/values.rs` (`an_array_tag_reads_an_array_of_its_shape`) and `drivers/opcua_client/tests/arrays.rs`, which
+reads arrays of one and two dimensions, a date and an array of dates from the OPC UA server both by a polled Read and through a
+monitored item and requires the same value, quality and source time from both, before and after a change; `array_matrix.rs`;
+`tests/ui/tag_types_arrays.js` (the Array field on a Logix device, the saved tag, the API's refusal of a BOOL array). The Python
+conformance vectors of the Logix planner and decoder pass unchanged: a read of one element is what it was, and a list given to a tag
+whose name was asked for one element is still the decode error of `ab_logix/decode/coerce/int-from-list`.
+
+## D-480: a tag group is the dotted prefix of its tags' names, plus an optional group object (`groups: [{path, description}]`)
+
+**Decision.** The dotted tag name stays the path: `Pump.Motor.Speed` is the tag `Speed` in the group `Pump.Motor`. A device of a
+project v2 may also list group objects, `groups: [{"path": "Pump", "description": "Feed pump P-101"}, {"path": "Spare"}]`
+(`TagGroup`, unknown fields refused). A group object carries only what a name cannot: that the group exists while it has no tags,
+and its description. A group **exists** when a tag name has it as a prefix, when it is listed, or when a listed group lies below
+it. `groups` is left out of the file while it is empty. The same key is in `schema/project.schema.json` and
+`schema/devices.schema.json` (`$defs.TagGroup`).
+
+**Why.** NodeIds (`ns=2;s=Channel.Device.Group.Tag`), MQTT tag names, alarms, derived tags, log groups and stream selections all
+address a tag by its dotted name. A `group` field on the tag, or tags nested inside group objects, would give every one of them a
+second way to say the same thing and would need a migration of every project. A project with only dotted names must load, run,
+publish and serve the same NodeIds as before, and with this model it is not touched at all: no group object, no `groups` key, the
+file is written as it was. What KEPServerEX has and a name cannot hold is small: an empty group and a description.
+
+**Not done.** A group has no `enabled` switch and no scan rate: both would change which tags are polled and how often by
+something that is not on the tag, and nothing asked for it; they stay open. *(Update: both were added, see D-511 and D-512.)* No order of groups other than the file order. The
+group routes edit a project v2 only (`devices.json` of a v1 project accepts the key because it shares the device model).
+
+**Check.** `config::groups` unit tests; `opencap-core/tests/group_edit.rs` (`groups_are_listed_from_names_and_objects_and_an_empty_one_survives`,
+`a_project_without_group_objects_is_written_as_before`); conformance fixtures `valid/project_tag_groups.json`,
+`valid/devices_tag_groups.json`; `schema_drift`.
+
+## D-481: what is checked of a group object at load, and why a tag that is a group by name only stays a warning
+
+**Decision.** `Device::validate` (so the loader, `opencap-engine check` and every config write) refuses, for a group object: an
+empty path or an empty level; two objects with the same path; a path whose first level is `_System` or `_Statistics`; a path that
+is the name of a tag of the device or lies below one. A level that starts with `_`, has leading or trailing whitespace or contains
+`"` is a naming-rule problem like a tag name's (an error in a project v2). A tag that is a group only because another tag's name
+lies below it (`Pump` next to `Pump.Speed`, no group object involved) is a load **warning** (`is both a tag and a tag group`),
+added in `finalize_project`.
+
+**Why.** A name that is a tag and a group is one NodeId asked to be a variable and a folder. With a group object in the file
+somebody wrote that down, so it is an error that names the path. The name-only case was accepted by every release so far, and no
+existing project may stop loading, so it is reported as a configuration problem without refusing the file.
+
+**Not done.** The name-only clash is not an error, also not behind a switch. No limit on depth or on the number of groups.
+
+**Check.** Conformance fixtures `invalid/project_group_{is_also_a_tag,below_a_tag,empty_segment,duplicate_path,reserved_system,unknown_field}.json`;
+`group_edit.rs` `a_hand_written_group_object_is_checked_at_load`; `config::groups` unit tests.
+
+## D-482: group routes, and what a rename, move or delete does to everything that names a tag
+
+**Decision.** `GET`, `POST /api/v1/devices/{id}/groups` and `GET`, `PATCH`, `DELETE /api/v1/devices/{id}/groups/{path}`, in the
+style of the other config writes: admin token, `If-Match` (428/412), the whole directory validated with the new file in place, an
+atomic write that keeps `project.json.bak`, one audit entry (the change is put back when the entry cannot be written), applied by
+`POST /api/v1/reload`. Audit actions `group.create`, `group.update`, `group.rename`, `group.delete`, target `<device id>#<path>`.
+`POST` takes `{path}` or `{name, parent}` with an optional `description`. `PATCH` takes `description` (`null` or `""` clears it;
+describing a group that came from names makes it an object), `name`, `parent` (`""` is the device level) or `path`. There is no
+`PUT`. The route is recognised before the device's own suffixes, so a group named `values` is a group and a device named
+`groups` is still a device.
+
+A rename or move renames every tag below the group in the same write and changes nothing else of a tag (its address, data type,
+`array` shape, scaling and description stay). Then, for everything that names a tag:
+
+- alarm `tag`, derived tag input, the column of a wide log group, and a `select` entry of a stream or log group that names the
+  tag or the group literally (`Ch/Dev/Pump.Speed`, `group:Ch/Dev/Pump`): **rewritten**, and listed in the answer
+  (`data.references_updated`);
+- a `select` that reaches the tags through a wildcard: not rewritten. The selection of each stream and log group is compared
+  before and after over the tags of the group: tags **lost**, or tags picked up that an `exclude` kept out, **refuse** the change;
+  tags picked up by an `include` are allowed with a warning that counts them;
+- a tag of the group with a write grant: **refused**. So is a grant on another tag of the device whose interlock reads a tag of
+  the group;
+- the text of a stream's template or script that mentions the old name: a warning, nothing rewritten.
+
+A delete of a group with tags or groups in it is 409 without `?recursive=true`. With it, anything that names the group or one of
+its tags (alarm, derived input, log group column, literal `select` entry, interlock) refuses the delete with the list; a wildcard
+that merely reached the tags does not. Write grants of the deleted tags go with them and are counted in the answer. A refusal is
+409 with `detail` as a list of `{loc, msg, type}` and nothing written.
+
+**Why.** The rule is that a reference either follows or the change is refused with the list, never left dangling silently. The
+UI does not offer to rename a single tag, and a tag `PATCH` that changes the name does not look at references, so the import's
+rule was the model: `import_merge` keeps a tag that an alarm, derived tag, stream or log group still names. A group rename is the
+one operation whose whole point is to rename many tags, so refusing whenever anything names them would make it useless on a real
+project. Exact names can be rewritten without guessing, so they are. A wildcard cannot: rewriting `Pum*` is a guess, so the
+outcome is compared instead, and a stream that would silently stop publishing a tag, or start publishing one it excluded,
+refuses. Write grants: no route of the API adds, changes or drops a grant (RFC 0002 §14.2); a grant on a renamed tag would be a
+grant dropped from one name and added to another, and an interlock that followed would be a changed grant. Deleting a tag has
+always taken its grant with it, and so does deleting a group.
+
+**Not done.** No `?apply=true` on these routes (the Rust device and tag writes have none either). No `force` to rename past a
+refusal. Script and template text is not rewritten, and script files on disk are not scanned. A selection is compared over the
+tags of the group only, with the patterns as written. A single tag's rename and delete are as they were: they still do not look
+at what names the tag. *(Update: they do now, see D-513; device `PUT`, device delete and channel delete do too since D-515.)*
+
+**Check.** `opencap-core/tests/group_edit.rs` (rename in one audited change, references following, the selection refusals, the
+grant and interlock refusals, delete rules, `a_rename_carries_the_array_shape_and_every_dtype_of_a_tag_through`);
+`opencap-api/tests/tag_groups.rs` (roles, `If-Match`, audit, route disambiguation, 409 bodies);
+`opencap-engine/tests/group_edit_e2e.rs` (a running engine: rename while polled, reload, values under the new names and none
+under the old, an empty group across reload and restart, the audit chain); `openapi_drift`.
+
+## D-483: the KEPServerEX importer and the three-way merge keep group objects
+
+**Decision.** The importer makes a group object for every `tag_groups` node of a device, in the order of the export, with its
+description when it has one, and also when it has no tags. A group whose path cannot be a group object (an empty name, a first
+level `_System` or `_Statistics`, a level starting with `_` or breaking the naming rules, a path that is an imported tag or lies
+below one) is not made one and the report says so (`... is not kept as a group object: <why>; its description is not imported`);
+its tags are imported as before. The merge (`import_merge`) treats `groups` like `tags`, keyed by `path`: an operator's edit
+wins, both sides changed is a conflict at `<device>/groups/<path>` (`field`, `removed_by_import`, `removed_by_you`), a group the
+operator added stays. A merged group object whose path is a tag of the merged device gives way to the tag and is reported as a
+conflict with the reason. `import_stage` keys lists by `path` too, so a staged import shows group changes by path.
+
+**Why.** An import that dropped empty groups and descriptions would undo at the next re-import what the operator sees in
+KEPServerEX. The merge rule is the one every other object of a device has (ADR-0013), so there is nothing new to learn.
+
+**Not done.** A group's other KEPServerEX properties are not read (it has none that opencap uses). The golden
+`tests/conformance/kep_import/project_sample.expected.json` gained the `groups` of one device; nothing else in it moved.
+
+**Check.** `tests/kep_import.rs` `tag_groups_are_kept_as_group_objects_with_descriptions_and_when_empty`; the import golden;
+`tests/import_merge_groups.rs` (merge by path, conflicts, removals, the clash with a tag, a project without group objects).
+
+## D-484: a device write carries `groups`; the tag CSV does not
+
+**Decision.** `groups` is a field of the device, so `POST`, `PUT` and `PATCH` of a device accept it and validate it. A `PUT` body
+without `groups` drops the device's group objects, as a body without a tag drops the tag (`PUT` replaces). A tag whose name is a
+group object, or lies below another tag, is refused by the same validation. The KEPServerEX tag CSV (`tags export`, `tags import`
+and the CSV items of the UI) has one row per tag and none per group: the group path is in `Tag Name`. Group objects are not in
+the file, and an import of tags does not touch them.
+
+**Why.** A special rule for `groups` on a device `PUT` would be one more thing to remember. The CSV is KEPServerEX's format, which
+has no group rows either.
+
+**Not done.** No CSV column or second file for group descriptions.
+
+**Check.** `opencap-api/tests/tag_groups.rs` (device `PUT` and `PATCH` with and without `groups`, a tag onto a group object);
+`group_edit.rs` `the_tag_csv_keeps_group_paths_in_the_names_and_leaves_group_objects_alone`.
+
+## D-485: OPC UA server: a group object's folder has its description, an empty group is a folder, tag NodeIds do not move
+
+**Decision.** `address::plan_device` adds, after the folders the tag names give, a folder for every group object and for the
+levels above it, unless a variable already has that NodeId. `FolderPlan.description` is the object's description, and the server
+builds such a folder with it as the node's Description attribute. Variables are planned exactly as before.
+
+**Why.** A client that browses should see what the configuration window shows. The NodeIds of tags are a contract with every
+SCADA that stores them, so folders are only added, never renamed, and a variable is never replaced by a folder.
+
+**Not done.** A renamed group gives its tags new NodeIds (the name is the id); nothing forwards the old ids, and the docs say so.
+No per-group access rules.
+
+**Check.** `north/opcua/src/address.rs` `group_objects_describe_their_folders_and_add_the_empty_ones`;
+`north/opcua/tests/tag_groups.rs`, against a live server with a client: browsing shows the empty groups, the Description
+attribute, tag NodeIds as without group objects; and after a rename through the config writer an array tag of the group is an
+array variable (ValueRank, ArrayDimensions, value) under the new path, with nothing left under the old one.
+
+## D-486: web UI: groups in the tree from objects and names, and a group's own menu
+
+**Decision.** The project tree builds a device's groups from its group objects and its dotted tag names together; an empty group
+shows with `0`, the description is the tooltip. A group row's context menu has New Tag (the tag dialog with `Group.` filled in),
+New Tag Group…, Rename or move…, Properties (path, counts, description) and Delete; a device's menu and the Edit menu have New
+Tag Group…. One small dialog (`#ws-gdlg`) serves the group actions in the pattern of the channel dialog. Delete of a group with
+tags keeps the button off until "Also delete the tags and groups in it" is ticked, then sends `?recursive=true`. A refusal shows
+the engine's message and its list. A rename that rewrote references or came with warnings shows them before the dialog closes.
+All strings are in `i18n/en.json` under `grp.`.
+
+**Why.** The group routes return what followed and what stood in the way; a status-bar line that vanishes after four seconds is
+not enough for "this stream now also selects 12 tags of the group".
+
+**Not done.** A group is not a selectable node with a table of its own (a click still opens and closes it). No drag and drop to
+move a group. No group actions from the keyboard (F2, Del), because a group row cannot be selected. The filter box does not match
+group names and lists tags flat, so an empty group is not shown while it has text. The UI script runs in English only; the
+string-table test covers the strings. *(Update: Properties has the switch and the rate, the tag has Rename and a delete that lists
+references, and the script has a pseudo-language pass, see D-511 to D-513.)*
+
+**Check.** `tests/ui/tag_groups.js` (in `run_all.sh`): the tree, create, a tag in a group, a nested group, a refused name,
+rename with the list of what followed, description, a refused delete with its list, recursive delete, empty delete, values under
+the new names after a reload; `opencap-api/tests/ui_strings.rs`.
+
+## D-490: a change inside a monitored item's sampling interval is given to the item a second time, one interval later
+
+**Found in D-462; fixed here.** *The mechanism* (async-opcua-server 0.19, `src/subscriptions/`). `MonitoredItem::notify_data_value` (`monitored_item.rs`) asks `filter_by_sampling_interval` whether a value may be reported: for a non-zero interval, only if its source timestamp is at least one interval after the source timestamp of the last reported value. If it is not, the item moves the value's source timestamp to `last + interval`, keeps it in `sample_skipped_data_value`, and returns `true` "so that the subscription knows it needs to tick this monitored item later". `Subscription::notify_data_value` (`subscription.rs`) then puts the item in `notified_monitored_items`. The next publish runs `tick_monitored_items`, which *drains* that set and calls `tick_monitored_item`, which calls `maybe_enqueue_skipped_value`. That releases the value only if `last + interval <= now`. A value that came a little after a sample is still early at that tick, so it is put back into `sample_skipped_data_value`, and nothing puts the item back into the set. The next look at the held value is the next `notify_data_value` for that item, that is, the next change of the node. A client sees the last change of a burst late, or never if the node then stays quiet. Sampling interval 0 (`SamplingInterval::Zero`) never parks. A new value that arrives after the interval has run out does release the held one (the older value is reported first and the newer one is parked, one sample late).
+
+**Decision.** The stack has no call that asks an item to look again, and the only way an item looks at its held value is a data notification for that item. So the node manager (`engine/north/opcua/src/manager.rs`) gives it one, with the public notifier API only (`SubscriptionCache::data_notifier`, `notify_for`, `entries`, `data_value_to_item`); nothing of the stack is copied, forked or patched.
+- `TagNodes` keeps, for every value item it accepted, its node and revised sampling interval (taken in `create_value_monitored_items`, kept up to date in `modify_monitored_items`, dropped in `delete_monitored_items`). An interval of 0 or "the publishing interval" (-1) parks nothing and is never armed.
+- `manager::set_values` gives each item the whole value as before (D-471), and afterwards *arms* every item with an interval above 0 that it handed a value: one second look, due one interval from then (later by how far the value's own source timestamp is ahead of this machine's clock, because the stack counts the interval from that timestamp). A newer change moves the item's look and never adds one: at most one is armed per item, in a `BTreeMap` ordered by due time.
+- The server loop (`server.rs`) sleeps until the first look is due, and `manager::resample_held` takes the due looks and hands each item the node's *current* value again. An item that parked a value finds the interval run out and enqueues it (the item is put in the notified set by the same return value as for a change, so the next publish carries it). An item that parked nothing sees a value equal to the last reported one and does nothing. The value is the newest one: the held value was replaced by every later change.
+
+Why one interval after the last handed value is enough: the held value is due at `last_reported_source_ts + interval`, and a reported value's timestamp is not later than the time the node manager handed it over, so the second look is never early. The look is delayed by the value's own lead if its timestamp is ahead of our clock, as it can be with a value pushed from a server with another clock.
+
+*What the client gets.* A client that asks for 500 ms is not given changes faster than that (the stack's filter still decides; a test checks the gap between two reports). The newest value is reported at the next sample, at most one interval late when a burst ends. The queue size and discard policy are the item's (with a queue of one only the newest of several held changes is reported; a test checks it), and a deadband still applies (the held value passed the filter when it was parked; one inside the deadband is never parked). With a stream of changes faster than the interval the stack's way stays: each report is the value held at the sample, up to one change old. The source time of a held value is D-491.
+
+**Cost.** Nothing runs on a quiet server: no timer, no scan of the items. A change of N tags is N notifications as before, plus, for each monitored item of those tags with an interval above 0, one insert into the ordered map and later one more notification of the node's current value (the same work as the first). That is proportional to the changed monitored items, not to all items. Measured (release build, this machine): arming 250,000 items takes 110 ms, moving all of them again 109 ms, taking them all due 75 ms (`manager::tests::arming_cost_for_250k_items`, ignored by default). The 250k-variable benchmark `tests/bench.rs` has no client and so no monitored item; it does not change (store update of 250k tags 35 ms before, 26 ms after, which is noise; RSS +563 MB before, +527 MB after). `many_items.rs` (3000 items at 100 ms, all changed 12 times): 3.19, 3.11, 3.19 s before; 3.20, 3.19, 3.11 s after; 39,000 notifications and the slowest item saw 13 values, both before and after.
+
+**Not done.** No fix in the stack and no `[patch]`: the node manager can do it with the public API. The second look is one interval after the *last handed* value, not at the moment the stack's sample is due, so a held value can be up to one interval later than the stack would have released it (never earlier than it allows). A due item that holds nothing still costs one notification (a lock and a lookup; the stack drops an unchanged value). No test with a third-party client (D-462 asked for one; the repo has no non-Rust OPC UA client in CI, see `docs/northbound/opcua-server/gaps.md`).
+
+**Check.** `north/opcua/tests/sampling.rs` (6 of its 7 tests failed before the change; the sampling-0 one passed): the second of two quick changes arrives within about two intervals; a single change shortly after a sample arrives not before the interval and not much after it; a burst of 30 changes 40 ms apart ends on its last value, with at least 350 ms between two reports of a 500 ms item and values in order; several changes inside one interval with a queue of one report only the newest; an absolute deadband holds (a value inside it is never reported, one beyond it is, even when parked); sampling interval 0 still reports every change; two items of one node with 200 ms and 1500 ms each get the newest value. Unit tests in `manager.rs` for the intervals and the looks (due once, moved not added, ahead of the clock, a gone item). `north/opcua/tests/arrays.rs`, `limits.rs` and `many_items.rs` are unchanged and green. `opcua_client/tests/subscriptions.rs`: a new test with two changes inside a 400 ms interval; the first test samples at 100 ms; the initial values are no longer back-dated (sampling 0 stays in `several_changes_between_two_scans_are_all_seen_in_order` and where it is not the point; the defaults test keeps its quiet-hour values because its 60 s scan is a 60 s sampling interval). `opcua_client/tests/arrays.rs`: initial values no longer back-dated.
+
+## D-491: a held change is reported with the sample time, as the stack does it
+
+**Decision.** The source timestamp of a change that was held by a sampling interval is the end of that interval (the stack's `last + interval`), not the time of the change. opencap does not replace it with the tag's own time.
+
+**Why.** Replacing it would take a copy of the stack's decision of when two values are "one sample apart", which D-490 refuses; and the timestamp is what keeps a client from seeing two reports closer than its interval (the stack's filter compares source timestamps). A client that needs each change with its own time asks for sampling interval 0, where nothing is held and the tag's time is passed through. The `opcua_client` driver stores what the server gives it as the tag's source time, so for a held change the tag's time is that sample's; the driver page says so.
+
+**Not done.** A per-item option to pass the tag's own time through a sampled item.
+
+**Check.** `opcua_client/tests/subscriptions.rs::a_change_arrives_well_inside_one_scan_period_with_the_servers_timestamp` and `opcua_client/tests/arrays.rs` (the change's time is its own or up to one interval later); `several_changes_between_two_scans_are_all_seen_in_order` (sampling 0: every change with its own time).
+
+## D-492: a subscription can have wire work of its own: `Driver::service` under the wire lock (D-463 answered)
+
+**Decision.** Three additions to the push path of D-460, each with a default that costs a driver that does not use it nothing (no task, no timer, no call, no state):
+
+- `Subscribed::service_in: Option<Duration>`: the driver says in its answer to `subscribe` when its subscription next needs the wire. `None` (the default) means never.
+- `Driver::service(&mut self) -> Result<Option<Duration>, DriverError>` (default `Ok(None)`): the worker calls it when that time has come, then again after the delay each answer gives (`Some(d)`, at least 10 ms; `None` = nothing more until the next `subscribe`). It is a read-side call like `read`: the trait still has no write method and `tests/no_write_in_driver_trait.rs` passes unchanged. Values it finds go to the sink, and a successful call is the driver's own sign of life (`PushSink::alive`).
+- `PushSink::request_service()`: the driver's receive task asks for a call now, for wire work that cannot wait for the time it gave (a confirmation a device is waiting for, a reading that a received value made necessary). It is a flag: any number of requests before the call make one call, a request made during a call makes another, and a request of a closed sink does nothing.
+
+**Where it runs.** In the device's own poll task, so it never overlaps a scan of the same device (the task is one loop), and under the channel's wire lock like `connect`, `subscribe` and `read`, so it never overlaps a request of another device of the channel: the wire probe of `tests/push.rs` stays at 1 across connect, subscribe, scans and service. It does not take the push path's drain lock, so values it pushes are written like any pushed value. The budget is that of `subscribe` (safety time plus one request budget per subscribed block).
+
+**Order with scans.** A due service call goes before a due scan, except right after another service call (`SubState::served_last`): the two alternate. So a driver that is always due cannot starve the scans, and a scan that overruns its period cannot starve a renewal, which matters more (a lifetime that lapses loses the subscription). The driver is asked to do a bounded amount of work per call and to answer `Some(10 ms)` for the rest; `bacnet_ip` sends at most 16 requests a call.
+
+**Failure.** An `Err` from `service` (or no answer within the budget) is a lost subscription: the worker logs `device.subscription_lost`, closes the connection and makes one reconnect attempt at once inside the backoff, exactly as for `PushSink::lost`; if that fails the device's subscribed tags are `bad_comm` and the usual backoff and demotion apply. `Err(NotImplemented)` ends the calls. Nothing is called while the device is demoted, not connected or has no live subscription, and nothing after `stop()` (the poll task ends); the old connection's sink cannot ask for a call on the new connection.
+
+**Why this and not more.** D-463 asked for "a new worker call under the wire lock". A time the driver gives plus a flag the receive task can set covers BACnet (renewals at a known time, a read when a notification demands one), DNP3 (the integrity and event polls between scans, the confirm of an unsolicited response on a shared line: `request_service` from the receive task) and ADS (adding a notification that was dropped) without the core knowing what the work is. A trait method the worker calls on a fixed cadence was rejected: a quiet driver would pay a wake-up for nothing. A second lock for the driver's own timers was rejected: it is exactly the thing D-015 forbids.
+
+**Not done.** No metric or status field for service calls (they are in the debug log as `device.service`). Not offered to a device that has no push path (no subscribed block and no `pushes()`): such a driver polls. No DNP3 or ADS use here (their crates are not touched). The plugin protocol has no service call, as it has no subscribe.
+
+**Check.** `opencap-core/tests/push.rs` (8 tests added to the 18 of D-460, with a fake driver whose `service` can take time, fail or push): the call comes at the time the driver gave and again after the delay it names, never earlier; a driver that gives no time is never called, and one that answers `None` is called once; two devices on one channel with service and scans never put two requests on the wire; a service that is always due and scans of 10 ms both make progress within a factor of two of each other; a failed service reconnects and resubscribes long before a 20 s scan; with the device gone it makes the tags `bad_comm` and they come back; no call while there is no subscription, and none after stop (and no task left); `request_service` makes one call without a time, collapses requests made during a call into one, and a closed sink's request is ignored. `push.rs` unit test `a_service_request_is_taken_once_and_dies_with_its_sink`.
+
+## D-493: BACnet COV is delivered by the push path
+
+**Decision.** A tag with `COV` in its address (the switch that existed; there is no second one, and no parameter was added, renamed or changed) is delivered by subscription. `BacnetBlock::subscribed()` is true for a COV block, so `check` and the plan say so. A device without `COV` tags has no push path and is polled exactly as before (`tests/push.rs::polling_mode_is_unchanged_for_tags_without_cov`).
+
+- **`subscribe`:** installs a listener on the device's socket slot, then sends one SubscribeCOV (unconfirmed notifications, lifetime `cov_lifetime`) per COV object; nothing waits for the first notification. An object the device refuses (an Error PDU, a Reject, an Abort) is refused with the device's words; so is an object with a tag on a property a notification does not carry (anything but the present value and the status flags): both are polled at the scan rate by the worker (D-460), through the unchanged `read` path, which still subscribes and polls as before. `keepalive` is three quarters of `cov_lifetime`; `service_in` is the first time something is due.
+- **The receive task:** a notification (unconfirmed or confirmed) is kept as the object's latest notice as before and also handed to the listener, which converts it with the code that converts a read (`tag_values`: dtype, quality from the status flags) and pushes every tag of the object with the arrival time as `source_ts` (ADR-0006: BACnet values carry no time). Nothing in it blocks or touches the wire.
+- **`service` (D-492):** one pass over the objects, at most 16 requests: renew a subscription whose time (half the lifetime) has come, or that was found lost; read an object nobody has reported for `cov_poll` seconds (when not 0), or that no notification followed within the settle time (the request timeout, at most 2 s); read an object a notification asked to have read. A read is the same one `read` makes (`check_object`, extracted from `read_subscribed` without a change of logic): flags or a state that differ from the last notification, except an analog present value, mean the device forgot the subscription, which is made again at once; an analog value is kept: a device notifies only beyond the object's COV increment, and the quiet read is how a smaller change arrives (as before). What a read finds is delivered like a notification, and the pass ends with `PushSink::alive` when any request was answered. A renewal or read that gets no answer is an `Err`, so the worker reconnects (D-492).
+- **A fault** is delivered at once from the flags alone (`bad_decode`, the rule of `decode::quality` without a reliability), and the notification asks for a read of the object (`request_service`): the read gets the Reliability (`bad_comm` for communication-failure, `bad_config`) and delivers the corrected quality. Between the two, the quality is the less specific bad one.
+- **Confirmed notifications:** the hub's receive task answers a ConfirmedCOVNotification of our process from our device with a SimpleACK at once, through `send_checked` and the guard (D-494), from the receive task and not from the device's task: the ACK is a reply and has no turn on the wire, and a device that retries after its APDU timeout must not wait for a scan or a renewal. The subscription still asks for unconfirmed notifications (no new parameter); a device that sends confirmed ones anyway (the simulator can) is served. A segmented confirmed notification, one for another process or from another device, is not answered, as before.
+- **Staleness and link loss** are the worker's (D-460): a tag of a live subscription is fresh while the sink shows life (a notification, a renewal, a check read) within `keepalive`, and `stale_by_read_time` stays true. A device that goes silent is found by its next renewal or check read, at most `min(cov_lifetime / 2, cov_poll)` away (`cov_poll` 0 leaves only the renewal), and then the connection is made again; while it cannot be, the tags are `bad_comm`; when it comes back the initial notifications bring the values (tested).
+
+**Behaviour change for existing projects.** A COV value now reaches the store when the notification arrives and no longer at the next scan: more store updates and bus batches on a busy device (one per notification; the bus and the logger see every change), and a scan of a device that has only COV tags is no longer a read of the objects (it sends nothing). A tag on a non-notifiable property is polled at every scan, as it was. `check` shows `subscribed` blocks for these devices. Anything that took "the scan rate is the COV latency" as a rule will see lower latency.
+
+**Not done.** No request for confirmed notifications and no switch for it. No COV increment is sent (SubscribeCOVProperty is not used), so analog changes smaller than the object's own increment arrive with the `cov_poll` read. After a device restart, an analog object is not recognised as forgotten by a read (above) and is subscribed again at the next renewal, up to half `cov_lifetime` later; its values are still read every `cov_poll` seconds meanwhile. The Reliability read of a fault is one request per fault, not batched. Tested against the simulator and rusty-bacnet only; no device has been used (nothing here is field-validated).
+
+**Check.** `bacnet_ip/tests/push.rs` (12 tests, the driver under the channel worker with a 60 s scan, so nothing arrives by a scan): a change is in the store within 500 ms and no read was sent; five changes in a row end at the newest; an unsolicited notification of an unchanged value changes nothing; every confirmed notification is acknowledged (3 of 3) and delivered; a subscription is renewed at half its lifetime (6 SubscribeCOV for 2 objects over 10 s), is still there after the lifetime, a change after it arrives in under 500 ms, and with every answer delayed 30 ms and scans every 100 ms never more than one request waits for its answer (`Counters::max_outstanding`); a refused object is polled and listed with the device's reason while the other is pushed; a tag on Units is polled; a restarted device (subscriptions forgotten) is read after `cov_poll`, subscribed again, and the next change arrives at once; a device that ends subscriptions after 1 s is found the same way; a small analog change arrives with the read and does not resubscribe; a fault is delivered at once and `bad_comm` follows after one reliability read; a muted device goes bad and comes back with its subscription, and the next change arrives at once; the plan marks COV blocks subscribed; a polled device is unchanged. The 18 tests of `tests/sim.rs` and `tests/worker.rs` pass unchanged (the `read` path). The independent peer: `engine/peers/bacnet/tests/rusty_bacnet.rs::cov_notifications_from_rusty_bacnet_reach_the_push_sink_as_they_arrive` (rusty-bacnet's server: the subscription's first notification, a present value, an out-of-service flag, and a service call). The simulator gained confirmed notifications with a count of acknowledgements, `refuse_cov_for`, `lifetime_cap`, `notify`, and the count of requests waiting at once.
+
+## D-494: the BACnet send guard lets the SimpleACK of a ConfirmedCOVNotification through
+
+**Decision.** `opencap_bacnet::guard::check_read_only` (ADR-0008, ADR-0016) refused every SimpleACK. It now passes exactly one: a SimpleACK whose service is ConfirmedCOVNotification (1), and nothing else. `apdu::simple_ack` builds it; the only caller is the hub's receive task of `bacnet_ip`, for a notification of its own subscription (D-493).
+
+**Why.** A confirmed notification is retried by the device until it is acknowledged, and a device may send them whatever the subscriber asked for. Not answering would make a device retry and eventually report a lost subscriber. The ACK is a reply to a report: it names no object, carries no value and no request, and a device can do nothing with it but stop retrying, so it cannot change anything in a device. This is deliberately narrow: the test that listed "a SimpleACK" as refused now checks that a SimpleACK of every other service (the ACK of a write is service 15) and every ComplexACK, Error, Reject and Abort are still refused.
+
+**Not done.** Nothing else was widened; Error and Reject replies to requests the client does not understand are still not sent (such requests are ignored). ADR-0008's list of what the client sends is amended in ADR-0016 only.
+
+**Check.** `opencap-bacnet` `guard::tests::what_a_read_only_client_sends_passes` and `every_other_service_is_refused`; `bacnet_ip/tests/push.rs::confirmed_notifications_are_acknowledged_and_delivered` (the simulator counts the ACKs by invoke id); `sim.counters().other_services` stays 0 in every test.
+
+## D-495: DNP3 events between scans: `update_mode: subscribe`, event polls of their own, every event delivered
+
+**Decision.** The `dnp3` driver is a user of the push path (D-460, D-492). Two device params, both new, both ignored by a polled device (as before):
+
+- `update_mode` (`poll`, the default, or `subscribe`; the name and values are those of `opcua_client`, D-461). With `subscribe`, `DnpBlock::subscribed()` is true, so the plan, `check` and `GET /devices/{id}/plan` say it without a connection. The device's tags are then delivered by `Driver::subscribe` and not read at a scan (the worker reads a subscribed block only while no subscription is established).
+- `event_poll_ms` (default 1000; 0, or 50 to 3,600,000): how often the driver reads the event classes (the class 1/2/3 READ it already made at every scan; with no class selected, the static data, as before). It is independent of the scan rate, which no longer matters to a subscribed device's tags. `0` means "unsolicited responses only" and is refused unless `unsolicited` is on and a class is selected (otherwise nothing would ever report an event); the driver then still reads the classes every 30 s (`QUIET_CHECK`) so that an outstation that vanished without closing the connection is found, which is also what keeps the subscription's sign of life. Reused names: `unsolicited` (ENABLE_UNSOLICITED, default still false: it changes the outstation's state, so it stays an explicit choice), `class1_events` to `class3_events` (which classes are polled and enabled), `integrity_interval_s` (the integrity poll, which is the static-data cadence of a subscribed device), `device_time`, `timeout_ms`.
+
+**How.** `Station::apply` now also turns each measurement into a `Change` (the point as that measurement left it) and, when a `Listener` is installed in the station by `subscribe`, hands the changes to it under the same lock, in the order they arrived. The listener makes one `PushUpdate` per tag of that point with `tag_value`, the function a scan uses (`Station::read` now calls it), so quality (flags), conversion to the tag's data type, the `.FLAGS`, flag and `.TIME` attributes, and the source time (the outstation's event time, or the arrival time per `device_time`) are the same as polled. Several events of a point are several updates, each with its own time. The receive task pushes from the response it just read, solicited or unsolicited, fragment by fragment; nothing blocks and nothing waits for the wire. `subscribe` first pushes every tag's current value from the integrity poll the connect made (a point the outstation never reported is `bad_config`, as at a scan), under the station lock, so a response that arrives meanwhile cannot be overwritten by an older initial value. It answers `keepalive` = two event periods plus three request timeouts, and `service_in`.
+
+**`service` (D-492), at most two requests a call, in this order:** the integrity poll when it is due (the interval; a flag set by IIN2.3 or a restart); ENABLE_UNSOLICITED again when the outstation restarted; the event poll when `event_poll_ms` has passed. It answers the time of the next due item. A request that gets no answer is not a lost subscription yet: it is logged (`dnp3.service_request_failed`), tried again after one period (at most 5 s), and the second one in a row ends the connection (the existing `SILENT_LIMIT` of the polled driver), which is an `Err` and so a reconnect by the worker. A connection that closes is reported to the sink at once (`PushSink::lost`), so a long scan rate does not delay it. Every successful request is a sign of life (`PushSink::alive`).
+
+**Event buffer overflow (IIN2.3) and restart.** As before, the station raises `need_integrity` on the rising edge of IIN2.3 and IIN1.7; now it also asks the worker for the wire at once (`request_service`), so the integrity poll follows within milliseconds and not at the next scan. The outstation's start-up message, an unsolicited response without objects, is taken as a restart too: opencap never clears IIN1.7 (that needs a WRITE), so a second restart would otherwise be invisible. It sets `need_integrity` and `need_unsolicited` (the outstation turns unsolicited reporting off when it restarts, so ENABLE_UNSOLICITED is sent again when the device asked for it). Such a response is always taken in; only a response with objects is checked against the last one for a retransmission. Overflows and restarts are counted in the device identity, which also gained `update_mode`, `unsolicited_enabled`, `integrity_pending` (true from the overflow until its integrity poll is done) and `event_polls`.
+
+**Why `update_mode` and not `pushes()`.** D-460 sketched DNP3 as a `pushes()` driver whose points stay polled. That keeps a scan that reads the classes anyway (a second reader of the same events, at the scan rate, competing with the event polls) and counts staleness from the scan. Subscribed blocks give the right model: the event polls are the subscription's own wire work, the scans send nothing, and a tag is fresh while the subscription shows life. `pushes()` stays false.
+
+**Default and behaviour change.** Polling stays the default and a device that does not set `update_mode` behaves exactly as before (the 21 tests of `tests/outstation.rs` pass unchanged, and `the_plan_says_which_devices_subscribe_and_the_params_are_checked` pins the plan). A KEPServerEX import does not set it. A device that opts in sees more store updates and bus batches (one per event), event polls at `event_poll_ms` instead of at its scan rate, and, with a long scan rate, a failed reconnect retried only at that rate (D-460 not done 4, unchanged).
+
+**Not done.** No per-class poll periods (one `event_poll_ms` for the classes). No DISABLE_UNSOLICITED at connect (D-496). No Python or plugin-protocol equivalent. The static data of a subscribed device is as old as the last integrity poll for points without an event class (the same as polled, whose scan only polls events). Not field-validated: tested against the simulator and opendnp3 only. The opendnp3 peer was built for this work with the distribution's asio 1.28.1 in place of the pinned 1.16.0 (the pinned archive could not be downloaded in the sandbox); CI uses the pinned build.
+
+**Check.** `engine/drivers/dnp3/tests/push.rs` (10 tests, the driver under the channel worker with a 60 s scan unless a test says otherwise): a change is in the store within 1.5 s with the outstation's time, and a COMM_LOST event becomes `bad_comm`, with one integrity poll and then class reads only; four events of two points in one response give three updates of the first in order with their times; unsolicited responses arrive with no event poll (`event_poll_ms: 0`), a burst gives five updates in order, every response is confirmed and the outstation drops what it sent; an unsolicited response while a request waits (every answer delayed 300 ms) is in the store in under 250 ms, exactly once, and the request is still answered; a lost CONFIRM and the outstation's retransmission give one update; a restart in place makes the master enable the classes again and make an integrity poll (a static value that changed without an event arrives) and events flow again; an overflow gives one integrity poll, the event that was lost with it arrives as a value, and the identity says so; a muted outstation goes `bad_comm`, comes back with its value and the next event arrives, and a hung-up connection is replaced without waiting for a scan; an outstation that refuses ENABLE_UNSOLICITED is polled; params and plan. Each of them checks the simulator's counters: only READ, CONFIRM and ENABLE_UNSOLICITED were received, no request overlapped another (`overlapping_requests`), request sequence numbers counted up, and every CONFIRM matched a response that waited for one. Against opendnp3 3.1.2 (`opendnp3_peer.rs`, three tests added to four): three updates of one point in order with their g32v7 times, unsolicited events with no READ sent for them and no retransmission, and an overflow of a five-event buffer followed by one integrity poll. The simulator (`opencap-testkit`) gained `auto_unsolicited`, `startup_null_unsolicited`, `unsolicited_retry`, `drop_unsolicited_confirms`, per-connection enabled classes, `restart_in_place`, events held back from solicited responses while in an unsolicited one, answers that no longer block the connection (so an unsolicited response can go out while a request waits), and the counters named above.
+
+## D-496: the DNP3 send guard is not widened; the CONFIRM of an unsolicited response goes out from the receive task
+
+**Decision.** Nothing new is sent. The only things the master can put on the wire are the variants of `opencap_dnp3::app::Request`: READ, CONFIRM (solicited or unsolicited) and ENABLE_UNSOLICITED, which ADR-0015 (amended on acceptance, D-320) already allowed when the device setting `unsolicited` is on. This work sends ENABLE_UNSOLICITED again after a restart and CONFIRMs more often, but no other frame, so there is no guard to widen: the codec has no way to build SELECT, OPERATE, DIRECT_OPERATE, any WRITE (so no clearing of IIN1.7, no time synchronisation, no assign-class), cold or warm restart, freeze or DISABLE_UNSOLICITED. The simulator and the opendnp3 peer count every function code they receive (`forbidden`, and the peer's `controls 0 writes 0`); the new tests assert that only 0x00, 0x01 and 0x14 were seen.
+
+**The CONFIRM is sent by the connection's receive task, not under the wire lock.** The standard asks for it within the outstation's unsolicited confirm timeout (a configured value: 1 s in our peer, commonly 5 to 10 s), after which the outstation sends the response again and counts a failed delivery. On a TCP connection of its own (the only transport this driver has) the wire lock is not what protects the line: it exists so that one channel's devices do not talk at once, and a CONFIRM is a reply to a report, not a request that waits for an answer. Waiting for the lock could take as long as the other devices' slowest request, and a scan or a service call of this very device may hold it for a full `timeout_ms`. So the CONFIRM goes out at once from the receive path, as it did before this work and as the BACnet SimpleACK does (D-494). `PushSink::request_service` is used for what needs a request of ours (an integrity poll after an overflow, ENABLE_UNSOLICITED after a restart), never for the CONFIRM. A serial or other shared line would need the other decision; there is none today.
+
+**Collisions, as the standard says.** An unsolicited response (UNS bit, its own sequence number space) that arrives while a solicited request is outstanding is processed and confirmed on its own sequence number; the pending request keeps waiting for its response, which is matched by its own sequence number and FIR bit as before, and is confirmed in turn when it asks. A response that matches nothing is dropped unconfirmed, so the outstation keeps its events and sends them again (not lost, not applied twice). An unsolicited response the master has already confirmed and sees again (the confirm was lost) is confirmed again and not applied again. Transport segments of two fragments cannot interleave, and the connection task is the only writer, so a CONFIRM and a request never interleave on the wire either.
+
+**Not done.** No DISABLE_UNSOLICITED before the first integrity poll, which the standard's start-up sequence recommends: ADR-0015 forbids it. The cost is that an outstation with unsolicited reporting already on may send a report during the integrity poll of a connect, which is applied and confirmed like any other (the station updates in arrival order). No timeout of our own for an unsolicited response (a master has none).
+
+**Check.** `dnp3/tests/push.rs::an_unsolicited_response_during_a_solicited_request_is_processed_and_the_request_still_answered`, `a_retransmitted_unsolicited_response_is_confirmed_again_and_applied_once`, `unsolicited_responses_reach_the_store_without_an_event_poll_and_are_confirmed`, and the `clean()` check at the end of each test (`forbidden`, `overlapping_requests`, `request_sequence_breaks`, `confirm_mismatches`, the set of function codes); `opendnp3_peer.rs::opendnp3_unsolicited_events_reach_the_sink_without_a_request_of_ours` (no retransmission after 2.5 s: the peer's 1 s confirm timeout was met).
+
+## D-497: ADS device notifications on the push path: `update_mode: subscribe`
+
+**Decision.** The `ads` driver is a user of the push path (D-460, D-492). One new device param family, all ignored by a polled device:
+
+| Param | Default | Range |
+|---|---|---|
+| `update_mode` | `poll` | `poll` or `subscribe` (the name and values of `opcua_client`, D-461, and `dnp3`, D-495) |
+| `notify_cycle_ms` | 100 | 1 to 3,600,000 |
+| `notify_max_delay_ms` | 0 | 0 to 3,600,000 |
+| `notify_max_bytes` | 4096 | 1 to 65,536 |
+| `keepalive_s` | 10 | 0 to 86,400 (0: off) |
+| `notify_check_s` | 60 | 0 to 86,400 (0: off) |
+
+With `subscribe` the plan marks every block `subscribed()` (so `check` and the status say it without a connection, and `wire_requests()` is 0), `stale_by_read_time()` is true, and `subscribe` does this, in order: resolve the symbols exactly as a polled read does (`resolve_symbols`, the same table, the same failures); make one entry per distinct place (index group, offset, length), tags that share a place share the notification; send one AddDeviceNotification per entry (command 6, transmission mode 4 "on change", the cycle and delay in 100 ns units); read every notified place once; release the notifications that arrived meanwhile merged with those reads in arrival order; read the ADS state as a baseline. Notifications are by place, never by symbol handle (that would be ReadWrite, D-498).
+
+**The stream.** `conn.rs` now splits the socket. A receive task owns the read half, numbers every frame (`seq`), answers a request by invoke id through a oneshot channel, and hands every DeviceNotification frame (command 8, state flag 4, no reply) to an installed `Receiver` in arrival order, whether or not a request is outstanding. `notify::Listener` decodes each sample with `slice_value`, the function a polled Read now also uses (so a pushed and a polled value are equal for all 20 kinds of tag the tests compare), looks the handle up, and pushes with the notification's own FILETIME as `source_ts`. A frame with several stamps and samples is delivered in order. A sample of an unknown handle and a malformed frame are counted (`notifications_unknown_handle`, the receive stats) and dropped; the link stays up. While a subscription starts the listener only holds raw frames (bounded to 65,536 samples), and `release` sorts the initial reads and the held frames by `seq`, so a change that happened during the initial read is never overwritten by it. Memory is bounded: the hold buffer, then the push queue of D-460, which counts overflow.
+
+**Why the initial Read.** A TwinCAT sends the current value when a notification is added, but nothing in the specification promises it and a router may not. The tests cover both (the simulator can send it or not).
+
+**What is refused and polled.** A tag stays in the scan group, and the device status says why, when its symbol is not found, its place is larger than `notify_max_bytes`, or the PLC refuses the Add (per-place error code; 0x704 for a place that cannot be notified). Codes 0x701 (service not supported), 0x70A, 0x713 (transmission mode not supported) and 0x716 (no more notification handles) stop further Adds, and the rest are refused with that reason, so a PLC with a small limit is asked once, not once per tag. Arrays and strings are notified like any other variable of that size. The refused tags are re-planned and polled by the worker (D-460).
+
+**Lifecycle.** On a clean stop (`close`) and when tags change, every handle is deleted (DeleteDeviceNotification, command 7), best effort, all within one `timeout_ms`; the router frees what is left when the TCP connection closes. After a disconnect, a PLC restart or a router that forgot its handles, `service` returns `Err(ConnectionLost)`, the worker reconnects (D-460 "Not done" 4: a failed reconnect waits for the group's scan period) and the subscription is made again from the start, all handles added again.
+
+**How a lost subscription is found (`service`, D-492), and why this wire work is justified.** Three timers, each a plain request on the wire under the wire lock: every `keepalive_s`, ReadState, which calls `sink.alive()` and returns `Err` if the ADS state differs from the one at subscribe (a PLC that went to Stop and Run again lost its handles); every `symbol_check_s`, the symbol table version (the polled driver already did this), `Err` if it changed (an online change moves places); every `notify_check_s`, the check read: every notified place is read and compared with the last bytes notified for it. A difference with no newer notification is pushed (the value is right) and the place becomes a suspect, `notifications_unreported_changes` counts it; if the place's sample counter has not moved after the settle time (cycle + max delay + timeout + 100 ms) the subscription is declared dead and `service` returns `Err`. A subscription that works is not taken for dead (a test). The `keepalive` the worker is told is 2 x `keepalive_s` + 3 x `timeout_ms` + the settle time, so one lost answer does not make a device stale. Periodic work is limited to those three reads, so `Driver::service` is used only for them.
+
+**Behaviour change for existing projects.** None for a device without `update_mode: subscribe`: it is polled as before, with `wire_requests()` unchanged, and no Add or Delete is sent. One internal difference for every ADS device (D-498 Check): the connection's receive task decodes frames on its own, so a frame that fails to decode is now dropped and the request that waited for it times out (as for a late answer), instead of returning `ConnError::Bad` at once. The effect is the same link loss after `timeout_ms`.
+
+**Not done.** (1) The server-cycle transmission mode (3): it sends values whether or not they changed, which is polling with extra steps. (2) A PLC restart faster than `keepalive_s`, with an unchanged symbol table and unchanged values, is found only by the check read, up to `notify_check_s` later (default 60 s); the values pushed in between are the old ones. (3) The quality of a failed reconnect follows D-460 (retried at the group's scan period). (4) Error codes 0x713 to 0x717 are from Beckhoff's documentation and have not been seen from a PLC. (5) Nothing has run against a real TwinCAT or a real router; the notification stream is checked against opencap's simulator and ads-rs only (D-499). (6) No handle limit is read from the PLC: the driver learns it from the refusal.
+
+**Check.** `engine/drivers/ads/tests/push.rs` (20 tests, the driver under the channel worker with a 60 s scan unless a test says otherwise, every test ending with the simulator's count of command ids: only 1, 2, 4, 6 and 7): a change in the store is in the engine's store within 1.5 s with the PLC's own time and no Read after the subscription; the same value as a polled read for 20 kinds of tag; several stamps and samples in one frame and ten separate frames in order; a notification that arrives while a Read waits for its answer; a refused place that is polled with the reason; a handle limit of 2 with exactly 3 Adds; a PLC without notifications asked once; `notify_max_bytes`; arrays and strings; a clean stop where the Adds equal the Deletes and no notification is left; a disconnect and the re-add; a PLC restart that forgot its handles found by the ADS state; a silent forgotten handle found by the check read; a working subscription not taken for dead; a symbol version change; a silent device going `BadComm` and coming back; a burst of 3,000 stamps into a queue of 8 ending at the newest value with the overflow counted; malformed and unknown-handle frames dropped; no initial notification; the keepalive and the identity; the plan and the params. Unit tests in `notify.rs` (6), `codec.rs` (the bytes of an Add and a Delete, a stream parsed with every length checked, FILETIME) and `params.rs`.
+
+## D-498: the ADS read-only rule allows exactly AddDeviceNotification and DeleteDeviceNotification
+
+**Decision.** ADR-0020 decision 6 ("No notifications"), the "three requests only" of decision 2 and the gate of decision 3 are amended (a dated section at the end of ADR-0020, the text above it left as written). `codec::Request` has five variants: ReadDeviceInfo (1), Read (2), ReadState (4), AddDeviceNotification (6) and DeleteDeviceNotification (7). Write (3), WriteControl (5), ReadWrite (9) and every other command have no variant and cannot be built. The Add is always mode 4 (on change) with 16 zero reserved bytes; the codec has no other mode. A notification is state in the PLC (a handle) but changes no variable and no mode; the rest of the rule, that opencap never writes to a PLC and `Driver` has no write method, is unchanged.
+
+**Why.** D-460 gave the engine a way to deliver changes between scans. For a TwinCAT the only source of such changes is the notification, and a polled value can change and change back inside a scan period. ADR-0020 refused notifications for two reasons: the engine polls by design (no longer true, D-460) and they need two commands the rule forbade (the rule is changed on purpose, for these two only).
+
+**The gate, re-drawn.** (a) A fuzz test builds 2,000 Reads and 2,000 Adds and Deletes with any group, offset and length and checks the command is 1, 2, 4, 6 or 7, an Add has 40 bytes of data with mode 4 and zero reserved bytes, a Delete 4. A second test fails if the source of `command_id` has an arm for 3, 5, 8, 9 or 10, and if anything but `codec.rs` and `conn.rs` calls `encode_request`. (b) The source scan still fails on the names of Write, WriteControl, ReadWrite, a symbol handle, a sum command and their index groups; the names of the two allowed commands and "notification" were taken off the list,. The test that said "no notifications" is replaced by the tests above and by `push.rs`. (c) The simulator counts every command id that arrives (`commands()`, `forbidden()`), and every push test asserts that only 1, 2, 4, 6 and 7 appeared; the pyads peer log is checked the same way; the end-to-end test of the engine still asserts that a polled device sends no notification command.
+
+**Earlier entries that say "no notifications".** D-380 to D-389 (where they mention it) and the text of the ADS driver page said notifications were not used; they were true when written and are not edited. The driver page, ADR-0020's amendment, D-460's list and ADR-0004's amendment now say what is built.
+
+**Not done.** No third command: not symbol handles (ReadWrite), not the sum commands, not mode 3 (server cycle), not `AddDeviceNotification` with a client mode. A future read-only command (for example reading the notification handle limit) would need its own entry.
+
+**Check.** `engine/drivers/ads/tests/read_only.rs` (the guard, the enum test with ids `[1,2,4,6,7]`, the fuzz test, `the_commands_that_can_change_a_plc_cannot_be_built`), `codec.rs::only_these_commands_exist`, `a_notification_request_has_the_documented_bytes`, `vectors.rs` (below).
+
+## D-499: ADS notifications: what was tested against whom
+
+**Decision.** Three kinds of check, named for what each can show.
+
+1. **opencap's simulator** (`opencap-testkit::ads`), the same author as the driver, from Beckhoff's documentation: on-change notifications from `set_memory`, `set_memory_at` and `change_batch` (one frame, several stamps and samples), the initial notification, handle limits (0x716), refusal of the service or of a place, a router that forgets handles, raw and malformed frames, a per-command-id counter. This is where the behaviour is tested (D-497 Check).
+2. **ads-rs 0.4.4** (the `ads` crate, independent, dev dependency): `oracle.rs::ads_rs_adds_and_deletes_notifications_and_decodes_the_stream_the_simulator_sends`: its client adds two on-change notifications to the simulator, decodes the simulator's stream frames (handles, FILETIMEs, bytes) including one frame with two stamps, and deletes them (a second Delete of the same handle is an error). This checks the simulator's stream encoder and its parsing of Add and Delete against someone else's decoder. Note found on the way: ads-rs sends the max delay and cycle time with `as_millis`, so a 100 ms cycle goes out as 100 in a field the specification gives in 100 ns units; the test does not assert on the value.
+3. **AdsLib and the pyads test server** (pyads 3.6.0, independent): `tests/conformance/ads/capture_frames.py` now also captures AddDeviceNotification (two of them, one with a delay and a cycle) and DeleteDeviceNotification as Beckhoff's AdsLib sends them, and the server's answers; `vectors.rs` requires the driver's encoder to produce the AdsLib bytes exactly and its parser to read the server's answers (handle, deleted). `peer.rs::the_peer_accepts_the_add_and_delete_of_a_subscribing_driver` runs a subscribing driver against the pyads server: three Adds, three Deletes, the initial values from the Reads, and only commands 1, 2, 4, 6 and 7 in the server's log.
+
+**What could not be tested independently, and why.** The pyads test server registers a handle for an Add and delivers a notification only to a callback inside its own process; it never writes a DeviceNotification frame to the socket. So no independent server sends our driver a stream. The driver's decoding of a stream is checked against the simulator and, through ads-rs, the simulator's encoder against an independent decoder: the two together are weaker than one independent server and are not claimed as one. No open-source ADS server was found that does it. Nothing has run against a real PLC or a real AMS router (D-497 Not done 5).
+
+**Peers run for this change.** Locally, on 127.0.0.1 only, the way `.github/workflows/ads-peer.yml` does: pyads 3.6.0 in a virtual environment, `OPENCAP_REQUIRE_ADS_PEER=1`, `cargo test --locked -p opencap-driver-ads --test peer --test oracle --test vectors --test read_only`. The workflow needed no change (it runs these four test files, which now hold the notification cases). The capture script was run once on 127.0.0.1:48898 to make the vectors; the five existing vectors came out byte for byte as they were.
+
+**Not done.** No test of a stream from a server other than the simulator. No second server was written or built for this: it would be our own code again, and a real TwinCAT router was not available.
+
+**Check.** The tests named above; `tests/ui/ads.js` checks that the six params are form fields of the device wizard.
+
+## D-500: SNMP traps and informs on the push path: `traps: true`, tags stay polled, a listener shared by devices
+
+**Decision.** SNMP notifications are delivered by the push path of D-460 as the note there sketched (`pushes()` true, the driver owns the UDP listener), with these choices, made before the code:
+
+- **The switch is a device parameter, `traps` (default false), not `update_mode`.** `update_mode: subscribe` means "the scan does not read these tags" (DNP3, ADS). A trap brings a value earlier and finds nothing about a silent agent, so the tags stay polled: `Block::subscribed()` is false for every block that reads the agent, `pushes()` is `params.traps`, and the worker calls `subscribe` with a request that holds only the special tags. The stale rule stays the scan's (a device on the push path counts staleness from the read, D-460), so a tag is exactly as stale as before; there is no keep-alive (`keepalive: None`): no trap does not mean the agent is dead, the poll remains the liveness check. A device without `traps` is untouched, and **no socket is opened unless at least one device asks for it**.
+- **Trap to tag.** A variable binding whose OID equals the OID of a tag of the device (GET addresses; `next:` tags have none) is decoded with `value::decode`, the function a GET reply goes through (`to_tag_value`, which `read` now uses too), and pushed with the **receive time** as `source_ts`. A trap's own time is `sysUpTime`, ticks since the agent started; opencap does not know when that was, so wall time cannot be made from it (and agents' clocks and boot times are not to be trusted). A binding that matches no tag is counted (`varbind_unmatched`), not stored. A v1 trap is translated first (RFC 3584 section 3.1, `trap::v1_to_v2`): `sysUpTime.0`, `snmpTrapOID.0` (`snmpTraps.N+1` for generic trap N of 0 to 5, `enterprise.0.specific` for 6), the bindings, `snmpTrapAddress.0`, `snmpTrapCommunity.0`, `snmpTrapEnterprise.0`.
+- **Two special tags**, ordinary read-only tags with documented addresses: `trap.last_oid` (`snmpTrapOID.0` of the last notification, dotted text) and `trap.count` (notifications from the device since opencap started listening for it, kept per device id for the life of the process, 0 pushed at every subscription). They are a block of their own that says `subscribed()` (so they are delivered, and `check` shows them) and is never sent to the agent; polled as a fallback they answer from the listener's state without touching the wire. With `traps` off they are `invalid` in the plan with the reason.
+- **One listener per bind address and port, shared by every device** that names the same ones (`trap::register`, a process-wide registry; a device holds a `Lease`). The socket is opened by the first device that subscribes and closed, task awaited, when the last device closes, so the port can be bound again at once. Routing: by the **source IP** of the datagram against the addresses the device's `host` resolves to when it subscribes, then by community; every device with that address and community gets the notification. Not by the v1 `agent-addr` (forgeable, and changed by NAT). A device is on the listener only while it is connected (subscribe follows connect, close leaves): a device that cannot be polled receives nothing.
+- **Parameters.** `trap_port` (default **1162**: 162 is a privileged port, the engine runs unprivileged, so the default must work as it is; 162 is documented three ways: a capability, a systemd ambient capability, a redirect or container port mapping; 0 = the system chooses, one listener per such device, used by tests), `trap_bind` (default `auto`: the local address the operating system uses to reach the agent, found by connecting a UDP socket, which sends nothing; not 0.0.0.0, because the narrowest address that receives what the agent sends is enough; an agent that sends to another address of the host needs `trap_bind` set, and the log says where opencap listens), `trap_community_env` (the community of notifications; else `community_env`, else `public`; like every secret, only the variable's name is in the project).
+- **The listener is an attack surface, so each datagram is bounded and checked cheapest first, and dropped and counted at the first failure**: longer than 8,192 bytes (the buffer is one byte longer so truncation is seen); source address not on the listener (before any parsing); more than 2,000 datagrams a second with a burst of 500 for the listener (token bucket, after the source check so a flood from strangers cannot starve a known agent); strict BER (definite lengths, lengths add up, nothing left over, at most 128 bindings, the library's decoder under `catch_unwind` as a last resort, its binding count compared with our own walk so that a truncated list is not accepted); SNMPv3 (counted apart); other PDU types, requests, responses and reports included; community. Counted per listener and on `/metrics` as `driver_events_total{driver, event}` (a generic counter added to the core's metrics: drivers had none), logged at warn once a minute per reason and at debug always, never with the packet's content. **Nothing is ever sent for a datagram that fails a check, and a trap is never answered.**
+- **SNMPv3 is not done: `traps: true` with `version: 3` is refused when the project is loaded, with the reason.** The driver's v3 is the requesting side of USM inside `snmp2`'s session (it discovers the agent's engine and keeps one user). Receiving needs the other side: for a trap the sender is authoritative, so the receiver must know each agent's engine id and keep its time window, and for an inform the receiver is authoritative, so opencap would need an engine id and a boots/time of its own, answer a discovery with a Report, and build authenticated and encrypted Responses. `snmp2` exposes none of that (`Pdu::parse_v3` and `v3::build` are crate-private; its parser updates the stored engine state before it verifies the signature, and skips the time window for traps), so it would be our own USM code with our own key localisation and HMAC use, tested against `snmpd` and `snmptrap -v3` only. That is a piece of work of its own and wrong to hurry; the other four checks above do not depend on it.
+- **Races between a poll and a trap.** A notification that arrives while a poll of the same object is on the wire cannot be ordered against the agent's answer. `read` notes the time it started and, after the answers, replaces the value of every tag a notification gave since then by the notification's value and time: the store never goes from a trap's value back to an older one, and the next scan corrects the case where the poll was the newer. A poll that starts after the notification is newer and stands. What is left: a notification that arrives between `read` returning and the worker's write is written first (the cycle drains the push queue before it writes, D-460) and then overwritten by the poll's value, whose time is the start of the poll; the window is microseconds and is in the core's lane, not narrowed here.
+
+**Why.** `update_mode: poll|subscribe` would have meant polling or trapping, but a manager that only traps never learns that an agent died. Routing by source address is how every trap receiver does it; the community is the only credential v1 and v2c have, and is checked as an authentication, not trusted. Receive time is the only wall time a trap has.
+
+**Not done.** SNMPv3 notifications (above). Nothing for the traps themselves beyond tags: no event log, no forwarding, no tag per trap type, no MIB-based varbind names. No status field in the device status for the listener (the numbers are in `/metrics`, the address in the log). `trap.count` restarts with the process. A notification that arrives while the device is not connected is dropped as `unknown_source`. Not checked against a real device.
+
+**Check.** `drivers/snmp/tests/traps.rs` against the testkit agent and its new notification sender (9 tests, loopback, 127.0.0.2 as a second agent): a v2c trap in the queue within moments with values decoded as a GET would and stamped with the arrival, with an unmatched binding counted; a v1 trap translated (enterprise-specific and generic) onto the same tags; informs acknowledged with the sender's request id and bindings and no more bytes, a retransmission acknowledged again and applied once, a new id applied; wrong community (a trap, an inform, the polling community), five kinds of malformed datagram, an error status in an inform, SNMPv3 and an unknown version, six PDU types that are not notifications (SET included), 200 bindings and 9,000 bytes: each counted, **none answered**, nothing stored, and the listener still working; two devices on one socket told apart by source address (127.0.0.1, 127.0.0.2), an unknown agent dropped, the first leaving without closing the socket and the last closing it so the port can be bound again; a trap racing a delayed poll (the poll gives way, same time stamp) and a later poll that stands; a port in use (refused, polled, retried by `service`, then delivering); a device without `traps` (no push path, special tags invalid, only the special tags subscribed otherwise); the whole path under the channel worker with a 60 s scan (the trap's value in the store while the scan costs no request, the socket closed on stop). Unit tests in `trap.rs` (RFC 3584 translation, rate limit, 5,000 mutated and random datagrams without a panic) and `params.rs`; four conformance vectors captured from net-snmp's `snmptrap` and `snmpinform` (`tests/conformance/snmp/frames/notifications.json`); `snmpd_peer.rs::net_snmp_traps_and_informs_reach_the_tags` sends a v1 trap, a v2c trap and a v2c inform with net-snmp's tools (`snmpinform` exits 0 only when it got the Response) and checks the wrong community gets no acknowledgement.
+
+## D-501: the SNMP read-only rule allows exactly one datagram that is not a read: the Response to an authenticated InformRequest
+
+**Decision.** `tests/read_only.rs` forbade the words `Trap`, `InformRequest` and `MSG_INFORM` in every source file of the driver. It now allows them in **one file, `trap.rs`**, and nowhere else; `.set(`, `build_set`, `SetRequest`, `MSG_SET`, `build_trap` and `build_inform` stay forbidden in every file including that one, and `conn.rs` still may call only `get_many`, `getbulk`, `getnext` and `init`. A new test counts what could put a datagram on a socket (`send_to(`, `.send(`, `send_vectored(`, `try_send`): none outside `trap.rs`, exactly one in it, inside `acknowledge`, which is called from one place and takes the bytes of `response_to_inform`; and `trap.rs` may name only the PDU types 0xa2 (Response), 0xa4, 0xa6 and 0xa7 (what it receives), never 0xa0, 0xa1, 0xa3 (SET), 0xa5 or 0xa8, and the Response type is defined once and used once, in `out[n.pdu_at] = PDU_RESPONSE`. The Response is **the received inform's own bytes with the PDU type byte changed**: same request id, same bindings, error status and index 0 (checked on receipt), no longer than what was received. It is sent only to an inform that passed every check of D-500 (known source, rate, well formed, community), to the address it came from, from the listener's socket. The request socket of `conn.rs` and the driver's `Driver` trait are unchanged (no write method).
+
+**Why.** RFC 3416 section 4.2.7 requires the acknowledgement; without it an agent resends the inform and eventually gives up. It is a reply to a message the agent chose to send us, not a request that could change the agent: it names no object, has no value to set. Building it by changing one byte (rather than encoding a PDU) makes "same request id and bindings" true by construction and rules out an amplified or altered reply. The rule could not be kept as "no InformRequest anywhere" without leaving the notification path unbuilt, so the exception is as narrow as a test can say: one file, one send, one PDU type.
+
+**Not done.** The test is textual, like the one it extends; behaviour is covered by `tests/traps.rs` (six non-notification PDU types, SET among them, are never answered; a Response is sent only to an authenticated inform).
+
+**Check.** `tests/read_only.rs` (the old three plus `the_only_datagram_the_receiver_sends_is_the_response_to_an_inform`); `traps.rs::an_inform_is_acknowledged_each_time_and_applied_once` and `::nothing_that_fails_a_test_is_answered_and_every_drop_is_counted`; `sim.rs::only_gets_leave_the_driver` unchanged (the agent still sees only GET, GETNEXT and GETBULK from the driver).
+
+## D-502: what the SNMP notification work was tested against, and what it was not
+
+**Done.** The testkit's agent gained a sender (`snmp::notify`: v1 trap, v2c trap and inform encoders written from the RFCs, a decoder for what comes back, a UDP socket that can send from 127.0.0.1 or 127.0.0.2) and `SnmpSim::start_on` for a second agent. Independent peer: net-snmp 5.9.4's `snmptrap` and `snmpinform` (package `snmp`, which `.github/workflows/snmp-peer.yml` already installs next to `snmpd`; the job runs `--test snmpd_peer`, which now holds the case, so the workflow needed no change, and it fails instead of skipping when the tools are missing because `OPENCAP_REQUIRE_SNMPD` is set). Run locally the way the workflow does, on 127.0.0.1 only: `apt-get install snmpd snmp`, then `OPENCAP_REQUIRE_SNMPD=1 cargo test --locked -p opencap-driver-snmp --test snmpd_peer`: 7 of 7. The four captured packets are conformance vectors.
+
+**Not done.** SNMPv3 notifications (D-500). No peer sends a **malformed** or hostile datagram (the simulator's sender does, and the parser is run over 5,000 mutated and random buffers); no real agent, no real trap sink configuration (the page says how to point one, from net-snmp's `trap2sink`, which was not run against a live `snmpd` sending its own traps: `snmpd` was used as the polled agent and the tools as the senders). Informs were not tried through NAT or from an address that is not the device's `host`.
+
+**Check.** The tests named in D-500 and D-501.
+
+## D-503: the OPC UA client's subscriptions under security, tested against opencap's own server: what was tested, and three things it found
+
+**Decision.** `engine/drivers/opcua_client/tests/subscriptions_secure.rs` (9 tests, about 14 s) runs `update_mode: subscribe` against `engine/north/opcua` with anonymous access off and one user from environment variables, over `Basic256Sha256`, `Aes128_Sha256_RsaOaep` and `Aes256_Sha256_RsaPss` with SignAndEncrypt (and `Basic256Sha256` with Sign): values arrive by subscription, five changes in order each with its own source time, no overflow. The certificates are made once per run in the temporary directory with the driver's own `keys::ensure_keypair`; none is committed. The same file covers:
+
+- **Trust, both ends.** A server certificate that is not in the client's `trusted/` fails closed: no session, `bad_comm`, a reason that names the certificate and the two folders; once the administrator *moves* it from `rejected/` to `trusted/` the worker's next attempt works, no restart. `trust_server_certs: true` accepts it. A client certificate the server does not trust is refused and listed in the server's `rejected`; `trust::trust` on the server makes the worker's next attempt work.
+- **A wrong password** is refused (`BadIdentityTokenRejected` or `BadUserAccessDenied`), counted by the server as an authentication failure, never in the driver's error text, the push path is not live, and correcting the password in the environment lets the next attempt in.
+- **Renewal.** A new device param `channel_lifetime_ms` (at least 1000, default the stack's 60 s) sets the requested lifetime of the secure channel's token; the stack renews after three quarters of it. With 2000 ms and a changing value the test waits until a TCP relay in front of the server has seen three further OpenSecureChannel requests (the chunk headers are in clear, so the relay counts them): one connection the whole time, no error, no reconnect, every value once in order.
+- **A cut link** (the relay closes both sockets) and **a silent link whose session the server drops** (the relay holds the bytes, the client declares the subscription dead, the server's own session count falls to 0 after the 1 s session timeout, the relay then cuts): a new session and subscription, the value changed meanwhile arrives, nothing is delivered twice (the changes seen across a cut are exactly the new ones; a second cut with no change delivers nothing again).
+- **A restarted server** on the same port with the same certificate store: the subscription comes back by itself and the last value is not lost.
+
+**Bugs found, and fixed here.**
+1. **A refused session was reported only after the whole device timeout.** `connect()` waited for `session.wait_for_connection()` for `timeout_ms`, although the session's event loop had already ended with the reason (certificate refused, wrong password): every failed attempt took 5 s and the device was demoted slowly. Now the wait races the event loop's end and the refusal is reported at once (found by the wrong-password test: `cycle_ms` 5000 per attempt). A certificate refusal also says where to look (`<pki>/rejected`, `<pki>/trusted`, `trust_server_certs`, the server's own list). The stack keeps a refused certificate in `rejected/` and refuses it for as long as it is there, so the file has to be moved, not copied; the docs now say so.
+2. **After a cut connection the subscription stalled for the keep-alive watchdog's time (15 s with the defaults).** The stack tries once to connect again by itself before it gives up, even with `session_retry_limit(0)` (a fresh transport, ActivateSession on the old session); the driver did not see it, `push.live` stayed true and no value arrived until the watchdog (two missed keep-alives plus the timeout) fired. Found by a second cut in `a_cut_link_gives_a_new_session...`: a value written after the cut arrived 15 s late. The driver now runs the session's event loop itself and ends it at the first `ConnectionLost`, so the worker reconnects and subscribes again at once (the test requires the change within 8 s). One new dependency edge, `futures-util`, already in the workspace.
+3. **Docs.** The driver page did not list `pki_dir` and `trust_server_certs`; it listed `server_certificate` and `private_key_password_env`, which the driver does not implement (it ignores them): marked "not implemented yet". The OPC UA server page said `advertised_endpoint` is the URL clients are given; the stack builds the endpoints of GetEndpoints from the port it listens on (`ServerInfo::base_endpoint`) and only the discovery URLs use the option, so a port mapping to a different port does not work (found while building the relay: a server told to name another port still named its own). Corrected in the docs; not changed in the server, it is the stack's behaviour.
+
+**Why.** Both ends are async-opcua 0.19. These tests cannot show a shared misreading of the standard (D-504 is for that) but they do exercise everything that is ours: the driver's use of the security settings, the trust flow, the worker's reaction to each loss, and the two bugs above were ours.
+
+**Not done.** The server cannot be told to close a session (no API), so "the server dropped the session" is the relay holding the link until the server's own timeout expired the session. Nothing with a certificate authority, X.509 user tokens, an encrypted private key (`private_key_password_env` is not implemented), or a pinned server certificate (`server_certificate`, same). The relay tests need 127.0.0.2 as a second loopback address (Linux and Windows have it, macOS does not by default). Not a test against a real PLC or a commercial server.
+
+**Check.** `cargo test -p opencap-driver-opcua-client --test subscriptions_secure`; `a_cut_link_gives_a_new_session_and_subscription_with_the_last_value_and_nothing_twice` fails with the old event loop (15 s stall, checked) and passes now; the catalogue schema knows `channel_lifetime_ms`.
+
+## D-504: an independent OPC UA server as a CI peer: open62541 v1.4.22, run as a separate process
+
+**Decision.** The OPC UA client driver's subscriptions are tested against **open62541**, a C stack that shares no code with async-opcua. `tests/scada/open62541-server/peer_server.c` is a small server built with the same pinned, commit-checked open62541 as the L1 client (`build.sh`, v1.4.22, `a9d7e2f2`, OpenSSL encryption, about 20 s cold on four cores). Its address space (namespace `urn:opencap:peer`): one scalar of every type the driver reads, three arrays, a UTF-8 string, a counter the server increments on a timer, a node with `minimumSamplingInterval` 1000 ms, 150 numbered nodes; options for the revised intervals (`--min-publish`, `--min-sample`), the per-subscription item cap and the token lifetime, and for security (`--cert`, `--key`, `--trust`, `--user`). Since opencap writes to no server, values are changed through the server's stdin (`set`, `setd`, `sets`, `seta`: the server writes the value itself, with the source timestamp of that moment). `engine/drivers/opcua_client/tests/open62541_peer.rs` (9 tests, about 8 s) starts it on a free loopback port. The binary is found at `OPENCAP_OPEN62541_SERVER` or the script's build directory; without it the tests print that they are skipped and pass, unless `OPENCAP_REQUIRE_OPCUA_PEER` is set, which `.github/workflows/opcua-peer.yml` does (the other peers' pattern: pinned action SHAs, path filters on the driver, `driver.rs`, `push.rs`, `deny.toml`, the server's sources and the workflow; the library build is cached with `actions/cache` pinned at v5.0.0). On Windows the tests skip (no build of the peer there).
+
+**Licence (ADR-0007).** open62541 is MPL-2.0 (OpenSSL 3: Apache-2.0). It is a test-only separate process, built on the runner from a pinned tag and never linked, vendored or shipped; none of its source is in the repository, only our server program, which includes its headers. Added to `docs/architecture/oss-reuse.md`. asyncua (LGPL) was not needed. The pinned build has encryption (OpenSSL), so there is one secured case here as well.
+
+**What it proves**, with the server's answers, not ours: every scalar type, strings (UTF-8 survives), arrays and a date arrive as initial values and as changes; five changes in order, each with a source timestamp inside the interval of its command; a timer-driven counter delivers without repeats, gaps or reordering; with the server's minimum publishing interval 400 ms and sampling 300 ms the driver goes by the revised values (its dead-subscription time is 2 x 20 x 400 ms + 3 s, and the counter arrives in steps of about three); a node that does not exist is refused as `BadNodeIdUnknown` while the others work; 150 items against a server cap of 100 per subscription: 100 pushed, 50 refused with `BadTooManyMonitoredItems` and polled, and with `max_items_per_subscription: 100` all 150 pushed; a killed and restarted process: the subscription is made again and the new server's value arrives once; keep-alives for 4 s with no change leave the tag good with no error; and a secured session (`Basic256Sha256`, SignAndEncrypt, user name and password, certificates trusted both ways) delivers values, with a wrong password refused as `BadUserAccessDenied` or `BadIdentityTokenRejected`.
+
+**Findings.** The peer found nothing to fix in the driver's subscription handling itself: all nine passed on the first complete run once the harness was right. What it did show: **the private key async-opcua generates (`keys::ensure_keypair`, the stack's `create_certificate_and_key`) is a single line (`-----BEGIN PRIVATE KEY-----MII...-----END PRIVATE KEY-----`) that OpenSSL and so open62541 refuse to read.** A rewrap of the generated key inside `ensure_keypair` was tried and reverted: the stack then failed to read its own key. The test wraps a copy for the peer. A user who wants one key file for opencap and another product must supply their own and test that opencap reads it; this is the stack's behaviour, recorded here, not changed.
+
+**Not done.** No deadband: the driver has no filter (D-461), so there is nothing to test. The Aes policies and Sign-only are tested against opencap's own server (D-503), not against open62541. No queue-overflow case against open62541. No test against a real PLC or a commercial server. The server program is a test fixture; its stdin protocol is not a public interface.
+
+**Check.** `tests/scada/open62541-server/build.sh` then `OPENCAP_REQUIRE_OPCUA_PEER=1 cargo test -p opencap-driver-opcua-client --test open62541_peer`; `OPENCAP_OPEN62541_SERVER=/nonexistent` skips all nine, and with `OPENCAP_REQUIRE_OPCUA_PEER` set it fails all nine.
+
+## D-505: PCCC and DF1 read array tags: one read of consecutive elements, cut to the frame
+
+**Decision.** `ab_pccc` (EtherNet/IP) and `ab_df1` (serial) read a tag with `array`: `[n]` is n consecutive elements of
+the data file from the address, `[rows, cols]` the same elements row by row (a PLC file has one dimension; the second is
+only how the list is shaped). A PCCC data file is an array of elements by construction, and the protected typed logical
+read already returns consecutive elements, so this is natural and needed no new protocol. The two drivers share the planner
+and decoder (`opencap-driver-ab-pccc`), so it was done once there:
+
+- *Plan.* An array tag is a block of its own (`PcccItem.array`), never merged with the single-value tags around it, with
+  `count` = the elements. `N`, `B` (as words), `S`, `I`, `O` (slot, word), `L`, `F` and `ST` arrays; the dtypes are those
+  the scalar address allows (`int16`, `uint16`, `bcd16`, floats from words, `float32` for `F`, `bcd32` for `L`, string
+  for `ST`). Refused with a reason when the tags are planned: an array that starts at a bit, a timer or counter (an element
+  is three words, not a value: one tag per `T4:n.ACC`), and an array that ends past element 255, the highest element an
+  address can name. Bounds against the real length of the file are the PLC's (`STS 0x10` is `bad_config`, as for a single
+  value); the driver does not know file lengths (the `file_check` of the EtherNet/IP driver is a switch the planner does
+  not read).
+- *DF1 read.* `PcccBlock::parts` cuts the block into requests of at most `request_size` bytes (232, clamped to 255 by the
+  one-byte size field), `max_elements` elements, and two `ST` elements (84 bytes each), the limits single values already
+  obey; the replies are put together and decoded once. A short reply ends the loop: later parts would sit at the wrong
+  offsets, and the decoder reports the tag `bad_decode`.
+- *EtherNet/IP read.* The libplctag handle's `elem_count` is the block's count, as it always was; libplctag splits what does
+  not fit one packet.
+- *Decode.* Each element goes through the scalar decode of its dtype; one that fails fails the tag (one quality). A reply
+  with fewer elements than the shape is `bad_decode`.
+- `FIELD_DRIVERS`, `arrays` in the catalogue and the matrix test moved together (D-472's rule).
+
+**Why.** D-472 left them out because the planners merge by element and a count per tag did not fit; an own block per array
+tag does. They are the two drivers of the family that has arrays in the vendor's tools (KEPServerEX `N7:0 [10]`).
+
+**Not done.** Arrays of timers and counters (sub-element arrays: a stride of three words), of bits and of I/O bits;
+`B3:0/0 [16]`-style bit arrays. A file length check before sending. Nothing was run against a real SLC, MicroLogix or
+PLC-5: the DF1 side against the in-process fake SLC of `ab_df1/tests/driver.rs` (which is also where the 255-byte limit
+is exercised), the EtherNet/IP side against libplctag's `ab_server` in SLC 500 mode (which holds only `N7`, `F8`, `B3`,
+`L19` and `ST18`, ten elements each). That libplctag splits a read over the packet size for these CPUs is libplctag's
+documented behaviour, not something this repository exercised: the array there is 10 elements.
+
+**Check.** `ab_df1/tests/driver.rs` (`an_array_is_read_in_requests_that_fit_the_frame_and_put_together`,
+`the_request_size_cuts_an_array_even_when_max_elements_would_not`, `two_dimensions_are_the_elements_row_by_row`,
+`an_array_next_to_single_values_in_the_same_file_is_its_own_request`, the past-the-end and BCD cases,
+`what_a_data_file_cannot_hold_as_an_array_is_refused_with_the_reason`), `opencap-ab-server/tests/pccc_eip.rs`
+(`an_array_tag_is_read_with_its_element_count`), `opencap-drivers/tests/array_matrix.rs`, `catalogue.json`.
+
+## D-506: BACnet/IP reads array tags on three properties; a Null element is never turned into a number
+
+**Decision.** `bacnet_ip` reads `array: [n]` on the address of a BACnet array or list read whole (ReadProperty without
+index, inside the usual ReadPropertyMultiple): `PriorityArray` (16 slots), `StateText` and `ObjectList` (dtype `string`).
+These are the properties the driver already returned as lists. The tag must give exactly the length the device holds
+(`bad_decode` otherwise, naming both numbers) and each element is decoded as the single value of the dtype. One
+dimension only. Refused when the tags are planned: an index in the address (one element is a tag of its own), a COV tag,
+any other property, `bcd16`/`bcd32`/`date` (as for a single value), `ObjectList` with a non-string dtype, two dimensions.
+A tag without `array` on these properties reads as before (a list of any length), so no project changes.
+
+*The Null.* A priority array has a Null in every slot nobody wrote, and the tag model has no missing element: `Value::List`
+holds values. No number stands for a Null, so a numeric (or bool) array with a Null in it is `bad_decode` for the whole
+tag, and the debug log says `priority 3 is Null (not written): ... read the array as dtype string ... or read the present
+value`. As `string` a Null is the text `null`, which is what BACnet calls it and what the driver already gave a single
+Null read as text; the written slots are their value as text (`40`). No placeholder number, no quality per element.
+
+*COV.* A subscription notifies the present value and the status flags only (D-493), so an array tag is never subscribed:
+its block is a polled one, `subscribed()` is false, and the worker's push status counts only the COV tags. Asking for COV
+and an array on one tag is refused.
+
+**Why.** An array property is the one BACnet case where several values are one read of one property, and the decode was
+there. A numeric priority array that fails whenever a slot is empty is rarely useful; it is the honest result, and the
+string form carries the information a site wants (which priority holds what).
+
+**Not done.** Arrays of properties other than the three (a `WeeklySchedule` is a list of structures, a `LogBuffer` is
+not read); two dimensions; a count that follows the device (`array` must say the length). KEPServerEX's BACnet driver
+addresses give no length, so the importer refuses array types for BACnet (D-508). Only the testkit's device was used, not
+a real controller; its Null encoding is the standard application tag 0.
+
+**Check.** `bacnet_ip/src/decode.rs` (`an_array_tag_has_exactly_the_declared_elements_each_decoded_as_one_value`),
+`tests/sim.rs` (`an_array_tag_reads_a_whole_bacnet_array_with_its_declared_length`,
+`what_a_bacnet_property_cannot_hold_as_an_array_is_refused_with_the_reason`), `tests/push.rs`
+(`an_array_tag_stays_polled_next_to_a_cov_tag`), `array_matrix.rs`.
+
+## D-507: DNP3, IEC 104 and SNMP stay single-value drivers, and the refusal says what to do instead
+
+**Decision.** Read each driver; none has a natural array. The tag model is unchanged for them and the refusal was made
+explicit: the load error for `array` on these drivers (and on any single-value driver) now reads `the snmp driver reads
+single values only: <advice> (drivers that read arrays: ...)`, with `config::arrays::single_value_advice` giving the
+advice per driver:
+
+| driver | why not | what to do |
+|---|---|---|
+| DNP3 | a point is addressed by its group and index and arrives in a class poll; the protocol has no array of points, and a range read is how the master asks for points the tags name anyway. Octet strings are strings. | one tag per point; no extra request |
+| IEC 104 | a point is one information object with its own address, delivered by interrogation or spontaneously | one tag per information object address |
+| SNMP | a value is one OID; a table is columns of different types, a row is several OIDs. An OCTET STRING is already a string | one tag per OID (column OID plus row); the planner puts them in one GET |
+
+`array_matrix.rs` now also requires the refusal to carry the advice; the catalogue says `arrays: false` for the three;
+`docs/drivers/<driver>/index.md` says why. I found no natural case: DNP3 and IEC 104 read the whole image of the
+outstation or station per poll, so one tag per point is no more expensive than an array would be, and SNMP's GETBULK walk
+returns rows, which would need a table model of its own.
+
+**Not done.** SNMP table walks as a tag (a column as a list of rows), DNP3 octet string objects as byte arrays,
+`GETBULK`. They need a design of their own, not an `array` field.
+
+**Check.** `opencap-drivers/tests/array_matrix.rs`, `opencap-core/src/config/arrays.rs` tests,
+`tests/ui/tag_types_arrays.js` (the catalogue says false for the three; the API refuses an array on an SNMP device with the
+reason), `tests/conformance/config/invalid/devices_array_on_a_single_value_driver.json`.
+
+## D-508: the KEPServerEX importers read array data types and take the size from the address
+
+**Decision.** The JSON importer (`kep_import.rs`) and the tag CSV (`kep_csv.rs`) map KEPServerEX's array data types to the
+element type with `array: [n]` or `[rows, cols]`, through `config/kep_arrays.rs`:
+
+- *Codes and names.* `servermain.TAG_DATA_TYPE` 20 to 34 are String Array ... QWord Array, the scalar code plus 20
+  (`ARRAY_TYPES`), and the CSV writes and reads the names (`Word Array`, case and spacing ignored). **Source of the
+  numbers:** the repository had no table of array codes (the importer stopped at 14, D-470) and no export containing one.
+  The values are from KEPServerEX's documentation of the data type enumeration as I remember it; this session could not
+  fetch it, and **it was not checked against a real export**. The import report says so once per device that has
+  array tags, and `ARRAY_TYPES` is the one place to correct a number. A wrong code would give a wrong element type, which is
+  why the line is there; an unknown code is still "unsupported KEPServer data type".
+- *The size is in the address* (not the data type), in a syntax per driver family (`split_array_address`): brackets after
+  the address for Modbus, S7, MELSEC, FINS, PCCC and DF1 (`400001 [10]`, `N7:0[2][5]`, `D0 [2,3]`); brackets after a space
+  for ControlLogix, ADS and OPC UA (`Tag[0] [2,3]`: the first bracket is an element of the address, the size follows the
+  space). The dimensions are cut off the address and put in `array`; two dimensions are `[rows, cols]` in `[r][c]` or
+  `[r,c]` form. The CSV writes them back the same way (`Word Array`, `400001 [10]`), so `tags export` and `tags import`
+  round-trip.
+- *Refusals, per tag, never as a scalar.* The tag is skipped and the report (or the CSV row error) says why: no size in the
+  address (with an example for the driver), a size of 0 or not a number, more than two dimensions, more than 10 000
+  elements, a driver that reads single values only (SNMP, DNP3, IEC 104: the advice of D-507), and BACnet (a bracket is an
+  element index and an array's length is in no address). Only drivers that read arrays (`driver_reads_arrays`, the table the
+  catalogue is tested against) get array tags. An element type the driver does not read behaves as a single value does
+  (D-470): Char/Byte widen, BCD/LBCD/Date are imported disabled.
+- *Unchanged.* A scalar type with a bracket in the address keeps the address as before (the Modbus family reads the
+  suffix itself). The same-address report labels an array type `uint16[]`. Merging a second import treats `array` as an
+  ordinary tag field (per field, three way).
+
+**Why.** D-471 and D-472 left the importers refusing arrays because the size lives in the address syntax, which differs per
+driver. A site that moves from KEPServerEX has array tags, and an array tag skipped with a reason is something it can act
+on.
+
+**Not done.** The codes were not verified (above). The address forms are from the driver families' documentation as far as
+I know them and from the examples in the brief (`400001 [10]`, `N7:0 [10]`, `Tag[0] [2,3]`, `DB1.DBW0 [5]`), not from an
+export; the older comma form (`N7:0, 10`) and a KEPServerEX Logix array written without a space are not read (the latter
+reports "no dimension", which is the safe answer). Element types the planner of a driver refuses for an array (a string
+array on a Modbus register) are found by `check`, not by the import, which has no planner. Boolean arrays are imported
+as asked and left to the driver. Array tags of BACnet need the length by hand.
+
+**Check.** `config/kep_arrays.rs` tests (codes, the syntax of each family, the refusals, the CSV address), `tests/kep_arrays.rs`
+(all 15 codes through the JSON importer, each driver family, the refusals and their reasons, the project loads and
+`tag_dims` agrees, the CSV both ways, a merge of a second import with a changed size and a conflict), `tests/kep_csv.rs`.
+
+## D-509: independent evidence for the two-dimensional Logix array order, the Logix `date` and the ADS date and time types
+
+**Decision.** D-470 to D-472 rested on the specifications alone. Where another implementation exists it now runs in a test, and
+where it does not, this entry says so. Added 2026-12-10, no change to any driver: no disagreement was found.
+(1) ADS, `drivers/ads/tests/dates.rs` (npm `ads-client` 2.2.0, MIT, pinned with a lock file in `tests/peer_node/`; pyads 3.6.0, MIT):
+ads-client encodes and decodes `DT`, `DATE_AND_TIME` and `DATE` as an unsigned 32-bit count of seconds since 1970-01-01, `TIME` and `TOD`
+as an unsigned 32-bit count of milliseconds and `LTIME` as an unsigned 64-bit count of nanoseconds, and returns the first three as
+dates and the others as numbers. The test feeds the same bytes to ads-client and to the driver's decoder (0, the leap day 2000-02-29,
+2038-01-19, 2^32-1 and others) and requires the same instant, and the same sizes and results for the numbers. pyads gives the
+widths, byte order and signedness of the same types (`peer_types.py`), and `peer.rs` reads `DT`, `TOD` and `TIME` variables
+that a pyads server holds, encoded by pyads.
+(2) Logix element addressing, `ab_logix/tests/peer.rs` with `peer_pycomm3.py` (pycomm3 1.2.14, MIT): the request path the driver
+builds for `Grid[1,2]`, `Grid[0,0,0]`, `Grid[255,256]`, `Grid[65535,0]`, `Program:Main.Grid[1,2]` and `Stations[3].Grid[1,2]` is
+byte for byte the one pycomm3 builds, one member segment per index. A LINT of microseconds since 1970 UTC is what pycomm3
+shows as the controller's wall-clock time (`get_plc_time`): the test decodes the same microsecond values both ways (0, 1, 999, the
+leap day, 2038, 2106 and the last microsecond of 9999) and requires the same instant, the driver truncating to milliseconds.
+(3) Logix order, `opencap-ab-server/tests/logix_arrays.rs`: libplctag's `ab_server` serves `DINT[3,4]` and `DINT[2,3,4]`, a
+libplctag client seeds each element, and the driver reads `Grid`, `Grid[1,2]`, sub-ranges and a three-dimensional element and must
+get the seeded values at the places the last-index-fastest rule gives (`cip.c`, `calculate_request_start_and_end_offsets`:
+`indexes[0]*dim1 + indexes[1]`). A small relay in the test answers List Identity and the tag-list upload, which `ab_server` does
+not implement, and passes the rest through in whole frames. `LogixSim` in the testkit now holds multi-dimensional tags
+(`add_grid`) and reads them by the same rule, with a test in `ab_logix/tests/arrays.rs`.
+CI: `.github/workflows/ads-peer.yml` (extended) and `.github/workflows/logix-peer.yml` (new; the `ab_server` test runs with the
+normal suite), mandatory under `OPENCAP_REQUIRE_ADS_PEER` and `OPENCAP_REQUIRE_LOGIX_PEER`, skipped when the tools are absent
+(also on Windows). Licences in `docs/architecture/oss-reuse.md` (pycomm3, ads-client; cpppo evaluated and not used: GPL-3 or
+proprietary, and its element resolver takes only the first index of a path, so it cannot serve a multi-dimensional array).
+
+**Why.** The order of a 2-D array and the epoch of a date are mistakes that give plausible numbers and no error. Two readers
+written without sight of this code agreeing on the bytes is better than the driver agreeing with a simulator written by the
+same hand.
+
+**Not done.** What this does not prove. `ab_server` and the libplctag client are by one author, so test (3) is not independent of
+libplctag's reading of the order; it is independent of this code, and only of that. Neither `ab_server` nor pycomm3 is a
+Rockwell controller: the order on a real ControlLogix and the epoch of a real wall clock are still unread (see field-check). The
+`ab_logix` driver is its own CIP client and does not use libplctag; only `ab_pccc_eip` does. pycomm3 treats a multi-dimensional
+array as flat and so says nothing about order; it only proves the path bytes. pycomm3 writes a 32-bit index segment as `0x2B`
+and libplctag and this driver as `0x2A`; that case was left out of the comparison and nobody has checked which one a controller
+takes (indexes above 65535 are rare). The driver does not compare a configured shape with the dimensions the controller reports:
+a `[4,3]` tag on a `[3,4]` array reads the same twelve elements in the same order, relabelled. No independent implementation
+exists for the 64-bit `LDT`, `LDATE_AND_TIME`, `LDATE`, `LTOD` (ads-client, pyads and ads-rs have none): those are
+nanoseconds since 1970 by the Beckhoff documentation and the tests only check the arithmetic. Not settled either: whether a
+real TwinCAT `DT` holds UTC or local time (ads-client treats it as an instant, the driver adds `device_timezone` if set), that
+`DATE` is seconds and not days, pyads reading `TOD` as signed (no difference below 86,400,000), and a negative LINT (the driver
+accepts it; pycomm3 reads unsigned). Vendor documents that bear on this, cited from memory and **not re-read in this session**:
+Rockwell 1756-PM020 (Logix 5000 Controllers Data Access: arrays), 1756-RM003 (GSV/SSV `WallClockTime` as microseconds since 1970
+UTC, `LocalDateTime` separate), ODVA CIP Volume 1 (logical segment formats); Beckhoff Infosys (`DT`, `DATE_AND_TIME`, `TIME`,
+`TOD`, `LTIME`, `LDT`, `LTOD`). Nothing was run against a real device.
+
+**Check.** `ads/tests/dates.rs`, `ads/tests/peer.rs` (`date_and_time_values_written_by_pyads_are_read_as_pyads_wrote_them`),
+`ab_logix/tests/peer.rs`, `ab_logix/tests/arrays.rs`, `opencap-ab-server/tests/logix_arrays.rs`. Mandatory with the two
+`OPENCAP_REQUIRE_*_PEER` variables in the peer workflows. On site: `docs/commissioning/field-check.md`, "Array order and date
+types".
+
+## D-510: field-check can describe a two-dimensional tag, and ships recipes for the order and the dates
+
+**Decision.** The `--expect` file for `field-check` accepts nested arrays (`[[0,0,0,0],[0,0,99,0],[7,0,0,0]]`; `parse_list` keeps
+bracketed groups, an unbalanced bracket is not comparable), so a grid is compared row by row with its shape. Example files under
+`docs/commissioning/examples/`: `logix-2d-array-order`, `logix-date`, `ads-date-and-time` (each as `.tags.json` and `.csv`). The
+test `opencap-engine/tests/field_check_recipes.rs` runs the real `field-check --expect` with them against the simulators and
+requires a pass for the right order and epoch and a fail (exit 1) for a swapped order and a shifted epoch.
+
+**Why.** Only a person at a real controller can settle D-509's open points, and they need a ready command and a verdict that
+turns on exactly the point in question (a 99 at row 1 column 2 and a 7 at row 2 column 0, which a swapped order cannot reproduce).
+
+**Not done.** The recipes were run against simulators only, not on a controller. The expected values must be entered in the
+controller by the engineer; opencap does not write, and no write path was added.
+
+**Check.** `fieldcheck/expect.rs` tests (`booleans_strings_arrays_and_values_that_cannot_be_compared`), `field_check_recipes.rs`.
+
+## D-511: a tag group has an `enabled` switch, folded into its tags when the project loads
+
+**Decision.** `TagGroup` gets `enabled` (default `true`, written only when `false`). `finalize_project` folds the groups into the
+runtime tags (`config/groups.rs`: `fold_device`, `fold_channels`): a tag under a disabled group gets `enabled = false` in the loaded
+model, and everything downstream is the code that already handles a tag with its own `enabled: false`: the planner and
+`rate_groups`, the subscribe request of a push driver (the tag is not in it), the tag store, OPC UA and MQTT, streams, the logger,
+alarms, derived-tag and `check` validation. No second semantics exists. The files on disk are never written from the folded view;
+the group objects stay on the device and the tag's own `enabled` is untouched. The project is cloned only when a device has group
+objects. The group routes take `enabled` on create and PATCH; reads have `enabled` and `effective_enabled`; `check` prints
+`groups: N tag group(s) disabled, M tag(s) not read` and the JSON has `groups_disabled`, `tags_in_disabled_groups` (only when non-zero).
+Schema (`project`, `devices`), `api/openapi.json`, the web UI (a checkbox in Properties; the tree dims the group and its tags and says
+"disabled" or "disabled by <group>") and the docs carry it.
+
+**Why.** The brief asked that a group's switch behave exactly as if each tag under it were disabled. Folding at load is the only place
+that is certain to cover every consumer, including those added later, and it needs no second check in each of them.
+
+**Found while doing it.** (1) A derived tag whose input is in a disabled group is refused ("is not a tag of the project"), at load and
+on a write, like an input that is a disabled tag. So the API refuses to disable a group that a derived tag reads, and the test and
+the UI show that reason. (2) A write grant on a tag of a disabled group is refused at load for the same reason as on a disabled tag
+(`validate_groups`). (3) The KEPServerEX export has no enabled flag on a tag group (only name, description and the auto-generated
+mark), so the importer maps nothing and the merge treats `enabled` as any other leaf of the group object. (4) Push-path drivers: the
+subscription is built from the folded tags, so a disabled group is not subscribed; `push.rs` and the OPC UA client simulator tests
+check that nothing is requested and nothing is in the plan.
+
+**Not done.** No per-group switch in `devices.json` v1 beyond what shares the model. No "enabled by default for new tags in the
+group". Real PLC behaviour was not exercised; the tests use the fake driver and simulators.
+
+**Check.** `config::groups` unit tests; `opencap-core/tests/group_effect.rs` (inheritance at every level, a nested override, derived,
+alarms, grants); `tests/push.rs` (`a_disabled_group_puts_nothing_on_the_wire_and_nothing_in_a_subscription`); `drivers/opcua_client/tests/subscriptions.rs`
+(`a_disabled_group_is_not_subscribed_and_a_group_rate_reaches_the_plan`); `opencap-api/tests/tag_groups.rs`; `check.rs` test;
+`schema_drift`, `openapi_drift`, conformance fixtures; `tests/ui/tag_groups.js`.
+
+## D-512: a tag group has a `scan_ms`; a tag takes its own, else the nearest group's, else the device's
+
+**Decision.** `TagGroup.scan_ms` (`Option<i64>`, same name and unit as a tag's, 0 or absent is "not set", negative refused at load and
+on a write, skipped in the file when unset). The fold gives a tag whose `scan_ms` is unset the non-zero `scan_ms` of the nearest group
+above it. Precedence, as the docs say it: **a tag takes its own scan rate if set, else the nearest group above it that sets one, else the
+device's `scan_ms`; the device's `min_scan_ms` still applies.** The result goes through the existing mechanism: `effective_rate_ms`,
+scan classes (`rate_groups`) and, for a push driver, the sampling or publishing interval of the subscription (a rate per group of tags).
+Reads give `scan_ms` and `effective_scan_ms`; the tag table shows the rate in effect and its source, `check` counts the groups that set
+a rate (`groups_with_scan_rate`).
+
+**Why.** Same reason as D-511, and the existing bounds of a tag's rate stay the only ones, so a group cannot ask for what a tag cannot.
+
+**Not done.** The `Tag` read schema does not carry an effective rate; the UI computes it from the device's groups. A group rate has no
+"faster than the device" or "slower than" rule beyond `min_scan_ms`. Poll-period tests (`push.rs`, the OPC UA client plan) use generous
+tolerances and a fake driver; no field measurement was made.
+
+**Check.** `group_effect.rs`, `push.rs` (`a_group_rate_is_the_rate_of_a_subscription_and_of_a_polled_block`), the OPC UA client test above,
+`opencap-api/tests/tag_groups.rs` (`a_group_has_a_switch_and_a_scan_rate_with_the_bounds_of_a_tags`), `tests/ui/tag_groups.js`.
+
+## D-513: a single tag's rename and delete are reference-aware, through the code the group routes use
+
+**Decision.** The scan and the rewrite that `group_edit.rs` had for a group move to `config/references.rs` (`Subject::{Group, Tag, Tags}`,
+`follow_rename`, `delete_blockers`, `interlock_readers`, `ConfigWriter::run_project`), and a group change, a single tag `PATCH` that renames,
+`DELETE` of one tag and `DELETE` of several (`delete_tags`) all use it. **Rename:** alarm `tag`, derived input, wide log group column and a stream
+or log `select` entry that is the tag's path are rewritten in the same audited write and listed (`references_updated`, a new optional
+top-level field of the write answer; `data` stays the tag, so a client that ignores it is unaffected, and the audit gets a second
+change `{"path":"references"}`). A `select` pattern is not rewritten; a warning says when the new name enters or leaves a match set.
+A tag with a write grant, or one an interlock of another grant reads, is refused (409, `detail` list): no route changes a grant.
+**Delete:** refused (409, list) while an alarm, derived input, log column, exact `select` entry or interlock names the tag; patterns do
+not refuse; the tag's own grant goes with it and the answer says so. There is **no `force`**, as the group delete has none. A tag nobody
+refers to behaves as before. UI: **Rename tag…** in a tag's menu reuses the group dialog (`#ws-gdlg`, mode `trename`) and its strings;
+the delete dialog lists the 409 `detail` (`#ws-wr-errors`).
+
+**Why.** Deleting a tag that an alarm names leaves the alarm dangling; the import already refuses that (`Protect`), the single-tag routes
+were the gap. For a rename a pattern change is a notice, not a refusal, as the brief asked, whereas the group rename refuses when a stream
+would lose or gain an excluded tag (D-482): the group rename is the operation that renames many tags at once and has to be conservative.
+
+**Not done.** The rename dialog cannot show what will follow before it is pressed: there is no dry-run route, so the list comes with the
+answer (and the note under the field says what can follow and what refuses). No `force`. Script and template text is not rewritten.
+`PATCH /tags` (bulk) cannot rename, so it needs no check.
+
+**Check.** `opencap-core/tests/tag_references.rs`, `references.rs` unit tests, `opencap-api/tests/tag_groups.rs`
+(`a_tag_rename_takes_what_names_it_along_and_says_what_a_pattern_does`, `a_tag_that_something_names_is_not_deleted_and_the_refusal_lists_it`),
+`openapi_drift`, `tests/ui/tag_groups.js` (English and pseudo language).
+
+## D-514: which bulk paths check references, and which still do not
+
+**Findings.** `import_merge` already keeps, and reports as `removed_by_import`, any tag the export dropped that something references
+(`Protect`); it needs no new check. CSV tag import and `tags:generate` with `replace` never rename or drop a tag. `PATCH /tags` cannot
+rename. These are recorded, not changed.
+
+**Not done.** *(Closed by D-515: refused, no cascade.)* **Device `PUT`, device delete and channel delete could still drop tags without a reference check**: a `PUT` that omits a
+tag, or a delete of a device or channel, can leave an alarm, derived input, log column or stream selection pointing at a tag that is
+gone. The write itself is not refused with a list. Closing it
+means deciding what a device or channel delete does to the alarms, derived tags and streams that name its tags (refuse, as for a tag, or
+cascade), which was not asked for here. The lead should decide.
+
+**Check.** None for the open items; the findings above rest on reading `import_merge`, the CSV path and `tags:generate`.
+
+## D-515: a device or channel delete, and a device replacement, refuse to drop a tag something names (D-514 closed)
+
+**Decision.** The lead decided D-514's open question: **refuse, do not cascade, no `force`.** `DELETE /api/v1/devices/{id}`,
+`DELETE /api/v1/channels/{channel}` and `PUT` and `PATCH /api/v1/devices/{id}` now run through `ConfigWriter::run_project` (as the
+single tag's routes do) and ask `references::drop_check`, which feeds `Subject::Tags` per device into the code D-513 uses
+(`named_by`, `interlock_readers`; there is no second scan). A write that would drop a tag that an alarm `tag`, a derived tag input,
+a column of a wide log group or an exact (not wildcard, not `group:`, not `device:`) `select` entry of a stream or log group names
+is **409** with `detail` as a list of `{loc, msg, type: "reference"}`, the wording and shape of D-513, and nothing written: the
+project file and the audit log are unchanged. Per route:
+
+- **Device delete:** every tag of the device is dropped. **Channel delete:** every tag of every device in it, the list in device
+  order. **`PUT`:** the tags of the old device that the new body leaves out; tags it keeps are no reason, whatever else changes.
+  A `PATCH` is merge-patched first, so one that replaces `tags` with a shorter list is the same case (the web UI's device editor
+  patches without `tags`, so it never meets this). A replacement that renames a tag is a drop of the old name.
+- **Interlocks.** When the device stays (`PUT`/`PATCH`), the interlock of a write grant on a tag that stays and reads an omitted
+  tag refuses too (`type: "write_grant"`), as for a single tag. When the whole device goes, its tags' interlocks go with it and
+  are no reason.
+- **References from inside the dropped set.** `delete_tags` already treats tags deleted together that read each other (a grant's
+  interlock on one reading the other) as no reason, because the reader goes too; the same is done here. What lives *outside*
+  the device and names its tags is not "inside": a derived tag (it is a project-level list, its output path is not a tag of the
+  device), an alarm or a stream that names two tags of the deleted device refuses for each of them, exactly as `delete_tags` of
+  those two tags does (a test checks both give the same list).
+- **What goes with the tags.** A tag's own `write` grant and a device's `writes` block go with the device or the omitted tag, and
+  the answer's warnings count them (`N write grant(s) went with the deleted tags`, as the tag delete says). A stream's template
+  or script that mentions a dropped tag's name is a warning, once per stream, nothing rewritten. `select` patterns, `group:` and
+  `device:` entries do not refuse and, as for a tag delete, get no warning when they now match nothing.
+- **Does anything change the id the tag paths are built from?** No. A tag path is `Channel/Device/Tag`. `update_device` answers
+  409 ("renaming a device or moving it to another channel is not implemented yet") for a changed `name` or `channel` and for a
+  body whose `id` differs, in `PUT` and in `PATCH`; `update_channel` answers 409 for a changed `name` and takes only `enabled`
+  otherwise. So no device or channel write moves a tag path without deleting it, and nothing needed a rename-with-rewrite. If
+  rename is ever offered, it must go through `follow_rename` for every tag (the same refusal for grants), and `drop_check` stays
+  as it is. Renaming a device with referenced tags is therefore not offered at all today.
+- **Other routes.** `import_merge` (project import and its staged apply) keeps a device's referenced tags and reports them as
+  `removed_by_import` (D-514), and needs nothing; CSV tag import and `tags:generate` never drop a tag; `PATCH /tags` cannot rename;
+  group delete and tag delete are D-482 and D-513. The remaining writers of `channels` are the create routes (add only) and
+  `update_channel` (`enabled` only). There is no project-level replace and no bulk device or channel delete route; the `.bak` file
+  and the audit entry hold the old device for a person to put back by hand.
+
+A device or channel that nothing names deletes exactly as before (same answer, same audit entry `device.delete` or
+`channel.delete`, same `files`). The successful answer keeps its shape. The only difference an unreferenced delete shows is the
+grants warning above, where there are grants.
+
+**Why.** D-514 found that a tag delete refused what a device delete did silently, so a user who wanted to delete a tag that an
+alarm names could do it by deleting and re-creating the device. The lead chose refusal for the reason D-482 and D-513 give: a
+reference is never left dangling and nothing is deleted on a guess about what the person meant for an alarm or a stream to do
+without its tag. A cascade would also delete a thing the person may not have looked at.
+
+**Not done.** No `force`, no `cascade=true`, no dry run (the refusal list is the preview, as for a tag). No rename of a device or
+a channel. A literal `group:Ch/Dev/Pump` or `device:Ch/Dev` entry naming a group or device that is deleted is treated as a pattern:
+it does not refuse and the answer does not warn that it now selects nothing (a tag delete gives no such warning either; a group
+delete does refuse a literal `group:` entry, D-482, because there the group is the thing deleted). The scan is on the project's JSON
+and does not read script files on disk. Interlocks are read within the device only, as the model has them.
+
+**Check.** `opencap-core/tests/bulk_references.rs` (10 tests: device delete refused by alarm, derived input, log column, exact
+select entry, each kind alone, patterns not counting; channel delete over two devices and two channels; `PUT` omitting a named
+tag refused, `PATCH` with a shorter list, a kept tag accepted, a replacement that renames a tag; the interlock of a staying tag
+and tags that read each other going together, the grants counted; a derived tag outside the device gives the same list as
+`delete_tags`; a shape-text warning once; the id cannot change by any device or channel write; the project file and the audit log
+byte-equal after every refusal; unreferenced delete and an audit entry); `opencap-api/tests/tag_groups.rs`
+(`a_device_or_channel_that_something_names_is_not_deleted_and_a_put_cannot_drop_a_named_tag`, over HTTP with `If-Match`);
+`openapi_drift`; `tests/ui/tag_groups.js` (the device and channel delete dialogs list the refusal in `#ws-wr-errors`, English and
+pseudo language, and a device nothing names is deleted).
+
+## D-516: the three narrow changes to what a driver may send stay (lead's decision)
+
+**Decision.** The lead reviewed the three narrow changes to what a driver may put on the wire and **keeps all of them**:
+
+- **BACnet/IP:** the SimpleACK of a ConfirmedCOVNotification, and no other SimpleACK (D-494, ADR-0016);
+- **ADS:** AddDeviceNotification (command 6, on-change mode only) and DeleteDeviceNotification (command 7), so that the allowed
+  command ids are exactly 1, 2, 4, 6 and 7 (D-497, D-498, ADR-0020 as amended);
+- **SNMP:** the Response to an authenticated InformRequest, and no other datagram that is not a read (D-500, D-501, ADR-0019 as
+  amended).
+
+**Why.** None of them can change a value in a device. Each is either the set-up of a subscription (a handle in the ADS router, a
+COV subscription) or the acknowledgement a protocol requires of a receiver (RFC 3416 section 4.2.7 for an inform; a BACnet device
+retries a confirmed notification until it is acknowledged). Each is limited at the driver's own guard (BACnet `check_read_only`,
+ADS `codec::Request` with five variants and `command_id`, SNMP `trap.rs` as the only file that may name an inform and send one
+datagram of one PDU type), and each has a test that **fails if anything else is sent** (`opencap-bacnet` `guard::tests`,
+`drivers/ads/tests/read_only.rs`, `drivers/snmp/tests/read_only.rs`, and the simulators' counters of what arrived).
+
+**What does not change.** opencap does not write to a PLC. The `Driver` trait has no write method and none is added. The `writes`
+feature (D-420, RFC 0002) is untouched and is still the only path that can send a write, from the grant the node's file holds.
+ADR-0008's rule is unchanged. A fourth exception would be a new decision with its own test change, as D-494, D-498 and D-501 were.
+
+**Not done.** No code was changed by this entry, nor were the drivers' guards or tests. The two ADRs that say "owner to confirm at
+merge" are left as they are: that line is about the choice of the `snmp2` crate and the codec, not about these amendments.
+
+**Check.** The tests named above; this entry records the lead's decision on the wording of D-494, D-497, D-498 and D-501 and
+ADR-0016, ADR-0019 and ADR-0020, none of which was left marked as pending (checked by reading them).

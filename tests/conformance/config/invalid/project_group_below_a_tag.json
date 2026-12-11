@@ -1,0 +1,36 @@
+{
+  "document": "project",
+  "expected_error": "'Pump.Speed' is both a tag and a tag group (tag group 'Pump.Speed.Raw')",
+  "semantic": true,
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "Pump.Speed",
+                "address": "400001",
+                "dtype": "float32"
+              }
+            ],
+            "groups": [
+              {
+                "path": "Pump.Speed.Raw"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

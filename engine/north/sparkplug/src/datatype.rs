@@ -18,7 +18,7 @@ use crate::CodecError;
 /// is always a float, as in the Python engine), the array type when the tag is an array.
 pub fn datatype_for(dtype: &str, scaled: bool, array: bool) -> Result<DataType, CodecError> {
     use DataType as D;
-    if scaled && matches!(dtype, "bool" | "string") {
+    if scaled && matches!(dtype, "bool" | "string" | "date") {
         return Err(CodecError::new(format!("a {dtype} tag cannot be scaled")));
     }
     let (scalar, vector) = match (dtype, scaled) {
@@ -33,6 +33,13 @@ pub fn datatype_for(dtype: &str, scaled: bool, array: bool) -> Result<DataType, 
         ("float32", _) => (D::Float, D::FloatArray),
         ("float64", _) => (D::Double, D::DoubleArray),
         ("string", _) => (D::String, D::StringArray),
+        // D-470: a BCD tag's value is the decoded number, so it is the unsigned integer of its width; a date is a
+        // DateTime (milliseconds since 1970-01-01 UTC)
+        ("int8", _) => (D::Int8, D::Int8Array),
+        ("uint8", _) => (D::UInt8, D::UInt8Array),
+        ("bcd16", _) => (D::UInt16, D::UInt16Array),
+        ("bcd32", _) => (D::UInt32, D::UInt32Array),
+        ("date", _) => (D::DateTime, D::DateTimeArray),
         _ => return Err(CodecError::new(format!("unknown dtype {dtype:?}"))),
     };
     Ok(if array { vector } else { scalar })
@@ -97,7 +104,17 @@ pub fn encode(dt: DataType, v: &Value) -> Result<MValue, CodecError> {
         D::UInt16 => MValue::IntValue(int_in(v, dt, 0, 65_535)? as u32),
         D::UInt32 => MValue::IntValue(int_in(v, dt, 0, u32::MAX.into())? as u32),
         D::UInt64 => MValue::LongValue(int_in(v, dt, 0, u64::MAX.into())? as u64),
-        D::DateTime => MValue::LongValue(int_in(v, dt, 0, u64::MAX.into())? as u64),
+        // a date tag's value is ISO 8601 text (D-470); a number is taken as the milliseconds it already is
+        D::DateTime => match v {
+            Value::Str(s) => {
+                let t = opencap_core::dtypes::parse_date(s)
+                    .ok_or_else(|| CodecError::new(format!("DateTime needs an ISO 8601 date and time, got {s:?}")))?;
+                let ms = u64::try_from(t.timestamp_millis())
+                    .map_err(|_| CodecError::new(format!("{s} is before 1970 and has no Sparkplug DateTime")))?;
+                MValue::LongValue(ms)
+            }
+            _ => MValue::LongValue(int_in(v, dt, 0, u64::MAX.into())? as u64),
+        },
         D::Float => MValue::FloatValue(float_of(v, dt)? as f32),
         D::Double => MValue::DoubleValue(float_of(v, dt)?),
         D::Boolean => match v {
@@ -120,6 +137,27 @@ fn encode_array(dt: DataType, v: &Value) -> Result<Vec<u8>, CodecError> {
     use DataType as D;
     let Value::List(items) = v else {
         return Err(CodecError::new(format!("{} needs a list, got {}", dt.as_str_name(), v.py_repr())));
+    };
+    // a Sparkplug array has one dimension: a two-dimensional tag (a list of rows) is sent row by row (D-471)
+    let rows: Vec<Value>;
+    let items = if items.iter().any(|i| matches!(i, Value::List(_))) {
+        let mut flat = Vec::new();
+        for row in items {
+            match row {
+                Value::List(r) => flat.extend(r.iter().cloned()),
+                other => {
+                    return Err(CodecError::new(format!(
+                        "{} needs rows of values, got {}",
+                        dt.as_str_name(),
+                        other.py_repr()
+                    )))
+                }
+            }
+        }
+        rows = flat;
+        &rows
+    } else {
+        items
     };
     let el = element_of(dt).expect("array datatype");
     let mut out = Vec::new();
@@ -335,12 +373,36 @@ mod tests {
     }
 
     #[test]
+    fn a_two_dimensional_array_is_sent_row_by_row() {
+        let row = |v: &[i64]| Value::List(v.iter().map(|i| Value::Int(*i)).collect());
+        let grid = Value::List(vec![row(&[1, 2, 3]), row(&[4, 5, 6])]);
+        assert_eq!(rt(D::Int16Array, grid), row(&[1, 2, 3, 4, 5, 6]));
+        // a mix of rows and values is not a shape
+        assert!(encode(D::Int16Array, &Value::List(vec![row(&[1]), Value::Int(2)])).is_err());
+    }
+
+    #[test]
     fn dtype_mapping() {
         assert_eq!(datatype_for("int16", false, false).unwrap(), D::Int16);
         assert_eq!(datatype_for("int16", true, false).unwrap(), D::Double);
         assert_eq!(datatype_for("float32", false, true).unwrap(), D::FloatArray);
         assert_eq!(datatype_for("bool", false, true).unwrap(), D::BooleanArray);
         assert!(datatype_for("bool", true, false).is_err());
-        assert!(datatype_for("int8", false, false).is_err());
+        assert!(datatype_for("int9", false, false).is_err());
+        // D-470
+        assert_eq!(datatype_for("int8", false, false).unwrap(), D::Int8);
+        assert_eq!(datatype_for("uint8", false, true).unwrap(), D::UInt8Array);
+        assert_eq!(datatype_for("bcd16", false, false).unwrap(), D::UInt16);
+        assert_eq!(datatype_for("bcd32", false, false).unwrap(), D::UInt32);
+        assert_eq!(datatype_for("bcd32", true, false).unwrap(), D::Double);
+        assert_eq!(datatype_for("date", false, false).unwrap(), D::DateTime);
+        assert!(datatype_for("date", true, false).is_err());
+        assert_eq!(
+            encode(D::DateTime, &Value::Str("2026-11-16T10:15:00.250Z".into())).unwrap(),
+            MValue::LongValue(1_794_824_100_250)
+        );
+        assert!(encode(D::DateTime, &Value::Str("soon".into())).is_err());
+        assert!(encode(D::DateTime, &Value::Str("1969-12-31T23:59:59Z".into())).is_err());
+        assert_eq!(encode(D::Int8, &Value::Int(-1)).unwrap(), MValue::IntValue(255));
     }
 }

@@ -1,0 +1,68 @@
+{
+  "document": "project",
+  "data": {
+    "version": 2,
+    "revision": 1,
+    "channels": [
+      {
+        "name": "Plant A",
+        "devices": [
+          {
+            "id": "Plant A/PLC1",
+            "channel": "Plant A",
+            "name": "PLC1",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.10",
+            "port": 502,
+            "tags": [
+              {
+                "name": "LEVEL",
+                "address": "400001",
+                "dtype": "float32"
+              },
+              {
+                "name": "Pump.Speed",
+                "address": "400003",
+                "dtype": "float32"
+              },
+              {
+                "name": "Pump.Motor.Temp",
+                "address": "400005",
+                "dtype": "float32"
+              }
+            ],
+            "groups": [
+              {
+                "path": "Pump",
+                "description": "Feed pump 1"
+              },
+              {
+                "path": "Pump.Spare",
+                "enabled": false,
+                "scan_ms": 250
+              },
+              {
+                "path": "Valves.Inlet",
+                "description": "An empty group below a group that only this path implies"
+              }
+            ]
+          },
+          {
+            "id": "Plant A/PLC2",
+            "channel": "Plant A",
+            "name": "PLC2",
+            "driver": "modbus_tcp",
+            "host": "192.0.2.11",
+            "port": 502,
+            "tags": [],
+            "groups": [
+              {
+                "path": "Spare"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

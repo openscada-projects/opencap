@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "area": "modbus/decode",
+ "description": "bcd16 and bcd32 (KEPServerEX BCD and LBCD, D-470): four bits per decimal digit; a digit above 9 is a decode error, never a value.",
+ "generated_by": "hand (D-470); the Python generator has no BCD",
+ "vectors": [
+  {"id":"bcd16-and-bcd32","description":"0x1234 reads 1234; a bcd32 takes two registers, low word first by default (first_word_low).","input":{"params":{},"tags":[{"name":"A","address":"400001","dtype":"bcd16"},{"name":"B","address":"400002","dtype":"bcd32"},{"name":"TOP","address":"400004","dtype":"bcd16"}],"reply":{"registers":[4660,22136,4660,39321]}},"expected":{"values":{"A":{"t":"int","v":"1234"},"B":{"t":"int","v":"12345678"},"TOP":{"t":"int","v":"9999"}}}},
+  {"id":"bcd-bad-digit","description":"A nibble above 9 fails that tag only.","input":{"params":{},"tags":[{"name":"BAD","address":"400001","dtype":"bcd16"},{"name":"OK","address":"400002","dtype":"bcd16"}],"reply":{"registers":[4772,7]}},"expected":{"values":{"BAD":{"t":"decode_error","v":"400001 (bcd16): 0x12A4 is not BCD (digit A at position 3)"},"OK":{"t":"int","v":"7"}}}},
+  {"id":"bcd32-word-swap","description":"first_word_low false puts the high word first, as for a 32-bit integer.","input":{"params":{"first_word_low":false},"tags":[{"name":"B","address":"400001","dtype":"bcd32"}],"reply":{"registers":[4660,22136]}},"expected":{"values":{"B":{"t":"int","v":"12345678"}}}},
+  {"id":"bcd16-array","description":"An array of bcd16.","input":{"params":{},"tags":[{"name":"X","address":"400001[2]","dtype":"bcd16"}],"reply":{"registers":[1,39321]}},"expected":{"values":{"X":{"t":"list","v":[{"t":"int","v":"1"},{"t":"int","v":"9999"}]}}}}
+ ]
+}

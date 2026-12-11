@@ -136,6 +136,36 @@ fn a_bad_bcd_word_is_a_decode_error_and_the_driver_has_no_write() {
 }
 
 #[test]
+fn the_dtypes_of_d470_are_read_or_refused_with_a_reason() {
+    assert_eq!(decode(json!({}), "D0", DType::Bcd16, &[0x1234]), Value::Int(1234));
+    assert_eq!(decode(json!({}), "D0", DType::Bcd32, &[0x5678, 0x1234]), Value::Int(12_345_678), "low word first");
+    assert_eq!(decode(json!({"first_word_low": false}), "D0", DType::Bcd32, &[0x1234, 0x5678]), Value::Int(12_345_678));
+    assert_eq!(
+        decode(json!({}), "D0[2]", DType::Bcd16, &[0x0001, 0x9999]),
+        Value::List(vec![Value::Int(1), Value::Int(9999)])
+    );
+    let drv = driver(json!({}));
+    let (reqs, _) = plan(&drv, &[("X", "D0", DType::Bcd16)]);
+    let Request::Read(r) = &reqs[0] else { panic!() };
+    let e = decode_range(r, &[0x12, 0x3A], &drv.params).remove(0).1.unwrap_err();
+    assert!(e.0.contains("not BCD"), "{}", e.0);
+
+    for (address, dtype, why) in [
+        ("D0", DType::Int8, "no 8-bit read"),
+        ("D0", DType::Uint8, "no 8-bit read"),
+        ("D0", DType::Date, "no date type"),
+        ("D0.3", DType::Bcd16, "word address"),
+        ("TS3", DType::Bcd16, "word address"),
+        ("IR0", DType::Bcd32, "binary 32-bit"),
+        ("D0D", DType::Bcd16, "not allowed here"),
+    ] {
+        let (reqs, invalid) = plan(&drv, &[("X", address, dtype)]);
+        assert!(reqs.is_empty(), "{address} as {dtype:?} must not be read");
+        assert!(invalid[0].1.contains(why), "{address} as {dtype:?}: {}", invalid[0].1);
+    }
+}
+
+#[test]
 fn params_are_checked() {
     let mut d = Device::new("SITE/PLC", "SITE", "PLC", "omron_fins", "plc.example", 9600, vec![]);
     let err = |p: Json, d: &mut Device| {

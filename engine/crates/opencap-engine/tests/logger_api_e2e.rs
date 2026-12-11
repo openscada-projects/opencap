@@ -115,6 +115,8 @@ fn groups_are_made_through_the_api_and_the_status_and_backlog_show_them_run() {
     assert_eq!(code, 200, "{body}");
 
     until("the counter group to write", || group(&node, "counts")["rows"].as_u64().unwrap_or(0) >= 3);
+    // a group's rows are counted when they are made; the destination opens its file and writes them a moment later
+    until("the database destination to write", || destination(&node, "db")["written_rows"].as_u64().unwrap_or(0) >= 3);
     until("the CSV destination to write", || destination(&node, "files")["written_rows"].as_u64().unwrap_or(0) >= 1);
     until("the broken destination to queue", || destination(&node, "broken")["queued"].as_u64().unwrap_or(0) >= 6);
 

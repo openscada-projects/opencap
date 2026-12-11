@@ -119,6 +119,8 @@ fn scalar(v: &BacValue, dtype: &str, id: u32) -> Result<Value, String> {
             1 => Ok(Value::Bool(true)),
             n => Err(format!("{n} is not a bool")),
         },
+        "int8" => signed(i8::MIN.into(), i8::MAX.into()),
+        "uint8" => unsigned(u8::MAX.into()),
         "int16" => signed(i16::MIN.into(), i16::MAX.into()),
         "int32" => signed(i32::MIN.into(), i32::MAX.into()),
         "int64" => signed(i64::MIN, i64::MAX),
@@ -144,8 +146,41 @@ fn scalar(v: &BacValue, dtype: &str, id: u32) -> Result<Value, String> {
     }
 }
 
-/// The values a property was answered with, as a tag of `dtype`. A whole array or list becomes a list.
-pub fn convert(values: &[BacValue], dtype: &str, id: u32, index: Option<u32>) -> Result<Value, String> {
+/// The elements of an array tag (D-506): exactly the `declared` number of them, each read as a single value of the
+/// dtype. A device answers a PriorityArray with a Null for every priority nobody has written; no number stands for
+/// that, so a numeric array with a Null in it fails (the whole tag, as any array does) and says which element and
+/// what to do. As text a Null is `null`, which is what it is.
+fn elements(values: &[BacValue], dtype: &str, id: u32, declared: u32) -> Result<Value, String> {
+    if values.len() != declared as usize {
+        return Err(format!("the device holds {} elements and the tag declares [{declared}]", values.len()));
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for (i, v) in values.iter().enumerate() {
+        if matches!(v, BacValue::Null) && dtype != "string" {
+            let what = if id == property::PRIORITY_ARRAY { "priority " } else { "element " };
+            return Err(format!(
+                "{what}{} is Null (not written): a {dtype} array cannot hold it; read the array as dtype string, where Null is \
+                 the text null, or read the present value",
+                i + 1
+            ));
+        }
+        out.push(scalar(v, dtype, id).map_err(|e| format!("element {}: {e}", i + 1))?);
+    }
+    Ok(Value::List(out))
+}
+
+/// The values a property was answered with, as a tag of `dtype`. A whole array or list becomes a list; with
+/// `declared` (an array tag) it must have exactly that many elements.
+pub fn convert(
+    values: &[BacValue],
+    dtype: &str,
+    id: u32,
+    index: Option<u32>,
+    declared: Option<u32>,
+) -> Result<Value, String> {
+    if let Some(n) = declared {
+        return elements(values, dtype, id, n);
+    }
     let array =
         index.is_none() && matches!(id, property::PRIORITY_ARRAY | property::STATE_TEXT | property::OBJECT_LIST);
     match values {
@@ -163,11 +198,16 @@ mod tests {
 
     #[test]
     fn values_follow_the_dtype() {
-        let one = |v: BacValue, dtype: &str, id: u32| convert(&[v], dtype, id, None);
+        let one = |v: BacValue, dtype: &str, id: u32| convert(&[v], dtype, id, None, None);
         assert_eq!(one(BacValue::Real(21.5), "float32", 85), Ok(Value::Float(21.5)));
         assert_eq!(one(BacValue::Real(21.0), "int16", 85), Ok(Value::Int(21)));
         assert!(one(BacValue::Real(21.5), "int16", 85).is_err());
         assert!(one(BacValue::Real(40000.0), "int16", 85).is_err());
+        assert_eq!(one(BacValue::Signed(-128), "int8", 85), Ok(Value::Int(-128)));
+        assert_eq!(one(BacValue::Unsigned(255), "uint8", 85), Ok(Value::Int(255)));
+        assert!(
+            one(BacValue::Unsigned(128), "int8", 85).is_err() && one(BacValue::Unsigned(256), "uint8", 85).is_err()
+        );
         assert!(one(BacValue::Double(1e300), "float32", 85).is_err());
         assert_eq!(one(BacValue::Enumerated(1), "bool", 85), Ok(Value::Bool(true)));
         assert!(one(BacValue::Enumerated(2), "bool", 85).is_err());
@@ -185,10 +225,38 @@ mod tests {
         assert_eq!(one(BacValue::Date([126, 12, 3, 4]), "string", 56), Ok(Value::Str("2026-12-03".into())));
         let states = [BacValue::Text("Off".into()), BacValue::Text("On".into())];
         assert_eq!(
-            convert(&states, "string", 110, None),
+            convert(&states, "string", 110, None, None),
             Ok(Value::List(vec![Value::Str("Off".into()), Value::Str("On".into())]))
         );
-        assert_eq!(convert(&states[..1], "string", 110, Some(1)), Ok(Value::Str("Off".into())));
-        assert!(convert(&[], "float32", 85, None).is_err());
+        assert_eq!(convert(&states[..1], "string", 110, Some(1), None), Ok(Value::Str("Off".into())));
+        assert!(convert(&[], "float32", 85, None, None).is_err());
+    }
+
+    #[test]
+    fn an_array_tag_has_exactly_the_declared_elements_each_decoded_as_one_value() {
+        let states = [BacValue::Text("Off".into()), BacValue::Text("On".into())];
+        let text = |s: &str| Value::Str(s.into());
+        assert_eq!(convert(&states, "string", 110, None, Some(2)), Ok(Value::List(vec![text("Off"), text("On")])));
+        let e = convert(&states, "string", 110, None, Some(3)).unwrap_err();
+        assert!(e.contains("holds 2 elements") && e.contains("[3]"), "{e}");
+        // a priority array: sixteen slots, the written ones numbers, the others Null
+        let mut slots = vec![BacValue::Null; 16];
+        slots[7] = BacValue::Real(40.0);
+        let as_text = convert(&slots, "string", 87, None, Some(16)).unwrap();
+        let Value::List(l) = &as_text else { panic!("a list") };
+        assert_eq!((l.len(), &l[0], &l[7]), (16, &text("null"), &text("40")));
+        let e = convert(&slots, "float32", 87, None, Some(16)).unwrap_err();
+        assert!(e.contains("priority 1 is Null") && e.contains("dtype string"), "{e}");
+        // with every slot written the numbers are numbers
+        let full = vec![BacValue::Real(1.5); 4];
+        assert_eq!(convert(&full, "float32", 87, None, Some(4)), Ok(Value::List(vec![Value::Float(1.5); 4])));
+        // an element that does not fit fails the tag and names the element
+        let e = convert(&[BacValue::Real(1.0), BacValue::Real(70000.0)], "int16", 87, None, Some(2)).unwrap_err();
+        assert!(e.contains("element 2") && e.contains("does not fit"), "{e}");
+        // a single value is not an array of one
+        assert_eq!(
+            convert(&[BacValue::Real(1.0)], "float32", 85, None, Some(1)),
+            Ok(Value::List(vec![Value::Float(1.0)]))
+        );
     }
 }

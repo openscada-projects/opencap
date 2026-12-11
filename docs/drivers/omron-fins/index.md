@@ -26,3 +26,8 @@ Addresses use KEPServerEX's "Omron FINS Ethernet" syntax : `D100`, `CIO10.05`,
 
 dtypes: `bool` (bits and flags), `int16`/`uint16`, `int32`/`uint32`/`float32` (two words), 64-bit types (four words),
 `string`. KEPServerEX BCD and LBCD are `uint16`/`uint32` with the `D` suffix (Short/Long with `D` = signed BCD).
+
+`bcd16` and `bcd32` (KEPServerEX BCD and LBCD) are tag data types of their own since D-470: a word address reads as
+four BCD digits, two words as eight, and the `D` suffix stays for a BCD value in an integer tag. They are refused on a
+bit, a flag, a string and on the binary index registers. `int8`, `uint8` and `date` are refused when the tags are
+planned.

@@ -155,3 +155,43 @@ fn every_frame_vector_matches() {
         json!({"error_status": reply.error_status, "error_index": reply.error_index, "varbinds": varbinds})
     });
 }
+
+/// What net-snmp's `snmptrap` and `snmpinform` sent parses to the bindings they were given, with a v1 trap translated to the
+/// v2 form of RFC 3584 (D-500): the receiver against a second stack's sender.
+#[test]
+fn every_notification_vector_matches() {
+    use opencap_driver_snmp::trap::{parse, Kind};
+    check("frames", "notifications.json", 4, |input| {
+        let n = parse(&hex(input["datagram"].as_str().expect("datagram"))).expect("a notification");
+        let varbinds: Vec<Json> = n
+            .varbinds
+            .iter()
+            .map(|(oid, raw)| {
+                let oid = oid.iter().map(u32::to_string).collect::<Vec<_>>().join(".");
+                let (t, extra) = match raw {
+                    Raw::Integer(i) => ("Integer", json!({"value": i})),
+                    Raw::Gauge32(n) => ("Gauge32", json!({"value": n})),
+                    Raw::TimeTicks(n) => ("TimeTicks", json!({"value": n})),
+                    Raw::Octets(b) => ("Octets", json!({"text": String::from_utf8_lossy(b)})),
+                    Raw::IpAddress(a) => {
+                        ("IpAddress", json!({"value": format!("{}.{}.{}.{}", a[0], a[1], a[2], a[3])}))
+                    }
+                    Raw::Oid(o) => {
+                        ("Oid", json!({"value": o.iter().map(u32::to_string).collect::<Vec<_>>().join(".")}))
+                    }
+                    other => panic!("unexpected {other:?}"),
+                };
+                let mut o = json!({"type": t, "oid": oid});
+                o.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                o
+            })
+            .collect();
+        json!({
+            "kind": if n.kind == Kind::Inform { "inform" } else { "trap" },
+            "version": n.version,
+            "community": String::from_utf8_lossy(&n.community),
+            "request_id": n.request_id,
+            "varbinds": varbinds,
+        })
+    });
+}

@@ -229,6 +229,7 @@ impl ConfigWriter {
                 warnings,
                 data,
                 comments_lost: Vec::new(),
+                references_updated: Vec::new(),
             });
         }
         write_files(&self.dir, &[(PROJECT_FILE, &new_text)])?;
@@ -261,6 +262,7 @@ impl ConfigWriter {
             warnings,
             data,
             comments_lost: Vec::new(),
+            references_updated: Vec::new(),
         })
     }
 

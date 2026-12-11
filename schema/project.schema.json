@@ -400,7 +400,12 @@
             "uint64",
             "float32",
             "float64",
-            "string"
+            "string",
+            "int8",
+            "uint8",
+            "bcd16",
+            "bcd32",
+            "date"
           ],
           "type": "string"
         },
@@ -624,6 +629,15 @@
           "default": true,
           "title": "Enabled",
           "type": "boolean"
+        },
+        "groups": {
+          "default": [],
+          "description": "Tag groups as objects: what a dotted tag name cannot carry (a group with no tag in it, a description). A group that has tags needs no object.",
+          "items": {
+            "$ref": "#/$defs/TagGroup"
+          },
+          "title": "Groups",
+          "type": "array"
         },
         "host": {
           "title": "Host",
@@ -1484,6 +1498,25 @@
           "title": "Address",
           "type": "string"
         },
+        "array": {
+          "anyOf": [
+            {
+              "items": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Array shape (D-471): [n] or [rows, cols] elements of dtype. Absent or null: a single value, or the shape the address ends in for the drivers that take one there (400001[4]). GET /api/v1/drivers says which drivers read arrays (`arrays`); another driver refuses the field.",
+          "title": "Array"
+        },
         "description": {
           "anyOf": [
             {
@@ -1507,7 +1540,12 @@
             "uint64",
             "float32",
             "float64",
-            "string"
+            "string",
+            "int8",
+            "uint8",
+            "bcd16",
+            "bcd32",
+            "date"
           ],
           "title": "Dtype",
           "type": "string"
@@ -1562,6 +1600,52 @@
         "dtype"
       ],
       "title": "Tag",
+      "type": "object"
+    },
+    "TagGroup": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "enabled": {
+          "default": true,
+          "description": "false: the tags in the group and in the groups below it are not read, as if each had `enabled: false`",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The dotted path of the group, the prefix of the names of its tags: `Pump` or `Pump.Motor`.",
+          "title": "Path",
+          "type": "string"
+        },
+        "scan_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the scan rate of the tags in the group that have none of their own (0 or absent: none); the nearest group above wins, then the device",
+          "title": "Scan Ms"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "TagGroup",
       "type": "object"
     },
     "TagWrite": {

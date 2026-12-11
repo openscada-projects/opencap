@@ -97,6 +97,68 @@
    "expected": {
     "hex": "00002c0000007f000001010153030a00000501013175020004000c0000000000000005000000404000000000000000040000"
    }
+  },
+  {
+   "id": "adslib-5-adddevicenotification",
+   "description": "AddDeviceNotification as Beckhoff's AdsLib sends it",
+   "input": {
+    "target_net_id": "127.0.0.1.1.1",
+    "target_port": 851,
+    "source_net_id": "10.0.0.5.1.1",
+    "source_port": 30001,
+    "invoke_id": 6,
+    "request": {
+     "command": 6,
+     "group": 16416,
+     "offset": 16,
+     "length": 2,
+     "max_delay_ms": 0,
+     "cycle_ms": 100
+    }
+   },
+   "expected": {
+    "hex": "0000480000007f000001010153030a0000050101317506000400280000000000000006000000204000001000000002000000040000000000000040420f0000000000000000000000000000000000"
+   }
+  },
+  {
+   "id": "adslib-6-adddevicenotification",
+   "description": "AddDeviceNotification as Beckhoff's AdsLib sends it",
+   "input": {
+    "target_net_id": "127.0.0.1.1.1",
+    "target_port": 851,
+    "source_net_id": "10.0.0.5.1.1",
+    "source_port": 30001,
+    "invoke_id": 7,
+    "request": {
+     "command": 6,
+     "group": 16416,
+     "offset": 32,
+     "length": 4,
+     "max_delay_ms": 250,
+     "cycle_ms": 1000
+    }
+   },
+   "expected": {
+    "hex": "0000480000007f000001010153030a000005010131750600040028000000000000000700000020400000200000000400000004000000a02526008096980000000000000000000000000000000000"
+   }
+  },
+  {
+   "id": "adslib-7-deletedevicenotification",
+   "description": "DeleteDeviceNotification as Beckhoff's AdsLib sends it",
+   "input": {
+    "target_net_id": "127.0.0.1.1.1",
+    "target_port": 851,
+    "source_net_id": "10.0.0.5.1.1",
+    "source_port": 30001,
+    "invoke_id": 8,
+    "request": {
+     "command": 7,
+     "handle": 10
+    }
+   },
+   "expected": {
+    "hex": "0000240000007f000001010153030a00000501013175070004000400000000000000080000000a000000"
+   }
   }
  ]
 }

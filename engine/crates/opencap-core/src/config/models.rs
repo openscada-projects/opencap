@@ -49,6 +49,15 @@ pub fn underscore_names(channels: &[Channel]) -> Vec<String> {
                     ));
                 }
             }
+            for group in &dev.groups {
+                if group.path.split('.').any(|seg| seg.starts_with('_')) {
+                    out.push(format!(
+                        "{}: tag group {} has a segment starting with '_'",
+                        dev.id,
+                        py_repr_str(&group.path)
+                    ));
+                }
+            }
         }
     }
     out
@@ -59,7 +68,7 @@ pub const API_DEVICE_NAMES: [&str; 8] =
     ["tags", "values", "plan", "identity", "status", "read-once", "browse", "tags:generate"];
 
 /// Rule violations of one name (PRJ-13). Python `_name_faults`.
-fn name_faults(name: &str, what: &str, dotted: bool) -> Vec<String> {
+pub(super) fn name_faults(name: &str, what: &str, dotted: bool) -> Vec<String> {
     if name.is_empty() {
         return vec![format!("{what} name is empty")];
     }
@@ -105,6 +114,16 @@ pub fn name_rule_problems(channels: &[Channel]) -> Vec<String> {
                     );
                 }
             }
+            for group in &dev.groups {
+                // an empty path or segment is the model's error (`Device::validate`); the other rules are the tags'
+                for seg in group.path.split('.').filter(|seg| !seg.is_empty()) {
+                    out.extend(
+                        name_faults(seg, "tag group segment", false)
+                            .into_iter()
+                            .map(|t| format!("{}: {t} (in tag group {})", dev.id, py_repr_str(&group.path))),
+                    );
+                }
+            }
         }
     }
     out
@@ -128,25 +147,63 @@ pub enum DType {
     Float32,
     Float64,
     String,
+    /// 8-bit integers (KEPServerEX Char and Byte), D-470.
+    Int8,
+    Uint8,
+    /// Packed BCD in 16 bits (0 to 9999, KEPServerEX BCD) and in 32 bits (0 to 99999999, LBCD). The value is the
+    /// decoded integer; a nibble above 9 is a decode error.
+    Bcd16,
+    Bcd32,
+    /// A point in time (KEPServerEX Date). The value is text: ISO 8601 in UTC with milliseconds, `2026-11-16T10:15:00.000Z`
+    /// ([`crate::dtypes::date_value`]).
+    Date,
 }
 
 impl DType {
+    /// Every dtype, in the order of the schema's enum.
+    pub const ALL: [DType; 15] = [
+        DType::Bool,
+        DType::Int16,
+        DType::Uint16,
+        DType::Int32,
+        DType::Uint32,
+        DType::Int64,
+        DType::Uint64,
+        DType::Float32,
+        DType::Float64,
+        DType::String,
+        DType::Int8,
+        DType::Uint8,
+        DType::Bcd16,
+        DType::Bcd32,
+        DType::Date,
+    ];
+
     /// The dtype named `name` (`float32`, ...), `None` when there is none.
     pub fn parse(name: &str) -> Option<DType> {
-        [
-            DType::Bool,
-            DType::Int16,
-            DType::Uint16,
-            DType::Int32,
-            DType::Uint32,
-            DType::Int64,
-            DType::Uint64,
-            DType::Float32,
-            DType::Float64,
-            DType::String,
-        ]
-        .into_iter()
-        .find(|d| d.as_str() == name)
+        DType::ALL.into_iter().find(|d| d.as_str() == name)
+    }
+
+    /// A number: every dtype but `bool`, `string` and `date`.
+    pub fn is_number(&self) -> bool {
+        !matches!(self, DType::Bool | DType::String | DType::Date)
+    }
+
+    /// The whole-number range of an integer dtype (the BCD types are the integers they decode to).
+    pub fn int_range(&self) -> Option<(i128, i128)> {
+        Some(match self {
+            DType::Int8 => (i8::MIN.into(), i8::MAX.into()),
+            DType::Uint8 => (0, u8::MAX.into()),
+            DType::Int16 => (i16::MIN.into(), i16::MAX.into()),
+            DType::Uint16 => (0, u16::MAX.into()),
+            DType::Int32 => (i32::MIN.into(), i32::MAX.into()),
+            DType::Uint32 => (0, u32::MAX.into()),
+            DType::Int64 => (i64::MIN.into(), i64::MAX.into()),
+            DType::Uint64 => (0, u64::MAX.into()),
+            DType::Bcd16 => (0, 9999),
+            DType::Bcd32 => (0, 99_999_999),
+            DType::Bool | DType::Float32 | DType::Float64 | DType::String | DType::Date => return None,
+        })
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -161,6 +218,11 @@ impl DType {
             DType::Float32 => "float32",
             DType::Float64 => "float64",
             DType::String => "string",
+            DType::Int8 => "int8",
+            DType::Uint8 => "uint8",
+            DType::Bcd16 => "bcd16",
+            DType::Bcd32 => "bcd32",
+            DType::Date => "date",
         }
     }
 }
@@ -260,6 +322,10 @@ pub struct Tag {
     /// The write grant (project v2 only, RFC 0002 §4): absent = read-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write: Option<super::grants::TagWrite>,
+    /// Array shape (D-471): `[n]` or `[rows, cols]` elements of `dtype`; absent = a single value, or the shape an
+    /// address suffix gives (`400001[4]`). Ask [`super::arrays::tag_dims`], not this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array: Option<Vec<u32>>,
 }
 
 impl Tag {
@@ -273,7 +339,40 @@ impl Tag {
             enabled: true,
             description: None,
             write: None,
+            array: None,
         }
+    }
+}
+
+/// A tag group of a device as an object of its own (TAG-15, D-480). The dotted tag name stays the path
+/// (`Pump.Motor.Speed` lives in `Pump` and `Pump.Motor`); a group object carries what a name cannot: that the group
+/// exists while it has no tag, and its description. A device without group objects is written as before.
+///
+/// `enabled` and `scan_ms` (D-511, D-512) are what a group can say about the tags below it: a tag is polled only while
+/// every group above it is enabled, and a tag with no scan rate of its own takes the nearest group's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagGroup {
+    /// The group's dotted path inside the device (`Pump.Motor`): the prefix of the names of its tags.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `false`: the tags in the group (and in the groups below it) are not read, as if each had `enabled: false`.
+    #[serde(default = "d_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    /// Scan rate of the tags in the group that have none of their own (0 or absent: the group sets none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_ms: Option<i64>,
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+impl TagGroup {
+    /// A group object that says nothing but its path.
+    pub fn new(path: &str) -> Self {
+        Self { path: path.into(), description: None, enabled: true, scan_ms: None }
     }
 }
 
@@ -433,6 +532,9 @@ pub struct Device {
     #[serde(default)]
     pub publish: PublishCfg,
     pub tags: Vec<Tag>,
+    /// Tag group objects (TAG-15, D-480): left out of the serialized file while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<TagGroup>,
     #[serde(default)]
     pub source: Map<String, Json>,
     /// The device's write switch and pinned identity (project v2 only, RFC 0002 §4).
@@ -460,6 +562,7 @@ impl Device {
             enabled: true,
             publish: PublishCfg::default(),
             tags,
+            groups: Vec::new(),
             source: Map::new(),
             writes: None,
         }
@@ -479,6 +582,11 @@ impl Device {
         dupes.dedup();
         if !dupes.is_empty() {
             return Err(format!("{}: duplicate tag names {}", self.id, py_repr_list(&dupes)));
+        }
+        // D-471: an array tag has one or two dimensions, on a driver that reads arrays, and says it one way
+        for t in &self.tags {
+            super::arrays::tag_dims(&self.driver, t)
+                .map_err(|e| format!("{}: tag {}: {e}", self.id, py_repr_str(&t.name)))?;
         }
         if let Some(word) = reserved_word(&self.name, &RESERVED_DEVICE_NAMES) {
             return Err(format!(
@@ -510,7 +618,7 @@ impl Device {
                 ));
             }
         }
-        Ok(())
+        super::groups::validate_groups(self)
     }
 
     /// `max(tag.scan_ms or device.scan_ms, device.min_scan_ms)` (Python `or`: 0 means unset).
@@ -1451,6 +1559,30 @@ mod tests {
         assert_eq!(p.defaults.retries, 2);
         assert_eq!(p.check.est_rtt_ms, 60.0);
         assert_eq!(p.mqtt.topic_prefix, "opencap");
+    }
+
+    #[test]
+    fn an_array_tag_is_part_of_the_tag_model_and_checked_at_load() {
+        // D-471: the field round-trips and is left out of a single value's JSON
+        let t: Tag = serde_json::from_value(serde_json::json!(
+            {"name": "GRID", "address": "400001", "dtype": "int16", "array": [2, 3]}
+        ))
+        .unwrap();
+        assert_eq!(t.array, Some(vec![2, 3]));
+        assert_eq!(serde_json::to_value(&t).unwrap()["array"], serde_json::json!([2, 3]));
+        assert!(serde_json::to_value(Tag::new("ONE", "400001", DType::Int16)).unwrap().get("array").is_none());
+        let dev = |driver: &str, tag: Tag| Device::new("S/P", "S", "P", driver, "192.0.2.1", 502, vec![tag]);
+        let shaped =
+            |address: &str, dims: &[u32]| Tag { array: Some(dims.to_vec()), ..Tag::new("T", address, DType::Int16) };
+        assert!(dev("modbus_tcp", shaped("400001", &[4])).validate().is_ok());
+        assert!(dev("modbus_tcp", shaped("400001[4]", &[4])).validate().is_ok());
+        assert!(dev("simulator", shaped("CONST(1)", &[2, 2])).validate().is_ok());
+        let e = dev("modbus_tcp", shaped("400001[4]", &[5])).validate().unwrap_err();
+        assert!(e.contains("S/P: tag 'T': array [5] and the address \"400001[4]\" disagree"), "{e}");
+        let e = dev("snmp", shaped("1.3.6.1.2.1.1.3.0", &[4])).validate().unwrap_err();
+        assert!(e.contains("S/P: tag 'T': array [4]: the snmp driver reads single values only"), "{e}");
+        let e = dev("modbus_tcp", shaped("400001", &[0])).validate().unwrap_err();
+        assert!(e.contains("a dimension is at least 1"), "{e}");
     }
 
     #[test]

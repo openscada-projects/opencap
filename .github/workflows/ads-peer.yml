@@ -2,8 +2,10 @@ name: ADS peer
 
 # The ads driver against the pyads test server, an ADS server written independently of this repository (ADR-0020, D-383),
 # and ads-rs as a second implementation (oracle). pyads comes from PyPI into a virtual environment and runs as a separate
-# process started by the tests; the tests fail (instead of skipping) when it is missing because OPENCAP_REQUIRE_ADS_PEER is
-# set. It runs only when the ADS code, the testkit device, the driver interface or this workflow change (docs/ci.md).
+# process started by the tests; ads-client 2.2.0 (MIT, npm, installed from the lock file in tests/peer_node) is the
+# independent encoder and decoder of the date and time types (tests/dates.rs, D-509). The tests fail (instead of skipping)
+# when one of them is missing because OPENCAP_REQUIRE_ADS_PEER is set. It runs only when the ADS code, the testkit
+# device, the driver interface or this workflow change (docs/ci.md).
 
 on:
   push:
@@ -52,6 +54,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/adsvenv"
           "$RUNNER_TEMP/adsvenv/bin/pip" install --disable-pip-version-check pyads==3.6.0
           echo "OPENCAP_ADS_PYTHON=$RUNNER_TEMP/adsvenv/bin/python" >> "$GITHUB_ENV"
+      - name: Install ads-client (the date and time types, D-509)
+        run: |
+          node --version
+          (cd drivers/ads/tests/peer_node && npm ci --ignore-scripts --no-audit --no-fund)
+          echo "OPENCAP_ADS_NODE_MODULES=$GITHUB_WORKSPACE/engine/drivers/ads/tests/peer_node/node_modules" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-18
         with:
           toolchain: stable
@@ -59,4 +66,4 @@ jobs:
         with:
           workspaces: engine
       - name: Test against pyads and ads-rs
-        run: cargo test --locked -p opencap-driver-ads --test peer --test oracle --test vectors --test read_only
+        run: cargo test --locked -p opencap-driver-ads --test peer --test oracle --test vectors --test read_only --test dates

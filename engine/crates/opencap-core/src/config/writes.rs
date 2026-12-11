@@ -57,6 +57,9 @@ pub struct Outcome {
     pub data: Json,
     /// YAML files whose comments could not be kept (the old text is in `<name>.bak`).
     pub comments_lost: Vec<String>,
+    /// What a rename of a tag rewrote elsewhere in the project (D-512): `{kind, id, field, from, to}` each. Empty
+    /// (and left out of the answer) for every other change.
+    pub references_updated: Vec<Json>,
 }
 
 impl Outcome {
@@ -68,6 +71,9 @@ impl Outcome {
         }
         if !self.comments_lost.is_empty() {
             o["comments_lost"] = json!(self.comments_lost);
+        }
+        if !self.references_updated.is_empty() {
+            o["references_updated"] = json!(self.references_updated);
         }
         o
     }
@@ -216,7 +222,7 @@ fn grants_of(doc: &Json) -> (std::collections::BTreeMap<String, Json>, std::coll
 
 /// RFC 0002 §14.2: no route of the API adds, changes or drops a write grant (`writes` of a device, `write` of a tag):
 /// they are set in `project.json` on the node. Deleting a device, tag or channel takes its grants with it.
-fn check_grants_unchanged(old: &Json, new: &Json) -> Result<(), WriteFailure> {
+pub(super) fn check_grants_unchanged(old: &Json, new: &Json) -> Result<(), WriteFailure> {
     let ((old_g, _), (new_g, new_names)) = (grants_of(old), grants_of(new));
     for (key, grant) in &new_g {
         if old_g.get(key) != Some(grant) {
@@ -416,6 +422,7 @@ impl ConfigWriter {
                 warnings,
                 data,
                 comments_lost: Vec::new(),
+                references_updated: Vec::new(),
             });
         }
         write_files(&self.dir, &[(file, &new_text)])?;
@@ -448,6 +455,7 @@ impl ConfigWriter {
             warnings,
             data,
             comments_lost: Vec::new(),
+            references_updated: Vec::new(),
         })
     }
 
@@ -604,7 +612,7 @@ impl ConfigWriter {
         if !body.is_object() {
             return Err(WriteFailure::invalid("device must be a JSON object", &[]));
         }
-        self.run(audit, actor, "device.update", id, if_match, |doc| {
+        self.run_project(audit, actor, "device.update", id, if_match, |doc| {
             let (ci, di) = Self::channels(doc)
                 .iter()
                 .enumerate()
@@ -635,7 +643,25 @@ impl ConfigWriter {
             let channel = Self::channel_name(doc, ci);
             self.check_device(&merged, Some(&old), &channel, &[])?;
             Self::channels(doc)[ci]["devices"][di] = merged.clone();
-            Ok((old, merged.clone(), merged))
+            // a body that leaves a tag out drops it: refused while something names it (D-515)
+            let (old_tags, _) = super::references::tags_and_grants(&old);
+            let kept = super::references::names(&merged, "tags", "name");
+            let omitted: Vec<String> = old_tags.into_iter().filter(|t| !kept.contains(t)).collect();
+            let grants = old["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| omitted.iter().any(|o| t["name"] == json!(o)) && t.get("write").is_some_and(|w| !w.is_null()))
+                .count();
+            let lead = format!("device {id:?} cannot be changed so: its new body leaves out {} tag(s)", omitted.len());
+            let warnings = super::references::drop_check(doc, &[(id.to_string(), omitted)], true, &lead, grants)?;
+            Ok(super::references::Applied {
+                before: old,
+                after: merged.clone(),
+                data: merged,
+                warnings,
+                references_updated: Vec::new(),
+            })
         })
     }
 
@@ -729,8 +755,10 @@ impl ConfigWriter {
     }
 
     /// `PUT` (the body replaces the tag, its name kept unless the body names another) or `PATCH` (merge
-    /// patch). A rename moves the tag's override in `overrides.yaml`, which is not implemented: 409 when
-    /// there is one.
+    /// patch). A rename carries the rest of the project with it (D-512): an alarm's tag, a derived tag's input, a
+    /// column of a log group and a literal `select` entry that name the tag get the new name in the same write (the
+    /// answer's `references_updated`); a pattern that reaches the tag is not rewritten and a warning says when the new
+    /// name enters or leaves it; a tag with a write grant, or one an interlock reads, is refused (409 with the list).
     #[allow(clippy::too_many_arguments)] // the audit pair, the target, the body and the two flags of one change
     pub fn update_tag(
         &self,
@@ -746,7 +774,7 @@ impl ConfigWriter {
             return Err(WriteFailure::invalid("tag must be a JSON object", &[]));
         }
         let target = format!("{id}#{tag}");
-        self.run(audit, actor, "tag.update", &target, if_match, |doc| {
+        self.run_project(audit, actor, "tag.update", &target, if_match, |doc| {
             let (ci, di) = Self::locate(doc, id)?;
             let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
             let pos = tags
@@ -774,13 +802,24 @@ impl ConfigWriter {
             if let Some(o) = new.as_object_mut() {
                 o.retain(|_, v| !v.is_null());
             }
+            // a rename: what names the tag follows it, or the change is refused with the list
+            let followed = if new_name != tag {
+                Some(super::references::follow_rename(doc, id, &super::references::Subject::Tag(tag), &new_name)?)
+            } else {
+                None
+            };
             Self::channels(doc)[ci]["devices"][di]["tags"][pos] = new.clone();
             let dev = Self::channels(doc)[ci]["devices"][di].clone();
             self.check_tags(&dev, &Self::channel_name(doc, ci), &[new_name])?;
-            Ok((old, new.clone(), new))
+            let (warnings, references_updated) = followed.map(|f| (f.warnings, f.updated)).unwrap_or_default();
+            Ok(super::references::Applied { before: old, after: new.clone(), data: new, warnings, references_updated })
         })
     }
 
+    /// `DELETE /devices/{id}/tags/{tag}`. Refused (409, `detail` lists each) while an alarm, a derived tag, a column
+    /// or a literal `select` entry of a stream or log group, or an interlock of a write grant names the tag (D-512):
+    /// the same rule as for a tag group, so a reference is never left dangling. A pattern that merely reaches the tag
+    /// does not refuse. The tag's own write grant goes with it.
     pub fn delete_tag(
         &self,
         audit: &AuditLog,
@@ -790,16 +829,43 @@ impl ConfigWriter {
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
         let target = format!("{id}#{tag}");
-        self.run(audit, actor, "tag.delete", &target, if_match, |doc| {
+        self.run_project(audit, actor, "tag.delete", &target, if_match, |doc| {
             let (ci, di) = Self::locate(doc, id)?;
             let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
             let pos = tags
                 .iter()
                 .position(|t| t["name"] == json!(tag))
                 .ok_or_else(|| WriteFailure::new(404, format!("device {id:?} has no tag {tag:?}")))?;
+            let warnings = Self::delete_check(doc, id, &super::references::Subject::Tag(tag), &tags[pos..=pos])?;
             let removed = Self::channels(doc)[ci]["devices"][di]["tags"].as_array_mut().expect("tags").remove(pos);
-            Ok((removed, Json::Null, Json::Null))
+            Ok(super::references::Applied {
+                before: removed,
+                after: Json::Null,
+                data: Json::Null,
+                warnings,
+                references_updated: Vec::new(),
+            })
         })
+    }
+
+    /// What stands in the way of deleting `gone` (the tags of the subject), and the warnings of a delete that goes
+    /// ahead: a stream's shape text that mentions a tag, the write grants that went with the tags.
+    fn delete_check(
+        doc: &Json,
+        id: &str,
+        subject: &super::references::Subject,
+        gone: &[Json],
+    ) -> Result<Vec<String>, WriteFailure> {
+        if let Some(refusal) = super::references::delete_blockers(doc, id, subject) {
+            return Err(refusal);
+        }
+        let mut warnings = Vec::new();
+        super::references::shape_mentions(doc, subject, &mut warnings);
+        let grants = gone.iter().filter(|t| t.get("write").is_some_and(|w| !w.is_null())).count();
+        if grants > 0 {
+            warnings.push(format!("{grants} write grant(s) went with the deleted tags"));
+        }
+        Ok(warnings)
     }
 
     /// `DELETE /devices/{id}/tags`, the body a list of tag names: all of them go in one write (and one audit entry),
@@ -820,7 +886,7 @@ impl ConfigWriter {
             return Err(WriteFailure::invalid(format!("duplicate tag names in the request: {d:?}"), &["name"]));
         }
         let target = format!("{id} ({} tags)", names.len());
-        self.run(audit, actor, "tag.delete", &target, if_match, |doc| {
+        self.run_project(audit, actor, "tag.delete", &target, if_match, |doc| {
             let (ci, di) = Self::locate(doc, id)?;
             let tags = Self::channels(doc)[ci]["devices"][di]["tags"].as_array().cloned().unwrap_or_default();
             let missing: Vec<&String> = names.iter().filter(|n| !tags.iter().any(|t| t["name"] == json!(n))).collect();
@@ -829,8 +895,15 @@ impl ConfigWriter {
             }
             let (gone, kept): (Vec<Json>, Vec<Json>) =
                 tags.into_iter().partition(|t| names.iter().any(|n| t["name"] == json!(n)));
+            let warnings = Self::delete_check(doc, id, &super::references::Subject::Tags(names), &gone)?;
             Self::channels(doc)[ci]["devices"][di]["tags"] = Json::Array(kept);
-            Ok((Json::Array(gone), Json::Null, Json::Null))
+            Ok(super::references::Applied {
+                before: Json::Array(gone),
+                after: Json::Null,
+                data: Json::Null,
+                warnings,
+                references_updated: Vec::new(),
+            })
         })
     }
 
@@ -1036,6 +1109,9 @@ impl ConfigWriter {
         })
     }
 
+    /// `DELETE /devices/{id}`. Refused (409, `detail` lists each) while an alarm, a derived tag, a column or a literal
+    /// `select` entry of a stream or log group names a tag of the device (D-515): the rule of a single tag's delete
+    /// (D-513), over every tag at once. The device's own grants go with it.
     pub fn delete_device(
         &self,
         audit: &AuditLog,
@@ -1043,10 +1119,19 @@ impl ConfigWriter {
         id: &str,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        self.run(audit, actor, "device.delete", id, if_match, |doc| {
+        self.run_project(audit, actor, "device.delete", id, if_match, |doc| {
             let (ci, di) = Self::locate(doc, id)?;
+            let (tags, grants) = super::references::tags_and_grants(&Self::channels(doc)[ci]["devices"][di]);
+            let lead = format!("device {id:?} cannot be deleted");
+            let warnings = super::references::drop_check(doc, &[(id.to_string(), tags)], false, &lead, grants)?;
             let removed = Self::channels(doc)[ci]["devices"].as_array_mut().expect("devices is an array").remove(di);
-            Ok((removed, Json::Null, Json::Null))
+            Ok(super::references::Applied {
+                before: removed,
+                after: Json::Null,
+                data: Json::Null,
+                warnings,
+                references_updated: Vec::new(),
+            })
         })
     }
 
@@ -1159,6 +1244,7 @@ impl ConfigWriter {
         })
     }
 
+    /// `DELETE /channels/{name}`: the same refusal as a device's delete, over every tag of every device in it (D-515).
     pub fn delete_channel(
         &self,
         audit: &AuditLog,
@@ -1166,14 +1252,28 @@ impl ConfigWriter {
         name: &str,
         if_match: Option<&str>,
     ) -> Result<Outcome, WriteFailure> {
-        self.run(audit, actor, "channel.delete", name, if_match, |doc| {
+        self.run_project(audit, actor, "channel.delete", name, if_match, |doc| {
             let channels = Self::channels(doc);
             let i = channels
                 .iter()
                 .position(|c| c["name"] == json!(name))
                 .ok_or_else(|| WriteFailure::new(404, format!("unknown channel {name:?}")))?;
-            let removed = channels.remove(i);
-            Ok((removed, Json::Null, Json::Null))
+            let (mut dropped, mut grants) = (Vec::new(), 0);
+            for dev in channels[i]["devices"].as_array().into_iter().flatten() {
+                let (tags, g) = super::references::tags_and_grants(dev);
+                grants += g;
+                dropped.push((dev["id"].as_str().unwrap_or_default().to_string(), tags));
+            }
+            let lead = format!("channel {name:?} cannot be deleted");
+            let warnings = super::references::drop_check(doc, &dropped, false, &lead, grants)?;
+            let removed = Self::channels(doc).remove(i);
+            Ok(super::references::Applied {
+                before: removed,
+                after: Json::Null,
+                data: Json::Null,
+                warnings,
+                references_updated: Vec::new(),
+            })
         })
     }
 }
