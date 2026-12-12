@@ -1,7 +1,7 @@
 # Output streams
 
 An **output stream** (RFC 0006) selects tags, says when to send, shapes the data into a message and names where it goes.
-Each stream is an entry of `streams` in `project.json` (a project v2); where the messages go is a **connection** in
+Each stream is an entry of `streams` in `project.json`; where the messages go is a **connection** in
 `node.yaml`. A node with no stream behaves exactly as without the feature: the MQTT agent, Sparkplug B and the data logger
 are separate and unchanged.
 

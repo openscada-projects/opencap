@@ -14,7 +14,7 @@ Legend: ✅ built · 🚧 in progress · 📋 planned · 💡 later
 
 ## Drivers that are built
 
-All drivers are read-only: no driver has a write service. Every one is part of the Rust engine and listed by
+Every driver reads. Writes exist for `modbus_tcp`, `ab_logix` and `simulator` only, and are off by default ([PLC writes](configuration/writes.md)). Every driver is part of the Rust engine and listed by
 `opencap-engine drivers`.
 
 | Driver | Protocol | Typical devices | Browse tags | Status |
@@ -57,7 +57,7 @@ That is **15 drivers**: 14 for real protocols and the simulator.
 | **Data features** | derived tags, alarms (limit, digital, rate of change), data logger to CSV, SQLite and PostgreSQL | more KEPServerEX import coverage |
 | **Migration** | `import-kep` and the staged import in the UI, with a three-way merge for re-imports | |
 | **Operations** | health endpoints, Prometheus metrics, audit log with a hash chain, Linux archive, container image, Windows service and MSI | redundancy (active and warm standby); deb and rpm packages; code signing |
-| **Writes** | none: opencap never writes to a PLC | a reviewed safety design first; then writes that are off by default, allow-listed per tag and audited |
+| **Writes** | PLC writes for Modbus TCP and Logix (REST and the web UI): off by default, allow-listed per tag, range-checked, confirmed, audited, with a kill switch ([PLC writes](configuration/writes.md)) | live check on a real PLC; writes for more drivers; a fence between two nodes |
 
 ## What comes next
 
@@ -68,6 +68,6 @@ promised.
 |---|---|
 | **Next** | field checks of the built drivers; the generic EtherNet/IP driver; device map and overrides editable in the UI; deb and rpm packages; redundancy (active and warm standby) |
 | **After that** | Modbus TCP, DNP3 and IEC 104 servers for SCADA; an OPC DA bridge and an OPC DA client on Windows; derived-tag aggregates; code signing for the Windows installer |
-| **Writes** | only after a reviewed safety design is accepted; off by default |
+| **Writes** | a live check on a real PLC; more drivers; the redundancy fence; always off by default |
 
 Open an [issue](https://github.com/openscada-projects/opencap/issues) to ask for a driver or a feature.

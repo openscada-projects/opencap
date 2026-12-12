@@ -611,9 +611,9 @@ Events   severity [warning+ ▾]  source [all ▾]  device [        ]  text [   
 
 ## 9. Import wizard
 
-**Status.** Done (#33, D-087); merge into a project v2 (D-412).
+**Status.** Done (#33, D-087); merge into an existing project (D-412).
 
-**Merge review.** On a project v2 the report adds `#import-merge`: cards (added, changed, removed, kept, conflicts, excluded), the conflict table (what, where, yours, the export, result), probable renames, errors, and a `prefer` choice; Apply stays disabled while the review has errors or nothing changes. File > Import KEPServerEX project... opens the page. Screenshots: `docs/ui/screenshots/import/` (`01-file-menu`, `02-upload`, `03-merge-review`, `04-applied`, `05-nothing-to-do`), test `tests/ui/import_merge.js`.
+**Merge review.** On an existing project the report adds `#import-merge`: cards (added, changed, removed, kept, conflicts, excluded), the conflict table (what, where, yours, the export, result), probable renames, errors, and a `prefer` choice; Apply stays disabled while the review has errors or nothing changes. File > Import KEPServerEX project... opens the page. Screenshots: `docs/ui/screenshots/import/` (`01-file-menu`, `02-upload`, `03-merge-review`, `04-applied`, `05-nothing-to-do`), test `tests/ui/import_merge.js`.
 
 **Purpose.** Start or update a project from a KEPServerEX `project.json`, or restore an opencap
 export: upload, review what will change, apply or discard (UI-14, PRJ-07).
@@ -822,7 +822,7 @@ opencap desktop
 with restore, and the backup and validation actions (API-20, RT-06, PRJ-12).
 
 **Plan.** API-20 (node settings with `restart_needed`; the `api` section is refused over the API,
-#132), PRJ-02/PRJ-03 (project file v2 and node settings, #37), RT-06/PRJ-12 (revisions list,
+#132), PRJ-02/PRJ-03 (project file and node settings, #37), RT-06/PRJ-12 (revisions list,
 restore, clear; retention is `revisions.keep` default 10 in RT-06 but `config.keep_revisions`
 default 50 in PRJ-12, which #37 must settle), PRJ-11 (export, done), RT-05 (read-only config,
 done), PRJ-05/06 (validate, pending, apply: done), ADM-11 (event-log settings, #136), ADM-20
@@ -975,7 +975,7 @@ tree, and an **Alarms…** button for a selected tag. Three tabs:
 - **Event history** (`#/alarms/history`): every change, newest first, filtered by source and event, paged.
 - **Alarm definitions** (`#/alarms/definitions`) and the **alarm editor of one tag** (`#/alarms/tag/<channel>/<device>/<tag>`):
   the tag's alarms as chips, a new one for the same tag, the four limits with their severities and messages, digital and
-  rate of change, deadband, delays and bad quality. Saving needs an admin and a project v2; the change takes effect at
+  rate of change, deadband, delays and bad quality. Saving needs an admin; the change takes effect at
   the next reload.
 
 Screenshots from `tests/ui/alarms.js`: [current alarms](screenshots/alarms-current.png),
@@ -990,7 +990,7 @@ tree. Three tabs:
 
 - **Log groups** (`#/logger`): each group with its state (logging, waiting for the destination, starts at the next reload,
   disabled or an error), destination, table and layout, trigger, tags, rows and last row; a filter. **New log group** and
-  **Edit…** need an admin and a project v2; the change takes effect at the next reload.
+  **Edit…** need an admin; the change takes effect at the next reload.
 - **Table mapping** (`#/logger/mapping`): the table of one group as its destination gets it, with the type and the tag each
   column is filled from.
 - **Status** (`#/logger/status`): the destinations of `node.yaml` (read-only), whether each is connected, with the last

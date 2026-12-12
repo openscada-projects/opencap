@@ -14,6 +14,7 @@ outage loses no data. It is a single program (`opencap-engine`) with a built-in 
   device's read plan and estimated cycle time before anything goes on the wire.
 - **Operated from a browser:** the web UI shows channels, devices, tags and live values, and
   edits channels and devices.
+- **PLC writes, off by default:** Modbus TCP and Logix tags can be written, only where every safety layer is switched on ([PLC writes](configuration/writes.md)).
 - **Observable:** health endpoints, Prometheus metrics, an event log and an audit log of every
   configuration change.
 
@@ -31,6 +32,8 @@ outage loses no data. It is a single program (`opencap-engine`) with a built-in 
 | use the web UI | [Web UI guide](web-ui.md) |
 | move from KEPServerEX | [Import from KEPServerEX](import/index.md) |
 | find out why something does not work | [Troubleshooting](commissioning/index.md) |
+| see everything it can do | [Features](features.md) |
+| build it from source | [Build from source](build.md) |
 | see what is built and what is planned | [Roadmap](roadmap.md) |
 
 ## Status

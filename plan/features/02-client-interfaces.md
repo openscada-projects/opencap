@@ -317,7 +317,7 @@ tags (pp. 49–55), which are planned in [11-store-and-forward.md](11-store-and-
 ### IF-19 Project Properties — General (manual p. 36)
 - **What:** A project title (up to 64 characters), a free description and a read-only count of
   defined tags (used for licensing).
-- **Decision:** Adapt — title and description in project v2 (`project.json`, ADR-0013), shown in
+- **Decision:** Adapt — title and description in the project (`project.json`, ADR-0013), shown in
   the UI header and `GET /api/v1/project/status`; counts are already reported; no licensing.
 - **Status:** Planned (#37); counts Done (`GET /api/v1/project/status` → `counts`).
 - **Requirements:**

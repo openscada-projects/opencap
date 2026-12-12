@@ -213,7 +213,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
   browsable at once.
 - **Decision:** Adapt — the planned explicit `group` field (03 §3.1, with a migration) or group routes
   on top of dot-joined names; renaming a group renames every tag under it in one audited change.
-- **Status:** Done (Rust engine, project v2; D-480 to D-486). The dotted tag name stays the path, and a device lists
+- **Status:** Done (Rust engine, the project file; D-480 to D-486). The dotted tag name stays the path, and a device lists
   group objects (`groups: [{path, description}]`) for what a name cannot say: an empty group and a description.
   Open: a group has no enabled switch and no scan rate of its own; `?apply=true` on the group routes (the change is
   applied by `POST /api/v1/reload`, as for the other device and tag writes); a rename does not rewrite the text of a
@@ -223,7 +223,7 @@ paths, mainly for legacy and DDE-style clients, with an optional scan-rate overr
     (`{"name": …}`) renames a group and moves its tag overrides; `DELETE …/groups/{path}` deletes the
     group's tags (409 unless `?recursive=true`).
   - The config editor shows tags as a tree.
-- **Built:** the routes above plus `POST …/groups`, `GET …/groups/{path}` and a move (`parent`, `path`); project v2 has
+- **Built:** the routes above plus `POST …/groups`, `GET …/groups/{path}` and a move (`parent`, `path`); the project file has
   no tag overrides, so what follows a rename is what names a tag: alarms, derived tag inputs, log group columns and
   selections (rewritten, or the rename is refused with the list). A tag with a write grant refuses the rename. Validation
   at load and in `check`, the tree and its group menu in the web UI, the KEPServerEX importer and the three-way merge keep

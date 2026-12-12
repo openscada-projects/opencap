@@ -78,7 +78,9 @@ exclude_docs: |
 nav:
   - Home: index.md
   - User guide: user-guide.md
+  - Features: features.md
   - Install and run: install.md
+  - Build from source: build.md
   - Install on Windows: install-windows.md
   - Configuration: configuration/index.md
   - PLC writes (off by default): configuration/writes.md

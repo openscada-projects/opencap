@@ -13,7 +13,7 @@ they publish tags, not alarms (OPC UA Alarms & Conditions is not built).
 
 ## 1. Definitions
 
-Alarms live in a project v2 (`project.json`, key `alarms`, left out while empty). A v1 project has none: the API
+Alarms live in the project (`project.json`, key `alarms`, left out while empty). A v1 project has none: the API
 answers `supported: false` and a write is a 409 (there is no project).
 
 ```json

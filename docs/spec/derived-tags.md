@@ -207,7 +207,7 @@ Neither blocks the use of the tag as an input of a stream or of an alarm.
 
 ## 9. API and project file
 
-Project v2 `derived` list (a node without derived tags has no `derived` key):
+The project's `derived` list (a node without derived tags has no `derived` key):
 
 ```json
 "derived": [{
@@ -223,5 +223,4 @@ routes (admin, `If-Match`: 428 and 412, one audited atomic write, 422 with a `lo
 `totalizer`), `evaluations`, `errors` and `last_error`, and the tags it could not build (`problems`). The readings are the
 values of the virtual device (`GET /api/v1/devices/Derived%2FCalc/values`). `POST /api/v1/derived/_preview` evaluates a
 draft against the live inputs and stores nothing; writes check that an expression compiles (a syntax error or an unknown
-name is a 422 with line and column). A project v1 node
-answers 409 as the streams routes do.
+name is a 422 with line and column). 

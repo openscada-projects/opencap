@@ -126,7 +126,7 @@ and the backlog route the firing, and it blocks that destination until the cause
 manager (`unixodbc-dev`). Without the feature an ODBC destination loads and its sink answers "this build has no ODBC
 support": the rows wait. The container image takes `--build-arg ODBC=1 --build-arg FEATURES="--features logger-odbc"`.
 
-## 2. Log groups (project v2)
+## 2. Log groups
 
 `project.json`, key `log_groups` (left out while empty):
 
@@ -238,7 +238,7 @@ the `If-Match` revision, as for alarm definitions and streams.
 | `GET /logger/status` | The running logger: `{running, reason?, destinations: [...], groups: [...]}`; the fields of section 7. It describes the configuration loaded at the last reload; `running` is false, with the reason, when the node has no destination. |
 | `GET /logger/destinations` | The node's destinations: `{name, type, target, used_by, running, status}`. Read only: `target` says where (`host:port/database`, a file, a directory), never a user, a password or the name of a variable. |
 | `GET /logger/destinations/{name}/backlog?limit=` | The firings still waiting in the outbox of the destination, oldest first (`id`, `group`, `table`, `rows`, `time`; `limit` 1 to 500, default 50), the destination's status, and the last firings the database refused (`rejected_recent`). 404 for a destination the running logger does not have. |
-| `GET /logger/groups`, `GET /logger/groups/{id}` | The groups of the project and the revision (also as `ETag`). `supported: false` for a v1 config. |
+| `GET /logger/groups`, `GET /logger/groups/{id}` | The groups of the project and the revision (also as `ETag`). `supported` is always true. |
 | `POST /logger/groups`, `PUT /logger/groups/{id}`, `DELETE /logger/groups/{id}` | Create (409 when the id exists), replace (404 when there is none) and delete one group. The new `project.json` is validated by loading the whole directory with it, so a group that names a destination the node does not have, a trigger out of range or a wide layout with a pattern is a 422 that names the field and writes nothing. Audited as `logger.group.create`, `.update` and `.delete`; the change takes effect at the next reload. |
 
 There is no route to create, change or delete a destination: where data may go is a node setting (section 1), so no

@@ -3,7 +3,7 @@
 A Tauri 2 shell around the engine's web UI ([ADR-0010](../docs/adr/0010-one-ui-web-and-tauri.md), #27).
 It keeps connection profiles for local and remote opencap engines, shows each engine's health,
 and opens the engine's own web UI (`<engine>/ui/`) in a native window. Linux (AppImage, deb)
-and Windows (MSI). Read-only towards PLCs, like the engine.
+and Windows (MSI). It shows the same UI as the engine, so PLC writes follow the engine's own switches (off by default).
 
 ## What it does
 

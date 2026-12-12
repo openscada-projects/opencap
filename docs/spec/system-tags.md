@@ -102,11 +102,11 @@ Names are compared without regard to case, as KEPServerEX compares them.
 
 | Rule | Applies to | Severity |
 |---|---|---|
-| A channel may not be named `_System` | channel names | error (both engines, v1 and v2) |
+| A channel may not be named `_System` | channel names | error |
 | A device may not be named `_System` or `_Statistics` | device names | error |
 | The first dot segment of a tag name may not be `_System` or `_Statistics` | tag names | error (`_System` is already an error since D-046) |
 | An agent may not be named `_North` or `_Redundancy` | north agent names | error |
-| Any other channel, device, group or tag name segment starting with `_` | all names | warning in v1, error in v2 and in API writes (PRJ-13) |
+| Any other channel, device, group or tag name segment starting with `_` | all names | error, in the project file and in API writes (PRJ-13) |
 
 `_Modem`, `_CommunicationSerialization`, `_ActivePath` and `_Redundancy` are reserved for the
 features named in §1 and §5.5; they never appear as user names under the second rule either.
@@ -140,8 +140,8 @@ counters are `uint64` and never wrap. `float64` values are not rounded except wh
 | `_Version` | string | | config | `"opencap-" + _ProductVersion`, the SubDevice JSON `FirmVersion` | — |
 | `_Engine` | string | | config | `"python"` or `"rust"` | — |
 | `_Instance` | string | | config | `node.yaml` `instance` | — |
-| `_ProjectName` | string | | config | name of the config directory (v1) or the project document's `name` (v2, #37) | same name |
-| `_ProjectTitle` | string | | config | `""` in v1; the project document's `title` in v2 | same name |
+| `_ProjectName` | string | | config | the project document's `name` (#37) | same name |
+| `_ProjectTitle` | string | | config | the project document's `title` | same name |
 | `_ProjectRevision` | string | | config | the config revision (the API's `revision`/ETag) | — |
 | `_StartTime` | datetime | | config | process start, UTC | — |
 | `_UptimeS` | uint64 | s | tick | whole seconds since `_StartTime` | — |

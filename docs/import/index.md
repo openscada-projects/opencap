@@ -27,7 +27,7 @@ grant** ([RFC 0002](../rfc/0002-write-safety.md)): tags that were Read/Write in 
 Credentials in the export (OPC UA user and password) are not copied; the device gets the names of the environment
 variables to set. Streams and write grants are not part of an import.
 
-### Importing again into a project v2 (`--into`, the three-way merge)
+### Importing again into an existing project (`--into`, the three-way merge)
 
 ```
 opencap-engine import-kep new-export.json --into config --dry-run   # the report, nothing written

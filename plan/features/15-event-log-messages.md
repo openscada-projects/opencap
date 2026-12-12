@@ -164,7 +164,7 @@ repeated.
     starts `run` on a config with a broken `devices.json` and asserts the event and the exit
     code.
   - A config written by a newer schema version is refused with a message that names both
-    versions (project file v2, #37).
+    versions (project file, #37).
 
 ### LOG-03 Project save, file names and formats (manual pp. 254, 260, 275, 277, 279)
 - **Covers:** a save that fails; save-format restrictions per driver; a dependent file that

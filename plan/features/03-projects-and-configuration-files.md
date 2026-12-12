@@ -33,7 +33,7 @@ whether NaN, infinity and denormal floats are passed through or replaced with ze
   files, logs the change to the audit log, and exposes revisions as `ETag`/`If-Match`. A write
   applies on `POST /api/v1/reload` or `?apply=true` (D-039–D-043). `GET /api/v1/project` exports
   the whole config, and importing an export restores it.
-- **Project file v2** (`project.json` + `node.yaml`, `config/.revisions/` history,
+- **project file** (`project.json` + `node.yaml`, `config/.revisions/` history,
   `opencap config migrate`, three-way re-import): ADR-0013, proposed. Implementation is #37.
 - **Names:** the API refuses `/` in channel and device names, empty names, and the device names
   `tags`, `values`, `plan`, `identity`, `status` and `read-once` (`src/opencap/config/store.py`).
@@ -62,19 +62,14 @@ whether NaN, infinity and denormal floats are passed through or replaced with ze
   on both engines), and `tests/conformance/config/compare.py` (both engines build the same
   documents from every fixture, #86).
 
-### PRJ-02 Project file v2: one project document plus node settings (manual p. 144, 155)
+### PRJ-02 project file: one project document plus node settings (manual p. 144, 155)
 - **What:** One project file holds the whole configuration.
 - **Decision:** Adapt: `project.json` (schema version 2) holds channels, devices, tags, publish
-  settings and agents, and `node.yaml` holds per-node settings (ADR-0013). v1 layouts keep loading.
-- **Status:** Planned (#37)
+  settings and agents, and `node.yaml` holds per-node settings (ADR-0013). The earlier multi-file layout is no longer read.
+- **Status:** Done (#37, D-424). The earlier multi-file layout, its migration command and its `/map` and `/overrides` routes are removed.
 - **Requirements:**
-  - A `ProjectStore` protocol sits under the config API, with v1 and v2 implementations (ADR-0013
-    "Status after #63").
-  - `opencap config migrate` writes v2 from v1, and the result loads into the same registry
-    (identical `opencap check -v` output).
-  - On a v2 project, the v1-only routes (`/map…`, `/overrides…`) answer 409 with a pointer to
-    `/channels…`.
-  - The JSON Schema for v2 is generated into `schema/` and has conformance fixtures for both
+  - A `ProjectStore` sits under the config API (ADR-0013).
+  - The JSON Schema of the project is generated into `schema/` and has conformance fixtures for both
     engines (ADR-0003).
 - **Acceptance:** Migration fixtures (v1 in, v2 out) in `tests/conformance/config/`. The config
   API test suite runs against both stores. The Rust engine loads v2 through the same fixture
@@ -344,7 +339,7 @@ whether NaN, infinity and denormal floats are passed through or replaced with ze
 - **Status:** Out of scope
 
 ## Open questions
-- **Naming rules (PRJ-13):** should v1 configs get warnings only, as proposed, or errors after one
+- **Naming rules (PRJ-13):** should an existing project get warnings only, as proposed, or errors after one
   release? Does the reference project contain any name that breaks the rules (for example a
   leading `_`)?
 - **Empty project (PRJ-04):** should `opencap run` on a missing `devices.json` start empty (like
@@ -361,7 +356,7 @@ whether NaN, infinity and denormal floats are passed through or replaced with ze
 | ID | Feature | Decision | Status | Issue/PR | Milestone |
 |---|---|---|---|---|---|
 | PRJ-01 | A project is a config directory, loaded at start | Adapt | Done | D-012, #71 | M1 |
-| PRJ-02 | Project file v2: one document plus node settings | Adapt | Planned (#37) | #37, ADR-0013 | M4 |
+| PRJ-02 | project file: one document plus node settings | Adapt | Planned (#37) | #37, ADR-0013 | M4 |
 | PRJ-03 | Node settings kept apart from the project | Adapt | Done | — | M1 |
 | PRJ-04 | Start a new, empty project (`opencap init`) | Adapt | Planned (#121) | #121 | — |
 | PRJ-05 | Validate every change before it is saved | Adapt | Done | #63, D-039 | M1 |

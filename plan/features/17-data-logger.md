@@ -8,13 +8,13 @@ Log groups of items, logged on a static interval or on data change with a deadba
 in a narrow or wide format, with the server's tags mapped to columns.
 
 ## opencap
-Log groups in project v2 writing to destinations the node names: CSV files, SQLite, PostgreSQL or any ODBC data source,
+Log groups in the project writing to destinations the node names: CSV files, SQLite, PostgreSQL or any ODBC data source,
 through a store-and-forward outbox. Read-only toward PLCs.
 
 ## Checklist rows
 | ID | Feature | Decision | Status | Issue/PR | Milestone |
 |---|---|---|---|---|---|
-| DL-01 | Log groups in project v2, destinations in the node settings, validated | Adapt | Done | D-284 | — |
+| DL-01 | Log groups in the project, destinations in the node settings, validated | Adapt | Done | D-284 | — |
 | DL-02 | Interval and on-change triggers with deadband | Adopt | Done | D-284 | — |
 | DL-03 | CSV files with rotation by atomic rename | Adapt | Done | D-284 | — |
 | DL-04 | SQLite and PostgreSQL, tables created or existing, column mapping | Adapt | Done | D-284 | — |

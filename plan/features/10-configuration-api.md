@@ -50,7 +50,7 @@ poll mechanism (p. 219–220).
   RFC 0001 §7 puts Rust config API parity at M3, gated on the OpenAPI contract.
 - **UI:** the web UI (`/ui/`, D-044, ADR-0010) uses only `/api/v1`.
 - **Open work on the board:** OpenAPI contract #32, Quick Client / WebSocket feed #31, staged import wizard
-  #33, project file v2 #37 (ADR-0013: `ProjectStore` behind the API), security RFC #21, write safety
+  #33, project file #37 (ADR-0013: `ProjectStore` behind the API), security RFC #21, write safety
   RFC #19.
 
 ## Features
@@ -334,7 +334,7 @@ poll mechanism (p. 219–220).
 ### API-20 Server (node) settings through the API (manual p. 191–193)
 - **What:** an admin endpoint to read and change server-wide settings (log persistence, size and retention
   for the event log, diagnostics and the API transaction log) independent of the project.
-- **Decision:** Adapt: node settings are `poller.yaml` today (`node.yaml` in project v2, ADR-0013, #37). Today
+- **Decision:** Adapt: node settings are `poller.yaml` today (`node.yaml` in the project, ADR-0013, #37). Today
   they change only by hand or by importing a whole export (D-042). Add a node-settings resource that reports
   which changes need a process restart (`RESTART_FIELDS` in `context.py`). Which settings exist is plan 09's
   and plan 12's business.
@@ -403,8 +403,8 @@ poll mechanism (p. 219–220).
 - **Decision:** Adapt: opencap stores a tag's group path in its dot-joined name (`LTI002.Pv`, `models.py`),
   and the OPC UA address space shows the groups as folders (03 §3.5). The API exposes groups derived from
   those names; renaming or deleting a group is one atomic change over all its tags. Whether groups become
-  real objects is decided by plan 06 and project file v2 (#37).
-- **Status:** Done (Rust engine, project v2; D-480, D-482). `GET`, `POST /api/v1/devices/{id}/groups` and `GET`, `PATCH`,
+  real objects is decided by plan 06 and project file (#37).
+- **Status:** Done (Rust engine, the project file; D-480, D-482). `GET`, `POST /api/v1/devices/{id}/groups` and `GET`, `PATCH`,
   `DELETE /api/v1/devices/{id}/groups/{path}`; a group is derived from the names and, when it is empty or described, also
   an object of the device. A rename is refused with the list (409) when something that names a tag of the group cannot
   follow; a delete of a group with tags needs `?recursive=true`. Open: `?apply=true` on these routes, and group-level
@@ -419,7 +419,7 @@ poll mechanism (p. 219–220).
 ### API-25 Plug-in endpoints: north agents and plug-ins (manual p. 177)
 - **What:** plug-ins add their own namespaces and collections under the project endpoint.
 - **Decision:** Defer: 03 §3.6 reserves `/api/v1/north` and `/api/v1/plugins` for north agents and
-  processing plug-ins (ADR-0005); they arrive when those are configurable objects (project file v2, #37, and
+  processing plug-ins (ADR-0005); they arrive when those are configurable objects (project file, #37, and
   the plug-in specs). FR-9 lists north agents and plug-ins in the CRUD scope.
 - **Status:** Not started
 - **Requirements:**
@@ -581,7 +581,7 @@ poll mechanism (p. 219–220).
   both for the security RFC (#21).
 - Should the audit log stay readable by every viewer (today, D-043), or get its own permission once #21
   defines more roles?
-- Are tag groups real objects in project file v2 (#37), or stay a dot path in the tag name (API-24)? Both (D-480): the
+- Are tag groups real objects in project file (#37), or stay a dot path in the tag name (API-24)? Both (D-480): the
   dot path stays the name, and a device lists group objects for an empty group and a description.
 - When jobs arrive (API-28), should `read-once` become a job, or stay synchronous with a timeout?
 - `GET /api/v1/about` open without a token (API-09): acceptable, given `/health` already shows the version?

@@ -7,7 +7,7 @@ out again and fails when the result has a key the schema does not list, or lacks
 
 | File | Model | Document |
 |---|---|---|
-| `project.schema.json` | `ProjectV2` | `config/project.json` (the project, ADR-0013) |
+| `project.schema.json` | `ProjectV2` | `config/project.json` (the project) |
 | `node.schema.json` | `NodeConfig` | `config/node.yaml` (this node) |
 | `devices.schema.json` | `DevicesFile` | the `channels` and `excluded` of a project, the shape the config writer validates |
 | `poller.schema.json` | `PollerConfig` | the node settings (the same model as `node.schema.json`, kept for the conformance fixtures) |
@@ -23,7 +23,7 @@ Both engines must enforce these; each has an invalid fixture marked `"semantic":
 
 - **Device ids are unique across all channels** (`DevicesFile`) — `invalid/devices_duplicate_device_id_across_channels.json`.
 - **Tag names are unique within a device** (`Device`) — `invalid/devices_duplicate_tag_names.json`.
-- **Tag group objects** (`Device.groups`, project v2): paths are unique within a device, have no empty level, do not start
+- **Tag group objects** (`Device.groups`): paths are unique within a device, have no empty level, do not start
   with `_System` or `_Statistics`, and are neither the name of a tag of the device nor below one —
   `invalid/project_group_duplicate_path.json`, `project_group_empty_segment.json`, `project_group_reserved_system.json`,
   `project_group_is_also_a_tag.json`, `project_group_below_a_tag.json`.

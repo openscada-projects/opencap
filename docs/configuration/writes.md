@@ -36,7 +36,7 @@ A write goes through only when **all** of these are on, and the first one that i
 | the node | `writes.enabled: true` in `node.yaml` (and `writes.interfaces: [rest]`) | off |
 | the kill switch | no file `writes.disabled` next to `node.yaml` | (file absent) |
 | the device | `writes: {enabled: true, identity: ...}` in `project.json` | off |
-| the tag | its own `write` block ([grants](index.md#write-grants-project-v2)): roles, `min`/`max`, `max_step`, interlocks, `confirm` | none |
+| the tag | its own `write` block ([grants](index.md#write-grants)): roles, `min`/`max`, `max_step`, interlocks, `confirm` | none |
 | the person | a token whose role (`operator` or `admin`) the tag's `write.roles` lists | viewers never write |
 | the audit log | `api.audit_log` set and writable: no audit line, no write | |
 

@@ -139,7 +139,7 @@ sequenceDiagram
 | Data | Store | Why |
 |---|---|---|
 | Project (channels, devices, tags, north agents, plug-ins) | JSON/YAML files in the config directory, written atomically (temp file + fsync + rename), previous revisions kept in `config/.revisions/` | Diffable, git-friendly, no database server on an edge box; see [ADR-0013](../adr/0013-project-file-v2.md) |
-| Node settings (bind addresses, paths, instance name, names of secret env vars) | `poller.yaml` today (`node.yaml` in project v2) | Differ per node of a redundant pair; the project does not |
+| Node settings (bind addresses, paths, instance name, names of secret env vars) | `poller.yaml` today (`node.yaml` in the project) | Differ per node of a redundant pair; the project does not |
 | Secrets | Environment variables or files named by config (done) | Never in config, logs, payloads, the repo |
 | Current values | In memory (tag store) | Rebuilt by polling after a restart; stale until the first good read (done) |
 | Outboxes | One SQLite file (WAL) per durable agent | Ordered, crash-safe, survives restarts (D-016) |

@@ -7,7 +7,7 @@ Server, MySQL, Oracle, ...), on an interval or on change. It is the counterpart 
 back, each exactly once. The wait is limited by the outbox size (512 MiB per destination by default); beyond it the
 oldest rows are dropped and counted.
 
-The logger only reads tags. It needs a project v2.
+The logger only reads tags.
 
 ![Data Logger status](../assets/features/logger-status.png)
 *The Data Logger Status tab: destinations, backlog and the Store and forward table.*

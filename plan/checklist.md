@@ -70,7 +70,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 ## [03 Projects and configuration files](features/03-projects-and-configuration-files.md)
 
 - [x] **PRJ-01** A project is a config directory, loaded at start (Adapt · Done · D-012, #71 · M1)
-- [ ] **PRJ-02** Project file v2: one document plus node settings (Adapt · Planned (#37) · #37, ADR-0013 · M4)
+- [ ] **PRJ-02** project file: one document plus node settings (Adapt · Planned (#37) · #37, ADR-0013 · M4)
 - [x] **PRJ-03** Node settings kept apart from the project (Adapt · Done · M1)
 - [ ] **PRJ-04** Start a new, empty project (`opencap init`) (Adapt · Planned (#121) · #121)
 - [x] **PRJ-05** Validate every change before it is saved (Adapt · Done · #63, D-039 · M1)
@@ -373,7 +373,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 
 ## [16 Alarms and events](features/16-alarms.md)
 
-- [x] **ALM-01** Alarm definitions in project v2, validated (Adapt · Done · D-280, D-281)
+- [x] **ALM-01** Alarm definitions in the project, validated (Adapt · Done · D-280, D-281)
 - [x] **ALM-02** Limit alarms HIHI/HI/LO/LOLO with deadband and delays (Adopt · Done · D-280, D-282)
 - [x] **ALM-03** Digital (state) alarms (Adopt · Done · D-280, D-282)
 - [x] **ALM-04** Rate of change alarms (Adopt · Done · D-280, D-282)
@@ -390,7 +390,7 @@ Python script that has been removed): edit the feature file, then this list. `[x
 
 ## [17 Data logger](features/17-data-logger.md)
 
-- [x] **DL-01** Log groups in project v2, destinations in the node settings, validated (Adapt · Done · D-284)
+- [x] **DL-01** Log groups in the project, destinations in the node settings, validated (Adapt · Done · D-284)
 - [x] **DL-02** Interval and on-change triggers with deadband (Adopt · Done · D-284)
 - [x] **DL-03** CSV files with rotation by atomic rename (Adapt · Done · D-284)
 - [x] **DL-04** SQLite and PostgreSQL, tables created or existing, column mapping (Adapt · Done · D-284)

@@ -61,7 +61,7 @@ The outbox settings are explained in [Northbound: store-and-forward](../northbou
 | `payload.timezone` | `Asia/Kolkata` | zone of the payload's `DateTime`; set your own (any IANA name, e.g. `UTC`) |
 | `defaults.*` | see template | defaults for device fields a device does not set (`scan_ms`, `min_scan_ms`, `timeout_ms`, `retries`, `demote_after`, `demote_for_ms`) |
 | `check.est_rtt_ms` | `60` | assumed round trip per request in `opencap-engine check` estimates |
-| `writes.*` | off | the node's write switches ([write grants](#write-grants-project-v2)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
+| `writes.*` | off | the node's write switches ([write grants](#write-grants)). The `writes` feature is compiled into every build and is off until the node, the device and the tag all say so; [how to write](writes.md). `enabled` (default `false`), `interfaces` (`rest`, …), `audit_retention_days` (at least 365), `maintenance_max_hours` (1 to 8), `limits.*`, `confirm_ttl_s`, `two_person_ttl_s`, `idempotency_hours` |
 
 Changes to `mqtt` connection settings and the LWT topic take effect at restart. A changed
 `mqtt.topic_prefix` moves the data and status topics at the next reload.
@@ -137,7 +137,7 @@ being read, **exactly as if each of those tags had `"enabled": false`**: no requ
 driver, no value in the tag store, nothing published, no OPC UA node with a value, no alarm or stream on it, and a derived tag
 that reads one of them is refused like one that reads a disabled tag. A tag is read only if the tag, its device, its channel and
 every group above it are enabled. The tag's own `enabled` is not changed (a group switched off and on again leaves each tag as
-it was), and a tag cannot be switched on inside a disabled group. A [write grant](#write-grants-project-v2) on a tag of a
+it was), and a tag cannot be switched on inside a disabled group. A [write grant](#write-grants) on a tag of a
 disabled group is refused at load, as one on a disabled tag is.
 
 **A group's `scan_ms`.** Same name and unit as a tag's, whole milliseconds, 0 or absent is "not set", negative is refused.
@@ -170,7 +170,7 @@ follows in the same change, or the change is refused (409) with the list of what
 | alarm `tag`, derived tag input, column of a wide log group | rewritten | refused |
 | stream or log group `select` entry that names the tag or the group (`Channel/Device/Pump.Speed`, `group:Channel/Device/Pump`) | rewritten | refused |
 | `select` entry that reaches the tags through a wildcard | not rewritten. Refused when the stream or log group would lose tags of the group, or pick up ones it excluded; allowed with a warning when it would pick up more | not refused: the wildcard just matches fewer tags |
-| a [write grant](#write-grants-project-v2) on a tag of the group | refused: the API never adds, changes or drops a grant | the grant goes with its tag, as when a tag or device is deleted (the answer counts them) |
+| a [write grant](#write-grants) on a tag of the group | refused: the API never adds, changes or drops a grant | the grant goes with its tag, as when a tag or device is deleted (the answer counts them) |
 | an interlock of another tag's write grant that reads a tag of the group | refused | refused |
 | text of a stream's template or script that mentions the tag | not rewritten; a warning names the stream | not checked |
 | device publish settings | name no tag; nothing to do | nothing to do |
@@ -219,7 +219,7 @@ tag `scan_ms`; `params` the driver refuses; and a new device named like a REST p
 `status`, `read-once`, `browse`, `tags:generate`). Only what a write sets or changes is judged. A file edited by hand is not
 checked against these bounds at load, and an old value does not block an unrelated change (D-243).
 
-## Write grants (project v2)
+## Write grants
 
 PLC writes are designed in [RFC 0002](../rfc/0002-write-safety.md) and described in [PLC writes](writes.md). **The write
 path is compiled into every build and is off by default (D-420):** nothing writes until the node (`writes.enabled` in
@@ -253,9 +253,9 @@ true.
 A grant is refused at load on a disabled tag, on a driver without write support (phase 1: `modbus_tcp`,
 `ab_logix`, `simulator`), and on a tag whose scale cannot be inverted (square-root, empty range).
 
-## Output streams (project v2)
+## Output streams
 
-A project v2 can list **output streams** (RFC 0006): each one selects tags, says when to send, shapes the data with a template and sends it to an MQTT broker named in `node.yaml` (`connections`), keeping the messages while the broker is away. Configuration, delivery, dead letters, controls, metrics and the template language are on the [Output streams](streams.md) page.
+A project can list **output streams** (RFC 0006): each one selects tags, says when to send, shapes the data with a template and sends it to an MQTT broker named in `node.yaml` (`connections`), keeping the messages while the broker is away. Configuration, delivery, dead letters, controls, metrics and the template language are on the [Output streams](streams.md) page.
 
 ### Deleting through the API
 

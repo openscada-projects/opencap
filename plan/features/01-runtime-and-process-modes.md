@@ -127,7 +127,7 @@ it confirms and whether it backs up project files (pp. 33–35).
   - The secrets file (`/etc/opencap/opencap.env`) is not writable by the service account.
   - A read-only config directory is supported: the UI turns editing off and writes answer 503
     naming the path (exists).
-  - With project v2, data paths move to `node.yaml` and relative paths resolve against the data
+  - With the project file, data paths move to `node.yaml` and relative paths resolve against the data
     directory, not the working directory (ADR-0013, #37).
   - The docs list what to back up (config directory, PKI, audit log) and warn not to copy the
     outbox while the engine runs (exists in `docs/deployment.md`).

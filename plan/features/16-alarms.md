@@ -8,14 +8,14 @@ Conditions per tag (level limits, deviation, rate of change, digital), each with
 an event list that operators acknowledge; delivery to OPC AE clients.
 
 ## opencap
-Conditions per tag in project v2 (`alarms`), a state machine with acknowledgement that survives restarts, the REST API,
+Conditions per tag in the project (`alarms`), a state machine with acknowledgement that survives restarts, the REST API,
 MQTT topics and an Alarms & Events page. Read-only toward PLCs: an acknowledgement is never written to a device. OPC AE
 is deferred (IF-05).
 
 ## Checklist rows
 | ID | Feature | Decision | Status | Issue/PR | Milestone |
 |---|---|---|---|---|---|
-| ALM-01 | Alarm definitions in project v2, validated | Adapt | Done | D-280, D-281 | — |
+| ALM-01 | Alarm definitions in the project, validated | Adapt | Done | D-280, D-281 | — |
 | ALM-02 | Limit alarms HIHI/HI/LO/LOLO with deadband and delays | Adopt | Done | D-280, D-282 | — |
 | ALM-03 | Digital (state) alarms | Adopt | Done | D-280, D-282 | — |
 | ALM-04 | Rate of change alarms | Adopt | Done | D-280, D-282 | — |

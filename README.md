@@ -5,7 +5,7 @@ message per device to an MQTT broker, and can serve the same values to SCADA cli
 messages while the broker is unreachable, so an outage loses no data. It is one program with a built-in web UI, and it is
 designed as an open alternative to KEPServerEX.
 
-**Documentation: <https://openscada-projects.github.io/opencap/>**
+**Documentation: <https://openscada-projects.github.io/opencap/>** · [Features](https://openscada-projects.github.io/opencap/features/) · [Build from source](https://openscada-projects.github.io/opencap/build/)
 
 > **Status: early release (1.0.1).** Try it on a test bench first. No driver has been validated on field equipment yet; see the
 > table below.
@@ -13,7 +13,7 @@ designed as an open alternative to KEPServerEX.
 ## Features
 
 - **One program, no runtime:** a single `opencap-engine` binary for Linux and Windows, a container image and a desktop app.
-- **Many protocols:** Modbus, Allen-Bradley, Siemens S7, Mitsubishi, Omron FINS, BACnet/IP and OPC UA (table below).
+- **Many protocols:** Modbus, Allen-Bradley, Siemens S7, Mitsubishi, Omron FINS, DNP3, BACnet/IP, SNMP, IEC 60870-5-104, Beckhoff ADS and OPC UA (table below).
 - **MQTT with store-and-forward:** QoS 1 through a local SQLite outbox; messages are deleted only after the broker acknowledges
   them. Retained status topics and a last-will message. Sparkplug B and an IoT Gateway JSON format as options. Each
   outbox has a disk reserve, degraded mode, a size estimate in `opencap check`, and pause, resume and purge for an admin.
@@ -24,7 +24,7 @@ designed as an open alternative to KEPServerEX.
   add, edit and delete of channels, devices and tags, an audit log, health endpoints and Prometheus metrics.
 - **Output streams:** several streams to MQTT brokers, web services (HTTP) and rotating files, each selecting tags, choosing its trigger, shaping the message with a template or a jq program and delivering through a store-and-forward outbox, with pause, test message, dead letters, system tags and metrics (JavaScript shapes, Kafka, NATS and SQL sinks are not built yet).
 - **Alarms, derived tags and a data logger:** limit, digital and rate-of-change alarms; tags computed from other tags; logging to CSV, SQLite or PostgreSQL.
-- **Reads only:** opencap never writes a value to a PLC.
+- **PLC writes, off by default:** Modbus TCP and Logix tags can be written through REST and the web UI, only where the node, the device and the tag are all switched on; every write is range-checked, optionally confirmed by a second person, and audited ([PLC writes](docs/configuration/writes.md)).
 
 ## Drivers
 
@@ -242,12 +242,12 @@ From the team behind [OpenEMST](https://openemst.com/open-source/):
 Planned, in no fixed order (the full page, with every driver and feature, is the
 [roadmap](https://openscada-projects.github.io/opencap/roadmap/); the engineering version is [ROADMAP.md](ROADMAP.md)):
 
-- **Drivers:** field checks of the built drivers first (with `opencap-engine field-check`, [how](docs/commissioning/field-check.md)); generic EtherNet/IP; OPC UA client subscriptions; an OPC DA client on Windows.
+- **Drivers:** field checks of the built drivers first (with `opencap-engine field-check`, [how](docs/commissioning/field-check.md)); generic EtherNet/IP; an OPC DA client on Windows.
 - **Configuration:** edit the device map and overrides in the web UI.
 - **Servers for SCADA:** Modbus TCP, DNP3 and IEC 104 servers; an OPC DA bridge on Windows.
 - **Data features:** time-window aggregates for derived tags; more import coverage.
 - **Operations:** redundancy (active and warm standby); deb and rpm packages.
-- **Writes:** off by default, with an audit record of every write, once designed and reviewed. They do not exist today.
+- **Writes:** a live check on a real PLC, writes for more drivers and a fence between two nodes. Writes are built and off by default.
 
 ## Contributing, security, license
 

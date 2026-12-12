@@ -45,23 +45,17 @@ The running server does not serve this document.
 - **Output streams** (since 1.7.0, RFC 0006, D-215): `GET /api/v1/streams` (list with `revision`, `supported`),
   `POST /api/v1/streams`, `GET`/`PUT`/`DELETE /api/v1/streams/{id}` and `GET /api/v1/connections` (names, types and
   users of the node's connections; no host, no secret). Reads: any token; writes: admin, `If-Match` required, a 422 `loc`
-  is `["streams", id, ...field path]`. These are the **only** routes that change a project v2 (channels, devices and tags
-  still answer 409 for it); `whoami.streams_writable` says whether the caller may use them. A stream is the
+  is `["streams", id, ...field path]`. These are the routes that change the streams of a project; `whoami.streams_writable` says whether the caller may use them. A stream is the
   `StreamSpec` of `schema/project.schema.json`.
 - **Stream preview** (since 1.8.0, RFC 0006, D-217): `POST /api/v1/streams/_preview` (admin) takes a draft `stream` and an optional `frame`
   and returns what the stream would send now: the selected tag paths, the frame (live values, or synthetic, or the one you
   supplied), the shaped messages and the errors by stage with line and column. A faulty draft is a 200 with `ok: false`; nothing
   is stored, sent or audited. The id `_preview` cannot clash with a stream id (ids never start with `_`).
-- **Project migration** (since 1.9.0, D-224): `POST /api/v1/project/migrate` (admin) converts a v1 config into a project v2
-  (`project.json` + `node.yaml`), which output streams need. Body `{"dry_run": true|false}`, default true: a dry run
-  needs no `If-Match` and writes nothing; a real run needs it, moves the v1 files to `<name>.bak` and is audited. It
-  refuses (409, 404, 422) unless the new files load to the same devices and node settings. `GET /api/v1/streams` says
-  `supported: true` afterwards.
+- **Project migration** (removed): the v1 layout is no longer read, so `POST /api/v1/project/migrate` is gone; a project is always one `project.json` plus `node.yaml`.
 - **Derived tags** (since 1.11.0, D-261): `GET|POST /api/v1/derived` and `GET|PUT|PATCH|DELETE /api/v1/derived/{id}` edit the
-  `derived` list of a project v2 (docs/spec/derived-tags.md) under the rules of the streams routes: admin for writes,
+  `derived` list of the project (docs/spec/derived-tags.md) under the rules of the streams routes: admin for writes,
   `If-Match` (428, 412), one audited atomic write of `project.json`, 422 with a `loc` `["derived", id, ...field]` for an input
-  that is not a tag, a virtual device that is a device of the project, a cycle or a depth above 8, 409 on a v1 config or
-  when a tag you delete is an input of another. `PATCH` is an RFC 7386 merge patch of the stored tag. The change takes
+  that is not a tag, a virtual device that is a device of the project, a cycle or a depth above 8, 409 when a tag you delete is an input of another. `PATCH` is an RFC 7386 merge patch of the stored tag. The change takes
   effect at the next reload.
 - **Browse and tag generation** (since 1.10.0, D-240): `GET|POST /api/v1/devices/{id}/browse` (admin) lists the address
   space of a device (`ab_logix`: the controller's tag list; `opcua_client`: the server's nodes) below `parent`, `depth`

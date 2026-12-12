@@ -5,6 +5,12 @@ archives, the desktop installers, the container image and `SHA256SUMS`. Versions
 an incompatible change to the config files, the MQTT payload or the admin API needs a new major version.
 Pre-releases (`1.1.0-rc.1`) are marked as such and are not `:latest`.
 
+## Unreleased
+
+- **First-login setup page:** a fresh node asks for the admin token and the MQTT broker in the browser; they are kept in `opencap.ui.env` next to `node.yaml`.
+- **Web UI fixes:** the Project tab, the wizard, alarm saving and several display bugs.
+- **Documentation:** a [Features](features.md) page, a [Build from source](build.md) page, and the docs no longer talk about a "project v2": there is one project format, `project.json` plus `node.yaml`.
+
 ## 1.0.1
 
 The first release with downloadable files. `v1.0.0` was tagged while the engine and the desktop app still said 0.1.0,

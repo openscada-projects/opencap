@@ -1,7 +1,7 @@
 # Running the Rust engine on Linux
 
 A one-page guide for trying `opencap-engine` on a Linux x86_64 machine, for example against a real PLC.
-The engine is **read-only** toward PLCs: it has no write path.
+The engine reads PLCs. PLC writes are built in but **off by default** ([PLC writes](configuration/writes.md))
 
 ## Get the binary
 
