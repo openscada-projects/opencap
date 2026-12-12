@@ -6,7 +6,7 @@ Each stream is an entry of `streams` in `project.json`; where the messages go is
 are separate and unchanged.
 
 A stream shapes with a **template** or a **jq program** and sends to an **MQTT broker**, a **web service (HTTP)**, a
-**file** or a **PostgreSQL database** (one SQL statement per message). The JavaScript shape, the other sinks (Kafka,
+**file** or a **PostgreSQL database** (one SQL statement per message). Shapes can also be **JavaScript**. The other sinks (Kafka,
 NATS, InfluxDB) and the built-in presets come later; a stream
 that asks for what this build cannot do is listed with its reason and the others run.
 
@@ -123,6 +123,31 @@ only an error of that frame. Because jaq cannot be interrupted, the worker threa
 node restarts; the node allows four of them, and after that no new jq program is built (the preview and a reload say why).
 Fix the program and restart. jaq is not 100 % jq (see its manual for the differences).
 
+**JavaScript.** `"shape": {"kind": "script", "source": "..."}`: one file with one `export default function (frame, ctx)` (the
+editor has a Script tab with completion for the API in [`schema/opencap-script.d.ts`](https://github.com/openscada-projects/opencap/blob/main/schema/opencap-script.d.ts)).
+
+```js
+export default function (frame, ctx) {
+  ctx.state.n = (ctx.state.n || 0) + 1;                  // kept across calls, up to 64 KiB
+  const out = {};
+  for (const s of frame.samples) out[s.tag] = ctx.units.convert(s.value, "degC", "degF");
+  return { payload: { seq: ctx.state.n, at: frame.at, data: out }, key: "seq-" + ctx.state.n };
+}
+```
+
+- **Returns** a message (`{payload, topic?, key?, headers?, contentType?, file?, table?}`), an array of messages, a payload alone
+  (a string is sent as text, a `Uint8Array` as bytes, anything else as JSON) or `null` (nothing to send). `ctx.emit(message)` adds a message
+  as well. A topic or file name the script sets passes the same checks as the sink's own; with none, the sink's template is used.
+- **`ctx`**: `now` (the frame's time), `stream`, `state`, `log` (to the node's log, at most 20 lines a call), `units.convert`, `text`
+  (`utf8Encode`, `utf8Decode`, `hex`, `base64`, `fromBase64`), `tags.get` and `tags.find` (**the samples of this frame only**, not the whole tag
+  store, in this release), `emit`.
+- **Sandbox.** It runs in QuickJS on its own thread. No `eval`, `Function`, `fetch`, `require`, `process`, timers or modules; `Date` is the
+  frame's time and `Math.random` a seeded generator, so a call is repeatable. A script cannot write to a tag or a device. Limits (node `streams.script`):
+  `wall_ms` per call, 16 MiB of heap, `output_max_bytes` and 1000 messages per call. A call over a limit is dropped and counted as a script error
+  and the script is built again (its `ctx.state` is lost); ten failed calls in a row suspend it for a minute.
+- **Not yet:** `persist: true` is accepted but `ctx.state` is lost at a reload or restart; `kind: "script"` with a `file` is refused (use
+  `source`); `ctx.tags` does not reach tags outside the frame.
+
 ### Delivery
 
 | Field | Default | Meaning |
@@ -177,7 +202,7 @@ read-only **Built in** table.
 
 ## Limits of this release
 
-- Shapes: templates and jq. The JavaScript shape is planned; the editor shows its tab disabled.
+- Shapes: templates, jq and JavaScript (see the limits above).
 - Sinks: MQTT (3.1.1), HTTP, file and SQL (PostgreSQL only; SQL Server, MySQL and Oracle go through the data logger's ODBC destination for now). Kafka, NATS and InfluxDB are planned. Because the MQTT link is 3.1.1, the idempotency key is not sent as an MQTT 5 user property (HTTP sends it as `Idempotency-Key`); put `{{stream.id}}` and `{{count}}` in the payload if an MQTT consumer needs one.
 - HTTP: no `batch_max` (one request per message), no private CA, `expect` is fixed to 2xx.
 - The outbox is per connection, not per stream.
