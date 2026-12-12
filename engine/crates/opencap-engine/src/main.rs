@@ -707,6 +707,29 @@ async fn cmd_run(
     let retention_days = audit_retention_days(loaded.poller.writes.audit_retention_days);
     let poller = runtime::Poller::new(config_dir.to_path_buf(), loaded, only, opencap_drivers::default_factory());
     poller.start().await?;
+    poller.spawn_supervisor();
+    #[cfg(unix)]
+    let watchdog = sdnotify::watchdog_interval().map(|every| {
+        let poller = poller.clone();
+        info!(interval_s = every.as_secs_f64(), "watchdog_started");
+        tokio::spawn(async move {
+            loop {
+                // alive means: the runtime schedules this task and the poller still answers (a lock that is held
+                // forever, or a hung runtime, stops the pings and systemd restarts the unit)
+                let p = poller.clone();
+                let ok = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    tokio::task::spawn_blocking(move || opencap_api::EngineView::health(&*p)),
+                )
+                .await;
+                match ok {
+                    Ok(Ok(_)) => sdnotify::notify("WATCHDOG=1"),
+                    _ => tracing::error!("watchdog.no_answer"),
+                }
+                tokio::time::sleep(every).await;
+            }
+        })
+    });
     // one audit log instance for the config audit and the write audit: the hash chain has one head
     let audit_log = Arc::new(opencap_core::config::audit::AuditLog::with_limits(
         audit_path.clone(),
@@ -783,6 +806,9 @@ async fn cmd_run(
     }
     #[cfg(unix)]
     sdnotify::notify("STOPPING=1");
+    if let Some(w) = &watchdog {
+        w.abort();
+    }
     let _ = api_stop_tx.send(());
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), api).await;
     poller.stop().await;

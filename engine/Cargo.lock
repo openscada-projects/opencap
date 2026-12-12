@@ -2472,6 +2472,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "fs4",
+ "futures-util",
  "indexmap",
  "opencap-core",
  "rumqttc",

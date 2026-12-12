@@ -193,3 +193,65 @@ fn a_stream_outbox_filled_through_repeated_crashes_is_delivered_when_the_broker_
     assert!(order.windows(2).all(|w| w[0] < w[1]), "first deliveries are out of order: {order:?}");
     assert!(first.len() as i64 >= queued, "{} distinct messages arrived of {queued} queued", first.len());
 }
+
+/// A north agent whose task ends is started again, and the node says so meanwhile: the OPC UA server cannot take its
+/// port (another program has it), the node stays up and `degraded` with the agent named in `north_failed`, and once the
+/// port is free the server comes up without a restart of the node.
+#[test]
+fn a_north_agent_that_fails_is_reported_and_started_again_when_it_can_run() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut p = project();
+    p.as_object_mut().unwrap().remove("log_groups");
+    let mut n = Node::prepare("supervise", p, false);
+    let cfg = n.dir.join("cfg/node.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        format!(
+            "{text}opcua_server:\n  enabled: true\n  endpoint: opc.tcp://127.0.0.1:{port}/opencap\n  anonymous: true\n"
+        ),
+    )
+    .unwrap();
+    n.start();
+    let health = |n: &Node| n.try_http("GET", "/health", None, &[], None).unwrap().1;
+
+    until("the failed agent to be reported", || health(&n)["north_failed"] == json!(["opcua"]));
+    let h = health(&n);
+    assert_eq!(h["status"], "degraded", "{h}");
+    assert_eq!(n.try_http("GET", "/health/ready", None, &[], None).unwrap().0, 200, "polling goes on");
+    until("a restart attempt", || health(&n)["north_restarts"].as_u64().unwrap_or(0) >= 1);
+
+    drop(taken); // the port is free
+    until("the server to be running again", || {
+        let h = health(&n);
+        h["north_failed"] == json!([]) && h["status"] == "ok"
+    });
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(), "the OPC UA server listens");
+}
+
+/// Under systemd with `WatchdogSec=` the engine sends `WATCHDOG=1` at half the time while it is alive.
+#[cfg(unix)]
+#[test]
+fn the_engine_pings_the_systemd_watchdog_while_it_is_alive() {
+    use std::os::unix::net::UnixDatagram;
+    let mut p = project();
+    p.as_object_mut().unwrap().remove("log_groups");
+    let mut n = Node::prepare("watchdog", p, false);
+    let sock = n.dir.join("notify.sock");
+    let server = UnixDatagram::bind(&sock).unwrap();
+    server.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    n.set_env("NOTIFY_SOCKET", sock.to_str().unwrap());
+    n.set_env("WATCHDOG_USEC", "2000000"); // 2 s: a ping every second
+    n.start();
+    let mut pings = 0;
+    let t = Instant::now();
+    let mut buf = [0u8; 256];
+    while pings < 3 {
+        assert!(t.elapsed() < Duration::from_secs(20), "only {pings} pings");
+        let len = server.recv(&mut buf).expect("a datagram");
+        if String::from_utf8_lossy(&buf[..len]) == "WATCHDOG=1" {
+            pings += 1;
+        }
+    }
+}

@@ -118,6 +118,41 @@ struct StreamsRun {
     connection_of: HashMap<String, String>,
 }
 
+/// How often the supervisor looks at the north agents.
+const SUPERVISE_EVERY: Duration = Duration::from_secs(5);
+/// An agent that has run this long since its last restart has recovered: its next failure starts the pause over.
+const RECOVERED_AFTER: Duration = Duration::from_secs(60);
+
+/// Pauses between restarts of an agent that keeps failing: 5 s, 10 s, 20 s, 40 s, then 60 s.
+#[derive(Default)]
+struct RestartBackoff {
+    /// agent -> (restarts in a row, when it was last restarted)
+    state: HashMap<&'static str, (u32, std::time::Instant)>,
+}
+
+impl RestartBackoff {
+    fn pause(tries: u32) -> Duration {
+        Duration::from_secs((5u64 << tries.saturating_sub(1).min(4)).min(60))
+    }
+
+    /// Is a restart of `name` allowed now?
+    fn due(&self, name: &str, now: std::time::Instant) -> bool {
+        self.state.get(name).is_none_or(|(tries, at)| now.duration_since(*at) >= Self::pause(*tries))
+    }
+
+    /// A restart happened now; returns how many in a row.
+    fn record(&mut self, name: &'static str, now: std::time::Instant) -> u32 {
+        let e = self.state.entry(name).or_insert((0, now));
+        *e = (e.0 + 1, now);
+        e.0
+    }
+
+    /// Agents that are not failing and were restarted long ago start from the beginning next time.
+    fn forget_healthy(&mut self, failed: &[&'static str], now: std::time::Instant) {
+        self.state.retain(|name, (_, at)| failed.contains(name) || now.duration_since(*at) < RECOVERED_AFTER);
+    }
+}
+
 pub struct Poller {
     config_dir: PathBuf,
     only: Option<HashSet<String>>,
@@ -156,6 +191,11 @@ pub struct Poller {
     /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
     reload_lock: tokio::sync::Mutex<()>,
+    /// North agents whose task ended while the node runs (a panic or an error), until the supervisor has them back.
+    north_failed: StdMutex<Vec<String>>,
+    /// How many times the supervisor restarted a north agent since the node started.
+    north_restarts: std::sync::atomic::AtomicU64,
+    supervisor_task: StdMutex<Option<JoinHandle<()>>>,
     /// Revision of the files `loaded` came from (`pending_reload` compares the disk with it).
     revision: StdMutex<String>,
     /// `config_status` for the pair (disk revision, running revision) it was computed for.
@@ -227,6 +267,9 @@ impl Poller {
             logger_task: tokio::sync::Mutex::new(None),
             logger_status: StdMutex::new(Err("the logger has not started yet".into())),
             reload_lock: tokio::sync::Mutex::new(()),
+            north_failed: StdMutex::new(Vec::new()),
+            north_restarts: std::sync::atomic::AtomicU64::new(0),
+            supervisor_task: StdMutex::new(None),
             revision: StdMutex::new(opencap_core::config::config_revision(&config_dir_for_revision)),
             pending_cache: StdMutex::new(None),
             t0: std::time::Instant::now(),
@@ -306,6 +349,9 @@ impl Poller {
     }
 
     pub async fn stop(&self) {
+        if let Some(t) = lock(&self.supervisor_task).take() {
+            t.abort();
+        }
         if let Some(t) = lock(&self.systags_task).take() {
             t.abort();
         }
@@ -338,6 +384,71 @@ impl Poller {
             lock(link.saf()).close();
         }
         info!("poller_stopped");
+    }
+
+    /// Watch the north agents (alarms, logger, streams, MQTT publisher, Sparkplug, OPC UA): one whose task has ended
+    /// while the node runs (a panic or an error) is started again, with a pause that doubles from 5 s to 60 s while it
+    /// keeps failing. Until then `/health` says `degraded` and names it (`north_failed`).
+    pub fn spawn_supervisor(self: &Arc<Self>) {
+        let me = self.clone();
+        *lock(&self.supervisor_task) = Some(tokio::spawn(async move { me.supervise().await }));
+    }
+
+    async fn supervise(&self) {
+        let mut backoff = RestartBackoff::default();
+        loop {
+            tokio::time::sleep(SUPERVISE_EVERY).await;
+            let failed = self.finished_north().await;
+            *lock(&self.north_failed) = failed.iter().map(|s| s.to_string()).collect();
+            let now = std::time::Instant::now();
+            backoff.forget_healthy(&failed, now);
+            for name in failed {
+                if !backoff.due(name, now) {
+                    continue;
+                }
+                let _reload = self.reload_lock.lock().await;
+                let tries = backoff.record(name, std::time::Instant::now());
+                self.restart_north(name).await;
+                self.north_restarts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                warn!(agent = name, attempt = tries, "north.plugin_restarted");
+            }
+        }
+    }
+
+    async fn finished_north(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        let done = |h: &Option<NorthHandle>| h.as_ref().is_some_and(NorthHandle::is_finished);
+        if done(&*self.alarm_task.lock().await) {
+            out.push("alarms");
+        }
+        if done(&*self.logger_task.lock().await) {
+            out.push("logger");
+        }
+        if done(&*self.streams_task.lock().await) {
+            out.push("streams");
+        }
+        if done(&*self.north.lock().await) {
+            out.push("mqtt");
+        }
+        if done(&self.sparkplug.lock().await.1) {
+            out.push("sparkplug");
+        }
+        if done(&self.opcua.lock().await.1) {
+            out.push("opcua");
+        }
+        out
+    }
+
+    async fn restart_north(&self, name: &str) {
+        match name {
+            "alarms" => self.restart_alarms().await,
+            "logger" => self.restart_logger().await,
+            "streams" => self.restart_streams().await,
+            "mqtt" => self.restart_publisher().await,
+            "sparkplug" => self.restart_sparkplug(true).await,
+            "opcua" => self.restart_opcua(true).await,
+            _ => {}
+        }
     }
 
     /// What the engine says about an outbox file at start (SAF-03): the problems `opencap check` also reports, as
@@ -1259,6 +1370,7 @@ impl EngineView for Poller {
             }
         }
         let link = self.link();
+        let north_failed = lock(&self.north_failed).clone();
         // an outbox that is not fine does not stop the node; it says so (`degraded`, `saf_problem`)
         let statuses = self.outbox_statuses();
         let problems: Vec<&str> =
@@ -1267,7 +1379,9 @@ impl EngineView for Poller {
             .into_iter()
             .find(|p| statuses.iter().any(|(_, st)| st.problem_name() == Some(*p)));
         json!({
-            "status": if problems.is_empty() { "ok" } else { "degraded" },
+            "status": if problems.is_empty() && north_failed.is_empty() { "ok" } else { "degraded" },
+            "north_failed": north_failed,
+            "north_restarts": self.north_restarts.load(std::sync::atomic::Ordering::Relaxed),
             "version": FIRM_VERSION,
             "instance": rlock(&self.loaded).poller.instance,
             "mqtt_connected": link.as_ref().is_some_and(|l| l.connected()),
@@ -2208,6 +2322,35 @@ impl opencap_core::writes::WriteHost for Poller {
 mod tests {
     use super::*;
     use opencap_core::value::Value as V;
+
+    #[test]
+    fn a_failing_agent_is_restarted_after_pauses_that_double_to_a_minute_and_start_over_once_it_has_recovered() {
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut b = RestartBackoff::default();
+        assert!(b.due("opcua", at(0)), "the first failure is restarted at once");
+        assert_eq!(b.record("opcua", at(0)), 1);
+        assert!(!b.due("opcua", at(4)) && b.due("opcua", at(5)));
+        assert_eq!(b.record("opcua", at(5)), 2);
+        assert!(!b.due("opcua", at(14)) && b.due("opcua", at(15)), "10 s after the second");
+        b.record("opcua", at(15));
+        b.record("opcua", at(55));
+        b.record("opcua", at(115));
+        assert_eq!(b.record("opcua", at(175)), 6);
+        assert!(!b.due("opcua", at(234)) && b.due("opcua", at(235)), "never longer than a minute");
+        // another agent is not held back by it
+        assert!(b.due("logger", at(176)));
+        // running for a minute after its last restart, it is forgotten: the next failure restarts at once
+        b.forget_healthy(&[], at(200));
+        assert!(!b.due("opcua", at(200)), "not yet recovered");
+        b.forget_healthy(&[], at(236));
+        assert!(b.due("opcua", at(236)) && b.state.is_empty());
+        // one that is still failing is kept
+        b.record("alarms", at(300));
+        b.forget_healthy(&["alarms"], at(900));
+        assert_eq!(b.record("alarms", at(900)), 2);
+    }
+
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
