@@ -202,8 +202,8 @@ async function main() {
         await page.fill("textarea[name=statement]", "INSERT INTO levels (key, ts, tag, value) VALUES ($1, $2::timestamptz, $3, $4::double precision) ON CONFLICT (key) DO NOTHING");
         await page.fill("textarea[name=params]", "_key\nts\ntag");
         await page.click("#stream-save");
-        await waitFor(async () => (await page.locator(".field-error:visible").allInnerTexts()).join(" ").includes("$4"), "the mismatch between the statement and its fields", 15000);
-        check(true, "a statement that uses $4 with three fields named is refused before it is sent");
+        await waitFor(async () => (await page.locator(".field-error:visible").allInnerTexts()).join(" ").includes("4 parameter"), "the mismatch between the statement and its fields", 15000);
+        check(true, "a statement with four parameters and three fields named is refused before it is sent");
         await page.fill("textarea[name=params]", "_key\nts\ntag\nvalue");
         await page.click("#stream-save");
         await waitFor(async () => ((await api("GET", "/api/v1/streams/to-db")).sink || {}).type === "sql", "the stream saved with a database sink", 15000);

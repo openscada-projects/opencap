@@ -631,6 +631,9 @@ pub fn sender_for(cfg: &ConnectionCfg, sinks: Arc<RwLock<HashMap<String, SinkSpe
         ConnectionCfg::Postgres { .. } => {
             crate::streams_pg::PgSender::new(cfg, sinks).map(|s| Arc::new(s) as Arc<dyn Sender>)
         }
+        ConnectionCfg::Mysql { .. } => {
+            crate::streams_mysql::MysqlSender::new(cfg, sinks).map(|s| Arc::new(s) as Arc<dyn Sender>)
+        }
         ConnectionCfg::Mqtt { .. } => None,
     }
 }

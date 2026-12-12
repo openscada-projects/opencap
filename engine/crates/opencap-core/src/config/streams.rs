@@ -294,13 +294,21 @@ impl SinkSpec {
         }
     }
 
-    /// `mqtt`, `http`, `postgres` or `file`: the type the connection must have.
+    /// `mqtt`, `http`, `sql` or `file`: what the sink is (a `sql` sink takes a `postgres` or a `mysql` connection).
     pub fn kind(&self) -> &'static str {
         match self {
             SinkSpec::Mqtt { .. } => "mqtt",
             SinkSpec::Http { .. } => "http",
-            SinkSpec::Sql { .. } => "postgres",
+            SinkSpec::Sql { .. } => "sql",
             SinkSpec::File { .. } => "file",
+        }
+    }
+
+    /// Can this sink send through a connection of type `connection_kind`?
+    pub fn accepts(&self, connection_kind: &str) -> bool {
+        match self {
+            SinkSpec::Sql { .. } => matches!(connection_kind, "postgres" | "mysql"),
+            other => other.kind() == connection_kind,
         }
     }
 
@@ -479,8 +487,30 @@ pub enum ConnectionCfg {
         #[serde(default = "d_pg_timeout")]
         statement_timeout_ms: i64,
     },
+    /// A MySQL or MariaDB database a stream's `sql` sink writes to. Like `postgres`: user and password come from
+    /// environment variables.
+    Mysql {
+        host: String,
+        #[serde(default = "d_mysql_port")]
+        port: u16,
+        database: String,
+        user_env: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password_env: Option<String>,
+        /// TLS with certificate checks (the default).
+        #[serde(default = "d_true")]
+        tls: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ca_file: Option<String>,
+        #[serde(default = "d_pg_timeout")]
+        statement_timeout_ms: i64,
+    },
     /// A directory a stream's `file` sink writes under.
     File { directory: String },
+}
+
+fn d_mysql_port() -> u16 {
+    3306
 }
 
 fn d_pg_port() -> u16 {
@@ -514,6 +544,7 @@ impl ConnectionCfg {
             ConnectionCfg::Mqtt { .. } => "mqtt",
             ConnectionCfg::Http { .. } => "http",
             ConnectionCfg::Postgres { .. } => "postgres",
+            ConnectionCfg::Mysql { .. } => "mysql",
             ConnectionCfg::File { .. } => "file",
         }
     }
@@ -695,6 +726,17 @@ pub fn validate_connections(connections: &BTreeMap<String, ConnectionCfg>) -> Re
                 range(&format!("connections.{name}.timeout_ms"), *timeout_ms, 100, 600_000)?;
             }
             ConnectionCfg::Postgres {
+                host,
+                port,
+                database,
+                user_env,
+                password_env,
+                ca_file,
+                statement_timeout_ms,
+                tls,
+                ..
+            }
+            | ConnectionCfg::Mysql {
                 host,
                 port,
                 database,
@@ -996,11 +1038,11 @@ fn topic_literal(topic: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// The highest `$n` of a statement, outside string literals, quoted names, comments and dollar-quoted text; an
+/// The number of parameters of a statement: the highest `$n` (PostgreSQL), else the number of `?` (MySQL), outside string literals, quoted names, comments and dollar-quoted text; an
 /// error when a `;` ends the statement before more text follows (a script is not one statement) or `$0` is used.
 pub fn sql_placeholders(sql: &str) -> Result<usize, String> {
     let b = sql.as_bytes();
-    let (mut i, mut max, mut ended) = (0, 0usize, false);
+    let (mut i, mut max, mut ended, mut marks) = (0, 0usize, false, 0usize);
     while i < b.len() {
         let c = b[i];
         if ended && !c.is_ascii_whitespace() && !(c == b'-' && b.get(i + 1) == Some(&b'-')) {
@@ -1033,6 +1075,8 @@ pub fn sql_placeholders(sql: &str) -> Result<usize, String> {
                 i += end + 3;
             }
             b';' => ended = true,
+            // MySQL's placeholder (a PostgreSQL statement may use `?` as the jsonb operator: `$n` wins when there are any)
+            b'?' => marks += 1,
             b'$' => {
                 let digits = b[i + 1..].iter().take_while(|d| d.is_ascii_digit()).count();
                 if digits > 0 {
@@ -1056,7 +1100,7 @@ pub fn sql_placeholders(sql: &str) -> Result<usize, String> {
         }
         i += 1;
     }
-    Ok(max)
+    Ok(if max > 0 { max } else { marks.min(64) })
 }
 
 fn check_sink(path: &str, s: &SinkSpec) -> Result<(), String> {
@@ -1257,7 +1301,7 @@ pub fn check_streams(streams: &[StreamSpec], node: &PollerConfig) -> Result<Vec<
                     s.id
                 ));
             }
-            Some(c) if c.kind() != s.sink.kind() => {
+            Some(c) if !s.sink.accepts(c.kind()) => {
                 return Err(format!(
                     "streams[{i}] ({}).sink.connection: {connection:?} is a {} connection, the sink is {}",
                     s.id,
@@ -1300,6 +1344,9 @@ mod tests {
         assert!(sql_placeholders("SELECT /* open").is_err());
         assert!(sql_placeholders("SELECT $0").is_err());
         assert!(sql_placeholders("SELECT $65").is_err());
+        // MySQL's `?`, outside quotes; a PostgreSQL statement with `$n` ignores the jsonb operator `?`
+        assert_eq!(sql_placeholders("INSERT INTO t VALUES (?, CAST(? AS SIGNED), 'a?b')").unwrap(), 2);
+        assert_eq!(sql_placeholders("SELECT $1 WHERE doc ? 'k'").unwrap(), 1);
     }
 
     #[test]
@@ -1335,6 +1382,14 @@ mod tests {
         bad["tls"] = false.into();
         bad["ca_file"] = "/etc/ca.pem".into();
         assert!(conn(bad).unwrap_err().contains("ca_file"));
+        let my = serde_json::json!({"type": "mysql", "host": "db", "database": "plant", "user_env": "MY_USER"});
+        assert!(conn(my.clone()).is_ok());
+        let mut bad = my;
+        bad["tls"] = false.into();
+        bad["ca_file"] = "/ca.pem".into();
+        assert!(conn(bad).unwrap_err().contains("ca_file"));
+        assert!(sink("SELECT 1", &[]).accepts("postgres") && sink("SELECT 1", &[]).accepts("mysql"));
+        assert!(!sink("SELECT 1", &[]).accepts("http"));
         let mut bad = ok;
         bad["password"] = "secret".into();
         assert!(serde_json::from_value::<ConnectionCfg>(bad).is_err(), "no field for a password");
