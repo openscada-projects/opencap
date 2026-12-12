@@ -39,7 +39,8 @@ pub mod live;
 pub mod logger_api;
 pub mod opcua_api;
 pub mod outbox_api;
-pub mod ui;
+pub mod setup;
+mod ui;
 #[cfg(feature = "writes")]
 pub mod writes_api;
 pub use events::{Refusal, RefusalLog};
@@ -413,10 +414,14 @@ pub fn role_name(role: Role) -> &'static str {
     }
 }
 
+/// One token: its secret, its name and its role.
+type TokenEntry = (Vec<u8>, String, Role);
+
 /// The API's tokens (Python `Auth`): built once at start-up from the env.
 #[derive(Debug, Clone, Default)]
 pub struct Auth {
-    tokens: Vec<(Vec<u8>, String, Role)>,
+    /// Shared between clones: the first-login setup adds the admin token while the server runs.
+    tokens: Arc<std::sync::RwLock<Vec<TokenEntry>>>,
 }
 
 impl Auth {
@@ -448,28 +453,40 @@ impl Auth {
         if secrets.windows(2).any(|w| w[0] == w[1]) {
             return Err("api tokens: two tokens have the same secret; give each its own".into());
         }
-        Ok(Self { tokens })
+        Ok(Self { tokens: Arc::new(std::sync::RwLock::new(tokens)) })
     }
 
     /// One admin token (tests, tools).
     pub fn single(token: &str) -> Self {
-        Self { tokens: vec![(token.as_bytes().to_vec(), LEGACY_NAME.to_string(), Role::Admin)] }
+        let t = vec![(token.as_bytes().to_vec(), LEGACY_NAME.to_string(), Role::Admin)];
+        Self { tokens: Arc::new(std::sync::RwLock::new(t)) }
+    }
+
+    /// First-login setup: the admin token `default`, only while no token exists (`false` = one exists already).
+    pub fn set_first_admin(&self, secret: &str) -> bool {
+        let mut t = self.tokens.write().unwrap_or_else(|e| e.into_inner());
+        if !t.is_empty() {
+            return false;
+        }
+        t.push((secret.as_bytes().to_vec(), LEGACY_NAME.to_string(), Role::Admin));
+        true
     }
 
     /// How many tokens are configured (the legacy one included).
     pub fn token_count(&self) -> usize {
-        self.tokens.len()
+        self.tokens.read().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// No token configured: read-only, loopback only.
     pub fn is_open(&self) -> bool {
-        self.tokens.is_empty()
+        self.tokens.read().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     /// The token's name and role. Compares against every token (constant time).
     fn check_token(&self, given: &str) -> Option<(String, Role)> {
         let mut found = None;
-        for (secret, name, role) in &self.tokens {
+        let tokens = self.tokens.read().unwrap_or_else(|e| e.into_inner());
+        for (secret, name, role) in tokens.iter() {
             if ct_eq(given.as_bytes(), secret) && found.is_none() {
                 found = Some((name.clone(), *role));
             }
@@ -565,6 +582,8 @@ struct AppState {
     auth: Auth,
     refusals: RefusalLog,
     config: Option<Arc<opencap_core::config::reader::ConfigReader>>,
+    /// One first-login setup at a time.
+    setup_lock: tokio::sync::Mutex<()>,
     live: Arc<live::LiveHub>,
     cors_origins: Vec<String>,
     /// The write pipeline (RFC 0002, `writes` feature); `None` when the engine gave none.
@@ -593,8 +612,17 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Paths answered without a token (Python `guard.OPEN_PATHS` / `OPEN_PREFIXES`): the health
 /// and metrics routes, `/api/v1/about`, `/api/v1/auth-info` and the UI bundle.
-const OPEN_PATHS: [&str; 8] =
-    ["/health", "/health/ready", "/health/live", "/metrics", "/api/v1/auth-info", "/api/v1/about", "/", "/ui"];
+const OPEN_PATHS: [&str; 9] = [
+    "/health",
+    "/health/ready",
+    "/health/live",
+    "/metrics",
+    "/api/v1/auth-info",
+    "/api/v1/about",
+    "/api/v1/setup",
+    "/",
+    "/ui",
+];
 const OPEN_PREFIX: &str = "/ui/";
 /// Request body cap (Python `guard.MAX_BODY`).
 pub const MAX_BODY: usize = 1024 * 1024;
@@ -642,7 +670,35 @@ async fn guard(State(st): St, req: Request, next: Next) -> Response {
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    if is_open_path(parts.uri.path()) || parts.method == Method::OPTIONS {
+    // the first-login setup (no token yet): the one open route that takes a small JSON body
+    if parts.uri.path() == setup::PATH && parts.method == Method::POST && st.auth.is_open() {
+        if let Err(resp) = setup::check_headers(&parts.headers) {
+            refuse(resp.status(), None);
+            return resp;
+        }
+        if declared.is_some_and(|n| n > setup::MAX_BODY as u64) {
+            refuse(StatusCode::PAYLOAD_TOO_LARGE, None);
+            return closing(detail(StatusCode::PAYLOAD_TOO_LARGE, "the setup request is larger than 16 KiB"));
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let Ok(frame) = frame else {
+                return detail(StatusCode::BAD_REQUEST, "could not read the request body");
+            };
+            if let Ok(data) = frame.into_data() {
+                if bytes.len() + data.len() > setup::MAX_BODY {
+                    refuse(StatusCode::PAYLOAD_TOO_LARGE, None);
+                    return closing(detail(StatusCode::PAYLOAD_TOO_LARGE, "the setup request is larger than 16 KiB"));
+                }
+                bytes.extend_from_slice(&data);
+            }
+        }
+        let mut parts = parts;
+        parts.extensions.insert(Caller { who: "setup".into(), via });
+        return next.run(Request::from_parts(parts, Body::from(bytes))).await;
+    }
+    let is_setup_post = parts.uri.path() == setup::PATH && parts.method == Method::POST;
+    if (is_open_path(parts.uri.path()) && !is_setup_post) || parts.method == Method::OPTIONS {
         // no token here, so no body is read either: an anonymous caller cannot make the
         // server buffer or drain anything
         let has_body = declared.is_some_and(|n| n > 0)
@@ -1369,6 +1425,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         auth,
         refusals,
         config: config.clone(),
+        setup_lock: Default::default(),
         live,
         cors_origins: opts.cors_origins,
         #[cfg(feature = "writes")]
@@ -1388,6 +1445,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/reload", post(reload))
         .route("/api/v1/reload", post(reload))
         .route("/api/v1/auth-info", get(v1_auth_info))
+        .route("/api/v1/setup", get(setup::get_setup).post(setup::post_setup))
         .route("/api/v1/whoami", get(v1_whoami))
         .route("/api/v1/status", get(v1_status))
         .route("/api/v1/project/pending", get(v1_pending))
@@ -2052,6 +2110,114 @@ mod tests {
         let (bare, _) = app();
         assert_eq!(call(&bare, "GET", "/api/v1/channels", t).await.0, StatusCode::SERVICE_UNAVAILABLE);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn post_setup(app: &Router, host: &str, ui: bool, ctype: Option<&str>, body: Value) -> (StatusCode, Value) {
+        let mut req = Request::builder().method("POST").uri("/api/v1/setup").header("Host", host);
+        if ui {
+            req = req.header("X-OpenCap-Client", "ui");
+        }
+        if let Some(c) = ctype {
+            req = req.header("Content-Type", c);
+        }
+        let resp = app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn first_login_setup_sets_the_token_once_and_the_new_token_logs_in() {
+        let d = std::env::temp_dir().join(format!("opencap-api-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        std::fs::write(d.join("project.json"), r#"{"version": 2, "channels": []}"#).unwrap();
+        let fake = Arc::new(FakePoller::default());
+        let app = router_with_config(fake.clone(), Auth::new(None, &[], env(&[])).unwrap(), Some(d.clone()));
+        let lo = "127.0.0.1:8080";
+        let good = json!({"token": "a-long-enough-token", "mqtt": {"host": "broker.example", "port": 8883, "tls": true,
+                          "username": "u", "password": "pw"}});
+
+        // GET is open and says setup is needed, with the broker settings but no secret
+        let (st, v) = call(&app, "GET", "/api/v1/setup", None).await;
+        assert_eq!((st, v["needed"].clone()), (StatusCode::OK, json!(true)), "{v}");
+        assert_eq!(v["mqtt"]["host"], "localhost");
+        // refused: other Host, no UI header, not JSON, short token, bad port
+        assert_eq!(
+            post_setup(&app, "evil.example", true, Some("application/json"), good.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(post_setup(&app, lo, false, Some("application/json"), good.clone()).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            post_setup(&app, lo, true, Some("text/plain"), good.clone()).await.0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            post_setup(&app, lo, true, Some("application/json"), json!({"token": "short"})).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let bad_port = json!({"token": "a-long-enough-token", "mqtt": {"port": 0}});
+        assert_eq!(post_setup(&app, lo, true, Some("application/json"), bad_port).await.0, StatusCode::BAD_REQUEST);
+        assert!(!d.join("opencap.ui.env").exists());
+        assert_eq!(call(&app, "GET", "/api/v1/auth-info", None).await.1["open"], true);
+
+        // accepted: the token works at once, the file holds it, the broker block is in node.yaml
+        let (st, v) = post_setup(&app, lo, true, Some("application/json"), good.clone()).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!((v["mqtt_restart_needed"].clone(), v["role"].clone()), (json!(true), json!("admin")));
+        assert_eq!(call(&app, "GET", "/api/v1/auth-info", None).await.1["open"], false);
+        let (st, who) = call(&app, "GET", "/api/v1/whoami", Some("a-long-enough-token")).await;
+        assert_eq!(
+            (st, who["role"].clone(), who["config_writable"].clone()),
+            (StatusCode::OK, json!("admin"), json!(true))
+        );
+        assert_eq!(call(&app, "GET", "/api/v1/whoami", Some("wrong")).await.0, StatusCode::UNAUTHORIZED);
+        let env_file = std::fs::read_to_string(d.join("opencap.ui.env")).unwrap();
+        assert!(
+            env_file.contains("OPENCAP_API_TOKEN=a-long-enough-token") && env_file.contains("OPENCAP_MQTT_PASSWORD=pw")
+        );
+        let node = std::fs::read_to_string(d.join("node.yaml")).unwrap();
+        assert!(node.contains("broker.example") && !node.contains("pw\n") && !node.contains("a-long-enough"), "{node}");
+        assert_eq!(fake.reloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // once a token exists: GET says done, nobody sets another, not even the admin
+        assert_eq!(call(&app, "GET", "/api/v1/setup", None).await.1, json!({"needed": false}));
+        assert_eq!(
+            post_setup(&app, lo, true, Some("application/json"), good.clone()).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let again = Request::builder()
+            .method("POST")
+            .uri("/api/v1/setup")
+            .header("Host", lo)
+            .header("Authorization", "Bearer a-long-enough-token")
+            .header("X-OpenCap-Client", "ui")
+            .header("Content-Type", "application/json")
+            .body(Body::from(good.to_string()))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(again).await.unwrap().status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn first_login_setup_refuses_a_large_body_and_a_remote_get() {
+        let d = std::env::temp_dir().join(format!("opencap-api-setup2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("node.yaml"), "instance: t\n").unwrap();
+        let app = router_with_config(Arc::new(FakePoller::default()), Auth::default(), Some(d.clone()));
+        let big = json!({"token": "x".repeat(20_000)});
+        assert_eq!(
+            post_setup(&app, "127.0.0.1:8080", true, Some("application/json"), big).await.0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(call_host(&app, "GET", "/api/v1/setup", None, "192.0.2.1:8080").await.0, StatusCode::FORBIDDEN);
+        // no config directory: nothing to write
+        let bare = router(Arc::new(FakePoller::default()), Auth::default());
+        let (_, v) = call(&bare, "GET", "/api/v1/setup", None).await;
+        assert_eq!(v["needed"], false);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]

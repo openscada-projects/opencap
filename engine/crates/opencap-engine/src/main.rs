@@ -804,6 +804,11 @@ fn main() {
         };
         std::process::exit(code);
     }
+    // secrets the web UI's first-login setup wrote (`opencap.ui.env`): into the environment while the process is still
+    // one thread; a variable already set (the admin's env file, the service environment) wins
+    if let Cmd::Run { config, .. } | Cmd::Check { config, .. } = &cli.cmd {
+        opencap_core::config::setup::load_ui_env(config);
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     let code = rt.block_on(async {
         match cli.cmd {

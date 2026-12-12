@@ -28,6 +28,7 @@ pub mod outbox_layout;
 pub mod outbox_sizing;
 pub mod reader;
 mod references;
+pub mod setup;
 pub mod stream_edit;
 pub mod streams;
 pub mod writer;

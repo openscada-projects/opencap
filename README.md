@@ -116,7 +116,10 @@ cargo build --release --locked
 
 #### Set the token, open the UI and connect MQTT (Ubuntu)
 
-**1. Set the API token.** The token is the admin password of the web UI and the API. Choose a secret and give it to the engine
+**1. Set the API token.** The token is the admin password of the web UI and the API. The quickest way: start the engine
+without a token, open <http://127.0.0.1:8080/ui/> and the **First-time setup** page sets the token and the MQTT broker for you
+(they are kept in `opencap.ui.env` next to `node.yaml`; [details](https://openscada-projects.github.io/opencap/web-ui/#first-login-set-the-token-and-the-mqtt-broker-in-the-ui)).
+Or choose a secret yourself and give it to the engine
 in the environment variable `OPENCAP_API_TOKEN` when you start it (stop the engine from the step above with Ctrl+C first):
 
 ```bash

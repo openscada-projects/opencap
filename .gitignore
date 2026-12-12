@@ -35,3 +35,6 @@ demo/data/
 
 # the Node peers of the ADS date tests (D-509): installed from the lock file in CI
 engine/drivers/ads/tests/peer_node/node_modules/
+
+# secrets written by the web UI first-login setup
+opencap.ui.env
