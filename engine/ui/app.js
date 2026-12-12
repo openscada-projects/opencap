@@ -581,7 +581,7 @@
       var get = utils.evaluateLater(dir.expression);
       utils.effect(function () { get(function (r) { renderRich(el, (r && r.text) || "", r && r.vars); }); });
     });
-    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, flash: null, writes: null });
+    Alpine.store("app", { name: "", role: "", open: false, writable: false, writableReason: "", streamsWritable: false, importWritable: false, ready: false, route: parseHash(), pending: null, flash: null, writes: null, setupNeeded: false, setup: null });
 
     // ------------------------------------------------------------ shell
     Alpine.data("shell", function () {
@@ -599,6 +599,13 @@
         active: function (names) { return names.split(" ").indexOf(Alpine.store("app").route.name) !== -1; },
         whoami: function () {        // the caller, or null when a login is needed
           return call("GET", "/api/v1/auth-info", { token: "" }).then(function (info) {
+            if (!info.open) return info;
+            // no token yet: the first login sets one (and the MQTT broker) when this node can write its config
+            return call("GET", "/api/v1/setup", { token: "" }).then(function (st) {
+              if (st && st.needed) { var a = Alpine.store("app"); a.setupNeeded = true; a.setup = st; }
+              return info;
+            }).catch(function () { return info; });
+          }).then(function (info) {
             if (!info.open && !readToken()) return null;
             return call("GET", "/api/v1/whoami", { token: readToken() });
           }).catch(function () { return null; });
@@ -624,6 +631,8 @@
         route: function () {
           var s = Alpine.store("app");
           var r = parseHash();
+          if (s.setupNeeded && r.name !== "setup") { go("setup"); return; }
+          if (!s.setupNeeded && r.name === "setup") { go("tree"); return; }
           if (!s.name && r.name !== "login") { go("login"); return; }
           s.route = r;
           window.dispatchEvent(new Event("opencap:route"));
@@ -711,6 +720,51 @@
           }).catch(function (e) {
             self.error = e.status === 401 ? tr("login.unknown_token") : e.message;
           }).then(function () { self.busy = false; });
+        },
+      });
+    });
+
+    // ------------------------------------------------------------ first-login setup
+    // Shown while the node has no API token: sets the admin token and the MQTT broker (POST /api/v1/setup), then logs in.
+    Alpine.data("setupView", function () {
+      var cur = (Alpine.store("app").setup || {}).mqtt || {};
+      return Object.assign({}, helpers, {
+        token: "", token2: "", reveal: false, error: "", busy: false,
+        host: cur.host || "localhost", port: cur.port || 1883, tls: !!cur.tls,
+        username: cur.username || "", password: "", prefix: cur.topic_prefix || "",
+        minLength: function () { return (Alpine.store("app").setup || {}).min_token_length || 12; },
+        tokenType: function () { return this.reveal ? "text" : "password"; },
+        passwordHint: function () { return cur.password_set ? tr("setup.password_kept") : ""; },
+        generate: function () {
+          var b = new Uint8Array(24), hex = "";
+          window.crypto.getRandomValues(b);
+          for (var i = 0; i < b.length; i++) hex += ("0" + b[i].toString(16)).slice(-2);
+          this.token = hex; this.token2 = hex; this.reveal = true;
+        },
+        skip: function () {            // stay read-only for this visit; the page offers the setup again at the next one
+          Alpine.store("app").setupNeeded = false;
+          go("tree");
+        },
+        submit: function () {
+          var self = this, token = this.token.trim();
+          this.error = "";
+          if (token !== this.token2.trim()) { this.error = tr("setup.mismatch"); return; }
+          if (token.length < this.minLength()) { this.error = tr("setup.too_short", { n: this.minLength() }); return; }
+          var mqtt = { host: this.host.trim(), port: parseInt(this.port, 10), tls: !!this.tls, username: this.username.trim(), topic_prefix: this.prefix.trim() };
+          if (this.password) mqtt.password = this.password;
+          this.busy = true;
+          call("POST", "/api/v1/setup", { token: "", body: { token: token, mqtt: mqtt } }).then(function (r) {
+            return call("GET", "/api/v1/whoami", { token: token }).then(function (me) {
+              writeToken(token);
+              var s = Alpine.store("app");
+              s.name = me.name; s.role = me.role; s.open = me.open;
+              s.writable = !!me.config_writable; s.writableReason = me.config_writable_reason || ""; s.streamsWritable = !!me.streams_writable; s.importWritable = !!me.import_writable;
+              s.setupNeeded = false; s.setup = null;
+              self.token = ""; self.token2 = ""; self.password = "";
+              go("tree");
+              shellFlash(tr(r.mqtt_restart_needed ? "setup.done_restart" : "setup.done"), "ok");
+            });
+          }).catch(function (e) { self.error = e.message; }).then(function () { self.busy = false; });
         },
       });
     });

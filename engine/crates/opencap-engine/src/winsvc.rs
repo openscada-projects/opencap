@@ -369,6 +369,7 @@ fn run_service() -> Result<i32> {
     load_env_file(&base);
     let _ = crate::LOG_FILE.set(base.join("logs").join("opencap-engine.log"));
     let config = CONFIG.get().cloned().unwrap_or_else(|| base.join("config"));
+    opencap_core::config::setup::load_ui_env(&config); // what the web UI's first-login setup wrote
 
     let stop = async move {
         let _ = stop_rx.wait_for(|stop| *stop).await;

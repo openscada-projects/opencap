@@ -22,6 +22,25 @@ variable `OPENCAP_API_TOKEN` (`api.token_env`) is an admin token named `default`
 in that browser tab only and sent as a bearer token. With no token configured, the UI answers only on localhost and
 is read-only. Bind the API to localhost or a VPN address only.
 
+### First login: set the token and the MQTT broker in the UI
+
+When the engine starts with **no token at all** and has a config folder it can write, opening
+`http://127.0.0.1:8080/ui/` on the same machine shows **First-time setup** instead of the project:
+
+1. Choose the admin token (at least 12 characters, no spaces) or press **Generate a random token** and copy it.
+2. Check the MQTT broker: host, port, TLS, user name, password and topic prefix.
+3. Press **Save and log in**. You are logged in as the admin `default` at once.
+
+The token and the broker password are written to **`opencap.ui.env`** next to `node.yaml` (mode 0600), never to
+`node.yaml`, which gets only the broker's host, port, user name and the *name* of the password variable. The engine reads
+`opencap.ui.env` when it starts; a variable that is already set (your own `opencap.env`, the service environment) wins over
+it, and the file you manage yourself is never rewritten. The broker link is built when the engine starts, so **restart the
+engine** after changing the broker; the page tells you when that is needed. **Skip for now** keeps the UI read-only.
+
+The setup is open only while no token exists and only to requests for `localhost` that carry the UI's own header, so
+nobody else can claim the token of a node that already has one (409). To change the token later, edit `opencap.ui.env`
+(or set the environment variable) and restart.
+
 ## The Project (Configuration) window
 
 ![Project window with a device's tag table](assets/guide/27-device-tag-table.png)

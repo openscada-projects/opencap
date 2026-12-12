@@ -18,7 +18,7 @@
 <body x-data="shell">
 <header class="top">
   <a class="brand" href="#/tree">opencap</a>
-  <nav class="nav" x-show="app().name" x-cloak>
+  <nav class="nav" x-show="app().name && !app().setupNeeded" x-cloak>
     <a href="#/tree" :aria-current="active('tree') ? 'page' : null" x-text="t('common.project')"></a>
     <a href="#/dashboard" :aria-current="active('dashboard device') ? 'page' : null" x-text="t('common.dashboard')"></a>
     <a href="#/quick" :aria-current="active('quick') ? 'page' : null" x-text="t('common.quick_client')"></a>
@@ -30,7 +30,7 @@
     <a href="#/import" :aria-current="active('import') ? 'page' : null" x-text="t('common.import')"></a>
     <a href="#/audit" :aria-current="active('audit') ? 'page' : null" x-text="t('shell.audit')"></a>
   </nav>
-  <div class="who" x-show="app().name" x-cloak>
+  <div class="who" x-show="app().name && !app().setupNeeded" x-cloak>
     <span :class="'role-' + app().role" x-text="userText()"></span>
     <button class="link" x-show="!app().open" @click="logout()" x-text="t('shell.log_out')"></button>
   </div>
@@ -38,7 +38,7 @@
     <template x-for="l in languageList()" :key="l.code"><option :value="l.code" :selected="l.code === language" x-text="l.name"></option></template>
   </select>
 </header>
-<div class="banner info" x-show="app().open" x-cloak x-rich="rich('shell.open_mode_banner')"></div>
+<div class="banner info" x-show="app().open && !app().setupNeeded" x-cloak x-rich="rich('shell.open_mode_banner')"></div>
 <div class="banner warn" id="readonly-config" x-show="app().name && isAdmin() && !app().writable" x-cloak x-text="t('shell.readonly_config', {reason: app().writableReason})"></div>
 <div class="banner warn" id="pending" x-show="pendingShown()" x-cloak>
   <span x-text="pendingText()"></span>
@@ -59,6 +59,35 @@
   <form class="stack" @submit.prevent="submit()">
     <label><span x-text="t('login.token')"></span> <input type="password" name="token" autocomplete="off" required x-model="token"></label>
     <button type="submit" class="primary" :disabled="busy" x-text="t('login.log_in')"></button>
+  </form>
+</section>
+</template>
+
+<!-- ============================================================ first-login setup -->
+<template x-if="view('setup')">
+<section class="login setup" x-data="setupView" id="view-setup">
+  <h1 x-text="t('setup.title')"></h1>
+  <p class="muted" x-text="t('setup.intro')"></p>
+  <p class="error" role="alert" x-show="error" x-text="error"></p>
+  <form class="stack" @submit.prevent="submit()">
+    <fieldset>
+      <legend x-text="t('setup.token_title')"></legend>
+      <label><span x-text="t('setup.token')"></span> <input :type="tokenType()" name="token" autocomplete="new-password" required x-model="token"></label>
+      <label><span x-text="t('setup.token_again')"></span> <input :type="tokenType()" name="token2" autocomplete="new-password" required x-model="token2"></label>
+      <p class="muted small" x-text="t('setup.token_hint', {n: minLength()})"></p>
+      <button type="button" class="link" id="setup-generate" @click="generate()" x-text="t('setup.generate')"></button>
+    </fieldset>
+    <fieldset>
+      <legend x-text="t('setup.mqtt_title')"></legend>
+      <label><span x-text="t('setup.mqtt_host')"></span> <input type="text" name="mqtt-host" required x-model="host"></label>
+      <label><span x-text="t('setup.mqtt_port')"></span> <input type="number" name="mqtt-port" min="1" max="65535" required x-model="port"></label>
+      <label class="check"><input type="checkbox" name="mqtt-tls" x-model="tls"> <span x-text="t('setup.mqtt_tls')"></span></label>
+      <label><span x-text="t('setup.mqtt_user')"></span> <input type="text" name="mqtt-user" autocomplete="off" x-model="username"></label>
+      <label><span x-text="t('setup.mqtt_password')"></span> <input type="password" name="mqtt-password" autocomplete="new-password" :placeholder="passwordHint()" x-model="password"></label>
+      <label><span x-text="t('setup.mqtt_prefix')"></span> <input type="text" name="mqtt-prefix" x-model="prefix"></label>
+    </fieldset>
+    <button type="submit" class="primary" :disabled="busy" x-text="t('setup.save')"></button>
+    <button type="button" class="link" id="setup-skip" @click="skip()" x-text="t('setup.skip')"></button>
   </form>
 </section>
 </template>

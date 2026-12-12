@@ -14084,6 +14084,111 @@
         "summary": "Reload"
       }
     },
+    "/api/v1/setup": {
+      "get": {
+        "description": "Open: is the first-login setup needed (no API token yet, localhost only), and the broker settings it starts from. Never returns a secret. Once a token exists: {\"needed\": false}.",
+        "operationId": "get_setup_api_v1_setup_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Not a request to localhost while no token is configured"
+          }
+        },
+        "summary": "First-login setup status",
+        "tags": [
+          "open"
+        ]
+      },
+      "post": {
+        "description": "First-login setup: sets the admin token (named default, role admin) and the MQTT broker settings while no token exists. Needs a Host of localhost, the header X-Opencap-Client: ui and a JSON body of at most 16 KiB. The secrets are written to opencap.ui.env (mode 0600) next to node.yaml, never to node.yaml. 409 once a token exists.",
+        "operationId": "post_setup_api_v1_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "mqtt": {
+                    "properties": {
+                      "host": {
+                        "type": "string"
+                      },
+                      "password": {
+                        "type": "string"
+                      },
+                      "port": {
+                        "maximum": 65535,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "tls": {
+                        "type": "boolean"
+                      },
+                      "topic_prefix": {
+                        "type": "string"
+                      },
+                      "username": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "token": {
+                    "maxLength": 256,
+                    "minLength": 12,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "token"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Saved; the token works at once. mqtt_restart_needed says the broker link needs a restart."
+          },
+          "400": {
+            "description": "A value was refused; nothing was written"
+          },
+          "403": {
+            "description": "Not from localhost, or without the UI header"
+          },
+          "409": {
+            "description": "A token exists already"
+          },
+          "413": {
+            "description": "Body larger than 16 KiB"
+          },
+          "415": {
+            "description": "Not application/json"
+          }
+        },
+        "summary": "First-login setup",
+        "tags": [
+          "open"
+        ]
+      }
+    },
     "/api/v1/status": {
       "get": {
         "description": "Dashboard in one call: process health, every polled device, pending reload.",
