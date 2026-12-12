@@ -19,6 +19,7 @@ mod check;
 mod fieldcheck;
 mod healthcheck;
 mod logging;
+mod redundancy;
 mod runtime;
 #[cfg(unix)]
 mod sdnotify;

@@ -1366,6 +1366,91 @@
       },
       "title": "WritesCfg",
       "type": "object"
+    },
+    "RedundancyCfg": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "pair": {
+          "default": "",
+          "type": "string"
+        },
+        "priority": {
+          "default": "primary",
+          "enum": [
+            "primary",
+            "secondary"
+          ],
+          "type": "string"
+        },
+        "peer": {
+          "default": "",
+          "type": "string"
+        },
+        "listen": {
+          "default": "0.0.0.0:4850",
+          "type": "string"
+        },
+        "secret_env": {
+          "default": "",
+          "type": "string"
+        },
+        "heartbeat_ms": {
+          "default": 1000,
+          "maximum": 60000,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "takeover_ms": {
+          "default": 6000,
+          "maximum": 600000,
+          "minimum": 300,
+          "type": "integer"
+        },
+        "witness": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "default": "mqtt",
+              "enum": [
+                "mqtt",
+                "host",
+                "none"
+              ],
+              "type": "string"
+            },
+            "host": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "i_accept_split_brain": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "give_back": {
+          "default": "manual",
+          "enum": [
+            "manual",
+            "auto"
+          ],
+          "type": "string"
+        }
+      },
+      "title": "RedundancyCfg",
+      "type": "object"
     }
   },
   "$id": "https://github.com/openscada-projects/opencap/schema/poller.schema.json",
@@ -1429,6 +1514,9 @@
     },
     "writes": {
       "$ref": "#/$defs/WritesCfg"
+    },
+    "redundancy": {
+      "$ref": "#/$defs/RedundancyCfg"
     }
   },
   "title": "PollerConfig",

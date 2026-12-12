@@ -191,6 +191,12 @@ pub struct Poller {
     /// What the OPC UA server reports (`/api/v1/opcua-server`, system tags); `None` while it is disabled.
     opcua_status: StdMutex<Option<opencap_north_opcua::OpcUaStatus>>,
     reload_lock: tokio::sync::Mutex<()>,
+    /// False on a standby node (RFC 0003): nothing polls and no north agent runs until the pair makes this node active.
+    /// Always true without `redundancy`.
+    active: std::sync::atomic::AtomicBool,
+    /// The pair (RFC 0003), when `redundancy.enabled`.
+    pair: StdMutex<Option<crate::redundancy::Handle>>,
+    pair_task: StdMutex<Option<JoinHandle<()>>>,
     /// North agents whose task ended while the node runs (a panic or an error), until the supervisor has them back.
     north_failed: StdMutex<Vec<String>>,
     /// How many times the supervisor restarted a north agent since the node started.
@@ -267,6 +273,9 @@ impl Poller {
             logger_task: tokio::sync::Mutex::new(None),
             logger_status: StdMutex::new(Err("the logger has not started yet".into())),
             reload_lock: tokio::sync::Mutex::new(()),
+            active: std::sync::atomic::AtomicBool::new(true),
+            pair: StdMutex::new(None),
+            pair_task: StdMutex::new(None),
             north_failed: StdMutex::new(Vec::new()),
             north_restarts: std::sync::atomic::AtomicU64::new(0),
             supervisor_task: StdMutex::new(None),
@@ -320,19 +329,38 @@ impl Poller {
         ));
         *lock(&self.link_task) = Some(tokio::spawn(link.clone().run()));
         *lock(&self.link) = Some(link);
-        let channels = rlock(&self.loaded).channels.clone();
-        self.apply_channels(&channels);
         self.systags.rebuild();
         *lock(&self.systags_task) = Some(tokio::spawn(self.systags.clone().run()));
-        self.restart_derived().await;
         self.open_alarms(&cfg);
-        self.restart_alarms().await;
-        self.restart_logger().await;
-        self.restart_streams().await;
-        self.systags.rebuild();
-        self.restart_publisher().await;
-        self.restart_sparkplug(true).await;
-        self.restart_opcua(true).await;
+        if cfg.redundancy.enabled {
+            // RFC 0003: this node does nothing south or north until the pair says it is the active one
+            self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+            let state_dir = PathBuf::from(&cfg.saf.dir);
+            let handle = crate::redundancy::start(&cfg.redundancy, &cfg.instance, &state_dir, FIRM_VERSION)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let mut role = handle.role.clone();
+            *lock(&self.pair) = Some(handle);
+            let me = self.me.clone();
+            *lock(&self.pair_task) = Some(tokio::spawn(async move {
+                loop {
+                    let info = *role.borrow_and_update();
+                    let Some(poller) = me.upgrade() else { return };
+                    match info.role {
+                        crate::redundancy::Role::Active => poller.set_active(true).await,
+                        crate::redundancy::Role::Standby | crate::redundancy::Role::Starting => {
+                            poller.set_active(false).await;
+                        }
+                    }
+                    drop(poller);
+                    if role.changed().await.is_err() {
+                        return;
+                    }
+                }
+            }));
+        } else {
+            self.activate().await;
+        }
         let devices: usize = self.active_channels().iter().map(|c| c.devices.len()).sum();
         info!(
             version = FIRM_VERSION,
@@ -348,7 +376,65 @@ impl Poller {
         Ok(())
     }
 
+    /// Poll the devices and run every north agent: what an active node does (and a node without a pair, always).
+    async fn activate(&self) {
+        let channels = rlock(&self.loaded).channels.clone();
+        self.apply_channels(&channels);
+        self.systags.rebuild();
+        self.restart_derived().await;
+        self.restart_alarms().await;
+        self.restart_logger().await;
+        self.restart_streams().await;
+        self.systags.rebuild();
+        self.restart_publisher().await;
+        self.restart_sparkplug(true).await;
+        self.restart_opcua(true).await;
+    }
+
+    /// Stop polling and every north agent: what a standby node does. The API, the system tags and the MQTT link stay.
+    async fn deactivate(&self) {
+        self.stop_derived().await;
+        self.stop_alarms().await;
+        self.stop_logger().await;
+        self.stop_streams().await;
+        self.stop_stream_links(|_| false).await;
+        self.stop_publisher().await;
+        if let Some(h) = self.sparkplug.lock().await.1.take() {
+            h.stop(NORTH_STOP_GRACE).await;
+        }
+        *lock(&self.sparkplug_outbox) = None;
+        if let Some(h) = self.opcua.lock().await.1.take() {
+            h.stop(NORTH_STOP_GRACE).await;
+        }
+        let workers: Vec<Arc<ChannelWorker>> = wlock(&self.state).workers.drain(..).map(|(_, w)| w).collect();
+        wlock(&self.state).channel_cfg.clear();
+        for w in workers {
+            w.stop().await;
+        }
+    }
+
+    /// The pair changed this node's role (RFC 0003). Serialised with reloads.
+    async fn set_active(&self, active: bool) {
+        let _guard = self.reload_lock.lock().await;
+        if self.active.swap(active, std::sync::atomic::Ordering::SeqCst) == active {
+            return;
+        }
+        if active {
+            self.activate().await;
+            info!("node_active");
+        } else {
+            self.deactivate().await;
+            info!("node_standby");
+        }
+    }
+
     pub async fn stop(&self) {
+        if let Some(t) = lock(&self.pair_task).take() {
+            t.abort();
+        }
+        if let Some(h) = lock(&self.pair).take() {
+            h.stop();
+        }
         if let Some(t) = lock(&self.supervisor_task).take() {
             t.abort();
         }
@@ -1214,6 +1300,11 @@ impl Poller {
         if let Some(svc) = self.write_service.get() {
             svc.reconfigure(rlock(&self.loaded).poller.writes.clone());
         }
+        if !self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            // a standby keeps the new project and polls nothing; it applies it when it becomes active
+            info!("config_reloaded_standby");
+            return Ok(json!({"started": [], "restarted": [], "stopped": [], "unchanged": [], "standby": true}));
+        }
         let changed = self.apply_channels(&channels);
         self.systags.rebuild();
         self.restart_derived().await;
@@ -1304,6 +1395,17 @@ impl Poller {
 
 #[async_trait]
 impl EngineView for Poller {
+    fn redundancy(&self) -> Value {
+        let cfg = rlock(&self.loaded).poller.redundancy.clone();
+        match lock(&self.pair).as_ref().map(|h| h.status()) {
+            Some(st) => {
+                json!({"enabled": true, "pair": cfg.pair, "priority": cfg.priority, "witness": cfg.witness.kind,
+                    "heartbeat_ms": cfg.heartbeat_ms, "takeover_ms": cfg.takeover_ms, "status": st})
+            }
+            None => json!({"enabled": cfg.enabled, "role": "active"}),
+        }
+    }
+
     fn opcua_server(&self) -> Value {
         let cfg = rlock(&self.loaded).poller.opcua_server.clone();
         match lock(&self.opcua_status).clone() {
@@ -1371,6 +1473,7 @@ impl EngineView for Poller {
         }
         let link = self.link();
         let north_failed = lock(&self.north_failed).clone();
+        let pair = lock(&self.pair).as_ref().map(|h| h.status());
         // an outbox that is not fine does not stop the node; it says so (`degraded`, `saf_problem`)
         let statuses = self.outbox_statuses();
         let problems: Vec<&str> =
@@ -1379,7 +1482,10 @@ impl EngineView for Poller {
             .into_iter()
             .find(|p| statuses.iter().any(|(_, st)| st.problem_name() == Some(*p)));
         json!({
-            "status": if problems.is_empty() && north_failed.is_empty() { "ok" } else { "degraded" },
+            "status": if problems.is_empty() && north_failed.is_empty() && pair.as_ref().is_none_or(|p| p.peer_up) { "ok" } else { "degraded" },
+            "role": pair.as_ref().map_or("active", |p| p.role.map_or("starting", |r| r.as_str())),
+            "epoch": pair.as_ref().map(|p| p.epoch),
+            "pair_ok": pair.as_ref().map(|p| p.peer_up),
             "north_failed": north_failed,
             "north_restarts": self.north_restarts.load(std::sync::atomic::Ordering::Relaxed),
             "version": FIRM_VERSION,
@@ -1397,6 +1503,10 @@ impl EngineView for Poller {
     }
 
     fn readiness(&self) -> Value {
+        // a standby has nothing to scan: it is ready to serve, and says which role it has
+        if lock(&self.pair).is_some() && !self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            return json!({"ready": true, "waiting": [], "role": "standby"});
+        }
         self.check_ready();
         let ready = self.ready_ms.get().is_some();
         let waiting = if ready { Vec::new() } else { self.waiting_devices() };
@@ -2269,6 +2379,10 @@ fn outbox_state(st: &SafStatus) -> Outbox {
 #[cfg(feature = "writes")]
 #[async_trait]
 impl opencap_core::writes::WriteHost for Poller {
+    fn is_active(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn device(&self, id: &str) -> Option<opencap_core::config::Device> {
         rlock(&self.state).registry.device(id).cloned()
     }

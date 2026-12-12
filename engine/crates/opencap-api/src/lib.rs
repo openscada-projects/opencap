@@ -276,6 +276,10 @@ pub trait EngineView: Send + Sync + 'static {
     fn alarms(&self) -> Result<Arc<opencap_alarms::Service>, String> {
         Err("alarms are not offered by this engine".into())
     }
+    /// `GET /api/v1/redundancy`: this node's place in its pair (RFC 0003): the role, the epoch, the peer, the counters.
+    fn redundancy(&self) -> Value {
+        json!({"enabled": false, "role": "active"})
+    }
     /// `GET /api/v1/opcua-server/status`: the OPC UA server's live numbers (`enabled`, `running`, `last_error`, sessions,
     /// subscriptions, monitored items with their limits, refusals, the limits and the security settings in force).
     fn opcua_server(&self) -> Value {
@@ -827,6 +831,11 @@ async fn health_ready(State(st): St) -> Response {
 
 async fn about(State(st): St) -> Response {
     Json(st.view.about()).into_response()
+}
+
+/// `GET /api/v1/redundancy` (viewer): this node's place in its pair.
+async fn redundancy_status(State(st): St) -> Response {
+    Json(st.view.redundancy()).into_response()
 }
 
 async fn support(State(st): St) -> Response {
@@ -1451,6 +1460,7 @@ fn build(view: Arc<dyn EngineView>, auth: Auth, refusals: RefusalLog, opts: ApiO
         .route("/api/v1/project/pending", get(v1_pending))
         .route(live::PATH, get(v1_ws))
         .route("/api/v1/events", get(v1_events))
+        .route("/api/v1/redundancy", get(redundancy_status))
         .route("/api/v1/drivers", get(v1_drivers))
         .route("/api/v1/drivers/{name}", get(v1_driver))
         .route("/api/v1/project/schema", get(v1_project_schema))
