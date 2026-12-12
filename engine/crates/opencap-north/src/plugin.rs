@@ -129,18 +129,18 @@ pub fn spawn(plugin: Box<dyn NorthPlugin>, ctx: NorthContext) -> NorthHandle {
         let agent = agent.clone();
         async move {
             // a panic is a failure like an error: logged, and the supervisor sees the finished task
-            let result = match futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(plugin.run(ctx))).await
-            {
-                Ok(r) => r,
-                Err(panic) => {
-                    let text = panic
-                        .downcast_ref::<String>()
-                        .cloned()
-                        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                        .unwrap_or_else(|| "panic".into());
-                    Err(NorthError::Other(format!("internal error: {text}")))
-                }
-            };
+            let result =
+                match futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(plugin.run(ctx))).await {
+                    Ok(r) => r,
+                    Err(panic) => {
+                        let text = panic
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_else(|| "panic".into());
+                        Err(NorthError::Other(format!("internal error: {text}")))
+                    }
+                };
             if let Err(e) = &result {
                 error!(kind, agent = %agent, error = %e, "north.plugin_failed");
             }

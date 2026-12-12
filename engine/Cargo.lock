@@ -2449,6 +2449,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
  "tokio-util",
  "tracing",
  "tracing-subscriber",

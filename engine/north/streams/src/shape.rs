@@ -72,7 +72,7 @@ impl TargetKind {
     pub fn of(sink: &opencap_core::config::streams::SinkSpec) -> TargetKind {
         use opencap_core::config::streams::SinkSpec as S;
         match sink {
-            S::Mqtt { .. } => TargetKind::Topic,
+            S::Mqtt { .. } | S::Sql { .. } => TargetKind::Topic,
             S::Http { .. } => TargetKind::HttpPath,
             S::File { .. } => TargetKind::FilePath,
         }

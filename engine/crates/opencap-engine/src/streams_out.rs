@@ -628,6 +628,9 @@ pub fn sender_for(cfg: &ConnectionCfg, sinks: Arc<RwLock<HashMap<String, SinkSpe
     match cfg {
         ConnectionCfg::Http { .. } => HttpSender::new(cfg, sinks).map(|s| Arc::new(s) as Arc<dyn Sender>),
         ConnectionCfg::File { .. } => FileSender::new(cfg, sinks).map(|s| Arc::new(s) as Arc<dyn Sender>),
+        ConnectionCfg::Postgres { .. } => {
+            crate::streams_pg::PgSender::new(cfg, sinks).map(|s| Arc::new(s) as Arc<dyn Sender>)
+        }
         ConnectionCfg::Mqtt { .. } => None,
     }
 }

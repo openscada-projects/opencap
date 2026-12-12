@@ -249,4 +249,6 @@ jobs:
         env:
           OPENCAP_TEST_PG_STOP: docker stop ${{ job.services.postgres.id }}
           OPENCAP_TEST_PG_START: docker start ${{ job.services.postgres.id }}
-        run: cargo test --locked -p opencap-engine --test logger_pg_e2e -- --ignored --nocapture
+        run: |
+          cargo test --locked -p opencap-engine --test logger_pg_e2e -- --ignored --nocapture
+          cargo test --locked -p opencap-engine --test streams_pg_e2e -- --ignored --nocapture

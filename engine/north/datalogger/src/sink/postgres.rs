@@ -71,11 +71,12 @@ pub(crate) fn insert_sql(r: &Record, rows: usize) -> String {
 }
 
 /// SQLSTATE classes 22 (data) and 23 (constraint): the rows themselves are refused.
-fn refuses_rows(code: &str) -> bool {
+pub fn refuses_rows(code: &str) -> bool {
     code.starts_with("22") || code.starts_with("23")
 }
 
-fn described(e: &tokio_postgres::Error) -> String {
+/// What a PostgreSQL error says, with its SQLSTATE (also used by the streams' SQL sink).
+pub fn described(e: &tokio_postgres::Error) -> String {
     match e.as_db_error() {
         Some(db) => format!("postgres: {} ({})", db.message(), db.code().code()),
         None => match std::error::Error::source(e) {
@@ -96,7 +97,9 @@ fn insert_failed(e: tokio_postgres::Error) -> SinkError {
     }
 }
 
-fn tls_connector(ca_file: Option<&str>) -> Result<MakeRustlsConnect, SinkError> {
+/// A rustls connector that verifies the server against `ca_file` or the system's authorities (also used by the
+/// streams' SQL sink).
+pub fn tls_connector(ca_file: Option<&str>) -> Result<MakeRustlsConnect, SinkError> {
     let bad = |m: String| SinkError::Unavailable(m);
     let mut roots = rustls::RootCertStore::empty();
     match ca_file {
