@@ -361,6 +361,7 @@
     if (k.type === "mqtt") return k.connection + " · " + k.topic;
     if (k.type === "http") return k.connection + " · " + (k.method || "POST") + " " + k.path;
     if (k.type === "file") return k.connection + " · " + k.path;
+    if (k.type === "sql") return k.connection + " · " + tr("streams.sink_sql");
     return "";
   }
   // `Name: value` lines <-> the headers of an http sink
@@ -382,7 +383,7 @@
       tkind: "on_change", per: "tag", db_kind: "none", db_val: "", heartbeat: "", every: "1000", align: "none", offset: "0", to: "any",
       ev_status: true, ev_values: false, flush: "window", max_samples: "", window: "",
       skind: "template", template: "", ctype: "json", program: "", source: SCRIPT_TEMPLATE, persist: false,
-      stype: "mqtt", connection: "", topic: "", qos: "1", retain: false,
+      stype: "mqtt", connection: "", topic: "", qos: "1", retain: false, statement: "", params: "",
       method: "POST", headers: "", rotate: "none", rotate_mb: "10", max_files: "0", file_header: "",
       durable: true, max_mb: "256", drop: "oldest", retry_initial: "500", retry_max: "30000", rate: "", dead_max: "1000"
     };
@@ -409,6 +410,7 @@
     f.method = k.method || "POST"; f.headers = headersToText(k.headers);
     f.rotate = (k.rotate && k.rotate.by) || "none"; f.rotate_mb = k.rotate && k.rotate.max_bytes ? String(k.rotate.max_bytes / 1048576) : "10";
     f.max_files = String(k.max_files || 0); f.file_header = k.header || "";
+    f.statement = k.statement || ""; f.params = (k.params || []).join("\n");
     f.durable = d.durable !== false; f.max_mb = d.max_bytes ? String(Math.round(d.max_bytes / 1048576)) : "256"; f.drop = d.drop || "oldest";
     f.retry_initial = String((d.retry && d.retry.initial_ms) || 500); f.retry_max = String((d.retry && d.retry.max_ms) || 30000);
     f.rate = d.rate_limit && d.rate_limit.messages_per_s ? String(d.rate_limit.messages_per_s) : "";
@@ -475,6 +477,14 @@
       s.sink = { type: "http", connection: f.connection.trim(), path: target, method: f.method };
       var hdr = textToHeaders(f.headers, errs);
       if (Object.keys(hdr).length) s.sink.headers = hdr;
+    } else if (f.stype === "sql") {
+      s.sink = { type: "sql", connection: f.connection.trim(), statement: f.statement.trim(), params: lines(f.params) };
+      if (!s.sink.statement) errs["sink.statement"] = tr("streams.need_statement");
+      else {
+        var top = 0, m, re = /\$(\d+)/g;
+        while ((m = re.exec(s.sink.statement))) top = Math.max(top, parseInt(m[1], 10));
+        if (top !== s.sink.params.length) errs["sink.params"] = tr("streams.params_mismatch", { used: top, named: s.sink.params.length });
+      }
     } else if (f.stype === "file") {
       s.sink = { type: "file", connection: f.connection.trim(), path: target };
       if (f.rotate === "size") {
@@ -488,7 +498,8 @@
     } else s.sink = { type: "mqtt", connection: f.connection.trim(), topic: target, qos: parseInt(f.qos, 10), retain: !!f.retain };
     if (!s.sink.connection) errs["sink.connection"] = tr("streams.need_connection");
     else if (!STREAM_ID.test(s.sink.connection)) errs["sink.connection"] = tr("streams.bad_id");
-    if (!target) errs["sink.topic"] = tr(f.stype === "mqtt" ? "streams.need_topic" : "streams.need_path");
+    if (f.stype === "sql") { /* a SQL sink has no topic or path */ }
+    else if (!target) errs["sink.topic"] = tr(f.stype === "mqtt" ? "streams.need_topic" : "streams.need_path");
     else if (f.stype === "mqtt" && /[+#]/.test(target)) errs["sink.topic"] = tr("streams.topic_wildcards");
     else if (f.stype !== "mqtt" && /(^|\/)\.\.(\/|$)/.test(target)) errs["sink.topic"] = tr("streams.path_dotdot");
     var d = { durable: f.stype === "mqtt" ? !!f.durable : true, drop: f.drop, retry: {} };
@@ -3817,7 +3828,7 @@
         // the sink: its type decides the fields, and the connections offered are those of that type
         isSink: function (t) { return this.form.stype === t; },
         pickSink: function (t) { this.form.stype = t; if (this.form.connection && this.connectionList().indexOf(this.form.connection) === -1) this.form.connection = ""; },
-        connectionList: function () { var t = this.form.stype; return (this.connections || []).filter(function (c) { return c.type === t; }).map(function (c) { return c.name; }); },
+        connectionList: function () { var t = this.form.stype === "sql" ? "postgres" : this.form.stype; return (this.connections || []).filter(function (c) { return c.type === t; }).map(function (c) { return c.name; }); },
         targetLabel: function () { return tr(this.form.stype === "mqtt" ? "streams.topic" : "streams.path"); },
         pickTab: function (name) {
           if (this.keep.shape || this.tabDisabled(name)) return;

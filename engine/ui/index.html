@@ -1563,13 +1563,13 @@
 
       <h3 x-text="t('streams.sec_sink')"></h3>
       <label><span x-text="t('streams.sink_type')"></span>
-        <select name="stype" x-model="form.stype" @change="pickSink(form.stype)"><option value="mqtt" x-text="t('streams.sink_mqtt')"></option><option value="http" x-text="t('streams.sink_http')"></option><option value="file" x-text="t('streams.sink_file')"></option></select></label>
+        <select name="stype" x-model="form.stype" @change="pickSink(form.stype)"><option value="mqtt" x-text="t('streams.sink_mqtt')"></option><option value="http" x-text="t('streams.sink_http')"></option><option value="file" x-text="t('streams.sink_file')"></option><option value="sql" x-text="t('streams.sink_sql')"></option></select></label>
       <label><span x-text="t('streams.connection')"></span>
         <select name="connection" x-model="form.connection" x-show="hasConnections()"><option value="" x-text="t('streams.choose')"></option><template x-for="c in connectionList()" :key="c"><option :value="c" x-text="c"></option></template></select>
         <input name="connection-text" x-model="form.connection" x-show="!hasConnections()" autocomplete="off" spellcheck="false">
         <span class="muted small" x-show="noConnections()" x-text="t('streams.no_connections')"></span>
         <span class="field-error" x-show="err('sink.connection')" x-text="err('sink.connection')"></span></label>
-      <label class="wide"><span x-text="targetLabel()"></span><input name="topic" x-model="form.topic" autocomplete="off" spellcheck="false"><span class="field-error" x-show="err('sink.topic')" x-text="err('sink.topic')"></span></label>
+      <label class="wide" x-show="!isSink('sql')"><span x-text="targetLabel()"></span><input name="topic" x-model="form.topic" autocomplete="off" spellcheck="false"><span class="field-error" x-show="err('sink.topic')" x-text="err('sink.topic')"></span></label>
       <template x-if="isSink('mqtt')"><div class="grid-form wide">
         <label><span x-text="t('streams.qos')"></span><select name="qos" x-model="form.qos"><option value="0">0</option><option value="1">1</option><option value="2">2</option></select></label>
         <div class="field"><label class="check"><input type="checkbox" name="retain" x-model="form.retain"> <span x-text="t('streams.retain')"></span></label></div>
@@ -1577,6 +1577,11 @@
       <template x-if="isSink('http')"><div class="grid-form wide">
         <label><span x-text="t('streams.method')"></span><select name="method" x-model="form.method"><template x-for="m in ['POST', 'PUT', 'PATCH']" :key="m"><option :value="m" x-text="m"></option></template></select></label>
         <label class="wide"><span x-text="t('streams.headers')"></span><textarea name="headers" rows="3" spellcheck="false" x-model="form.headers" :placeholder="t('streams.headers_hint')"></textarea><span class="field-error" x-show="err('sink.headers')" x-text="err('sink.headers')"></span></label>
+      </div></template>
+      <template x-if="isSink('sql')"><div class="grid-form wide">
+        <label class="wide"><span x-text="t('streams.statement')"></span><textarea name="statement" rows="4" spellcheck="false" x-model="form.statement" :placeholder="t('streams.statement_hint')"></textarea><span class="field-error" x-show="err('sink.statement')" x-text="err('sink.statement')"></span></label>
+        <label class="wide"><span x-text="t('streams.params')"></span><textarea name="params" rows="3" spellcheck="false" x-model="form.params" :placeholder="t('streams.params_hint')"></textarea><span class="field-error" x-show="err('sink.params')" x-text="err('sink.params')"></span></label>
+        <p class="muted small wide" x-text="t('streams.sql_note')"></p>
       </div></template>
       <template x-if="isSink('file')"><div class="grid-form wide">
         <label><span x-text="t('streams.rotate')"></span><select name="rotate" x-model="form.rotate"><option value="none" x-text="t('streams.rotate_none')"></option><option value="size" x-text="t('streams.rotate_size')"></option><option value="hourly" x-text="t('streams.rotate_hourly')"></option><option value="daily" x-text="t('streams.rotate_daily')"></option></select></label>
