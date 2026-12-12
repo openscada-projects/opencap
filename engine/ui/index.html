@@ -2172,6 +2172,7 @@
           <label class="field"><span x-text="t('logger.col_table')"></span> <input type="text" name="dl-table" autocomplete="off" spellcheck="false" x-model="ed.f.table"><span class="error small" x-show="dlErr('table')" x-text="dlErr('table')"></span></label>
           <label class="field"><span x-text="t('logger.layout')"></span> <select name="dl-layout" x-model="ed.f.layout" @change="dlLayoutChanged()"><template x-for="l in dlLayouts" :key="l"><option :value="l" :selected="l === ed.f.layout" x-text="t('logger.layout_' + l)"></option></template></select></label>
           <label class="field check"><span x-text="t('logger.create_table')"></span> <input type="checkbox" name="dl-create" x-model="ed.f.create"></label>
+          <label class="field"><span x-text="t('logger.retain_days')"></span> <input type="text" name="dl-retain" inputmode="numeric" autocomplete="off" x-model="ed.f.retain" :placeholder="t('logger.retain_none')"><span class="error small" x-show="dlErr('retain')" x-text="dlErr('retain')"></span></label>
           <label class="field"><span x-text="t('logger.time_column')"></span> <input type="text" name="dl-time-column" autocomplete="off" spellcheck="false" x-model="ed.f.timeColumn" :placeholder="dlDefault('time')"><span class="error small" x-show="dlErr('timeColumn')" x-text="dlErr('timeColumn')"></span></label>
         </fieldset>
         <h3 x-text="t('logger.sec_mapping')"></h3>

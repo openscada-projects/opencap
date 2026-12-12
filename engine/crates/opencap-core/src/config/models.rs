@@ -899,6 +899,19 @@ pub struct SafCfg {
     /// How many messages are kept in memory while the outbox file cannot be opened (SAF-04).
     #[serde(default = "d_saf_memory")]
     pub memory_max_messages: i64,
+    /// `normal` (the default): a crash of the node loses nothing, a loss of power or a crash of the operating system
+    /// can lose the last few messages that were queued (never the file). `full`: every queued message is on disk
+    /// before it is acknowledged, at the cost of a disk flush for each batch.
+    #[serde(default)]
+    pub sync: SafSync,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SafSync {
+    #[default]
+    Normal,
+    Full,
 }
 
 impl Default for SafCfg {

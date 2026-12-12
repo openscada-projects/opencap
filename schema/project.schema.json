@@ -855,6 +855,19 @@
         "create_table": {
           "type": "boolean",
           "default": true
+        },
+        "retain_days": {
+          "anyOf": [
+            {
+              "maximum": 36500,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

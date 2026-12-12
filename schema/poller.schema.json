@@ -1044,6 +1044,14 @@
           "type": "integer",
           "minimum": 1,
           "description": "messages kept in memory while the outbox file cannot be opened"
+        },
+        "sync": {
+          "default": "normal",
+          "enum": [
+            "normal",
+            "full"
+          ],
+          "type": "string"
         }
       },
       "title": "SafCfg",

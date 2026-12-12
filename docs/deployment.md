@@ -101,6 +101,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now opencap
 ```
 
+- **Outbox durability** (`saf.sync` in `node.yaml`): `normal` (the default) keeps every message queued before a crash of the engine, but a loss of power or a crash of the operating system can lose the last few messages that were queued (the file itself stays sound). `full` writes each batch to disk before it is acknowledged: nothing queued is lost on a power cut, at the cost of a flush per batch. The data logger and the alarm store always use `full`.
 - `WatchdogSec=60`: the engine sends `WATCHDOG=1` every 30 s, but only while its runtime schedules work and the poller
   answers within 10 s. A deadlock or a hung runtime stops the pings and systemd restarts the unit; `Restart=on-failure`
   alone cannot notice a process that is alive but stuck. Remove the line to turn it off.
