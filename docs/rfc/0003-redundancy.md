@@ -1,6 +1,6 @@
 # RFC 0003: redundancy (active and warm standby)
 
-- Status: **Draft** for the lead and the owner. Nothing is built; the questions in §14 need an answer first.
+- Status: **Accepted** (2026-12-12). The owner answered the questions of §14 (recorded there). Phase R1 is being built; R2 to R5 follow.
 - Date: 2026-12-12
 - Builds on: [ADR-0012](../adr/0012-redundancy-warm-standby.md) (the decision: two nodes, one active, the standby never
   polls), [ADR-0011](../adr/0011-store-and-forward.md) outboxes, [RFC 0002](0002-write-safety.md) (writes),
@@ -238,25 +238,29 @@ R-10 is the test that matters; the others each pin one case of §10.
 
 | Phase | Content | Done when |
 |---|---|---|
-| R1 | `redundancy:` config and `check`; peer link (hello, heartbeat, HMAC); roles; gating of polling, publishing, logger, streams, alarms and writes by role; `/api/v1/redundancy`, health, metrics | R-01, R-03, R-07, R-12 with `witness: none` |
-| R2 | the witness: broker lease and `opencap-engine witness`; claim, fencing, `isolated`; give-back and switchover | R-02, R-04 to R-06, R-09, R-10 |
+| R1 | `redundancy:` config and `check`; peer link (heartbeat, HMAC); roles; gating of polling, publishing, logger, streams, alarms and writes by role; `/api/v1/redundancy`, health, metrics | R-01, R-07, R-12 with `witness: none`, and a split that heals (the higher epoch wins) |
+| R2 | the witness: broker lease and `opencap-engine witness`; claim, fencing, `isolated`; give-back and switchover | R-02, R-03, R-04 to R-06, R-09, R-10 |
 | R3 | project synchronisation and the standby's read-only config API | R-08 |
 | R4 | OPC UA `ServiceLevel` and `ServerUriArray`; Sparkplug and MQTT role behaviour; the UI banner | R-11 |
 | R5 | alarm state replication | an alarm acknowledged on the active is still acknowledged after takeover |
 
 R1 and R2 are the safety-critical part and ship together as "redundancy (beta)". R3 to R5 follow.
 
-## 14. Questions for the owner
+## 14. Decisions of the owner
 
-1. **Witness default.** Is `mqtt` (no extra machine, best effort) acceptable as the default, with `host` documented as
-   the recommended setup for sites where two pollers would hurt? Or should `redundancy.enabled` require a `host` witness?
-2. **`witness: none`.** Allow it (with the explicit acknowledgement) for a pair on a direct cable, or leave it out?
-3. **Give-back.** Is `manual` the right default? KEPServerEX users expect automatic return to the primary.
-4. **A standby that takes over while not ready.** Take over anyway (data from a degraded node is better than none) or
-   stay down and alarm? This RFC says take over only when nothing better exists.
-5. **Alarm state.** Is raising unacknowledged alarms again after a takeover (until R5) acceptable for the first release?
-6. **Security.** Pre-shared secret per pair is simple; is mutual TLS with certificates wanted for the peer link?
-7. **Licence of the witness.** `opencap-engine witness` is the same binary and licence; no separate product.
+| # | Question | Decision |
+|---|---|---|
+| 1 | Witness default | **`mqtt` is the default; the `host` witness is recommended** (and documented as the setup for sites where two pollers would hurt, for example Micro800) |
+| 2 | `witness: none` | **Allowed**, with `i_accept_split_brain: true`, for a pair on a direct cable |
+| 3 | Give-back | **Manual by default**; `give_back: auto` is available |
+| 4 | A standby that is not ready when the active dies | **Takes over anyway** and alarms loudly (`pair.takeover` with the reason, `/health` degraded); a planned switchover still refuses a not-ready target |
+| 5 | Alarm state on takeover | **Accepted for the first release**: unacknowledged alarms are raised again until R5 |
+| 6 | Peer link security | **Pre-shared secret with HMAC**; mutual TLS with certificates in a later phase |
+| 7 | Licence of the witness | The same binary and licence; no separate product |
+
+Consequence for the phases: with `witness: none` the peer link is the only evidence, so R-03 (a cut of the peer link
+alone causes no takeover) needs a witness and moves from R1 to R2. R1 tests the behaviour of a pair **without** a witness,
+including how a split heals (§4: the higher epoch wins, the primary on a tie).
 
 ## 15. Risks
 
