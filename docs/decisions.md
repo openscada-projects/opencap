@@ -8052,3 +8052,24 @@ filtered: the driver names the endpoint at each connect.
 
 **The alarm editor shows its refusal.** The dialog scrolls, and an error outside the visible part looked like a Save that did nothing.
 It now moves to the first error and focuses its field.
+
+### D-757 An admin makes a tag writable in the web UI
+RFC 0002 and D-420 had write grants authored by hand in `project.json`, and the API refused every change of one. The owner asked for this to be
+possible in the web UI and not only in the file. What changed, and what did not:
+
+- **A route of its own for each:** `PUT` and `DELETE` of `/api/v1/devices/{channel/device}/write-grants/{tag}` and of `.../writes` (the device switch with its
+  pinned identity). Admin only, `If-Match`, one tag at a time, audited (`write_grant.set`, `write_grant.remove`, `device_writes.set`, `device_writes.remove`). The tag comes
+  last in the path because its name may contain a slash. An ordinary edit of a device or a tag, a generate and an import still cannot add, change or
+  drop a grant, so none appears as a side effect.
+- **The node switch stays a file switch.** No route turns `writes.enabled` on, and a grant can only be set while it is on. Taking a grant away always works.
+- **`writes.manage_grants: file`** gives back the old rule for a site where the admin of the node must not decide what can be written. It is the
+  counterpart of `api.manage_users: command_line`. The default is `api`.
+- **Values have names:** `labels: [{value, label}]` on a grant. Any value of the tag's type, any name; nothing is built in. A name restricts nothing: that is `allowed`,
+  and the web UI writes both.
+- **The page Writes** and `GET /api/v1/writes/tags` list what can be written, by whom, with the last request and why not. The list says what is known without asking the PLC; the request itself is
+  checked as before. The write dialog and the list of waiting requests moved out of the project tree, so both pages use the same ones.
+- **Saving loads the change** only when nothing else of the project waits for a reload: loading other people's unfinished changes is for a person to decide.
+- **The pin is what the PLC reports**, all lasting keys ticked. A PLC that says nothing, or is not connected, gets `"none"`, and the dialog says that it is not checked.
+- The limit for what the web UI loads at first went from 270 kB to 290 kB (276 kB now).
+
+Tested against the simulators only.

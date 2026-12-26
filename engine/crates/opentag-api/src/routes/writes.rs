@@ -37,6 +37,7 @@ pub(crate) fn routes(service: Service) -> Router<App> {
     Router::new()
         .route("/api/v1/writes", get(list))
         .route("/api/v1/writes/status", get(status))
+        .route("/api/v1/writes/tags", get(tags))
         .route("/api/v1/writes/request", post(request))
         .route("/api/v1/writes/off", post(off))
         .route("/api/v1/writes/maintenance", post(open_window))
@@ -99,6 +100,12 @@ async fn status(State(service): State<Service>) -> Answer {
 /// `?state=`.
 async fn list(State(service): State<Service>, _: Writer, params: Params) -> Answer {
     answer::json(json!({"items": service.list(params.get("state"))}))
+}
+
+/// Every tag that can be written, and whether the one who asks could write it now.
+async fn tags(State(service): State<Service>, Writer(who): Writer) -> Answer {
+    let items = blocking("the list of writable tags", move || service.writable_tags(&who)).await?;
+    answer::json(json!({"items": items}))
 }
 
 async fn one(State(service): State<Service>, Path(id): Path<String>, _: Writer) -> Answer {

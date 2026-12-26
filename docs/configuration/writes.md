@@ -47,9 +47,8 @@ A write goes through only when **all** of these are on, and the first one that i
 | the person | an [account](users.md) whose role (`operator` or `admin`) the tag's `write.roles` lists | viewers never write |
 | the audit log | `api.audit_log` set and writable: no audit line, no write | |
 
-A node that writes keeps its grants in the project (`project.json` +
-`node.yaml`). Grants are edited in the file on the node and take effect on reload; the configuration API cannot
-create them.
+The node switch is in `node.yaml` and is set once, on the node: **no page and no API route switches it on.** Everything about the device and
+the tag is set by an admin in the web UI ([below](#making-a-tag-writable)), and is kept in `project.json`.
 
 ```yaml
 # node.yaml
@@ -60,16 +59,48 @@ writes:
   interfaces: [rest]
 ```
 
+**Who makes tags writable.** With writes on, an admin decides that in the web UI, and can give the right to write to their own role. The audit
+log has every such change. If that is not enough on your site, set `writes.manage_grants: file` in `node.yaml`: then the rules can only be changed
+in `project.json`, by somebody who can log on to the computer (D-757). Taking a rule away is always possible.
+
 **Who makes accounts.** An admin can make two operators and be both, and so get past the two-person rule, or past a grant that leaves admins
 out. The audit log shows the accounts being made. If that is not enough on your site, set `api.manage_users: command_line`: then only
 somebody who can log on to the computer changes accounts ([who may change accounts](users.md#who-may-change-accounts)).
 
-### Authoring a grant: a worked example
+### Making a tag writable
 
-A grant is written **by hand, in the files on the node**. No API route, UI screen or import creates, changes or
-removes one: the configuration API refuses an edit that does (`422 write grants cannot be added or changed through the
-API; set them in project.json on the node`), and an edit that does not mention a grant leaves it untouched. So a device
-or tag can be edited in the UI without losing its grants, and a grant is changed only by someone who can edit the file.
+On the page **Writes** of the web UI, an admin clicks *Make a tag writable…*, picks the device and the tag, and says:
+
+- **Values.** For a number the lowest and the highest value, or *Only certain values*: a list, each with a name if you like. The names are
+  yours: `0` *Off*, `1` *Hand*, `2` *Auto*, or `true` *Open*, `false` *Closed*. People then see and pick the name; the PLC gets the value. For a text the most characters.
+- **Who may write**, operators or admins or both, and whether one person confirms, a second one approves, or nobody.
+- **The device.** *Allow writes to …* is the switch of the device. When it is switched on, the PLC is asked who it is. What stays ticked is compared before every write, so that
+  a value does not go to another PLC at the same address. A PLC that does not say who it is, or is not connected, is written without that check, and the dialog says so. To pin it later, switch
+  the device off, save, and switch it on again.
+- **More rules:** interlocks, the most writes a minute, only in a maintenance window, reading back.
+
+*Save* puts the rules into `project.json` and reloads. If other changes of the project are waiting for a reload, they are not loaded with it: *Reload now* does that when you are ready.
+The same dialog is in the project tree: right-click a tag, *Make writable…* or *Writing rules…*. *Make read-only* takes the rules away.
+
+The page lists every writable tag with its value, what is allowed, the last request and, where it cannot be written now, why. An operator clicks
+the value (or *Change value…*), looks at the preview, and confirms.
+
+**Over the API**, for an admin, each with `If-Match` as every change of the project, then `POST /api/v1/reload`:
+
+| Route | |
+|---|---|
+| `PUT /api/v1/devices/{channel/device}/write-grants/{tag}` | the whole `write` block of the tag ([its keys](index.md#write-grants)) |
+| `DELETE` of the same | the tag is read-only |
+| `PUT /api/v1/devices/{channel/device}/writes` | the switch of the device: `{"enabled": true, "identity": {...}}`, or `"identity": "none"` |
+| `DELETE` of the same | off |
+
+They answer 409 while writes are off on the node or `writes.manage_grants` is `file`. The audit log has them as `write_grant.set`, `write_grant.remove`,
+`device_writes.set` and `device_writes.remove`. An ordinary edit of a device or a tag, and an import, still cannot add, change or drop a rule (422).
+
+### In the file: a worked example
+
+What the dialog saves can also be written by hand, and with `manage_grants: file` only so. An edit of a device or a tag that does not mention its rules leaves them
+untouched.
 
 The example makes one Modbus TCP holding register, `40121`, a speed setpoint that an operator may write between 0 and
 60 in steps of at most 5, after a confirmation.
@@ -91,8 +122,8 @@ The example makes one Modbus TCP holding register, `40121`, a speed setpoint tha
       interfaces: [rest]
     ```
 
-2. **The device switch and the tag's grant** in `project.json`, written by hand (the API and an import cannot create a grant). The
-   device says `writes.enabled` and pins `identity: "none"` (Modbus has no identity to pin); the tag has its own `write` block.
+2. **The device switch and the tag's grant** in `project.json`. The
+   device says `writes.enabled` and pins `identity: "none"` (this PLC does not say who it is); the tag has its own `write` block.
 
     ```json
     {"id": "Plant A/PLC1", "channel": "Plant A", "name": "PLC1", "driver": "modbus_tcp", "host": "192.0.2.10", "port": 502,
@@ -121,7 +152,7 @@ The example makes one Modbus TCP holding register, `40121`, a speed setpoint tha
 5. **Write**: request, then confirm (§3). Each layer you leave out refuses with its own reason: no `writes.enabled` on the
    node `write.node_disabled`, no device switch `write.device_disabled`, no grant `write.no_grant`, a role not in `roles`
    `write.role`. A device with `enabled: false` is `write.device_disabled` too, and one
-   on a disabled channel `write.unknown_device`. To take a grant away, delete the `write` block
+   on a disabled channel `write.unknown_device`. To take a grant away, use *Make read-only*, or delete the `write` block
    from the file and reload. To stop everything at once, use the [kill switch](#4-the-kill-switch), on both
    nodes if they are a pair.
 
@@ -153,7 +184,7 @@ same name and role is there again.
 | `two_person` | request answers 202 `pending`; a **different** principal approves within 5 minutes with `POST /api/v1/writes/{id}/approve`; the checks run again with fresh values; the requester can `POST .../cancel` |
 | `none` | the request writes at once |
 
-Other routes: `GET /api/v1/writes?state=pending`, `GET /api/v1/writes/{id}`, `GET /api/v1/writes/status` (any
+Other routes: `GET /api/v1/writes/tags` (operator or admin: every writable tag with its rules, its value, its last request, and `can_write` with the reason if not), `GET /api/v1/writes?state=pending`, `GET /api/v1/writes/{id}`, `GET /api/v1/writes/status` (any
 role: built, enabled, kill switch, counters), `POST /api/v1/writes/maintenance` and `.../maintenance/close`
 (admin). The contract is in `api/openapi.json`.
 
@@ -213,7 +244,8 @@ integer or float with FC16 (two registers in the tag's word order), and a bit in
 device sets `params.write_mask_register: true` (otherwise refused: a read-modify-write could overwrite a change the PLC made
 in between). Devices that lack FC05 or FC06 can set `write_use_fc15` or `write_use_fc16`. Discrete inputs, input
 registers, 64-bit types, strings and arrays are never written. The write is sent once; no answer after sending is
-**unknown**, settled by the read-back, never retried. Modbus has no device identity to pin: use `identity: "none"`.
+**unknown**, settled by the read-back, never retried. A device that answers FC43/14
+(read device identification) can be pinned on it; for one that does not, use `identity: "none"`.
 
 An exception answer is a rejection (`write.device_rejected`), except two that do not say that the device did not write: 05 (it has the
 request and is still working on it) and 0B (a gateway heard nothing from the device behind it). They are **unknown** too, and the read-back

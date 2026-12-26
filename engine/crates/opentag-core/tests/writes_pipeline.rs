@@ -105,6 +105,9 @@ impl WriteHost for Fake {
         }
         answer
     }
+    fn devices_with_grants(&self) -> Vec<String> {
+        vec![DEV.into()]
+    }
     fn tag_value(&self, device: &str, tag: &str) -> Option<TagValue> {
         (device == DEV).then(|| self.tv(tag)).flatten()
     }
@@ -175,6 +178,9 @@ impl WriteHost for Slow {
     fn running(&self, id: &str) -> (String, Option<Device>) {
         self.inner.running(id)
     }
+    fn devices_with_grants(&self) -> Vec<String> {
+        self.inner.devices_with_grants()
+    }
     fn tag_value(&self, d: &str, t: &str) -> Option<TagValue> {
         self.inner.tag_value(d, t)
     }
@@ -211,6 +217,7 @@ fn grant(confirm: Confirm) -> TagWrite {
         max_step: Some(60.0),
         max_length: None,
         allowed: None,
+        labels: Vec::new(),
         max_per_minute: 6,
         confirm,
         interlocks: vec!["REMOTE == true && FAULT == false".into()],
@@ -1815,4 +1822,57 @@ fn whoever_asks_for_the_status_while_the_disk_hangs_holds_up_nobody_else() {
     assert_eq!(status.join().unwrap()["counters"]["requests"], 0);
     other.join().unwrap().unwrap();
     assert_eq!(answered, Ok(0), "the other one waited for the disk too");
+}
+
+/// The list for the page Writes says of each tag with a grant what a request would be told first, and changes nothing.
+#[tokio::test]
+async fn the_list_of_writable_tags_says_who_can_write_what_now() {
+    let r = rig("list", Confirm::None);
+    let one = |who: &Principal| {
+        let mut items = r.svc.writable_tags(who);
+        assert_eq!(items.len(), 1, "only the tag with a grant: {items:?}");
+        items.remove(0)
+    };
+    let olga = operator("olga");
+    let item = one(&olga);
+    assert_eq!((&item["device"], &item["tag"], &item["dtype"]), (&json!(DEV), &json!("SETPOINT"), &json!("int16")));
+    assert_eq!((&item["value"], &item["quality"], &item["write"]["max"]), (&json!(50), &json!("good"), &json!(100.0)));
+    assert_eq!((&item["can_write"], &item["reason"], &item["last"]), (&json!(true), &json!(null), &json!(null)));
+
+    // each layer that is off is the reason, and is the one the request gets too
+    let off = |why: &str| {
+        let item = one(&olga);
+        assert_eq!((&item["can_write"], &item["reason"]), (&json!(false), &json!(why)), "{item}");
+        assert!(item["message"].as_str().is_some_and(|m| !m.is_empty()));
+    };
+    r.host.set("REMOTE", Value::Bool(false));
+    off("write.interlock");
+    assert_eq!(code(r.svc.request(&olga, r.req("SETPOINT", json!(55))).await), Code::Interlock);
+    r.host.set("REMOTE", Value::Bool(true));
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().maintenance_only = true;
+    off("write.maintenance_closed");
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().maintenance_only = false;
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().roles = vec!["admin".into()];
+    off("write.role");
+    assert_eq!(one(&admin("ada"))["can_write"], true, "it depends on who asks");
+    r.host.device.lock().unwrap().tags[0].write.as_mut().unwrap().roles.push("operator".into());
+    r.host.device.lock().unwrap().writes.as_mut().unwrap().enabled = false;
+    off("write.device_disabled");
+    r.host.device.lock().unwrap().writes.as_mut().unwrap().enabled = true;
+    *r.host.active.lock().unwrap() = false;
+    off("write.standby");
+    *r.host.active.lock().unwrap() = true;
+
+    // the last request, and looking at the list was no request and no refusal
+    let refused = r.svc.status()["counters"]["refused"].clone();
+    r.svc.request(&olga, r.req("SETPOINT", json!(60))).await.unwrap();
+    let last = one(&olga)["last"].clone();
+    assert_eq!(
+        (&last["state"], &last["requested"], &last["requested_by"]),
+        (&json!("written"), &json!(60), &json!("olga"))
+    );
+    std::fs::write(r.dir.join("writes.disabled"), "").unwrap();
+    off("write.killswitch");
+    assert_eq!(r.svc.status()["counters"]["refused"], refused);
+    assert_eq!(r.sends(), 1);
 }

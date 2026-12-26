@@ -7,7 +7,7 @@ every shipped build since D-420 and **off by default**. Nothing here was validat
 
 **The one rule behind all of it.** A write leaves the engine only through `WriteService` (`opentag-core::writes::service`), and
 only after *all* of these hold at that moment: the build has the cargo feature `writes`, the node says `writes.enabled`, the kill
-switch is off, this node is the active one of its pair (if it has one), the device and the tag have a grant an engineer wrote in
+switch is off, this node is the active one of its pair (if it has one), the device and the tag have a grant that an admin set or an engineer wrote in
 `project.json`, the role of the caller is in the grant, the value is valid and the current value is good and fresh, the interlocks
 hold, all these values were read since the channel was started (D-754), the rate limits are not used up, the request is not a replay,
 the identity of the device matches its pin, the confirmation (token, or a second principal) is complete, the accounts of the requester
@@ -21,7 +21,7 @@ pipeline.
 | # | How a write could arrive | What closes it |
 |---|---|---|
 | 1 | **A node writes although nobody chose it.** The write path is compiled into every shipped build (D-420). | Compiled in is not on: with the default configuration the node answers `enabled: false` and every write route refuses until the node switch, the device switch, a grant on the tag and a role are all there. A build with `--no-default-features` and without `writes` has no `Writer`, no pipeline and no write route; CI builds and tests the crates that way too. |
-| 2 | **Config: a grant appears without an engineer.** A device or a tag edited through the API. | A grant exists only in `project.json`, where an engineer writes it by hand. Every edit of a channel, a device or a tag over the API compares the grants before and after and refuses (422) an edit that adds, changes or drops one; a `PUT` that leaves the grant out keeps it. A tag with a grant cannot be renamed; deleting a device or a tag takes its grant along. No production code builds a `TagWrite` or a `DeviceWrites`. |
+| 2 | **Config: a grant appears without an engineer.** A device or a tag edited through the API. | A grant is set by an admin through a route of its own (D-757), which only takes one tag at a time, only while writes are on in `node.yaml`, and only when the audit log can take the entry; `writes.manage_grants: file` closes that way, and no route changes that setting. Every other edit of a channel, a device or a tag over the API compares the grants before and after and refuses (422) an edit that adds, changes or drops one; a `PUT` that leaves the grant out keeps it. A tag with a grant cannot be renamed; deleting a device or a tag takes its grant along. No production code builds a `TagWrite` or a `DeviceWrites`. |
 | 3 | **Config: a wildcard or broad grant.** | There is no wildcard form in the schema; numbers need `min`/`max`, strings `max_length` or `allowed`, arrays and structs are not writable, a grant on an unsupported driver or a disabled tag is refused at load. |
 | 4 | **Config: writes switched on by accident.** | `writes.enabled` defaults to false; a device needs `writes.enabled` and a pinned identity, and one that is disabled in the project is not written (D-754); the interfaces of a grant must be listed by the node. A reload that flips the node switch writes an audit line (`write.node_state`), and turning writes off cancels what is waiting. |
 | 5 | **API: wrong role.** A viewer, an operator on an admin route, an anonymous caller. | Methods that change something need an account that is an admin, except the write routes and the two alarm acknowledgements, which an operator may use and a viewer may not; the pipeline checks the role again against the `roles` of the tag. An account whose password was given to it by somebody else can do nothing but choose its own. While there is no account the API answers this computer only and changes nothing but the first login (`POST /api/v1/setup`), which makes an admin once: whoever can send requests on the computer before that can become admin, so make the first account before writes are configured. On the network an engine without accounts answers the open routes only. |
@@ -69,7 +69,10 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 
 **Row 2**
 
-- `crates/opentag-core/tests/project_edit.rs::the_api_cannot_add_change_or_drop_a_grant_in_a_project_v2`
+- `crates/opentag-core/tests/project_edit.rs::an_edit_of_a_device_or_a_tag_cannot_add_change_or_drop_a_grant`
+- `crates/opentag-core/tests/project_edit.rs::a_grant_has_its_own_change`
+- `crates/opentag-core/tests/project_edit.rs::a_node_can_keep_its_grants_out_of_the_api`
+- `crates/opentag-engine/tests/writes_e2e.rs::an_admin_makes_a_tag_writable_over_the_api_and_an_operator_writes_it`
 - `crates/opentag-engine/tests/writes_e2e.rs::editing_a_device_over_the_api_keeps_its_grants_and_cannot_change_them`
 - `crates/opentag-core/tests/tag_references.rs::a_write_grant_stops_a_rename_and_an_interlock_that_reads_the_tag_does_too`
 - `crates/opentag-core/tests/group_edit.rs::a_write_grant_refuses_the_rename_and_goes_with_a_deleted_tag`
@@ -429,6 +432,7 @@ is compiled only without it and runs in the CI step "Without the write path" (`.
 | G7 | **A tag with a grant can be pointed elsewhere.** An admin who edits a tag over the API, or merges an import, can change its address, type or scale; the grant stays and holds for the new address. Its name cannot change. Every edit over the API is in the audit log with the old and the new value. | open | An engineer's decision today. If it is not wanted, refuse a change of `address`, `dtype` or `scale` of a tag that has a grant, as a rename is refused. |
 | G8 | **What the writers were tested on.** Logix: a ControlLogix simulator, no Micro800. Modbus RTU: an RTU-over-TCP simulator, never a serial port. MELSEC: a simulated MC PLC. PCCC and the other drivers have no writer. | scope | Phase 3, one driver per change (D-590); the drivers built so far are in `WRITE_DRIVERS`. |
 | G9 | **The UI is not a security boundary.** | by design | Every control is enforced by the server. |
+| G11 | **An admin decides what can be written.** With writes on, an admin can make any tag of a writable driver writable, also for their own role (D-757). | open | Every such change is in the audit log. Where the person who administers the node must not decide it, set `writes.manage_grants: file`. |
 | G10 | **Nothing is validated on a real PLC.** Frame bytes are checked against our own simulators and the protocol specs, not against a vendor's device. | **big** | The owner's on-site commissioning, with the interlocks, `max_step`, `min`/`max` and a maintenance-only grant first. |
 
 ## 4. Flakes (a record of the pass)

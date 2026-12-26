@@ -231,6 +231,33 @@ fn value_json(v: &Option<Value>) -> Json {
     v.as_ref().map(Value::to_json).unwrap_or(Json::Null)
 }
 
+/// The tag and its grant, when the device and the grant let all of `roles` write it.
+fn granted(roles: &[&str], device: &Device, tag_name: &str) -> Result<(Tag, TagWrite), Refusal> {
+    let id = &device.id;
+    let Some(tag) = device.tags.iter().find(|t| t.name == tag_name && t.enabled).cloned() else {
+        return refuse(Code::UnknownTag, format!("{id} has no enabled tag {tag_name:?}"));
+    };
+    // it is not polled, but somebody can read it once (`read-once`), and then its values are good and its connection is open
+    if !device.enabled {
+        return refuse(Code::DeviceDisabled, format!("device {id} is disabled in the project"));
+    }
+    if !device.writes.as_ref().is_some_and(|w| w.enabled) {
+        return refuse(Code::DeviceDisabled, format!("writes are not enabled on device {id}"));
+    }
+    let Some(grant) = tag.write.as_deref().cloned() else {
+        return refuse(Code::NoGrant, format!("{tag_name} has no write grant"));
+    };
+    if !grant.interfaces.iter().any(|i| i == "rest") {
+        return refuse(Code::Interface, format!("{tag_name}'s grant does not list rest"));
+    }
+    for role in roles {
+        if !grant.roles.iter().any(|r| r == role) {
+            return refuse(Code::Role, format!("role {role} may not write {tag_name}"));
+        }
+    }
+    Ok((tag, grant))
+}
+
 impl WriteService {
     /// `kill_file` is `writes.disabled` next to the node's config; `audit` must keep a file, or every write is
     /// refused (fail closed).
@@ -400,6 +427,66 @@ impl WriteService {
         }
     }
 
+    /// Writes are on, and REST may ask for them.
+    fn rest_is_on(&self) -> Result<(), Refusal> {
+        self.switched_on()?;
+        if self.cfg().interfaces.iter().any(|i| i == "rest") {
+            return Ok(());
+        }
+        refuse(Code::Interface, "REST is not in this node's writes.interfaces")
+    }
+
+    /// The principal is not suspended, and the node can write and record it.
+    fn may_ask(&self, who: &str, now: DateTime<Utc>) -> Result<(), Refusal> {
+        if let Some(until) = lock(&self.inner).limiter.suspended(who, now) {
+            return refuse(Code::Suspended, format!("{who} is suspended until {} after repeated refusals", iso(until)));
+        }
+        self.active()?;
+        if self.audit.path().is_none() {
+            return refuse(
+                Code::AuditUnavailable,
+                "the node keeps no audit file (api.audit_log is empty), so it cannot write",
+            );
+        }
+        Ok(())
+    }
+
+    /// The current value: good and fresh, or no write (RFC 0002 §14.8).
+    fn current(&self, device: &Device, tag: &Tag, now: DateTime<Utc>) -> Result<TagValue, Refusal> {
+        let (name, age) = (&tag.name, max_age_s(device, tag));
+        match self.host.tag_value(&device.id, name) {
+            Some(tv) if fresh_good(&tv, now, age) => Ok(tv),
+            None => refuse(
+                Code::Stale,
+                format!("{name} has not been read since its channel was started, so the change cannot be checked"),
+            ),
+            _ => refuse(
+                Code::Stale,
+                format!("{name} has no good value from the last {age:.1} s, so the change cannot be checked"),
+            ),
+        }
+    }
+
+    /// The interlocks hold, and the maintenance window is open where the tag needs one. Gives the interlocks for the record.
+    fn conditions(
+        &self,
+        device: &Device,
+        tag_name: &str,
+        grant: &TagWrite,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, Refusal> {
+        let (host, id) = (self.host.clone(), device.id.clone());
+        let lookup = move |name: &str| host.tag_value(&id, name);
+        let interlocks = evaluate(device, &grant.interlocks, now, &lookup)?;
+        if grant.maintenance_only && !lock(&self.inner).windows.get(&device.id).is_some_and(|w| w.until > now) {
+            return refuse(
+                Code::MaintenanceClosed,
+                format!("{tag_name} is writable only inside a maintenance window of {}", device.id),
+            );
+        }
+        Ok(interlocks)
+    }
+
     /// The checks that need no answer of the device, for the last look too. `roles` are the roles that must all be listed by the tag
     /// (the requester's, and the approver's at approval time); `rate_who` is the principal who may be suspended. `known`: the device as
     /// the last look knows it from before, which has to be the one that runs.
@@ -412,50 +499,15 @@ impl WriteService {
         value: &Json,
         known: &[&Device],
     ) -> Result<Checked, Refusal> {
-        self.switched_on()?;
-        if !self.cfg().interfaces.iter().any(|i| i == "rest") {
-            return refuse(Code::Interface, "REST is not in this node's writes.interfaces");
-        }
+        self.rest_is_on()?;
         let (revision, device) = self.host.running(device_id);
         let Some(device) = device else {
             return refuse(Code::UnknownDevice, format!("unknown device {device_id:?}"));
         };
         // a reload can have held that up, and the values have aged meanwhile
         let now = self.now();
-        let Some(tag) = device.tags.iter().find(|t| t.name == tag_name && t.enabled).cloned() else {
-            return refuse(Code::UnknownTag, format!("{device_id} has no enabled tag {tag_name:?}"));
-        };
-        // it is not polled, but somebody can read it once (`read-once`), and then its values are good and its connection is open
-        if !device.enabled {
-            return refuse(Code::DeviceDisabled, format!("device {device_id} is disabled in the project"));
-        }
-        if !device.writes.as_ref().is_some_and(|w| w.enabled) {
-            return refuse(Code::DeviceDisabled, format!("writes are not enabled on device {device_id}"));
-        }
-        let Some(grant) = tag.write.as_deref().cloned() else {
-            return refuse(Code::NoGrant, format!("{tag_name} has no write grant"));
-        };
-        if !grant.interfaces.iter().any(|i| i == "rest") {
-            return refuse(Code::Interface, format!("{tag_name}'s grant does not list rest"));
-        }
-        for role in roles {
-            if !grant.roles.iter().any(|r| r == role) {
-                return refuse(Code::Role, format!("role {role} may not write {tag_name}"));
-            }
-        }
-        if let Some(until) = lock(&self.inner).limiter.suspended(rate_who, now) {
-            return refuse(
-                Code::Suspended,
-                format!("{rate_who} is suspended until {} after repeated refusals", iso(until)),
-            );
-        }
-        self.active()?;
-        if self.audit.path().is_none() {
-            return refuse(
-                Code::AuditUnavailable,
-                "the node keeps no audit file (api.audit_log is empty), so it cannot write",
-            );
-        }
+        let (tag, grant) = granted(roles, &device, tag_name)?;
+        self.may_ask(rate_who, now)?;
         let validated = validate(&tag, &grant, value)?;
         if let Some(r) = self.host.address_refusal(&device, &tag) {
             return Err(r);
@@ -464,25 +516,7 @@ impl WriteService {
         if known.iter().any(|known| **known != device) {
             return refuse(Code::State, "a reload changed the device, a tag of it or a grant while the write waited");
         }
-        // the current value: good and fresh, or no write (RFC 0002 §14.8)
-        let age = max_age_s(&device, &tag);
-        let current = match self.host.tag_value(device_id, tag_name) {
-            Some(tv) if fresh_good(&tv, now, age) => tv,
-            None => {
-                return refuse(
-                    Code::Stale,
-                    format!(
-                        "{tag_name} has not been read since its channel was started, so the change cannot be checked"
-                    ),
-                )
-            }
-            _ => {
-                return refuse(
-                    Code::Stale,
-                    format!("{tag_name} has no good value from the last {age:.1} s, so the change cannot be checked"),
-                )
-            }
-        };
+        let current = self.current(&device, &tag, now)?;
         if let (Some(max_step), Some(cur), Some(new)) =
             (grant.max_step, current.value.as_ref().and_then(Value::as_f64), validated.eng.as_f64())
         {
@@ -493,19 +527,7 @@ impl WriteService {
                 );
             }
         }
-        let host = self.host.clone();
-        let dev_id = device_id.to_string();
-        let lookup = move |name: &str| host.tag_value(&dev_id, name);
-        let interlocks = evaluate(&device, &grant.interlocks, now, &lookup)?;
-        if grant.maintenance_only {
-            let open = lock(&self.inner).windows.get(device_id).is_some_and(|w| w.until > now);
-            if !open {
-                return refuse(
-                    Code::MaintenanceClosed,
-                    format!("{tag_name} is writable only inside a maintenance window of {device_id}"),
-                );
-            }
-        }
+        let interlocks = self.conditions(&device, tag_name, &grant, now)?;
         Ok(Checked { revision, device, tag, grant, validated, current, interlocks, identity: None })
     }
 
@@ -1184,6 +1206,54 @@ impl WriteService {
             .collect()
     }
 
+    /// Every tag with a write grant as it runs: its rules, its value now, the last request for it, and whether `who` could ask for a
+    /// write at this moment, or the first reason why not. It asks no device and counts as no request. What depends on the value that
+    /// is asked for (its range, the largest step), on the rate limits and on the identity of the device is found out by the request.
+    pub fn writable_tags(&self, who: &Principal) -> Vec<Json> {
+        let node = self.rest_is_on().and_then(|()| self.may_ask(&who.name, self.now()));
+        let last: HashMap<(String, String), Json> = {
+            let inner = lock(&self.inner);
+            // the newest comes last and stays
+            let finished = inner.records.iter().filter(|r| !matches!(r.state, State::Previewed | State::Cancelled));
+            finished
+                .map(|r| {
+                    let of = json!({"request_id": r.id, "state": r.state.as_str(), "requested": r.value,
+                                    "requested_by": r.principal.name, "created": iso(r.created)});
+                    ((r.device.clone(), r.tag.clone()), of)
+                })
+                .collect()
+        };
+        let mut out = Vec::new();
+        for id in self.host.devices_with_grants() {
+            let Some(device) = self.host.device(&id) else { continue };
+            let now = self.now();
+            for tag in &device.tags {
+                let Some(grant) = tag.write.as_deref() else { continue };
+                let blocked = node.clone().and_then(|()| {
+                    granted(&[&who.role], &device, &tag.name)?;
+                    self.host.address_refusal(&device, tag).map_or(Ok(()), Err)?;
+                    self.current(&device, tag, now)?;
+                    self.conditions(&device, &tag.name, grant, now).map(drop)
+                });
+                let blocked = blocked.err();
+                let value = self.host.tag_value(&id, &tag.name);
+                out.push(json!({
+                    "device": id, "tag": tag.name, "address": tag.address, "dtype": tag.dtype.as_str(),
+                    "units": tag.scale.as_ref().and_then(|s| s.units.clone()),
+                    "value": value.as_ref().map_or(Json::Null, |v| value_json(&v.value)),
+                    "quality": value.as_ref().map(|v| v.quality.as_str()),
+                    "source_ts": value.as_ref().and_then(|v| v.source_ts).map(iso),
+                    "write": grant,
+                    "can_write": blocked.is_none(),
+                    "reason": blocked.as_ref().map(|r| r.code.as_str()),
+                    "message": blocked.as_ref().map(|r| r.message.clone()),
+                    "last": last.get(&(id.clone(), tag.name.clone())),
+                }));
+            }
+        }
+        out
+    }
+
     pub fn status(&self) -> Json {
         let cfg = self.cfg();
         let now = self.now();
@@ -1201,6 +1271,8 @@ impl WriteService {
             "enabled": cfg.enabled,
             "kill_switch": kill_switch,
             "interfaces": cfg.interfaces,
+            "manage_grants": cfg.manage_grants,
+            "drivers": crate::config::grants::WRITE_DRIVERS,
             "audit_available": self.audit.path().is_some(),
             // the newest audit line's seq and hash: keep it off the node to detect a removed last line
             "audit_head": audit_head.map(|(seq, hash)| json!({"seq": seq, "hash": hash})),
