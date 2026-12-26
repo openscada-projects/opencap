@@ -230,6 +230,20 @@ pub fn render(
     Some(Value::Object(out).to_string())
 }
 
+/// What the OPC UA library says when a client has no certificate of its own. Under security policy None that is as it should
+/// be; the driver marks such a connection with the span `opcua_without_certificate`.
+const NO_CERTIFICATE: [&str; 4] = [
+    "Failed to get cert and private key",
+    "Client is missing its application instance certificate",
+    "Failed to read own certificate",
+    "Failed to read own private key",
+];
+
+fn expected_without_certificate<'a>(mut spans: impl Iterator<Item = &'a str>, fields: &Map<String, Value>) -> bool {
+    let said = fields.get("message").and_then(Value::as_str).unwrap_or_default();
+    NO_CERTIFICATE.iter().any(|m| said.starts_with(m)) && spans.any(|s| s == "opcua_without_certificate")
+}
+
 /// The `tracing` formatter: one JSON object per line.
 pub struct LineFormat {
     flood: FloodControl,
@@ -257,9 +271,13 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
     N: for<'a> FormatFields<'a> + 'static,
 {
-    fn format_event(&self, _ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
+    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
         let mut fields = Fields(Map::new());
         event.record(&mut fields);
+        let spans = ctx.event_scope().into_iter().flat_map(|scope| scope.map(|span| span.name()));
+        if expected_without_certificate(spans, &fields.0) {
+            return Ok(());
+        }
         match render(event.metadata().level(), fields.0, &self.flood, INSTANCE.get().map(String::as_str)) {
             Some(line) => {
                 opentag_core::eventlog::global().push_line(&line);

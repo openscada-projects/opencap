@@ -8044,10 +8044,11 @@ the device's last error, and for a `bad_config` tag what is wrong with its addre
 **A closed pipe is not a panic.** `check | head -1` ended with "failed printing to stdout" and exit 101. The commands ignore a broken
 pipe and exit with their own code. Other write errors still panic, as `println!` does.
 
-**The OPC UA client has a certificate under policy None too.** Without a key pair in its store the library logged four errors at every
-connect. The driver now makes the self-signed pair it already made for the secure policies; a server receives it with the session, as it
-did from a node that had one secure device in the same store. The library's warning "Endpoint config contains no endpoints" is filtered:
-the driver names the endpoint at each connect.
+**No certificate is no error under policy None.** The library logs four errors at every connect of a client without a certificate.
+The driver marks a connection with policy None by a tracing span, and the engine's log leaves those four lines out inside it; with a
+secure policy they are logged. A pair made under policy None as well was tried and dropped: making an RSA key counts against the
+connect's time limit and failed the first connect of a debug build. The library's warning "Endpoint config contains no endpoints" is
+filtered: the driver names the endpoint at each connect.
 
 **The alarm editor shows its refusal.** The dialog scrolls, and an error outside the visible part looked like a Save that did nothing.
 It now moves to the first error and focuses its field.
