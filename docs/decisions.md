@@ -8029,3 +8029,26 @@ without entry". A running engine keeps the end of the chain in its memory, so an
 **What stays open.** The engine and a command do not know of each other, nor do two commands: their paces add up. No lock file, because programs of
 different users, services with a temporary folder of their own and containers have no common place for one. No real device and no real
 switch has been asked; the ARP requests of Windows and macOS were not measured.
+
+### D-756 Five findings of a hand test of the release
+
+**A device that stops answering is a warning.** `device.disconnected`, `device.demoted` and `device.offline` were `info`, so "Warnings and
+errors" of the event log showed nothing for a dead PLC. All three are `warning`, and `device.disconnected` joins the state changes that
+flood control (D-107) never suppresses. A device that has never answered is not "disconnected": it says `device.demoted` (none when
+`demote_after` is 0).
+
+**The commands that ask a device log to stderr.** D-107 says one JSON object per line on stdout. For `read`, `browse` and `identity` the
+standard output is the result, so their log lines go to stderr. `run` is unchanged. `read` also says on stderr why a value is not good:
+the device's last error, and for a `bad_config` tag what is wrong with its address (the Python engine printed the first, D-031).
+
+**A closed pipe is not a panic.** `check | head -1` ended with "failed printing to stdout" and exit 101. The commands ignore a broken
+pipe and exit with their own code. Other write errors still panic, as `println!` does.
+
+**No certificate is no error under policy None.** The library logs four errors at every connect of a client without a certificate.
+The driver marks a connection with policy None by a tracing span, and the engine's log leaves those four lines out inside it; with a
+secure policy they are logged. A pair made under policy None as well was tried and dropped: making an RSA key counts against the
+connect's time limit and failed the first connect of a debug build. The library's warning "Endpoint config contains no endpoints" is
+filtered: the driver names the endpoint at each connect.
+
+**The alarm editor shows its refusal.** The dialog scrolls, and an error outside the visible part looked like a Save that did nothing.
+It now moves to the first error and focuses its field.

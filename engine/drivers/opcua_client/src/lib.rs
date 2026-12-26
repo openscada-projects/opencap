@@ -30,6 +30,7 @@ use opcua::types::{AttributeId, NodeId, ReadValueId, TimestampsToReturn};
 use serde_json::{Map, Value as Json};
 use tokio::task::JoinHandle;
 use tracing::debug;
+use tracing::Instrument as _;
 
 use opentag_core::config::{Device, Tag};
 use opentag_core::driver::{
@@ -334,11 +335,19 @@ impl Driver for OpcUaClientDriver {
             }
             _ => b = b.create_sample_keypair(p.policy != SecurityPolicy::None),
         }
-        let mut client = b.client().map_err(|e| lost(self, e.join("; ")))?;
+        // under policy None there may be no certificate, and the library calls that an error at every connect: the engine's
+        // log leaves those lines out where they come from inside this span (`logging.rs`)
+        let span = match p.policy {
+            SecurityPolicy::None => tracing::error_span!("opcua_without_certificate"),
+            _ => tracing::Span::none(),
+        };
+        let mut client = span.in_scope(|| b.client()).map_err(|e| lost(self, e.join("; ")))?;
         let policy = p.policy.to_str();
         let started = tokio::time::timeout(
             self.timeout(),
-            client.connect_to_matching_endpoint((p.endpoint.as_str(), policy, p.mode), identity),
+            client
+                .connect_to_matching_endpoint((p.endpoint.as_str(), policy, p.mode), identity)
+                .instrument(span.clone()),
         )
         .await;
         let (session, event_loop) = match started {
@@ -350,27 +359,30 @@ impl Driver for OpcUaClientDriver {
             Ok(Ok(x)) => x,
         };
         let session_sink = self.session_sink.clone();
-        let mut handle = tokio::spawn(async move {
-            // Ends the session at the first loss of the connection. The stack would try once to connect again by itself
-            // (a fresh transport and channel, ActivateSession on the old session) before it gives up, even with
-            // `session_retry_limit(0)`, and a subscription does not deliver after that for as long as the keep-alive
-            // watchdog takes to notice (found by `subscriptions_secure.rs`, D-503: a value changed after a cut link
-            // arrived 15 s late). The worker owns reconnecting: a new session, new subscriptions, every item's value.
-            let stream = event_loop.enter();
-            futures_util::pin_mut!(stream);
-            let status = loop {
-                match stream.try_next().await {
-                    Ok(None) => break opcua::types::StatusCode::Good,
-                    Err(status) | Ok(Some(SessionPollResult::ConnectionLost(status))) => break status,
-                    Ok(Some(_)) => {}
+        let mut handle = tokio::spawn(
+            async move {
+                // Ends the session at the first loss of the connection. The stack would try once to connect again by itself
+                // (a fresh transport and channel, ActivateSession on the old session) before it gives up, even with
+                // `session_retry_limit(0)`, and a subscription does not deliver after that for as long as the keep-alive
+                // watchdog takes to notice (found by `subscriptions_secure.rs`, D-503: a value changed after a cut link
+                // arrived 15 s late). The worker owns reconnecting: a new session, new subscriptions, every item's value.
+                let stream = event_loop.enter();
+                futures_util::pin_mut!(stream);
+                let status = loop {
+                    match stream.try_next().await {
+                        Ok(None) => break opcua::types::StatusCode::Good,
+                        Err(status) | Ok(Some(SessionPollResult::ConnectionLost(status))) => break status,
+                        Ok(Some(_)) => {}
+                    }
+                };
+                // the session is over (the server went away, the channel closed): its subscriptions are too
+                if let Some(sink) = lock(&session_sink).take() {
+                    sink.lost(format!("the session ended: {status}"));
                 }
-            };
-            // the session is over (the server went away, the channel closed): its subscriptions are too
-            if let Some(sink) = lock(&session_sink).take() {
-                sink.lost(format!("the session ended: {status}"));
+                status
             }
-            status
-        });
+            .instrument(span),
+        );
         // The session opens, or its event loop ends first with the reason (certificate refused, wrong user, ...): a
         // refusal is reported at once, not after the whole device timeout.
         let opened = tokio::select! {
